@@ -23,7 +23,7 @@ from agent.stream_single_writer import claim_stream_writer, stream_writer_is_cur
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
-from agent.usage_anchor import set_usage_anchor
+from agent.compaction.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -222,7 +222,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
     if adjudicate and isinstance(messages, list):
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
         if anchor is not None:

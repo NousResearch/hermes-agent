@@ -2,15 +2,7 @@ import './portal-sidebar.css'
 import './portal-sidebar-indicators.css'
 
 import { useStore } from '@nanostores/react'
-import {
-  type ComponentProps,
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-  useEffect,
-  useMemo,
-  useState
-} from 'react'
+import { type ComponentProps, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import { $sessionTileDragging } from '@/components/pane-shell/tree/store'
 import { Sidebar, SidebarContent } from '@/components/ui/sidebar'
@@ -19,13 +11,20 @@ import { useI18n } from '@/i18n'
 import { forkParentId } from '@/lib/session-branch-tree'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import {
+  $portalAgentChatExpansion,
   $portalAgentChatOrder,
   agentSidebarKey,
   type AgentSidebarOwner,
+  setAgentChatExpansion,
   setAgentChatOrder
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
-import { setPinnedSessionOrder } from '@/store/layout'
+import {
+  $sessionsLimit,
+  $sidebarFiltersActive,
+  setPinnedSessionOrder,
+  SIDEBAR_SESSIONS_PAGE_SIZE
+} from '@/store/layout'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -134,6 +133,17 @@ function PortalSidebarListStates(props: PortalSidebarListStatesProps) {
   )
 }
 
+/** Move one agent's Show more position, kept across restarts with the page window it needs. A filter
+ *  deepens that window on its own and hands it back when cleared, so it is not recorded. */
+function expandAgentChats(key: string, next: (extra: number) => number) {
+  const previous = $portalAgentChatExpansion.get()[key]
+  const window = $sidebarFiltersActive.get()
+    ? (previous?.window ?? SIDEBAR_SESSIONS_PAGE_SIZE)
+    : $sessionsLimit.get()
+
+  setAgentChatExpansion(key, next(previous?.extra ?? 0), window)
+}
+
 /** An expanded agent's own paging (HADESK-268), offered only while its profile has older chats on
  *  the backend. Paging in also reveals a step of them, so they land in view instead of folding
  *  behind Show more again. */
@@ -144,7 +154,6 @@ function agentLoadMore(params: {
   loaded: number
   loading: boolean
   loadMore: () => Promise<void>
-  setExtraChats: Dispatch<SetStateAction<Record<string, number>>>
 }): SessionListCap['loadMore'] {
   if (!params.hasMore) {
     return undefined
@@ -153,11 +162,9 @@ function agentLoadMore(params: {
   return {
     loading: params.loading,
     onLoad: () => {
-      params.setExtraChats(current => ({
-        ...current,
-        [params.key]: Math.max(current[params.key] ?? 0, params.loaded - params.baseLimit) + AGENT_CHAT_STEP
-      }))
+      // Paging deepens the window before it fetches, so the position is saved with the new one.
       void params.loadMore()
+      expandAgentChats(params.key, extra => Math.max(extra, params.loaded - params.baseLimit) + AGENT_CHAT_STEP)
     }
   }
 }
@@ -512,8 +519,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
-  // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
-  const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
+  const chatExpansion = useStore($portalAgentChatExpansion)
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)
   const optimisticMap = useStore($portalOptimisticSessionProject)
@@ -773,7 +779,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             renderSessions={(sessions, agent) => {
               const owner = agentOwner(agent)
               const key = agentSidebarKey(owner)
-              const extraChats = extraChatsByAgent[key] ?? 0
+              const extraChats = chatExpansion[key]?.extra ?? 0
               const baseLimit = dynamicLimits[key] ?? AGENT_CHAT_CAP
               const agentProjects = agentPortalProjectsFor(allProjects, owner)
               // A resting agent list leaves pinned chats to the Pinned section above it, so its
@@ -891,33 +897,23 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                         key,
                         loaded: looseClusterCount,
                         loading: loading || loadingMore,
-                        loadMore,
-                        setExtraChats: setExtraChatsByAgent
+                        loadMore
                       }),
                       showAll: false,
-                      onShowLess: () =>
-                        setExtraChatsByAgent(current => {
-                          const { [key]: _dropped, ...rest } = current
-
-                          return rest
-                        }),
+                      onShowLess: () => expandAgentChats(key, () => 0),
                       onShowMore: () =>
-                        setExtraChatsByAgent(current => {
-                          const remaining = Math.max(0, looseClusterCount - (baseLimit + (current[key] ?? 0)))
-
-                          return { ...current, [key]: (current[key] ?? 0) + computeShowMoreStep(remaining) }
-                        }),
+                        expandAgentChats(
+                          key,
+                          extra => extra + computeShowMoreStep(Math.max(0, looseClusterCount - (baseLimit + extra)))
+                        ),
                       onToggle: () =>
-                        setExtraChatsByAgent(current =>
-                          (current[key] ?? 0) > 0
-                            ? Object.fromEntries(Object.entries(current).filter(([k]) => k !== key))
-                            : {
-                                ...current,
-                                [key]: Math.max(
-                                  looseClusterCount - baseLimit,
-                                  computeShowMoreStep(looseClusterCount - baseLimit)
-                                )
-                              }
+                        expandAgentChats(key, extra =>
+                          extra > 0
+                            ? 0
+                            : Math.max(
+                                looseClusterCount - baseLimit,
+                                computeShowMoreStep(looseClusterCount - baseLimit)
+                              )
                         )
                     }}
                     onReorder={

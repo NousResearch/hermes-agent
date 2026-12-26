@@ -69,7 +69,7 @@ class PromptCacheMiss(Result):
 
 
 class Usage(OpenModel):
-    """``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."""
+    """``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``."""
 
     model: str = ""
     input: int = 0

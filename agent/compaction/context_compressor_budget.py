@@ -8,7 +8,7 @@ from typing import Any
 
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
 from agent.compaction.compression_marker import elide
-from agent.compaction.context_compressor_media import _is_image_part
+from agent.compaction.media import _is_image_part
 from agent.compaction.context_compressor_salvage import _last_index_with_role
 from agent.context_engine import sanitize_memory_context
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -107,7 +107,7 @@ def _content_length_for_budget(raw_content: Any) -> int:
         return len(raw_content)
     if not isinstance(raw_content, list):
         return len(str(raw_content or ""))
-    from agent.image_token_cost import current_image_token_cost
+    from agent.compaction.image_token_cost import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     return sum(

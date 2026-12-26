@@ -1779,7 +1779,7 @@ def _resolve_switch_context_length(agent, snapshot):
     custom_providers = None
     try:
         from hermes_cli.config import get_compatible_custom_providers, load_config
-        from agent.context_pin import configured_context_length_for_runtime
+        from agent.compaction.context_pin import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over

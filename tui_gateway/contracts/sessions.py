@@ -570,7 +570,7 @@ class PromptCacheWindow(Result):
 
 
 class SessionContextBreakdownResult(Result):
-    """``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
+    """``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds)
     plus the per-file context manifest (empty until the agent exists)."""
 
     categories: list[ContextCategory]

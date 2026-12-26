@@ -22,7 +22,7 @@ def test_recovery_is_request_only(tmp_path, monkeypatch, after_tool, parts, stre
     import agent.conversation_loop as loop
     from agent.conversation_loop import _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE
     from agent.model_metadata import estimate_tokens_rough
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.compaction.usage_anchor import anchored_context_tokens
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.fixtures.storage_read import transcript_rows

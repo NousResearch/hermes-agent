@@ -11,7 +11,7 @@ from openai.types.chat import ChatCompletion
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.turn_final_response import _MERGED_PRIOR_CONTEXT_HEADER
-from agent.usage_anchor import anchored_reading, persisted_anchor_tokens, restore_usage_anchor
+from agent.compaction.usage_anchor import anchored_reading, persisted_anchor_tokens, restore_usage_anchor
 from tests.agent.test_steer_stop_finalizer import SessionDB, _agent
 from tests.fakes.fake_llm_provider import write_hermes_home
 

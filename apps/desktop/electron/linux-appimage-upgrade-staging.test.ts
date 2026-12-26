@@ -710,7 +710,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       reason: 'state-compat-blocked',
       stopClass: 'state_compat_unverified'
     })
-    expect(checkStateCompat).toHaveBeenCalledWith(payloadRoot)
+    expect(checkStateCompat).toHaveBeenCalledExactlyOnceWith(payloadRoot)
     expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).staged).toBe(true)
   })
 })

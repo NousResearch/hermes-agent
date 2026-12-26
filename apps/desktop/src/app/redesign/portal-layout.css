@@ -19,19 +19,6 @@
   padding-block-start: var(--portal-page-top-breadcrumb);
 }
 
-/* On compact windows the rail toggle joins Back. Give them a row above the entire Settings
-   header, including the breadcrumb, instead of floating over its first words. Tiles have no chrome. */
-@media (max-width: 639.98px) {
-  :root[data-shell='portal'] [data-page-surface]:has([data-slot='overlay-main']) [data-slot='overlay-chrome-start'] {
-    --portal-row-chrome: var(--portal-touch-target);
-    inset-inline-start: var(--portal-frame-inset);
-    gap: var(--portal-space-tight);
-  }
-
-  :root[data-shell='portal'] [data-page-surface]:not([data-in-tile]) [data-slot='overlay-split'] > [data-slot='overlay-main'] {
-    padding-block-start: calc(var(--portal-touch-target) + 2 * var(--portal-space-tight));
-  }
-}
 
 @container portal-header (max-width: 520px) {
   :root[data-shell='portal'] [data-slot='overlay-main'] .portal-page-header-title > h1 {
@@ -63,6 +50,41 @@
 :root[data-shell='portal'] [data-page-surface] [data-slot='overlay-main'] > [data-slot='settings-content'] > div {
   padding-bottom: var(--portal-page-end-space);
   scrollbar-gutter: stable;
+}
+
+/* On compact windows the page's one navigation row (overlay-view.tsx) sits above the entire
+   Settings header, including the breadcrumb, instead of floating over its first words. The row
+   owns the top band and its 8px gap, so the column drops the pad it reserved for floating chrome.
+   Placed after the desktop column rule so a compact Settings column collapses to one 16px gutter,
+   matching every other page's text edge and the visible menu glyph. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > :not([data-slot='settings-content']),
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > [data-slot='settings-content']
+    > div {
+    padding-inline: var(--portal-settings-inset);
+  }
+
+  :root[data-shell='portal']
+    [data-page-surface]
+    [data-slot='overlay-main']
+    > :not([data-slot='settings-content']) {
+    padding-inline-end: calc(var(--portal-settings-inset) + var(--portal-page-scrollbar-gutter));
+  }
+
+  :root[data-shell='portal'] [data-page-surface]:not([data-in-tile]) [data-slot='overlay-split'] > [data-slot='overlay-main'] {
+    padding-block-start: 0;
+  }
+
+  /* Panel-backed page overlays (Agents, Routines, an agent's page) start at the row too. */
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface] .management-panel {
+    padding-block-start: 0;
+  }
 }
 /* Navigation folded away: the column centres in the whole stage, not the empty nav track. */
 @media (min-width: 47.5rem) {

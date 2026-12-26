@@ -780,9 +780,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # A session's delegations finished inside the failure window, newest first; the caller expands failed
     # tasks.
     def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '',
-                                  limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
+                                  limit: int = 20, now: Optional[float] = None,
+                                  parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        parents = sorted({parent_session_id, *parent_session_ids} - {''})
         selectors = [(col, val) for col, val in (
-            ("origin_ui_session_id", origin_ui_session_id), ("parent_session_id", parent_session_id)) if val]
+            ("origin_ui_session_id", origin_ui_session_id), *(("parent_session_id", p) for p in parents)) if val]
         if not selectors:
             return ()
         cutoff = (now if now is not None else time.time()) - DELEGATION_FAILURE_WINDOW_SECONDS

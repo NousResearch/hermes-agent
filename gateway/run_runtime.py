@@ -19,6 +19,7 @@ import sys
 import threading
 import uuid
 
+from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
 from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
 from session_rules.state_compat import IncompatibleSavedState
 
@@ -480,8 +481,10 @@ def stop_managed_turns(runner, reason=None):
 
 
 def interrupt_side_agents(runner, reason):
-    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``)."""
+    """Whole-runtime shutdown: interrupt every counted side agent (``session_runtime_workers``) and end
+    the waits of turns whose agent is not built yet."""
     from gateway.session_runtime_workers import interrupt_side_agents as interrupt
+    interrupt_boot_mcp_discovery()
     return interrupt(runner, reason)
 
 

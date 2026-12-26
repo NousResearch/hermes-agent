@@ -30,7 +30,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
-from session_rules.recovery import (
+from session_rules.tool_call_entries import (
     BRIDGE_TOOL_NAMES, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME, normalize_tool_call_entries,
 )
 from tools.registry import tool_error
@@ -781,8 +781,10 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
+    unreadable = not tools_map and any("connectors" in record.get("degraded", ()) for record in results)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
-                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
+                          outcome="connector_unavailable" if hosted_failure or unreadable
+                          else "hits" if tools_map else "no_hits")
     return json.dumps(payload, ensure_ascii=False)
 
 

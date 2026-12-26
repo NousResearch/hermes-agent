@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { documentAddress, ViewportTab } from './smoke-browser-host-tab.mjs'
+import { ViewportTab } from './smoke-browser-host-tab.mjs'
 
 const LAUNCH = 'http://127.0.0.1:9120/webapp/launch#ticket=' + 't'.repeat(43)
 
@@ -93,9 +93,5 @@ describe('browser smoke viewport tab', () => {
       { deviceScaleFactor: 1, height: 800, mobile: false, width: 1280 }
     ])
     expect(client.calls).toContainEqual(['Emulation.setSmallViewportHeightDifferenceOverride', { difference: 0 }])
-  })
-
-  it('reads a document address without its fragment', () => {
-    expect(documentAddress(LAUNCH)).toBe('http://127.0.0.1:9120/webapp/launch')
   })
 })

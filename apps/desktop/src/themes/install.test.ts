@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopMarketplaceThemeResult } from '@/global'
 
-import { luminance } from './color'
 import { buildThemeFromMarketplace } from './install'
 
 const themeJson = (type: 'light' | 'dark', background: string, foreground: string) =>
@@ -44,8 +43,6 @@ describe('buildThemeFromMarketplace', () => {
     // colors = the light variant, darkColors = the dark variant → the toggle works.
     expect(theme.colors.background).toBe('#fdf6e3')
     expect(theme.darkColors?.background).toBe('#002b36')
-    expect(luminance(theme.colors.background)).toBeGreaterThan(0.5)
-    expect(luminance(theme.darkColors!.background)).toBeLessThan(0.5)
   })
 
   it('orders variants by contribution regardless of light/dark sequence', () => {

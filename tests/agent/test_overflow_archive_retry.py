@@ -49,8 +49,8 @@ def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, 
     st, db, rows = overflow
     retry = TurnRetryState()
     events = []
-    monkeypatch.setattr("agent.relay_compaction.compaction_target_available", lambda *a, **kw: True)
-    monkeypatch.setattr("agent.relay_compaction.emit_compaction_mark", lambda sid, name, data, **kw: events.append(data) or True)
+    monkeypatch.setattr("agent.compaction.relay_compaction.compaction_target_available", lambda *a, **kw: True)
+    monkeypatch.setattr("agent.compaction.relay_compaction.emit_compaction_mark", lambda sid, name, data, **kw: events.append(data) or True)
 
     verdict = _recover_context_length(st, retry, "prompt is too long: 82000 tokens")
 

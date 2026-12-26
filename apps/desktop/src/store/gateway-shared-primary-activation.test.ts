@@ -20,7 +20,7 @@ vi.mock('@/hermes', () => ({
     onState = vi.fn(() => () => {})
   }
 }))
-vi.mock('@/store/session', () => ({ setConnection: vi.fn(), setGatewayState: vi.fn() }))
+vi.mock('@/store/session', () => ({ setComposerSelectionOwner: vi.fn(), setConnection: vi.fn(), setGatewayState: vi.fn() }))
 vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() }))
 
 const {

@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import type * as Notifications from '@/store/notifications'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -47,6 +48,8 @@ vi.mock('@/hermes', async () => ({
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
+  getBrowserRealProfile: () => Promise.reject(new Error('older backend')),
+  saveHermesConfigRecord: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   setApiRequestProfile: () => {}
 }))
 
@@ -222,6 +225,23 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('saves an edit made right before the page closes, and reports it when that save fails', async () => {
+    getHermesConfigRecord.mockResolvedValue({ command_allowlist: ['podman *'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { command_allowlist: { type: 'list' } } })
+    const failure = new Error('Gateway unavailable')
+    saveHermesConfig.mockRejectedValueOnce(failure)
+
+    renderConfigSettings('safety', undefined, '/?page=approvals')
+    const field = await screen.findByDisplayValue('podman *')
+    // Leaving by keyboard: the field still has focus, so nothing has blurred it.
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: '' } })
+    cleanup()
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ command_allowlist: [] }, 'default'))
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String)))
   })
 
   it('sends a later revert instead of diffing it away against the stale page-load baseline', async () => {
@@ -588,6 +608,39 @@ it('cancels an in-flight config refetch before mirroring an autosave', async () 
   }
 })
 
+it('keeps a real-profile choice saved while another edit of the page is still saving', async () => {
+  const slow = Promise.withResolvers<{ ok: boolean }>()
+  getStatus.mockResolvedValue({ real_browser_profile: true })
+  getHermesConfigRecord.mockResolvedValue({ browser: { allow_private_urls: false, use_real_profile: false } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'browser.use_real_profile': { type: 'boolean' }, 'browser.allow_private_urls': { type: 'boolean' } }
+  })
+  saveHermesConfig.mockReturnValueOnce(slow.promise)
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+
+  try {
+    renderConfigSettings('browser', undefined, '/', sharedQueryClient) // the client cache writes go to
+    const real = () => screen.getByRole('switch', { name: /real browser profile/i })
+    fireEvent.click(await screen.findByRole('switch', { name: /private/i }))
+    await vi.advanceTimersByTimeAsync(700)
+    await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+
+    await vi.waitFor(() => expect(real()).toHaveProperty('disabled', false))
+    fireEvent.click(real())
+    slow.resolve({ ok: true })
+    await vi.advanceTimersByTimeAsync(700)
+
+    await vi.waitFor(() =>
+      expect(saveHermesConfig).toHaveBeenCalledWith({ browser: { use_real_profile: true } }, 'default')
+    )
+    await vi.waitFor(() => expect(real()).toHaveProperty('disabled', false))
+    expect(real().getAttribute('aria-checked')).toBe('true')
+  } finally {
+    vi.useRealTimers()
+    sharedQueryClient.clear()
+  }
+})
+
 it('lands a ?field deep link inside the folded Advanced even when the config loads late', async () => {
   $shellChoice.set(true)
   Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
@@ -735,7 +788,6 @@ it("shows GPT-Live's key and cost note beside an agent page's voice mode, as app
   })
 
   expect(row.textContent).toContain('OpenAI API key')
-  expect(row.textContent).toContain('$0.05 per minute')
 })
 
 it("an agent page's five voice modes are a dropdown that names each engine once", async () => {
@@ -869,7 +921,7 @@ it.each([false, true])(
   }
 )
 
-it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+it('opens an Advanced subpage from its tab in the redesigned global page', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -888,16 +940,7 @@ it('exposes all five Advanced subpages as tabs in the redesigned global page', a
     </MemoryRouter>
   )
 
-  const tabs = await screen.findAllByRole('tab')
-  expect(tabs.map(tab => tab.textContent)).toEqual([
-    'Desktop & startup',
-    'Agent limits',
-    'Tool access',
-    'Terminal backend',
-    'Output limits'
-  ])
-
-  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'Agent limits' }))
   await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
 })
 

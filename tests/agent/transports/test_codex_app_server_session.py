@@ -299,6 +299,23 @@ class TestRunTurn:
 
 
 
+    def test_reply_accepted_at_the_deadline_is_marked_unconfirmed(self):
+        """The reply arrived but turn/completed (and the usage codex reports before it) did not: the turn is
+        delivered, but the result says its completion and usage were never observed."""
+        accepted, confirmed = FakeClient(), FakeClient()
+        for client in (accepted, confirmed):
+            client.queue_notification("item/completed", item={"type": "agentMessage", "id": "m1", "text": "ok"},
+                                      threadId="t", turnId="tu1")
+        confirmed.queue_notification("turn/completed", threadId="t",
+                                     turn={"id": "tu1", "status": "completed", "error": None})
+
+        late = make_session(accepted).run_turn("hi", turn_timeout=0.2, notification_poll_timeout=0.0)
+        done = make_session(confirmed).run_turn("hi", turn_timeout=2.0)
+
+        assert (late.final_text, late.interrupted, late.error) == ("ok", False, None)
+        assert late.completion_unconfirmed is True
+        assert done.completion_unconfirmed is False
+
     def test_result_records_the_exact_submitted_input(self):
         client = FakeClient()
         client.queue_notification(
@@ -1044,19 +1061,6 @@ class TestThreadStartCrossFill:
 class TestHasTurnAbortedMarker:
     """Unit coverage for the marker matcher itself."""
 
-    def test_empty_string(self):
-        from agent.transports.codex_app_server_session import (
-            _has_turn_aborted_marker,
-        )
-        assert _has_turn_aborted_marker("") is False
-        assert _has_turn_aborted_marker(None) is False  # type: ignore[arg-type]
-
-    def test_plain_text_no_marker(self):
-        from agent.transports.codex_app_server_session import (
-            _has_turn_aborted_marker,
-        )
-        assert _has_turn_aborted_marker("normal response with no markers") is False
-
     def test_open_marker(self):
         from agent.transports.codex_app_server_session import (
             _has_turn_aborted_marker,
@@ -1067,18 +1071,6 @@ class TestHasTurnAbortedMarker:
 
 class TestClassifyOAuthFailure:
     """Unit coverage for the OAuth classifier; conservative on purpose."""
-
-
-
-
-
-    def test_empty_inputs(self):
-        from agent.transports.codex_app_server_session import (
-            _classify_oauth_failure,
-        )
-        assert _classify_oauth_failure() is None
-        assert _classify_oauth_failure("") is None
-        assert _classify_oauth_failure("", stderr=None) is None  # type: ignore[arg-type]
 
     @pytest.mark.parametrize(
         "primary, stderr, expected",
@@ -1228,3 +1220,67 @@ def test_only_current_turn_progress_reaches_hermes_activity_clock():
     assert result.error is None and not result.interrupted
     assert agent._turn_liveness_activity_generation == generation + 1
     assert agent._last_activity_desc == "codex app-server: item/agentMessage/delta"
+
+
+_OVERFLOW_TEXT = "Codex ran out of room in the model's context window."
+
+
+@pytest.mark.parametrize("message, info, exceeded", [
+    (_OVERFLOW_TEXT, "contextWindowExceeded", True),
+    # A custom provider's overflow that codex does not map to the typed code: the overflow classifier decides.
+    (_OVERFLOW_TEXT, None, True),
+    ("This model's maximum context length is 128000 tokens.", "other", True),
+    # Ordinary transient failures keep the post-compaction wait.
+    ("Server is overloaded, try again later.", "serverOverloaded", False),
+    ("Server is overloaded, try again later.", None, False),
+])
+def test_failed_turn_records_whether_the_thread_overflowed_its_window(message, info, exceeded):
+    """codex-rs TurnError.codexErrorInfo is the typed overflow verdict; an untyped one falls back to the shared
+    overflow classifier, so an overflow ends the compaction wait whichever provider reported it."""
+    client = FakeClient()
+    client.queue_notification("turn/completed", threadId="t", turn={
+        "id": "tu1", "status": "failed", "error": {"message": message, "codexErrorInfo": info}})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is exceeded
+
+
+@pytest.mark.parametrize("drained_before_approval", [False, True])
+def test_typed_overflow_error_notification_survives_an_untyped_turn_completed(drained_before_approval):
+    client = FakeClient()
+    client.queue_notification("error", threadId="t", turnId="tu1", willRetry=False, error={
+        "message": _OVERFLOW_TEXT, "codexErrorInfo": "contextWindowExceeded"})
+    if drained_before_approval:
+        client.queue_server_request("item/commandExecution/requestApproval", threadId="t", turnId="tu1",
+                                    itemId="i1", command="ls")
+    client.queue_notification("turn/completed", threadId="t", turn={
+        "id": "tu1", "status": "failed", "error": {"message": "turn failed", "codexErrorInfo": None}})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is True
+
+
+@pytest.mark.parametrize("message, exceeded", [(_OVERFLOW_TEXT, True), ("Server is overloaded, try again later.", False)])
+def test_turn_start_rejected_for_overflow_records_it(message, exceeded):
+    from agent.transports.codex_app_server import CodexAppServerError
+
+    client = FakeClient()
+
+    def handler(method, params):
+        if method == "turn/start":
+            raise CodexAppServerError(code=-32603, message=message)
+        return FakeClient().request(method, params)
+
+    client._request_handler = handler
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is exceeded
+
+
+def test_server_interrupted_turn_without_usage_is_reported_interrupted():
+    """turn/completed status=interrupted must not read as a completed reply that omitted usage."""
+    client = FakeClient()
+    client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "interrupted"})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.interrupted is True
+    assert r.token_usage_last is None

@@ -56,7 +56,7 @@ def prune_for_overflow(agent: Any, messages: list, request_tokens: int, effectiv
             return messages
         pruned, count = engine._archive_and_commit_prune(
             messages, plan, count, request_tokens, sum(map(_estimate_msg_budget_tokens, messages)), 1,
-            message_budget=budget,
+            accept=lambda rows: estimate_messages_tokens_rough(rows) <= budget,
         )
     except Exception:  # health: allow BLE001 -- optional recovery, fall back to the regular fenced compaction
         logger.debug("Overflow archive unavailable, falling back to compaction", exc_info=True)
@@ -135,7 +135,7 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
     back. Returns the history to keep (the input object when nothing committed)."""
     if not messages or not agent.compression_enabled or not prompt_cache_is_cold(agent):
         return messages
-    from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.conversation_compression_manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
                                  task_id or getattr(agent, "session_id", None) or "default")

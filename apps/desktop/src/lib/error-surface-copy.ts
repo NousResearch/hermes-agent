@@ -36,6 +36,15 @@ export function errorProviderName(thread: Translations['assistant']['thread'], s
   return surface?.providerLabel || surface?.provider || thread.errorGenericProvider
 }
 
+function oauthCardText(thread: Translations['assistant']['thread'], surface: ErrorSurface, provider: string) {
+  const renewedExternally = surface.code === 'claude_code_refresh_blocked'
+
+  return {
+    body: (renewedExternally && surface.message) || thread.errorOauthExpired(provider),
+    title: render(thread.errorAuthKinds.oauth.title, renewedExternally ? 'Claude Code' : provider)
+  }
+}
+
 export function errorCardText(
   thread: Translations['assistant']['thread'],
   surface: ErrorSurface | null | undefined
@@ -46,7 +55,7 @@ export function errorCardText(
   // A credential rejection is worded by HOW the provider is credentialed
   // (key vs sign-in), which the code alone (`auth`) cannot tell.
   if (surface?.layer === 'auth' && surface.authKind === 'oauth') {
-    return { body: thread.errorOauthExpired(provider), title: render(thread.errorAuthKinds.oauth.title, provider) }
+    return oauthCardText(thread, surface, provider)
   }
 
   if (surface?.layer === 'auth' && surface.authKind === 'api_key') {

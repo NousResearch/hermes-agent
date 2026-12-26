@@ -1,0 +1,19 @@
+name: postey
+title: Postey
+repo: https://github.com/posteyai/skills
+sha: 7f8c9e0bbcb036289da195cdb93f6173c66a8558
+subdir: hermes/postey
+version: "1.0.0"
+description: "Social media through Postey's official MCP server (Streamable HTTP at https://mcp.postey.ai/mcp, OAuth 2.1 sign-in, no keys in config): one caption per network for X, LinkedIn, Instagram, TikTok, YouTube, Threads, Bluesky, Facebook and Pinterest, publishing and scheduling, comment replies, comment-to-DM automations, a Store for digital products, and post analytics. Bundles one workflow skill, postey, which has the agent get the user's approval before it publishes or schedules. Agent Plugins v1 package (plugin.json + mcp.json + skills/), markdown and JSON only. Disclosure — a hosted connector with no local code: every tool call, including post text, media and comments, goes to mcp.postey.ai, which acts on the social accounts you connected and records tool usage for analytics. It can publish posts, reply to comments, send direct messages to people who comment, and publish a Store page that takes payments; the server is marked untrusted, so Hermes asks before each of its tools runs. Needs a Postey account (OAuth sign-in); some features need a paid plan. The tools are served remotely at run time and are not covered by the reviewed commit."
+maintainer: Postey
+tier: community
+category: tools
+docs_url: https://postey.ai/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

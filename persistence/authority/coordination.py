@@ -16,7 +16,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
@@ -102,7 +102,8 @@ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled"
 #: The delivery a completion is recorded with: ``pending`` is offered to the parent; ``delivered`` is never offered (every child of the unit waits on a promised automatic resume, which reports on its own).
 COMPLETION_DELIVERIES = ("pending", "delivered")
 #: The task fields a dispatch records, also the worker dispatch allowlist.
-DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes")
+DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
+                          "call_task_indexes", "inline")
 DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {
@@ -640,6 +641,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
         ...
 
+    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
+        ...
+
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
         """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0) and the error; ``owner.started_at`` None is False with no store access."""
         ...
@@ -690,8 +695,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """The ledger row, or None."""
         ...
 
-    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None) -> tuple[FinishedDelegationRow, ...]:
-        """Terminal rows matching either selector completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first, at most ``limit``; no selector returns () without a read."""
+    def list_finished_delegations(self, *, origin_ui_session_id: str = '', parent_session_id: str = '', limit: int = 20, now: Optional[float] = None, parent_session_ids: Collection[str] = ()) -> tuple[FinishedDelegationRow, ...]:
+        """Terminal rows matching any selector (``parent_session_ids``: each id is a ``parent_session_id`` selector, e.g. a conversation's compression lineage) completed within :data:`DELEGATION_FAILURE_WINDOW_SECONDS`, newest first across every selector, at most ``limit``; no selector returns () without a read."""
         ...
 
     def list_owned_failed_obligations(self, *, owner: OwnerStamp) -> tuple[FailedObligationRow, ...]:

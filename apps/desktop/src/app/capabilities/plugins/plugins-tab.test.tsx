@@ -314,6 +314,16 @@ describe('PluginsTab', () => {
     expect(screen.getByRole('switch', { name: 'Agent: Media Studio' }).getAttribute('aria-checked')).toBe('false')
   })
 
+  it('shows the exported id and the folder controlling a mismatched plugin', () => {
+    $pluginRecords.set({
+      accent: { id: 'accent', folder: 'accent-picker', name: 'Accent Picker', kind: 'disk', status: 'loaded' }
+    })
+    renderPlugins({ profile: null })
+    expect(
+      screen.getByText('Exports id "accent" from folder "accent-picker"; its on/off choice follows the folder.')
+    ).toBeTruthy()
+  })
+
   it('offers "Install here" for a desktop half whose agent half is not in the selected profile', async () => {
     $pluginRecords.set({
       media: {

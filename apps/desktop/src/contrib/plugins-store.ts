@@ -8,7 +8,7 @@
  * activate/deactivate handles, so toggling never needs an app reload.
  */
 
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
 export type PluginKind = 'bundled' | 'disk' | 'runtime'
 export type PluginStatus = 'disabled' | 'error' | 'loaded'
@@ -22,8 +22,10 @@ export interface PluginRecord {
   description?: string
   /** Sensitive doors the plugin declared (`HermesPlugin.capabilities`). */
   capabilities?: string[]
-  /** Load/registration failure message (status 'error'). */
+  /** A failed enable read leaves the row disabled so package and catalog actions can retry. */
   error?: string
+  /** Disk choice key when the export uses a different id. */
+  folder?: string
   /** Absolute plugin.js path (disk plugins) — powers "Reveal in Finder". */
   file?: string
   /** Agent package this is the desktop half of (unified agent+desktop packages). */
@@ -49,28 +51,49 @@ export interface PackageOrigin {
 const DECISIONS_KEY = 'hermes.desktop.pluginDecisions.v2'
 const LEGACY_DISABLED_KEY = 'hermes.desktop.disabledPlugins.v1'
 
+let decisionsUnavailable = false
+
 function loadDecisions(): Record<string, boolean> {
   try {
     const raw = window.localStorage.getItem(DECISIONS_KEY)
 
-    if (raw) {
-      return JSON.parse(raw) as Record<string, boolean>
+    if (raw !== null) {
+      const choices = JSON.parse(raw)
+      if (!choices || typeof choices !== 'object' || Array.isArray(choices)) {
+        throw new Error('invalid plugin choices')
+      }
+
+      return choices
     }
 
     // Migrate the v1 disabled-set: each disabled id becomes an explicit `false`.
     const legacy = window.localStorage.getItem(LEGACY_DISABLED_KEY)
 
-    if (legacy) {
+    if (legacy !== null) {
       return Object.fromEntries((JSON.parse(legacy) as string[]).map(id => [id, false]))
     }
   } catch {
-    // Nonfatal — fall through to no choices.
+    decisionsUnavailable = true
   }
 
   return {}
 }
 
 export const $pluginDecisions = atom<Record<string, boolean>>(loadDecisions())
+
+// SDK consumers follow live switches. An unsaved bundled enable must not
+// become a disk opt-in on rescan or hitch a ride on a later preference write.
+const $sessionEnables = atom<Record<string, boolean>>({})
+export const $livePluginDecisions = computed([$pluginDecisions, $sessionEnables], (choices, enabled) => ({
+  ...choices,
+  ...enabled
+}))
+
+export function diskEnabled(folder: string, defaultEnabled = true): boolean {
+  const choices = $pluginDecisions.get()
+
+  return Object.hasOwn(choices, folder) ? choices[folder] === true : !decisionsUnavailable && defaultEnabled
+}
 
 /** Whether a plugin should register: the user's explicit choice if any, else
  *  the plugin's own default (true for ordinary plugins, false for opt-in). */
@@ -81,13 +104,14 @@ export function pluginActive(id: string, defaultEnabled = true): boolean {
 }
 
 function saveDecisions(next: Record<string, boolean>) {
-  $pluginDecisions.set(next)
-
   try {
     window.localStorage.setItem(DECISIONS_KEY, JSON.stringify(next))
   } catch {
-    // Nonfatal.
+    return false
   }
+  $pluginDecisions.set(next)
+
+  return true
 }
 
 export const $pluginRecords = atom<Record<string, PluginRecord>>({})
@@ -161,14 +185,12 @@ export async function enableCatalogDesktopPlugin(catalogName: string): Promise<v
 }
 
 async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, keepUserChoice: boolean) {
-  const decisions = $pluginDecisions.get()
-
   for (const record of Object.values($pluginRecords.get())) {
     if (!matches(record) || record.status !== 'disabled') {
       continue
     }
 
-    if (!keepUserChoice || !(record.id in decisions)) {
+    if (!keepUserChoice || !Object.hasOwn($pluginDecisions.get(), record.folder ?? record.id)) {
       await setPluginEnabled(record.id, true)
     }
   }
@@ -176,7 +198,23 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean, 
 
 /** Live toggle: deactivate + remember, or forget + reactivate. */
 export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
-  saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
+  const record = $pluginRecords.get()[id]
+  const next = { ...$pluginDecisions.get(), [record?.folder ?? id]: enabled }
+  const saved = saveDecisions(next)
+  if (!saved && enabled) {
+    if (!record || record.kind === 'disk') {
+      return
+    }
+    $sessionEnables.set({ ...$sessionEnables.get(), [id]: true })
+  } else {
+    if (!saved) {
+      $pluginDecisions.set(next)
+    }
+    if (Object.hasOwn($sessionEnables.get(), id)) {
+      const { [id]: _cleared, ...rest } = $sessionEnables.get()
+      $sessionEnables.set(rest)
+    }
+  }
 
   const handle = handles.get(id)
 
@@ -188,6 +226,6 @@ export async function setPluginEnabled(id: string, enabled: boolean): Promise<vo
     await handle.activate()
   } else {
     handle.deactivate()
-    patchPlugin(id, { status: 'disabled' })
+    patchPlugin(id, { status: 'disabled', error: undefined })
   }
 }

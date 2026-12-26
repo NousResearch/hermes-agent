@@ -47,14 +47,19 @@ import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
 import {
   $pluginRecords,
+  diskEnabled,
   dropPlugin,
   type PackageOrigin,
+  patchPlugin,
   pluginActive,
   type PluginKind,
   publishPlugin
 } from './plugins-store'
 
 interface LoadOptions {
+  entry?: DiskPlugin
+  current?: () => boolean
+  folder?: string
   /** Root-level default-enable CAP: `false` ships the plugin opt-in (inventory
    *  row, off until the user toggles) even if the plugin says otherwise. The
    *  unified agent-plugin root sets this so `~/.hermes/plugins` keeps its
@@ -431,6 +436,11 @@ export async function loadRuntimePlugin(
       URL.revokeObjectURL(url)
     }
 
+    // A top-level await can outlive the installation or a newer load.
+    if (options.current?.() === false) {
+      return null
+    }
+
     const plugin = mod.default
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
@@ -459,20 +469,12 @@ export async function loadRuntimePlugin(
       return null
     }
 
-    // Two files claiming one id (a standalone install beside a unified-package
-    // copy): the FIRST loaded owns the id. Silently letting the second win
-    // disposed the first's registrations and made each file's hot-reload flip
-    // ownership; instead the later file errors on its own folder row.
-    const owner = $pluginRecords.get()[plugin.id]
-
-    if (owner && owner.file !== options.file) {
-      throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
-    }
-
+    claimExport(plugin.id, options.file)
     const capabilities = declaredCapabilities(plugin)
 
     const record = {
       id: plugin.id,
+      folder: options.folder,
       name: plugin.name ?? plugin.id,
       description: plugin.description,
       capabilities,
@@ -531,31 +533,27 @@ export async function loadRuntimePlugin(
       }
     }
 
-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate: () => unloadRuntimePlugin(plugin.id) })
+    publishPlugin(
+      { ...record, status: 'disabled' },
+      exportHandle(plugin.id, activate, options.entry)
+    )
 
     // A disabled plugin still inventories (settings shows it, toggle
     // reactivates via the handle above) — it just never registers. A root-level
     // `defaultEnabled: false` caps the plugin's own default: the user's explicit
     // enable still wins, a plugin can't self-enable past its root's posture.
-    if (pluginActive(plugin.id, (plugin.defaultEnabled ?? true) && (options.defaultEnabled ?? true))) {
+    if (pluginActive(record.folder ?? plugin.id, plugin.defaultEnabled !== false && options.defaultEnabled !== false)) {
       activate()
     }
 
     return plugin.id
   } catch (error) {
+    if (options.current?.() === false) {
+      return null
+    }
     console.error(`[plugins] runtime load failed (${origin})`, error)
     notifyError(error, `Plugin "${origin}" failed to load`)
-    publishPlugin({
-      id: origin,
-      name: origin,
-      kind: options.kind ?? 'disk',
-      file: options.file,
-      packageName: options.packageName,
-      packageOrigin: options.packageOrigin,
-      packageVersion: options.packageVersion,
-      status: 'error',
-      error: error instanceof Error ? error.message : String(error)
-    })
+    publishFailure(origin, options, error)
 
     return null
   }
@@ -610,40 +608,46 @@ interface PackageMarker {
   version?: string
 }
 
-/** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
- *  listing of the folder. */
-async function readFolderJson(
-  desktop: Window['hermesDesktop'],
-  folder: string,
-  names: readonly string[]
-): Promise<(null | Record<string, unknown>)[]> {
-  let entries: Awaited<ReturnType<Window['hermesDesktop']['readDir']>>['entries']
-
-  try {
-    ;({ entries } = await desktop.readDir(folder))
-  } catch {
-    return names.map(() => null)
+/** Sample on both sides of the source read and again after reading metadata. A missing
+ *  listing must never look like an ordinary standalone folder. */
+async function folderSample(entry: DiskPlugin) {
+  const { entries, error, isSymbolicLink } = await window.hermesDesktop.readDir(entry.directory)
+  if (error || !entries.some(file => !file.isDirectory && file.path === entry.file)) {
+    throw new Error('plugin folder unavailable')
   }
 
-  return Promise.all(
-    names.map(async name => {
-      const file = entries.find(entry => entry.name === name && !entry.isDirectory)
+  const files = [PACKAGE_MARKER, INSTALL_ORIGIN].map(name => entries.find(file => file.name === name))
+  const stamp = JSON.stringify([Boolean(isSymbolicLink), ...files.map(file => file?.path)])
 
-      try {
-        const read = file ? await desktop.readFileText(file.path) : null
+  return { files, isSymbolicLink, stamp }
+}
 
-        if (!read || isReadFileErrorResult(read)) {
-          return null
-        }
-
-        const parsed: unknown = JSON.parse(read.text)
-
-        return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
-      } catch {
+async function readFolderJson(entry: DiskPlugin, before: string) {
+  const { files, isSymbolicLink, stamp } = await folderSample(entry)
+  const metadata = await Promise.all(
+    files.map(async file => {
+      if (!file) {
         return null
       }
+
+      const read = !file.isDirectory && (await window.hermesDesktop.readFileText(file.path))
+      if (!read || isReadFileErrorResult(read) || read.truncated) {
+        throw new Error(`cannot read ${file.name}`)
+      }
+
+      const parsed: unknown = JSON.parse(read.text)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error(`invalid ${file.name}`)
+      }
+
+      return parsed as Record<string, unknown>
     })
   )
+  if (stamp !== before || stamp !== (await folderSample(entry)).stamp) {
+    throw new Error('plugin folder changed')
+  }
+
+  return { metadata, isSymbolicLink }
 }
 
 const nonEmpty = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
@@ -670,20 +674,18 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
     : null
 }
 
-/** What a plugin folder is, from the files its installer wrote: a package's desktop half (the marker), or a
- *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
- *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
-async function readFolderIdentity(
-  desktop: Window['hermesDesktop'],
-  folder: string
-): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
-  const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+async function readFolderIdentity(entry: DiskPlugin, before: string) {
+  const { metadata: [markerJson, originJson], isSymbolicLink } = await readFolderJson(entry, before)
   const marker = packageMarker(markerJson)
+  if (markerJson && !marker) {
+    throw new Error('invalid package marker')
+  }
+
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
 
   return {
     // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker ? false : undefined,
+    defaultEnabled: marker || isSymbolicLink ? false : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
     packageVersion: marker?.version,
@@ -692,6 +694,9 @@ async function readFolderIdentity(
 }
 
 interface DiskPlugin {
+  root: string
+  directory: string
+  pending?: symbol
   /** Root posture, forwarded on every (re)load of this entry. */
   defaultEnabled?: boolean
   file: string
@@ -719,17 +724,41 @@ let watching = false
 /** The scan in flight, if any. */
 let scanInFlight: null | Promise<void> = null
 
-/** Drop a folder-named error record — unless that name is the live plugin id
- *  of ANOTHER disk entry (two roots can carry same-named folders; a broken one
- *  must not clobber its healthy namesake's inventory row). */
-function dropOriginRecord(origin: string, except: DiskPlugin): void {
-  for (const other of disk.values()) {
-    if (other !== except && other.id === origin) {
-      return
-    }
+// A folder label is not an export. Keep the displaced switch addressable by file.
+function claimExport(id: string, file?: string) {
+  const owner = $pluginRecords.get()[id]
+  if (!owner || owner.file === file) {
+    return
+  }
+  const other = owner.file && disk.get(owner.file)
+  if (!other || other.id === id) {
+    throw new Error(`duplicate id "${id}", already loaded from ${owner.file ?? owner.kind}`)
   }
 
-  dropPlugin(origin)
+  dropPlugin(id)
+  publishPlugin({ ...owner, id: `disk:${other.file}` }, diskHandle(other))
+}
+
+function diskRows(file: string) {
+  return Object.values($pluginRecords.get()).filter(row => row.file === file)
+}
+
+function publishFailure(origin: string, options: LoadOptions, error: unknown) {
+  const { entry, file, folder, kind = 'disk', packageName, packageOrigin, packageVersion } = options
+  publishPlugin(
+    {
+      id: inventoryId(origin, file), folder, name: origin, kind, file, packageName, packageOrigin, packageVersion,
+      status: 'error',
+      error: error instanceof Error ? error.message : String(error)
+    },
+    entry && diskHandle(entry)
+  )
+}
+
+function inventoryId(origin: string, file?: string) {
+  const owner = $pluginRecords.get()[origin]
+
+  return file && owner && owner.file !== file ? `disk:${file}` : origin
 }
 
 /** A plugin source that could not be read in FULL. Evaluating a truncated
@@ -743,11 +772,7 @@ class PluginSourceOversizeError extends Error {}
 async function readPluginSourceText(file: string): Promise<string> {
   const desktop = window.hermesDesktop!
 
-  if (desktop.readPluginSource) {
-    return (await desktop.readPluginSource(file)).text
-  }
-
-  const result = await desktop.readFileText(file)
+  const result = desktop.readPluginSource ? await desktop.readPluginSource(file) : await desktop.readFileText(file)
 
   if (isReadFileErrorResult(result)) {
     throw new Error(result.message || `Plugin read failed: ${result.error}`)
@@ -762,65 +787,130 @@ async function readPluginSourceText(file: string): Promise<string> {
   return result.text
 }
 
+function exportHandle(id: string, activate: () => void, entry?: DiskPlugin) {
+  if (!entry) {
+    return { activate, deactivate: () => unloadRuntimePlugin(id) }
+  }
+  // A confirmed export owns its id even when registration fails or is opt-in.
+  entry.id = id
+
+  return diskHandle(entry)
+}
+
+// Never retain a module closure behind a disk switch. A retry reads the current file.
+function diskHandle(entry: DiskPlugin) {
+  return {
+    activate: async () => {
+      await loadDiskPlugin(entry, 'enable')
+    },
+    deactivate: () => {
+      entry.pending = undefined
+      if (entry.id) {
+        unloadRuntimePlugin(entry.id)
+      }
+    }
+  }
+}
+
+function deferDiskPlugin(entry: DiskPlugin, identity: LoadOptions | null): true {
+  const { file, origin } = entry
+  const [row, ...extra] = diskRows(file)
+  for (const stale of extra) {
+    dropPlugin(stale.id)
+  }
+  const id = row?.id ?? inventoryId(origin, file)
+  if (row?.status === 'loaded') {
+    unloadRuntimePlugin(row.id)
+  }
+  const { packageName, packageOrigin, packageVersion } = identity ?? {}
+  publishPlugin(
+    { id, file, folder: origin, name: origin, kind: 'disk', status: 'disabled', packageName, packageOrigin, packageVersion },
+    diskHandle(entry)
+  )
+
+  return true
+}
+
 /** Returns false when the entry file could not be read (vanished mid-read) so
  *  the caller can reconcile/unload the registration instead of retaining a
  *  live ghost for a missing entry. */
-async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
-  const prevId = entry.id
+async function loadDiskPlugin(entry: DiskPlugin, reason: 'enable' | 'scan' = 'scan'): Promise<boolean> {
+  const token = Symbol()
+  entry.pending = token
+  const current = () => disk.get(entry.file) === entry && entry.pending === token
 
   try {
+    const before = await folderSample(entry).catch(() => null)
     const text = await readPluginSourceText(entry.file)
-
-    const id = await loadRuntimePlugin(text, entry.origin, {
-      defaultEnabled: entry.defaultEnabled,
-      file: entry.file,
-      packageName: entry.packageName,
-      packageOrigin: entry.packageOrigin,
-      packageVersion: entry.packageVersion
-    })
-
-    // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
-    // is unloaded here when the file no longer yields it: a hot-edit that
-    // changes `plugin.id`, or a save that no longer loads at all (syntax
-    // error, timeout, duplicate). Otherwise the old module's contributions and
-    // its activate handle stay live beside the error row — the Plugins tab
-    // would show a broken file as "loaded" and re-enable stale code.
-    if (prevId && prevId !== id) {
-      unloadRuntimePlugin(prevId)
-      dropPlugin(prevId)
+    const identity = before && (await readFolderIdentity(entry, before.stamp).catch(() => null))
+    if (!current()) {
+      return true
     }
 
+    Object.assign(entry, identity)
+    // All disk imports converge here. No await between the fresh folder choice and import().
+    if (!identity || !diskEnabled(entry.origin, entry.defaultEnabled)) {
+      return deferDiskPlugin(entry, identity)
+    }
+
+    const previous = diskRows(entry.file)
+    const options = { ...identity, entry, current, folder: entry.origin, file: entry.file }
+    const id = await loadRuntimePlugin(text, entry.origin, options)
+    if (!current()) {
+      return true
+    }
+
+    // Retire only this file's old row, never a bundled or newly claimed namesake.
+    for (const row of previous) {
+      const currentRow = $pluginRecords.get()[row.id]
+      if (row.id === id || currentRow?.file !== entry.file) {
+        continue
+      }
+      unloadRuntimePlugin(row.id)
+      if (currentRow === row) {
+        dropPlugin(row.id)
+      }
+    }
     entry.id = id
-
-    // A fixing save under a different plugin id — drop the folder-named
-    // error record so the inventory shows one row, not a ghost.
-    if (id && id !== entry.origin) {
-      dropOriginRecord(entry.origin, entry)
-    }
 
     return true
   } catch (error) {
-    // An oversize source is a REAL failure the user must see (the silent
-    // shape was the bug: a truncated file evaluated as a syntax error, or
-    // worse, as half a plugin). It is a completed read of an existing file,
-    // so report it and keep the registration (true) — everything else is a
-    // file vanishing mid-read, where false lets the caller reconcile/unload.
+    if (!current()) {
+      return true
+    }
+
+    // A truncated file is a completed read, not a missing entry.
     if (error instanceof PluginSourceOversizeError) {
       console.error(`[plugins] ${entry.origin}: ${error.message}`)
       notifyError(error, `Plugin "${entry.origin}" failed to load`)
-      publishPlugin({
-        id: entry.origin,
-        name: entry.origin,
-        kind: 'disk',
-        file: entry.file,
-        status: 'error',
-        error: error.message
-      })
+      publishFailure(entry.origin, { ...entry, entry, folder: entry.origin }, error)
 
       return true
     }
 
+    if (reason === 'enable') {
+      await reportEnableReadFailure(entry, error, current)
+    }
+
     return false
+  }
+}
+
+async function reportEnableReadFailure(entry: DiskPlugin, error: unknown, current: () => boolean) {
+  // A file can be temporarily unreadable. Only a successful parent listing proves removal.
+  const root = await window.hermesDesktop!.readDir(entry.root).catch(() => null)
+  if (!current()) {
+    return
+  }
+  if (root && !root.error && !root.entries.some(dir => dir.path === entry.directory)) {
+    retireDiskPlugin(entry.file, entry)
+
+    return
+  }
+
+  const message = error instanceof Error ? error.message : String(error)
+  for (const row of diskRows(entry.file)) {
+    patchPlugin(row.id, { status: 'disabled', error: message || 'Could not read plugin.js' })
   }
 }
 
@@ -832,7 +922,10 @@ async function resolveDiskPluginEntry(
   let currentDir = folderPath
 
   for (let index = 0; index < segments.length; index += 1) {
-    const { entries } = await desktop.readDir(currentDir)
+    const { entries, error } = await desktop.readDir(currentDir)
+    if (error) {
+      return null
+    }
     const entry = entries.find(candidate => candidate.name === segments[index])
 
     if (!entry) {
@@ -1003,11 +1096,6 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
 
         if (known) {
           if (reloadKnown) {
-            // An install can change what a loaded folder is after it loaded (a catalog install adopting a
-            // copy an older build left, a Force reinstall that makes it a package's half or a standalone
-            // plugin): re-read it, or the card keeps offering Install until restart.
-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
-
             if (await loadDiskPlugin(known)) {
               await watchDiskPluginFile(desktop, known)
               await watchDiskPluginSource(desktop, known)
@@ -1021,7 +1109,8 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
           file,
           id: null,
           origin: dir.name,
-          ...(await readFolderIdentity(desktop, dir.path)),
+          root: root.dir,
+          directory: dir.path,
           sourceWatchId: null,
           watchId: null
         }
@@ -1052,17 +1141,28 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
   }
 }
 
+// Cold same-name installs have no imported id. Never revoke a different row's grants.
+function diskGrantId(record: DiskPlugin) {
+  const id = record.id ?? record.origin
+  const owner = $pluginRecords.get()[id]
+
+  return owner?.file === record.file ? id : null
+}
+
 /** Forget a disk entry whose folder is gone: unload its registration, drop
  *  its inventory rows and its preview-script grants, stop its file watch. */
 function retireDiskPlugin(file: string, record: DiskPlugin): void {
-  if (record.id) {
-    unloadRuntimePlugin(record.id)
-    dropPlugin(record.id)
-    // A later plugin reusing this id must ask the user again, never inherit.
-    forgetPluginPreviewAccess(record.id)
+  if (disk.get(file) !== record) {
+    return
   }
-
-  dropOriginRecord(record.origin, record)
+  const grantId = diskGrantId(record)
+  for (const row of diskRows(file)) {
+    unloadRuntimePlugin(row.id)
+    dropPlugin(row.id)
+  }
+  if (grantId) {
+    forgetPluginPreviewAccess(grantId)
+  }
 
   if (record.watchId) {
     void window.hermesDesktop?.stopPreviewFileWatch(record.watchId)
@@ -1086,19 +1186,20 @@ export async function uninstallDiskPlugin(
    *  of its own and passes the backend that serves it (`plugins.manage remove_desktop`). */
   removeDesktop?: (payload: { name: string }) => Promise<{ ok: boolean; error?: string }>
 ): Promise<{ ok: boolean; error?: string }> {
-  const found = [...disk.entries()].find(([, record]) => record.id === pluginId || record.origin === pluginId)
+  const file = $pluginRecords.get()[pluginId]?.file
+  const record = file && disk.get(file)
 
-  if (!found) {
+  if (!record) {
     return { ok: false, error: 'not an installed desktop plugin' }
   }
 
-  const [file, record] = found
   const remove = removeDesktop ?? window.hermesDesktop?.removeDesktopPlugin
 
   if (!remove) {
     return { ok: false, error: 'this Hermes Desktop build cannot remove desktop plugins — delete the folder by hand' }
   }
 
+  const grantId = diskGrantId(record)
   const result = await remove({ name: record.origin })
 
   if (!result?.ok) {
@@ -1110,9 +1211,9 @@ export async function uninstallDiskPlugin(
   // A reinstall under the same id must ask for its folders again (ctx.files).
   // A revoke that fails is reported: the plugin's row is gone, so the user
   // could not revoke it there any more.
-  if (record.id) {
+  if (grantId) {
     try {
-      await window.hermesDesktop?.pluginFiles?.revoke(record.id)
+      await window.hermesDesktop?.pluginFiles?.revoke(grantId)
     } catch (error) {
       return {
         ok: false,

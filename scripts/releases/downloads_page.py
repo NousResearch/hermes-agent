@@ -116,29 +116,28 @@ def table_rows(
     *,
     windows_autoupdate_verified: bool = False,
     windows_appinstaller_key: str | None = None,
+    light_appinstaller_key: str | None = None,
 ) -> list[tuple[str, list[tuple[str, str, str, str]]]]:
     """[(section title, [(os label, arch label, kind label, object key), ...]), ...]."""
+    appinstaller_keys = {"HermesBundled": windows_appinstaller_key, "HermesLight": light_appinstaller_key}
     sections: list[tuple[str, list[tuple[str, str, str, str]]]] = []
     for app, title in (("HermesBundled", _BUNDLED_SECTION_TITLE), ("HermesLight", _LIGHT_SECTION_TITLE)):
         rows = []
         appinstaller_added = False
         for key in _ROW_ORDER:
             entry = assets_by_app.get(app, {}).get(key)
-            if not entry:
-                continue
-            if (
-                windows_appinstaller_key
-                and app == "HermesBundled"
-                and key[0] == "win"
-                and not appinstaller_added
-            ):
+            appinstaller_key = appinstaller_keys[app]
+            # Light offers Windows through App Installer alone, so it has no Windows package here.
+            if appinstaller_key and key[0] == "win" and not appinstaller_added and (entry or app == "HermesLight"):
                 rows.append((
                     _OS_LABEL["win"],
                     WINDOWS_APPINSTALLER_ARCH_LABEL,
                     WINDOWS_APPINSTALLER_LABEL,
-                    windows_appinstaller_key,
+                    appinstaller_key,
                 ))
                 appinstaller_added = True
+            if not entry:
+                continue
             name, ext = entry
             kind = (
                 VERIFIED_MSIXBUNDLE_LABEL
@@ -548,3 +547,33 @@ def insert_linux_rows_into_channel_page(
         prefix = "" if (not tbody_inner or tbody_inner.endswith("\n")) else "\n"
         updated_tbody = f"{tbody_inner}{prefix}{block}\n"
     return html_text[:match.start(2)] + updated_tbody + html_text[match.end(2):]
+
+
+_DESKTOP_SECTION_RE = re.compile(r"<h2>Hermes Desktop</h2>(?:(?!<h2\b).)*?</table>", re.DOTALL)
+_LIGHT_SECTION_RE = re.compile(rf"\n<h2>{re.escape(_LIGHT_SECTION_TITLE)}</h2>(?:(?!<h2\b).)*?</table>", re.DOTALL)
+
+
+def insert_light_section_into_channel_page(
+    html_text: str,
+    *,
+    tag: str,
+    light_keys: list[str],
+    windows_appinstaller_key: str | None,
+    base_url: str,
+) -> str | None:
+    """Put this canary's Hermes Light table after full Desktop's, replacing one already there."""
+    from hermes_cli.update_channel import release_version
+
+    version = release_version(tag)
+    if not version or len(_BUILD_META_RE.findall(html_text)) != 1 or recorded_build(html_text) != tag:
+        return None
+    assets = parse_assets(filter_names_for_version(light_keys, version))
+    if len(assets["HermesLight"]) != len(light_keys):
+        return None
+    [(title, rows)] = table_rows(assets, light_appinstaller_key=windows_appinstaller_key)
+    without_light = _LIGHT_SECTION_RE.sub("", html_text)
+    desktop = _DESKTOP_SECTION_RE.search(without_light)
+    if desktop is None:
+        return None
+    section = "\n".join(_section_table_html(title, rows, base_url))
+    return f"{without_light[:desktop.end()]}\n{section}{without_light[desktop.end():]}"

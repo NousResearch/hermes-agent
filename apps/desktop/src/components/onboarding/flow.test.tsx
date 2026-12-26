@@ -108,11 +108,11 @@ it('shows onboarding when reopened after completing it in the same window', asyn
       </QueryClientProvider>
     )
 
-    const begin = screen.getByRole('button', { name: /b\s*e\s*g\s*i\s*n/i })
-    fireEvent.click(begin)
+    const done = screen.getByRole('button', { name: 'Done' })
+    fireEvent.click(done)
     await act(() => vi.advanceTimersByTimeAsync(1500))
     expect(onCompleted).toHaveBeenCalledTimes(1)
-    expect(begin.isConnected).toBe(false)
+    expect(done.isConnected).toBe(false)
 
     act(() => startManualLocalEndpoint())
     const form = screen.getByPlaceholderText('http://127.0.0.1:8000/v1')
@@ -201,9 +201,32 @@ describe('ConfirmingModelPanel sign-in result', () => {
     })
 
     render(<Harness />)
-
     expect(screen.getByText('someone@example.com')).toBeTruthy()
     expect(screen.getByText('Your apps moved.')).toBeTruthy()
+  })
+
+  it('shows Done and unchanged-default messaging when keepExistingDefault is true', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      configured: true,
+      manual: true,
+      flow: {
+        currentModel: 'claude-opus-5-6',
+        keepExistingDefault: true,
+        label: 'ChatGPT or Codex Subscription',
+        providerSlug: 'anthropic',
+        saving: false,
+        status: 'confirming_model'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText('ChatGPT or Codex Subscription connected')).toBeTruthy()
+    expect(screen.getByText("Your default model wasn't changed. New models are ready in the model picker.")).toBeTruthy()
+    expect(screen.getByText('claude-opus-5-6')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Begin' })).toBeNull()
   })
 })
 

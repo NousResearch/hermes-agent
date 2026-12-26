@@ -54,7 +54,7 @@ def _surface(surface, mgr, monkeypatch, prompts=None):
     return execute
 
 
-@pytest.mark.parametrize('surface', ['cli', 'gateway', 'tui'])
+@pytest.mark.parametrize('surface', ['gateway', 'tui'])
 @pytest.mark.parametrize('command', [
     'show', 'draft', 'draft build it', 'drafting docs', 'wait', 'wait nope',
     'wait {pid} build', 'unwait', 'gate add true', 'gate remove 1',

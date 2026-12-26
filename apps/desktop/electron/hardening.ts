@@ -14,6 +14,7 @@ import {
   DATA_URL_READ_MIN_MAX_MB
 } from '../../shared/src/data-url-read-max'
 
+import { directoryExists, fileExists } from './fs-probes'
 import { percentDecodedResolvedPathCandidate } from './percent-path-candidate'
 import { shellMessages } from './shell-wording'
 
@@ -774,6 +775,80 @@ function homeRelativeAttachmentCandidates(raw, home, hermesHome) {
   return [path.join(home, normalized), path.join(hermesHome, 'attachments', path.basename(normalized))]
 }
 
+/** Markdown hrefs must percent-encode spaces (`/my%20notes/x.md`), but the
+ *  on-disk path is the decoded form. When the raw path misses, retry decoded
+ *  so chat links to paths with spaces still open in the preview rail. */
+function decodedPathIfMissing(resolvedPath: string) {
+  if (!/%[0-9a-fA-F]{2}/.test(resolvedPath)) {
+    return null
+  }
+
+  let decoded
+
+  try {
+    decoded = decodeURIComponent(resolvedPath)
+  } catch {
+    return null
+  }
+
+  return decoded !== resolvedPath ? decoded : null
+}
+
+// Check the resolved spelling before even a stat. The local WSL bridge
+// uses UNC syntax too, but its two host names refer to this device.
+export function isNetworkShare(value: string): boolean {
+  return /^[\\/]{2}(?!(?:wsl\$|wsl\.localhost)[\\/])/i.test(value)
+}
+
+export function resolvePreviewFilePath(
+  raw: string,
+  target: string,
+  base: string,
+  home: string,
+  hermesHome: string,
+  automatic: boolean
+): string {
+  let resolved = resolveRequestedPathForIpc(target, {
+    baseDir: base,
+    purpose: 'Preview target'
+  })
+
+  if (automatic && isNetworkShare(resolved)) {
+    throw ipcPathError('EACCES', 'Preview requires opening the network share.')
+  }
+
+  // Attachment references stored in chat history are frequently HOME-relative
+  // (e.g. "AppData/Local/hermes/attachments/foo.xlsx" on Windows, or
+  // ".hermes/attachments/foo.xlsx" elsewhere) rather than relative to the
+  // agent's working directory. The primary resolution above only tries
+  // `base` (the working dir), so such a ref never exists there and the
+  // preview/download 404s even though the file is present on disk (#115609).
+  if (!fileExists(resolved) && !directoryExists(resolved)) {
+    for (const candidate of homeRelativeAttachmentCandidates(raw, home, hermesHome)) {
+      if ((!automatic || !isNetworkShare(candidate)) && fileExists(candidate)) {
+        resolved = candidate
+
+        break
+      }
+    }
+  }
+
+  // Markdown hrefs must percent-encode spaces (`/my%20notes/x.md`), but the
+  // on-disk path is the decoded form. When the encoded path misses, retry the
+  // decoded form so chat links to paths with spaces still open in the preview
+  // rail (#102782) — before the directory/missing classification below, so a
+  // decoded target is typed by what it actually is.
+  if (!fileExists(resolved) && !directoryExists(resolved)) {
+    const decoded = decodedPathIfMissing(resolved)
+
+    if (decoded && (!automatic || !isNetworkShare(decoded)) && (fileExists(decoded) || directoryExists(decoded))) {
+      resolved = decoded
+    }
+  }
+
+  return resolved
+}
+
 async function statForIpc(fsImpl: { promises: { stat: typeof fs.promises.stat } }, resolvedPath, purpose, typeLabel) {
   try {
     return await fsImpl.promises.stat(resolvedPath)
@@ -845,6 +920,7 @@ async function validateReadableResolvedPathForIpc(
   options: {
     purpose?: string
     fs?: typeof fs
+    automatic?: boolean
     blockSensitive?: boolean
     maxBytes?: number
   } = {}
@@ -854,6 +930,10 @@ async function validateReadableResolvedPathForIpc(
 
   if (options.blockSensitive !== false) {
     rejectSensitiveFilePath(resolvedPath, purpose)
+  }
+
+  if (options.automatic && isNetworkShare(resolvedPath)) {
+    throw ipcPathError('EACCES', `${purpose} requires opening the network share.`)
   }
 
   const stat = await statForIpc(fsImpl, resolvedPath, purpose, 'file')
@@ -893,14 +973,48 @@ async function resolveReadableFileForIpc(
     purpose?: string
     baseDir?: fs.PathOrFileDescriptor
     fs?: typeof fs
+    automatic?: boolean
     blockSensitive?: boolean
     maxBytes?: number
+    workspaceRoot?: string
   } = {}
 ) {
   const purpose = String(options.purpose || 'File read')
   const resolvedPath = resolveRequestedPathForIpc(filePath, { baseDir: options.baseDir, purpose })
 
-  return validateReadableResolvedPathForIpc(resolvedPath, options)
+  const file = await validateReadableResolvedPathForIpc(resolvedPath, options)
+
+  if (options.workspaceRoot !== undefined) {
+    const root = await fs.promises.realpath(resolveRequestedPathForIpc(options.workspaceRoot, { purpose }))
+    if (!file.realPath.startsWith(root.endsWith(path.sep) ? root : root + path.sep)) {
+      throw ipcPathError('EACCES', 'Text preview is outside the workspace.')
+    }
+  }
+
+  return file
+}
+
+export async function openTextPreviewForIpc(filePath: string, workspaceRoot?: string, automatic = false) {
+  const file = await resolveReadableFileForIpc(filePath, {
+    automatic: automatic || workspaceRoot !== undefined,
+    maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
+    purpose: 'Text preview',
+    workspaceRoot
+  })
+  // Keep the requested name for display, but read the checked file through one handle.
+  const handle = await fs.promises.open(workspaceRoot === undefined ? file.resolvedPath : file.realPath, 'r')
+  try {
+    if (workspaceRoot !== undefined) {
+      const opened = await handle.stat()
+      if (opened.dev !== file.stat.dev || opened.ino !== file.stat.ino) {
+        throw ipcPathError('EACCES', 'Text preview changed while opening.')
+      }
+    }
+    return { ...file, handle }
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
 }
 
 async function readFileDataUrlForIpc(
@@ -909,6 +1023,7 @@ async function readFileDataUrlForIpc(
     purpose?: string
     baseDir?: fs.PathOrFileDescriptor
     fs?: typeof fs
+    automatic?: boolean
     blockSensitive?: boolean
     maxBytes?: number
     mimeType: string

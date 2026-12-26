@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useIsCloudPrimary } from '@/app/gateway/hooks/cloud-primary'
 import wingUrl from '@/assets/wing-engraved.png'
+import { $firstRunRemoteSetupOpen } from '@/components/shell-modal-hosts'
 import { Button } from '@/components/ui/button'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
@@ -17,7 +18,7 @@ import downstrokeBursts from '@/lib/wing-breeze/downstroke-bursts.json'
 import type { DeepPartial, WingBreezeSettings } from '@/lib/wing-breeze/engine'
 import { useWingInk } from '@/lib/wing-breeze/portal-ink'
 import { WingBreeze } from '@/lib/wing-breeze/wing-breeze'
-import { $desktopBoot, type DesktopBootState } from '@/store/boot'
+import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
@@ -86,6 +87,7 @@ function isInitialConnect(
 
 interface ConnectingOverlayViewProps {
   headline: string
+  waitingForRemote: boolean
   onExit: (() => void) | null
   onWingReady: (api: MountedWingBreeze) => void
   phase: Phase
@@ -107,7 +109,68 @@ function SlowSetupStart({ onExit }: { onExit: () => void }) {
   )
 }
 
-function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle }: ConnectingOverlayViewProps) {
+// Leave automatic recovery running. Only a slow first dial needs an escape hatch;
+// after boot the shell already owns reconnection and unsent drafts.
+function SlowRemoteActions() {
+  const { t } = useI18n()
+  const [slow, setSlow] = useState(false)
+  const [editable, setEditable] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setSlow(true)
+      void window.hermesDesktop?.getConnectionConfig()
+        .then(config => setEditable(!config.envOverride))
+        .catch(() => setError(t.boot.errors.ipcBridgeUnavailable))
+    }, 5000)
+
+    return () => window.clearTimeout(timer)
+  }, [t])
+
+  if (!slow) {
+    return null
+  }
+
+  const retry = async () => {
+    setRetrying(true)
+    setError(null)
+
+    try {
+      // A new renderer dial alone would join the same pending primary.
+      const { ok } = await window.hermesDesktop.resetBootstrap()
+
+      if (!ok) {
+        throw new Error(t.boot.errors.ipcBridgeUnavailable)
+      }
+
+      if (!triggerInPlaceBootRetry()) {
+        window.location.reload()
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t.boot.errors.ipcBridgeUnavailable)
+    } finally {
+      setRetrying(false)
+    }
+  }
+
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+      <Button data-remote-boot-retry="" disabled={retrying} onClick={() => void retry()} size="sm">
+        {t.boot.failure.retry}
+      </Button>
+      {editable && (
+        <Button disabled={retrying} onClick={() => $firstRunRemoteSetupOpen.set(true)} size="sm" variant="secondary">
+          {t.install.connectExistingTitle}
+        </Button>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  )
+}
+
+function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle, waitingForRemote }: ConnectingOverlayViewProps) {
   // Any phase past `live` is leaving: the copy fades out while the wing dissolves under it.
   const leaving = phase !== 'live'
   const overlayHidden = phase === 'overlay-out' || phase === 'gone'
@@ -144,6 +207,7 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle 
             <p className="portal-connecting-subtitle">{subtitle}</p>
             {waking && <p className="text-xs text-muted-foreground">{waking}</p>}
           </div>
+          {waitingForRemote && !leaving && <SlowRemoteActions />}
         </div>
       )}
     </div>
@@ -315,6 +379,7 @@ export function GatewayConnectingOverlay() {
       }}
       phase={phase}
       subtitle={t.boot.loadingSubtitle}
+      waitingForRemote={!preview && connecting && boot.phase === 'backend.remote' && window.hermesDesktop?.remoteOnlyBackend === true}
     />
   )
 }

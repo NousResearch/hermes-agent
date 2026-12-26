@@ -15,6 +15,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, Optional
 
 from gateway.run_auto_resume import GatewayAutoResumeMixin
+from gateway.run_common import interruptible_sleep as _interruptible_sleep
 from gateway.run_watchers_idle import (
     IDLE_ACTION, forget_stretches, has_buffered_input, idle_admitted, idle_due, idle_policy_seconds,
 )
@@ -32,14 +33,6 @@ _SESSION_STORE_PRUNE_INTERVAL = 3600.0  # once per hour
 # Summaries running at once: each is a full-context LLM call, so a burst of due chats must not fan
 # out unbounded, but one slow summary must not hold every other chat past its window either.
 _CACHE_EXPIRY_CONCURRENCY = 3
-
-
-async def _interruptible_sleep(runner, seconds: int) -> None:
-    """Sleep in 1s increments so the watcher stops quickly when ``runner._running`` flips."""
-    for _ in range(seconds):
-        if not runner._running:
-            break
-        await asyncio.sleep(1)
 
 
 def drain_pending_cache_releases(runner) -> None:
@@ -207,14 +200,14 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         ``offload`` claim (the cache is over, nothing compacted it) instead runs the cold prune on the
         stored transcript through the live agent, which commits it to the session store."""
         from agent.prompt_cache_lifecycle import TRIGGER
-        from agent.conversation_compression_manual import MIN_MESSAGES, CompressRequest
+        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
             return
         history = await self.async_session_store.load_transcript(entry.session_id)
         if len(history or ()) < MIN_MESSAGES or self._is_session_running(key):
             return
         if action == "offload":
-            from agent.turn_proactive_prune import offload_cold_history
+            from agent.compaction.turn_proactive_prune import offload_cold_history
             after = await asyncio.to_thread(offload_cold_history, live_agent, history, entry.session_id)
             if after is not history:
                 logger.info("Cache-expiry offload: session=%s", key)
@@ -230,7 +223,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         """``compression.idle_compact_after_seconds`` in the background: the turn-start idle gates on the
         stored transcript, then the cache-edge pipeline with the ``idle`` trigger. Silent on the chat; the
         outcome (a refusal or failure included) goes to the log."""
-        from agent.conversation_compression_manual import CompressRequest
+        from agent.compaction.conversation_compression_manual import CompressRequest
         if not await asyncio.to_thread(idle_admitted, live_agent, history):
             logger.debug("Background idle compaction skipped (idle gates refuse): session=%s", key)
             return

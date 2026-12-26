@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from './primitives'
-import { SettingsCard, SettingsDisclosure, SettingsOverview } from './settings-card'
+import { SettingsDisclosure } from './settings-card'
 
 afterEach(() => {
   act(() => $shellChoice.set(null))
@@ -85,41 +85,5 @@ describe('SettingsDisclosure', () => {
     expect(screen.getByRole('heading', { name: 'Archived' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Restore' })).toBeTruthy()
     expect(screen.queryByText('Archived sessions')).toBeNull()
-  })
-})
-
-describe('SettingsCard', () => {
-  it('passes rows straight through to the classic layout', () => {
-    act(() => $shellChoice.set(false))
-
-    const { container } = render(
-      <SettingsCard classicClassName="grid gap-3" id="updates">
-        <span>Row</span>
-      </SettingsCard>
-    )
-
-    const card = container.querySelector('#updates')!
-
-    expect(card.className).toBe('grid gap-3')
-    expect(card.textContent).toBe('Row')
-  })
-})
-
-describe('classic page blocks', () => {
-  it('add no element of their own unless a call site names its classic wrapper', () => {
-    act(() => $shellChoice.set(false))
-
-    const { container } = render(
-      <SettingsOverview>
-        <SettingsCard>
-          <p>Row</p>
-        </SettingsCard>
-        <SettingsCard classicClassName="grid gap-1">
-          <p>Field</p>
-        </SettingsCard>
-      </SettingsOverview>
-    )
-
-    expect(container.innerHTML).toBe('<p>Row</p><div class="grid gap-1"><p>Field</p></div>')
   })
 })

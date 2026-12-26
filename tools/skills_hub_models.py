@@ -250,7 +250,9 @@ def _normalize_lock_install_path(install_path: str, skill_name: str) -> str:
     """
     safe_skill_name = _validate_skill_name(skill_name)
     normalized = _normalize_bundle_path(install_path, field_name="install path", allow_nested=True)
-    if normalized.split("/")[-1] != safe_skill_name:
+    parts = normalized.split("/")
+    # Windows drops trailing dots and spaces, so a part such as ".. " names the parent there.
+    if "\0" in normalized or not all(part.rstrip(". ") for part in parts) or parts[-1] != safe_skill_name:
         raise ValueError(f"Unsafe install path: {install_path}")
     return normalized
 

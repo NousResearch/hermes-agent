@@ -1730,7 +1730,6 @@ export const setCurrentModel = (next: Updater<string>) => {
     // and let the next `session.info` re-stamp.
     $currentReasoningEffortWire.set('')
   }
-
   saveComposerString(COMPOSER_MODEL_KEY, $currentModel.get())
 }
 
@@ -1741,7 +1740,6 @@ export const setCurrentProvider = (next: Updater<string>) => {
   if ($currentProvider.get() !== previous) {
     $currentReasoningEffortWire.set('')
   }
-
   saveComposerString(COMPOSER_PROVIDER_KEY, $currentProvider.get())
 }
 
@@ -1810,9 +1808,11 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
 // override badge) can subscribe. The getter above stays storage-backed —
 // it's read cross-window, where this atom wouldn't see writes.
 export const $currentModelSource = atom<ComposerModelSource>(getCurrentModelSource())
+export const $bareComposerWriteSeq = atom(0)
 
 export const setCurrentModelSource = (source: ComposerModelSource) => {
   saveComposerString(COMPOSER_MODEL_SOURCE_KEY, source)
+  if (composerSelectionScope === '') { $bareComposerWriteSeq.set($bareComposerWriteSeq.get() + 1) }
   $currentModelSource.set(source)
 }
 

@@ -378,6 +378,7 @@ export async function requestModelOptions({
           return {
             ...restOptions,
             ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),
+            serving_fallback: gatewayOptions?.serving_fallback,
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),
             ...(gatewayOptions?.model ? { model: gatewayOptions.model } : {})
           }

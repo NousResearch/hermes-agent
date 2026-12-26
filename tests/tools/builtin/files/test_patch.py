@@ -95,8 +95,8 @@ def test_crlf_backslash_new_string_never_unescapes(drive, folder, leaf):
         f"path = {replacement}\nend = 1",
     )
     assert err is None and count == 1
-    assert f"path = {replacement}\n" in new_content
-    assert "\t" not in new_content and "\r" not in new_content
+    # The untouched terminator belongs to the file, not the replacement.
+    assert new_content == f"path = {replacement}\nend = 1\r\n"
 
 
 def test_crlf_backslash_end_to_end_preserves_bytes(tmp_path):

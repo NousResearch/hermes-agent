@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { UserDeviceDescriptor } from './gateway-contract.generated.js'
 import { JsonRpcGatewayClient } from './json-rpc-gateway'
+import type { UserDeviceDeclaration } from './user-device'
 
 class FakeWebSocket extends EventTarget {
   static OPEN = 1
@@ -62,16 +63,22 @@ const DEVICE: UserDeviceDescriptor = {
 
 /** A client offering a device whenever `device` is set (the Desktop on a remote connection). */
 class DeviceClient extends JsonRpcGatewayClient {
-  device: UserDeviceDescriptor | null = null
+  device: UserDeviceDeclaration | null = null
 
-  protected override userDevice(): UserDeviceDescriptor | null {
+  protected override userDevice(): UserDeviceDeclaration | null {
     return this.device
   }
 }
 
 const ready = { jsonrpc: '2.0', method: 'event', params: { payload: { heartbeat: false }, type: 'gateway.ready' } }
 
-async function connected(client: DeviceClient, deviceBridge: boolean, deviceProfiles = false, deviceConnections = false) {
+async function connected(
+  client: DeviceClient,
+  deviceBridge: boolean,
+  deviceProfiles = false,
+  deviceConnections = false,
+  allowlist = false
+) {
   const dial = client.connect('ws://x')
   const socket = FakeWebSocket.instances.at(-1)!
 
@@ -83,6 +90,7 @@ async function connected(client: DeviceClient, deviceBridge: boolean, deviceProf
 
   socket.answer(probe, {
     device_bridge: deviceBridge,
+    device_bridge_allowlist: allowlist,
     device_bridge_connections: deviceConnections,
     device_bridge_profiles: deviceProfiles,
     server_requests: []
@@ -150,6 +158,29 @@ describe('user device declaration', () => {
     await vi.waitFor(() => expect(declarations(older!)).toEqual([DEVICE]))
     await vi.waitFor(() => expect(declarations(profilesOnly!)).toEqual([{ ...DEVICE, off_profiles: ['code-review'] }]))
     await vi.waitFor(() => expect(declarations(current!)).toEqual([perAgent]))
+  })
+
+  it('never downgrades a profile allowlist to a machine-wide declaration on an older backend', async () => {
+    const current = makeClient()
+    const old = makeClient()
+    const device = { ...DEVICE, connection_id: 'spark', on_profiles: ['coder'] }
+
+    current.device = old.device = device
+    const previous = await connected(old, true, true, true)
+    const supported = await connected(current, true, true, true, true)
+
+    await vi.waitFor(() => expect(declarations(supported)).toEqual([device]))
+    expect(declarations(previous)).toEqual([])
+    answerLatest(supported)
+    const off = { connection_id: 'spark', device_id: DEVICE.device_id, mode: 'off' as const }
+
+    current.device = old.device = off
+    current.redeclareDevice()
+    old.redeclareDevice()
+    await vi.waitFor(() => expect(declarations(supported)).toEqual([device, off]))
+    expect(declarations(previous)).toEqual([])
+    supported.serverFrame({ id: 'after-off', jsonrpc: '2.0', method: 'device.authorize', params: {} })
+    expect(supported.requests().find(r => r.id === 'after-off')).toMatchObject({ error: { code: 4404 } })
   })
 
   it('sends nothing to a backend without device_bridge, and no withdrawal where nothing was declared', async () => {

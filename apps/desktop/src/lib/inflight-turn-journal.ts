@@ -7,7 +7,9 @@ import {
   textFromUnknown
 } from '@/lib/chat-messages'
 import {
+  matchSnapshotParts,
   mergeProgress,
+  overlayProjectionRow,
   sameToolCall,
   withoutCoveredAssistantPrefix,
   withoutPageTruncatedCoveredPrefix
@@ -832,74 +834,6 @@ function normalizeRecoveredTail(tail: ChatMessage[], keepPending: boolean): Chat
   )
 }
 
-function assistantTextLength(message: ChatMessage): number {
-  return chatMessageText(message).length
-}
-
-/** Merge the journal's last assistant row into the base's live projection row.
- *
- * The journal carries structure (tool calls, reasoning) the backend snapshot
- * lacks; the backend text may be newer than the journal's last throttled
- * write. Keep the journal's parts, but let the longer text win — and keep the
- * BASE row's id so live deltas keep appending to the row the stream handler
- * already targets.
- */
-function hasStructuralParts(message: ChatMessage): boolean {
-  return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, rewrite: boolean): ChatMessage {
-  // A projected error (retained failed turn) must survive the overlay.
-  const error = projection.error ?? journalRow.error
-
-  const merged: ChatMessage = {
-    ...journalRow,
-    ...projection,
-    parts: journalRow.parts,
-    id: projection.id,
-    pending: projection.pending,
-    ...(error ? { error } : {})
-  }
-
-  if (!rewrite && assistantTextLength(projection) <= assistantTextLength(journalRow)) {
-    return merged
-  }
-
-  // Backend text is newer than the journal's last throttled write — swap it
-  // into the journal's first text part, keeping tool calls and reasoning.
-  // When the journal already carries structure, only accept a *strict*
-  // extension of the answer text. A longer flat dump that starts with
-  // thinking chatter must not overwrite / insert as answer text (#76444).
-  const projectionText = chatMessageText(projection)
-  const journalText = chatMessageText(journalRow).trim()
-
-  if (!rewrite && hasStructuralParts(journalRow)) {
-    const next = projectionText.trim()
-
-    if (!journalText || !next.startsWith(journalText)) {
-      return merged
-    }
-  }
-
-  const parts: ChatMessagePart[] = []
-  let textReplaced = false
-
-  for (const part of journalRow.parts) {
-    if (part.type !== 'text') {
-      parts.push(part)
-    } else if (!textReplaced) {
-      parts.push({ ...part, text: projectionText })
-      textReplaced = true
-    }
-  }
-
-  if (!textReplaced) {
-    parts.push({ type: 'text', text: projectionText })
-  }
-
-  return { ...merged, parts }
-}
-
 // Server rows retain their positions. Only unrepresented journal rows are
 // inserted at the turn boundary; a matching row contributes its parts once.
 function mergeRows(base: ChatMessage[], rows: ChatMessage[], at: number): ChatMessage[] {
@@ -1460,6 +1394,91 @@ function restoreEarlierCorrections(base: ChatMessage[], start: number, anchor: n
   return [...base.slice(0, start + 1), ...run.reverse(), ...base.slice(anchor)]
 }
 
+// A legacy gateway can omit correction offsets. For two text-only projections
+// of the same submission, compare the underlying wire string, not its slices.
+function projectedSnapshotTarget(base: ChatMessage[], tail: ChatMessage[]) {
+  const id = promptSubmissionId(tail[0])
+  if (!id || !promptHoldsSubmission(base[0], id)) { return }
+  const corrections = (rows: ChatMessage[]) => rows.slice(1).filter(row => row.role === 'user')
+  const current = corrections(base)
+  const saved = corrections(tail)
+  if (!saved.length || !current.every(row => row.id.startsWith('user-inflight-correction-'))) { return }
+  if (!saved.every((row, i) => current[i]?.id === row.id && chatMessageText(current[i]) === chatMessageText(row))) { return }
+
+  const live = base.filter(row => row.role === 'assistant')
+  const journal = tail.filter(row => row.role === 'assistant')
+  const target = live.at(-1)
+  if (!target?.pending || target.id !== journal.at(-1)?.id) { return }
+  if (![...live, ...journal].every(row => isLiveTailReplyId(row.id) && !row.error &&
+    row.parts.every(part => part.type === 'text'))) { return }
+  const flat = (rows: ChatMessage[]): ChatMessage => ({
+    ...target, parts: [{ type: 'text', text: rows.map(chatMessageText).join('') }]
+  })
+  return matchSnapshotParts([flat(live)], [flat(journal)]).complete ? target.id : undefined
+}
+
+function overlayInterval(rows: ChatMessage[], saved: ChatMessage[]) {
+  const segment = rows.at(-1)!
+  if (!rows.slice(0, -1).every(message => message.durableComplete === false)) { return null }
+  const { stored, complete, remainder } = matchSnapshotParts(rows, saved)
+  const projected = segment.pending || (segment.interim && segment.id.startsWith('inflight-assistant-segment-'))
+  const durable = segment.durableComplete === false && (
+    saved.some(message => message.rowId !== undefined && message.rowId === segment.rowId) ||
+    segment.parts.some(part => remainder.some(other => sameToolCall(part, other)))
+  )
+  if (!projected && !durable) { return null }
+  if (complete) { return stored }
+
+  // Only overlay progress not already placed on an earlier stored row.
+  const row = { ...saved[0], parts: remainder }
+  if (!sameReplySnapshot(segment, row)) { return null }
+  // An open, unstructured backend dump may include thinking chatter (#76444).
+  // A correction seals the answer; until then require evidence of stored parts.
+  const flatDump = segment.pending && segment.rowId === undefined &&
+    segment.parts.every(part => part.type === 'text' && part.sourceRowId === undefined)
+  const overlay = overlayProjectionRow(segment, row, !flatDump && !chatMessageText(row).trim())
+  const merged = mergeProgress(overlay, segment)
+  return stored.with(-1, durable && chatMessageText(segment) === chatMessageText(merged)
+    ? mergeProgress({ ...merged, parts: segment.parts }, merged)
+    : merged)
+}
+
+// A correction can seal the journal's last reply while the renderer is away.
+// Pair intervals from the opener, never by prose alone across a user boundary.
+function overlaySnapshotSegments(base: ChatMessage[], start: number, tail: ChatMessage[]) {
+  let messages = base
+  let saved = 1
+  for (let i = start + 1; i < base.length && saved < tail.length; i++) {
+    if (base[i].role === 'user') {
+      if (tail[saved].role !== 'user' || findPromptIndex([base[i]], tail[saved]) !== 0) { break }
+      saved++
+      continue
+    }
+    const first = i
+    while (base[i + 1]?.role === 'assistant') { i++ }
+    if (base[i + 1]?.role !== 'user' && !base[i].pending) { break }
+
+    const from = saved
+    while (saved < tail.length && tail[saved].role === 'assistant') { saved++ }
+    if (from === saved) { break }
+    if (base[i].pending && saved < tail.length) { break }
+    const interval = overlayInterval(base.slice(first, i + 1), tail.slice(from, saved))
+    if (!interval) { break }
+    if (messages === base) { messages = [...base] }
+    interval.forEach((row, index) => { messages[first + index] = row })
+
+    // The owner has advanced beyond this snapshot. Only its open reply, not
+    // the matched interim row, may receive the next delta or completion.
+    if (saved === tail.length) {
+      const rest = base.slice(i).filter(row => !queuedPromptAwaitsNextTurn([row]))
+      const reply = rest.at(-1)
+      const open = reply?.role === 'assistant' && reply.pending && rest.slice(0, -1).every(continuesPromptRun)
+      return { messages, streamId: open ? reply.id : null }
+    }
+  }
+  return { messages, streamId: undefined }
+}
+
 function locatePromptRun(baseMessages: ChatMessage[], tail: ChatMessage[]) {
   // Anchor on the latest tail user the base already holds. A steer typed
   // before the first token rides in the tail behind its prompt; when only the
@@ -1533,6 +1552,20 @@ export function mergeInFlightMessages(
       },
       noop
     )
+  }
+
+  if (options.keepPending && turnStart >= 0) {
+    const streamId = projectedSnapshotTarget(baseMessages.slice(turnStart), tail.slice(firstUserIndex))
+    if (streamId) { return { ...noop, applied: true, streamId } }
+  }
+
+  if (options.sameActiveTurn && options.keepPending && firstUserIndex >= 0) {
+    const start = turnStart < 0 ? matchingUserIndex : turnStart
+    const snapshot = overlaySnapshotSegments(baseMessages, start, tail.slice(turnStart < 0 ? tailUserIndex : firstUserIndex))
+    if (snapshot.streamId !== undefined) {
+      return { ...noop, ...snapshot, applied: true }
+    }
+    baseMessages = snapshot.messages
   }
 
   const nextUserIndex = baseMessages.findIndex((message, index) => index > matchingUserIndex && message.role === 'user')

@@ -502,6 +502,8 @@ class SessionTitlesConfigMixin:
 
     def unarchive_recoverable(self, session_id: SessionId) -> bool:
         scope = self._backend.scope
+        from .._authority import authority_state
+        from ..authority.admissions_rows import reopen_row
         from .lineage import compression_tip
 
         if not session_id:
@@ -517,8 +519,7 @@ class SessionTitlesConfigMixin:
                 return False
             if not self.set_archived(session_id, False).changed:
                 return False
-            tip["ended_at"] = None
-            tip["end_reason"] = None
+            reopen_row(authority_state(self._backend, scope).snapshot, table, tip)
         except Exception:
             return False
         return True

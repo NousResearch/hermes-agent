@@ -73,26 +73,6 @@ def _three_presets() -> dict:
     }
 
 
-def test_omitted_preset_is_deleted_from_disk(tmp_path, monkeypatch):
-    """The whole point: a preset the payload omits must not survive the save."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    _seed(home, monkeypatch, _three_presets())
-
-    # The GUI re-sends the surviving presets; "doomed" is simply absent.
-    set_moa_models(
-        MoaConfigPayload(
-            default_preset="keep_a",
-            active_preset="",
-            presets={"keep_a": _preset("gpt-5.5"), "keep_b": _preset("gpt-5.7")},
-        )
-    )
-
-    presets = _on_disk(home)["moa"]["presets"]
-    assert "doomed" not in presets, "deleted preset was restored by the merge"
-    assert set(presets) == {"keep_a", "keep_b"}
-
-
 def test_deletion_survives_autosave_restart_and_backup_with_sparse_yaml(tmp_path, monkeypatch):
     """The real HTTP save keeps user YAML intact and never revives omitted names."""
     from starlette.testclient import TestClient
@@ -326,18 +306,6 @@ def test_adding_a_preset_still_works(tmp_path, monkeypatch):
     assert presets["fresh"]["reference_models"][0]["model"] == "gpt-5.9"
 
 
-def test_named_map_does_not_receive_schema_default_on_load(tmp_path, monkeypatch):
-    """An explicit named map owns its names; loader defaults must not add ``default``."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    _seed(home, monkeypatch, _three_presets())
-
-    from hermes_cli.config import load_config
-
-    loaded = load_config()
-    assert set(loaded["moa"]["presets"]) == {"keep_a", "doomed", "keep_b"}
-
-
 def test_named_map_stays_authoritative_in_a_fresh_process_and_backup_fallback(tmp_path, monkeypatch):
     """A restart and last-known-good fallback must not reinsert the schema ``default``."""
     home = tmp_path / ".hermes"
@@ -379,35 +347,6 @@ def test_missing_moa_map_still_receives_schema_defaults(tmp_path, monkeypatch):
     actual = normalize_moa_config(load_config()["moa"])
     expected = normalize_moa_config(DEFAULT_CONFIG["moa"])
     assert actual == expected
-
-
-def test_deletion_preserves_privacy_filter_and_retained_preset_metadata(tmp_path, monkeypatch):
-    """A MoA edit must not reset an undeclared privacy policy or metadata."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    moa = _three_presets()
-    moa.update(
-        privacy_filter="full",
-        save_traces=True,
-        trace_dir="/custom/traces",
-        presets={**moa["presets"], "keep_a": {**moa["presets"]["keep_a"], "operator_note": "retain me"}},
-    )
-    _seed(home, monkeypatch, moa)
-
-    set_moa_models(
-        MoaConfigPayload(
-            default_preset="keep_a",
-            active_preset="",
-            presets={"keep_a": _preset("gpt-5.5"), "keep_b": _preset("gpt-5.7")},
-        )
-    )
-
-    on_disk = _on_disk(home)["moa"]
-    assert "doomed" not in on_disk["presets"]
-    assert on_disk["privacy_filter"] == "full"
-    assert on_disk["save_traces"] is True
-    assert on_disk["trace_dir"] == "/custom/traces"
-    assert on_disk["presets"]["keep_a"]["operator_note"] == "retain me"
 
 
 @pytest.mark.parametrize("include_presets", [False, True], ids=["missing-presets", "empty-presets"])

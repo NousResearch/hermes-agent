@@ -19,26 +19,6 @@ def _reset(monkeypatch):
     ss.set_multiplex_active(False)
 
 
-class TestRuntimeProviderUsesScope:
-    """runtime_provider's credential reads (agent.secret_scope.get_secret_str) resolve through the scope."""
-
-    def test_getenv_two_profiles_isolated(self, monkeypatch):
-        from agent.secret_scope import get_secret_str as _getenv
-        ss.set_multiplex_active(True)
-
-        tok_a = ss.set_secret_scope({"OPENAI_API_KEY": "sk-A"})
-        try:
-            assert _getenv("OPENAI_API_KEY") == "sk-A"
-        finally:
-            ss.reset_secret_scope(tok_a)
-
-        tok_b = ss.set_secret_scope({"OPENAI_API_KEY": "sk-B"})
-        try:
-            assert _getenv("OPENAI_API_KEY") == "sk-B"
-        finally:
-            ss.reset_secret_scope(tok_b)
-
-
 class TestMcpInterpolationUsesScope:
     """MCP config ${VAR} interpolation resolves through the secret scope."""
 

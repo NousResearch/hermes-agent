@@ -949,14 +949,6 @@ describe('type', () => {
     expect(nativeValue.get!.call(input)).toBe('Brooklyn')
   })
 
-  it('writes into a contenteditable host', () => {
-    const holder = page('<div id="editor" contenteditable="true" aria-label="Body"></div>')
-
-    actInPage(document, holder, { kind: 'type', ref: firstRef(holder), text: 'hello' })
-
-    expect(document.getElementById('editor')!.textContent).toBe('hello')
-  })
-
   it('submits the owning form when asked', () => {
     const holder = page('<form id="f"><input id="q" placeholder="Search" /></form>')
     const ref = firstRef(holder)

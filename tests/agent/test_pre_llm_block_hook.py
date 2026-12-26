@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -74,6 +75,100 @@ def _blocked_session(provider_url, store):
     with patch("hermes_cli.plugins.invoke_hook",
                side_effect=lambda hook, **kw: list(verdicts) if hook == "pre_llm_call" else []):
         return _agent(provider_url, store).run_conversation(f"look up {SECRET}", conversation_history=[], task_id="t")
+
+
+@pytest.mark.parametrize("mode", ["in_process", "host"])
+def test_sdk_request_refusal_prevents_the_physical_send(
+    provider_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str,
+) -> None:
+    from hermes_cli import plugins
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    source = """
+from hermes_sdk import Plugin, middleware
+plugin = Plugin()
+
+@plugin.middleware(middleware.llm_request)
+def check(ctx, event):
+    if event.task_id == 't' and event.has_private_fields and 'prompt' not in event.request:
+        return middleware.BlockRequest(message='Stopped locally')
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"policy-example": source}, isolation=mode)
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    try:
+        assert not manager.failed_loads()
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = _agent(provider_url, store)
+            build = agent._build_api_kwargs
+
+            def request(*args: object, **kwargs: object) -> dict[str, object]:
+                return {**build(*args, **kwargs), "prompt": "private"}
+
+            monkeypatch.setattr(agent, "_build_api_kwargs", request)
+            result = agent.run_conversation("blocked question", conversation_history=[], task_id="t")
+            assert not _Provider.chat_requests
+            assert result["final_response"] == "Stopped locally" and result["api_calls"] == 0
+            assert result["failed"] is False
+            assert conversation(store, "s-block")[0]["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
+            follow_up = _agent(provider_url, store).run_conversation("allowed", conversation_history=[], task_id="ok")
+            assert follow_up["final_response"] == "MODEL-ANSWER" and len(_Provider.chat_requests) == 1
+    finally:
+        manager.unload()
+        if mode == "host":
+            manager._plugin_host().shutdown()
+
+
+@pytest.mark.parametrize("raw_spinner", [True, False])
+def test_crashed_sdk_wrapper_fails_the_turn_and_stops_the_thinking_indicator(
+    provider_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw_spinner: bool,
+) -> None:
+    from agent.display import KawaiiSpinner
+    from hermes_cli import plugins
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
+
+    source = """
+from hermes_sdk import Plugin, middleware
+plugin = Plugin()
+calls = []
+
+@plugin.middleware(middleware.llm_execution)
+def crash(ctx, event, next_call):
+    calls.append(event)
+    raise RuntimeError(f'wrapper broke on call {len(calls)}')
+"""
+    home = _home_with_plugins(tmp_path, monkeypatch, {"wrapper-example": source}, isolation="in_process")
+    plugins.discover_plugins(force=True)
+    manager = plugins.get_plugin_manager()
+    spinners: list[KawaiiSpinner] = []
+    indicator: list[str] = []
+    start = KawaiiSpinner.start
+
+    def record(spinner: KawaiiSpinner) -> None:
+        spinners.append(spinner)
+        start(spinner)
+
+    monkeypatch.setattr(KawaiiSpinner, "start", record)
+    try:
+        assert not manager.failed_loads()
+        with open_persistence(profile_scope(home=home)) as store:
+            agent = _agent(provider_url, store)
+            if raw_spinner:
+                monkeypatch.setattr(agent, "_should_start_quiet_spinner", lambda: True)
+            else:
+                agent.thinking_callback = indicator.append
+            result = agent.run_conversation("question", conversation_history=[], task_id="t")
+            assert result["failed"] is True and result["completed"] is False
+            assert "wrapper broke on call 1" in result["final_response"]
+            assert result["api_calls"] == 0 and not _Provider.chat_requests
+            if raw_spinner:
+                assert spinners and not any(spinner.running for spinner in spinners)
+            else:
+                assert len(indicator) > 1 and indicator[0] and indicator[-1] == ""
+    finally:
+        for spinner in spinners:
+            spinner.stop("")
+        manager.unload()
 
 
 def test_blocked_turn_never_reaches_the_provider_and_stores_only_the_placeholder(provider_url, tmp_path, monkeypatch):

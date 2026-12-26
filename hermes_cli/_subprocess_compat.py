@@ -26,6 +26,7 @@ __all__ = [
     "NO_LAZY_FETCH_ENV",
     "UPLOAD_PACK_ARGS",
     "WorkspaceGit",
+    "agent_job_prefix",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -232,6 +233,36 @@ def windows_hide_flags() -> int:
     Stdio is inherited, so ``capture_output=True`` works.
     """
     return _CREATE_NO_WINDOW if IS_WINDOWS else 0
+
+
+_AGENT_JOB_NICE = 10
+
+
+def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
+    """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
+    CPU priority than the Hermes process that started it, so a busy build cannot keep that process
+    from answering chats. It is a share, not a cap: an idle core is still used in full.
+
+    ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
+    Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
+    state.db write lock would then be descheduled for long. Hermes's own processes are never
+    lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
+    unprivileged process can never raise its own priority again. Empty on Windows, without
+    ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
+    """
+    if IS_WINDOWS:
+        return []
+    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+    if program and not locate_command(program).command:
+        return []
+    if command:
+        from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+        if starts_hermes_server(command):
+            return []
+    nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
+    return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
 
 
 
@@ -855,7 +886,9 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
         return None
     developer_dir = env.get("DEVELOPER_DIR", "")
     # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
-    if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
+    # Elsewhere /usr/bin/git is the real binary, keyed by its own stat like any other path.
+    if (resolver and not developer_dir and sys.platform == "darwin"
+            and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB)):
         version = _read_git_version(git, env)
         return (git, version) if version else None
     key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)

@@ -1,6 +1,6 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
-import { onThreadPageScrollRequest, threadScrollStateFromMetrics } from '@/store/thread-scroll'
+import { onThreadPageScrollRequest, threadScrollEndTolerance } from '@/store/thread-scroll'
 
 import {
   BOTTOM_EDGE_PX,
@@ -224,7 +224,7 @@ export function useTranscriptEdgePaging({
 
         // A no-op PageDown at the live bottom must not escape sticky follow: the
         // browser will clamp the write and emit no scroll event to re-lock it.
-        if (direction > 0 && !isHistorical && threadScrollStateFromMetrics(el, 1).kind === 'bottom') {
+        if (direction > 0 && !isHistorical && remaining <= threadScrollEndTolerance()) {
           if (!atLiveBottom) {
             requestToLatest()
           }
@@ -356,7 +356,7 @@ export function useTranscriptEdgePaging({
       // A collapse can clamp a reader to the end. A deliberate downward
       // gesture there emits no scroll event, but should resume follow.
       if (!isHistorical) {
-        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= 1) {
+        if (!atLiveBottom && wheelDeltaY && wheelDeltaY > 0 && remaining <= threadScrollEndTolerance()) {
           requestToLatest()
         }
 

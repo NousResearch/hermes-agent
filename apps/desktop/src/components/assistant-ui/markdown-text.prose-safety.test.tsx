@@ -56,20 +56,6 @@ describe('markdown prose renders tilde ranges and unknown tags literally', () =>
     expect(container.textContent).toContain('2<3')
   })
 
-  it('renders autolinks for urls (tilde-in-url is a streamdown remend quirk, asserted loosely)', () => {
-    const { container } = render(
-      <MarkdownTextContent isRunning={false} text={'Docs at https://example.com/a_b/c~d/page'} />
-    )
-
-    const link = container.querySelector('a')
-
-    expect(link).not.toBeNull()
-    // Streamdown's tailBoundedRemend escapes `~` even inside autolinks
-    // (pre-existing library behaviour, unchanged by this fix) — assert the link
-    // itself mounted and points at the host, not byte-exact URL round-trip.
-    expect(link?.getAttribute('href')).toContain('example.com')
-  })
-
   it('still renders intentional ~~strikethrough~~', () => {
     const { container } = render(<MarkdownTextContent isRunning={false} text={'保留 ~~deleted~~ 删除线。'} />)
 

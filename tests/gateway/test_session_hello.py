@@ -274,7 +274,7 @@ async def test_a_client_reconnecting_into_a_restart_wait_can_answer_but_not_reco
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("folded", [False, True])
-@pytest.mark.parametrize("withdrawal", ["null", "off", "profile"])
+@pytest.mark.parametrize("withdrawal", ["null", "off", "profile", "connection", "allowlist"])
 async def test_a_withdrawal_in_a_restart_wait_survives_resume_and_redeclare(tmp_path, monkeypatch, folded, withdrawal):
     """The bridge enforces the drain rule for every path: after a withdrawal, neither a ``session.resume``
     on the same socket (SessionAuthority.subscribe -> note_connection) nor the client re-sending its old
@@ -310,6 +310,8 @@ async def test_a_withdrawal_in_a_restart_wait_survives_resume_and_redeclare(tmp_
     connection = AuthorityConnection(authority, peer, ident, operator=True)
     bind_native_transport(authority, connection.actor, ident)
     original = {**_DEVICE, "off_profiles": [], "connection_id": "conn1"}
+    if withdrawal == "allowlist":
+        original["on_profiles"] = [bridge._profile_label(authority.profile_id), "kept"]
     try:
         assert "result" in await _request(connection, peer, 1, *_handshake(folded, server_requests=True, device=original))
         created = await _request(connection, peer, 2, "session.create", {})
@@ -317,7 +319,15 @@ async def test_a_withdrawal_in_a_restart_wait_survives_resume_and_redeclare(tmp_
         route = bridge.session_route(authority, sid)
         assert route is not None and route.connected() and not route.withdrawn
         runner._draining = True
+        if withdrawal == "connection":
+            other = {"device_id": original["device_id"], "mode": "off", "connection_id": "conn2"}
+            assert "result" in await _request(connection, peer, 20, *_handshake(folded, device=other))
+            bridge.note_connection(authority, sid, SimpleNamespace(user_device=other))
+            assert route.connected() and not route.withdrawn
+            assert peer.user_device["mode"] == "always"
         first = {"null": None, "off": {"device_id": original["device_id"], "mode": "off"},
+                 "connection": {"device_id": original["device_id"], "mode": "off", "connection_id": "conn1"},
+                 "allowlist": {**original, "on_profiles": ["kept", "new"]},
                  "profile": {**original, "off_profiles": [bridge._profile_label(authority.profile_id)]}}[withdrawal]
         assert "result" in await _request(connection, peer, 3, *_handshake(folded, device=first))
         for rid, step in ((4, "resume"), (5, "redeclare"), (6, "resume")):
@@ -326,7 +336,12 @@ async def test_a_withdrawal_in_a_restart_wait_survives_resume_and_redeclare(tmp_
             else:
                 await _request(connection, peer, rid, *_handshake(folded, device=original))
             assert route.withdrawn and not route.connected(), (step, withdrawal)
-            assert (getattr(peer, "user_device", None) or {}).get("mode") != "always" or withdrawal == "profile"
+            if withdrawal == "allowlist":
+                assert peer.user_device["on_profiles"] == ["kept"]
+            elif withdrawal != "profile":
+                assert (getattr(peer, "user_device", None) or {}).get("mode") != "always"
+            if withdrawal == "connection":
+                assert not route.device_off
         runner._draining = False  # the restart was called off: what the wait withdrew stays withdrawn
         assert "result" in await _request(connection, peer, 7, "session.resume", {"session_id": sid})
         assert route.withdrawn

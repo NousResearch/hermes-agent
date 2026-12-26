@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import logging
@@ -254,6 +255,18 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
                                                              activate_hidden=check)
     if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.new_tab):
         helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
+    _page_helpers().install(helpers)
+
+
+def _page_helpers() -> Any:
+    """``browser_use_page.py`` beside this file, by path: the harness interpreter cannot import ``tools``."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "browser_use_page.py")
+    spec = importlib.util.spec_from_file_location("hermes_browser_use_page", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load the page helpers from {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]

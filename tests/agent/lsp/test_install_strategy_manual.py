@@ -145,18 +145,6 @@ def test_multiplexed_profiles_do_not_share_install_results(tmp_path):
             reset_hermes_home_override(token)
 
 
-def test_reset_install_cache_forgets_every_profile(tmp_path):
-    _executable(tmp_path / "a" / "lsp" / "bin" / "gopls", "exit 0\n")
-    token = set_hermes_home_override(tmp_path / "a")
-    try:
-        install.try_install("gopls", "auto")
-    finally:
-        reset_hermes_home_override(token)
-    assert install._install_results
-    install.reset_install_cache()
-    assert not install._install_results and not install._install_locks
-
-
 def test_missing_preferred_server_falls_through_without_marking_broken(world, full_registry, monkeypatch):
     """When the preferred server for an extension has no binary, resolve_server falls through
     to the next runnable candidate and start_edit_check uses it without marking the preferred

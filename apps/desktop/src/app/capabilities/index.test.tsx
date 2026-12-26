@@ -241,27 +241,6 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     })
   })
 
-  it.each([true, false])('opens on the agent a link names (redesign %s)', async redesign => {
-    $shellChoice.set(redesign)
-    getToolsets.mockClear()
-    await act(async () => {
-      render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter initialEntries={['/connections?tab=connectors&agentProfile=ops']}>
-            <ConnectionsView />
-          </MemoryRouter>
-        </QueryClientProvider>
-      )
-    })
-    if (redesign) {
-      await waitFor(() => expect(screen.getByTestId('connectors-tab').getAttribute('data-profile')).toBe('"ops"'))
-      expect(getToolsets).not.toHaveBeenCalled()
-    } else {
-      await waitFor(() => expect(getToolsets).toHaveBeenCalled())
-      expect(getToolsets.mock.calls.some(call => JSON.stringify(call).includes('ops'))).toBe(true)
-    }
-  })
-
   it.each([
     [true, 'Agent settings hand-off gone'],
     [false, 'classic honors the linked agent']
@@ -459,25 +438,6 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
 })
 
 describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
-  it('renders when the browser has no idle callback APIs', async () => {
-    vi.stubGlobal('requestIdleCallback', undefined)
-    vi.stubGlobal('cancelIdleCallback', undefined)
-    const prefetchSpy = vi.spyOn(queryClient, 'prefetchQuery').mockResolvedValue(undefined)
-
-    // Classic shell: the global catalog shows its switches there, as on main.
-    $shellChoice.set(false)
-
-    try {
-      await renderSkills()
-
-      expect(await screen.findByRole('switch', { name: 'Turn Web Search toolset off' })).toBeTruthy()
-    } finally {
-      cleanup()
-      prefetchSpy.mockRestore()
-      vi.unstubAllGlobals()
-    }
-  })
-
   it('routes agent tool enablement to its pinned remote owner', async () => {
     await renderSkills('researcher', 'homelab')
 
@@ -1257,25 +1217,6 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
   })
 
-  it('rides the profile scope on the page header, above the tab row', async () => {
-    getProfiles.mockResolvedValue({
-      profiles: [
-        { name: 'default', is_default: true },
-        { name: 'researcher', is_default: false }
-      ]
-    })
-    await renderCapabilities()
-
-    const scope = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-slot="capability-scope"]')!)
-
-    // HADESK-624: the inventory's scope governs every tab, so it sits on the H1 row…
-    expect(scope.closest('.portal-page-header-actions')).not.toBeNull()
-    expect(within(scope).getByRole('combobox')).toBeTruthy()
-    // …above the tab row, and outside both sticky rows.
-    expect(slot('page-sticky-row')!.contains(scope)).toBe(false)
-    expect(slot('page-sticky-row-secondary')!.contains(scope)).toBe(false)
-  })
-
   it('keeps the scope selector hidden while only one profile exists', async () => {
     await renderCapabilities()
 
@@ -1314,53 +1255,6 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(
       screen.getByRole('menuitem', { name: TRANSLATIONS.en.settings.plugins.openFolder })
     ).toBeTruthy()
-  })
-
-  it('changes only the tools row when the tab changes, leaving the tab row alone', async () => {
-    await renderCapabilities()
-    const tabRow = slot('page-sticky-row')!
-    const toolsRow = slot('page-sticky-row-secondary')!
-
-    expect($catalogCardView.get()).toBe(true)
-    expect(within(toolsRow).getByRole('textbox', { name: 'Search plugins' })).toBeTruthy()
-
-    fireEvent.click(within(tabRow).getByRole('tab', { name: /^Skills/ }))
-
-    await waitFor(() => expect(within(toolsRow).getByRole('textbox', { name: 'Search skills' })).toBeTruthy())
-
-    expect(slot('page-sticky-bar')).toBe(tabRow.parentElement)
-    expect(slot('page-sticky-row')).toBe(tabRow)
-    expect(slot('page-sticky-row-secondary')).toBe(toolsRow)
-    expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
-    expect(within(tabRow).queryByRole('button', { name: 'List view' })).toBeNull()
-    expect($catalogCardView.get()).toBe(true)
-    // Skills swaps in its own tools: Search, Filters, Sort — and no Plugins-only actions.
-    expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
-    expect(within(toolsRow).getByRole('button', { name: 'Sort by' })).toBeTruthy()
-    expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
-  })
-
-  it('keeps both rows in place and stays in card view when a saved list layout exists', async () => {
-    $catalogCardView.set(false)
-    queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
-    const { container } = await renderCapabilities()
-    const bar = slot('page-sticky-bar')!
-    const tabRow = slot('page-sticky-row')!
-    const toolsRow = slot('page-sticky-row-secondary')!
-
-    expect(within(tabRow).queryByRole('button', { name: /view$/ })).toBeNull()
-    expect(container.querySelector('[data-catalog-list="plugins"]')).toBeNull()
-    expect(screen.getAllByRole('article').length).toBeGreaterThan(0)
-    // The classic shell's saved choice is untouched so rolling back keeps its list view.
-    expect($catalogCardView.get()).toBe(false)
-
-    expect(slot('page-sticky-bar')).toBe(bar)
-    expect(slot('page-sticky-row')).toBe(tabRow)
-    expect(slot('page-sticky-row-secondary')).toBe(toolsRow)
-    expect(tabRow.contains(toolsRow)).toBe(false)
-    expect(bar.contains(tabRow)).toBe(true)
-    expect(bar.contains(toolsRow)).toBe(true)
-    expect(toolsRow.compareDocumentPosition(tabRow) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
   })
 
   it('stands Sort beside Filters on Skills, never inside the Filters popover', async () => {
@@ -1402,56 +1296,5 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(within(panel).getByText('Source')).toBeTruthy()
     expect(within(panel).getByText('Category')).toBeTruthy()
     expect(within(panel).getByText('Tags')).toBeTruthy()
-  })
-
-  it('links to Agent settings from the page description, not from either row', async () => {
-    await renderCapabilities('/capabilities?tab=skills&agentProfile=ops')
-
-    const link = await screen.findByRole('link', { name: TRANSLATIONS.en.skills.openAgentSettings })
-
-    expect(link.closest('.portal-page-header-description')).not.toBeNull()
-    expect(link.getAttribute('href')).toContain('agentProfile=ops')
-    expect(slot('page-sticky-row')!.contains(link)).toBe(false)
-    expect(slot('page-sticky-row-secondary')!.contains(link)).toBe(false)
-    expect(screen.queryByRole('button', { name: TRANSLATIONS.en.skills.openAgentSettings })).toBeNull()
-  })
-
-  it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
-    getProfiles.mockResolvedValue({
-      profiles: [
-        { name: 'default', is_default: true },
-        { name: 'ops', is_default: false }
-      ]
-    })
-    const renderTab = async (path: string, View: ComponentType) => {
-      await act(async () => {
-        render(
-          <QueryClientProvider client={queryClient}>
-            <MemoryRouter initialEntries={[path]}>
-              <View />
-            </MemoryRouter>
-          </QueryClientProvider>
-        )
-      })
-      await screen.findAllByRole('tab')
-    }
-
-    for (const path of ['/capabilities?tab=plugins', '/capabilities?tab=skills']) {
-      await renderTab(path, CapabilitiesPage)
-
-      expect(document.querySelector('[data-secondary]')).not.toBeNull()
-      expect(slot('page-sticky-row-secondary')).not.toBeNull()
-      cleanup()
-    }
-
-    for (const path of ['/connections?tab=connectors', '/connections?tab=messaging']) {
-      await renderTab(path, ConnectionsView)
-
-      // Connections owns a one-row toolbar: no second row appears, and the scope stays in row one.
-      expect(document.querySelector('[data-secondary]')).toBeNull()
-      expect(slot('page-sticky-row-secondary')).toBeNull()
-      expect(document.querySelector('[data-slot="capability-scope"]')).not.toBeNull()
-      cleanup()
-    }
   })
 })

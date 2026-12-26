@@ -15,7 +15,7 @@ import zlib
 import pytest
 
 import tools.computer_use.tool as cu_tool
-from tools.computer_use.backend import CaptureResult
+from tools.computer_use.backend import CaptureResult, UIElement
 from tests.computer_use_fakes import NoopBackend
 
 
@@ -156,3 +156,39 @@ class TestScreenshotDedup:
         assert not _is_multimodal(cu_tool._capture_response(_cap(seed=1), session_id="s1"))
         _reset_read_dedup_caches("task", session_id="s1")
         assert _is_multimodal(cu_tool._capture_response(_cap(seed=1), session_id="s1"))
+
+    def test_unchanged_note_does_not_vouch_for_an_earlier_image(self):
+        """Compaction, a resume or an image-less model can drop the earlier frame after this result is written,
+        so the note may only claim what this result carries: equal pixels and where a copy of them is."""
+        cu_tool._capture_response(_cap(seed=1), session_id="s1")
+        summary = json.loads(cu_tool._capture_response(_cap(seed=1), session_id="s1"))["summary"]
+        assert "screen unchanged" in summary and "may no longer be in context" in summary
+        assert "still shows" not in summary
+
+
+def test_control_reference_does_not_replace_matching_window_title():
+    cap = _cap()
+    cap.png_b64 = None
+    cap.elements = [UIElement(1, "AXButton", "Save", (1, 2, 8, 9), "kate")]
+    cap.window_title = cu_tool._format_elements(cap.elements)[0]
+    data = json.loads(cu_tool._capture_response(cap))
+    assert f"window={cap.window_title!r}" in data["summary"]
+    assert data["summary"].endswith(cap.window_title)
+
+
+def test_text_capture_lists_each_control_once_without_losing_any(monkeypatch):
+    """`elements` is the complete list in a text result; the summary must not repeat its rows. The aux vision
+    prompt has no `elements` array, so it keeps them."""
+    monkeypatch.setattr(cu_tool, "_should_route_through_aux_vision", lambda: True)
+    monkeypatch.setattr(cu_tool, "_spill_elements_to_file", lambda cap: "/spill.json")
+    cap = _cap()
+    cap.elements = [UIElement(i, "AXButton", f"Item {i}\nline" + "x" * (i * 3), (0, 0, 0, 0) if i == 2 else (i, 1, 9, 9), "kate")
+                    for i in range(1, 61)]
+    prompts = []
+    monkeypatch.setattr(cu_tool, "_route_capture_through_aux_vision", lambda cap, summary, **kw: prompts.append(summary))
+    data = json.loads(cu_tool._capture_response(cap, max_elements=50))
+    assert data["elements"] == [cu_tool._element_to_dict(e) for e in cap.elements[:50]]
+    assert "Item" not in data["summary"] and "#1 " not in data["summary"]
+    assert "60 interactable element(s)" in data["summary"] and "/spill.json" in data["summary"]
+    assert "truncated to 50 of 60" in data["summary"] and "click by element index" in data["summary"]
+    assert "#1 AXButton" in prompts[0] and "#40 AXButton" in prompts[0]

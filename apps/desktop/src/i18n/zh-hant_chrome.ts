@@ -1,4 +1,5 @@
 import type { TranslationOverrides } from './define-locale'
+import { zhHantPromptCache } from './zh-hant_prompt_cache'
 
 export const zhHantChrome = {
   fileMenu: {
@@ -252,8 +253,6 @@ export const zhHantChrome = {
       statusNeedsInput: '需要輸入',
       statusDelegatingSimple: count => `${count} 個執行中`,
       statusDelegatingAdvanced: count => `${count} 個子代理`,
-      statusBackgroundSimple: '執行中',
-      statusBackgroundAdvanced: '背景工作',
       popoverWorkingSimple: count => `正在撰寫回覆 · ${count} 個任務執行中`,
       popoverWorkingAdvanced: count => `正在撰寫回覆 · ${count} 個子代理執行中`,
       popoverDelegatingSimple: count => `正在收尾 · 剩餘 ${count} 個任務`,
@@ -443,12 +442,7 @@ export const zhHantChrome = {
       closeCommandCenter: '關閉命令中心',
       openCommandCenter: '開啟命令中心',
       showTerminal: '顯示終端機',
-      promptCacheLive: '快取有效',
-      promptCacheCold: '快取失效',
-      promptCacheLiveTitle: until =>
-        `提示快取有效至 ${until} — 下一則訊息會重用它，更便宜也更快開始`,
-      promptCacheColdTitle: '提示快取已失效 — 下一則訊息會以全價重新處理完整提示',
-      togglePromptCache: '提示快取',
+      promptCache: zhHantPromptCache,
       hideTerminal: '隱藏終端機',
       gateway: '閘道',
       backend: '後端',
@@ -597,6 +591,7 @@ export const zhHantChrome = {
     hideStripTab: title => `隱藏 ${title}`,
     lastTabKeptTitle: '保留最後一個分頁',
     resizePanes: '調整窗格大小',
+    closePane: '關閉窗格並保留分頁',
     lastTabKeptBody: '此區域至少需要一個可見分頁。請先顯示另一個分頁，或收合整個側邊欄。',
     toggleStripTab: title => `切換 ${title} 分頁`,
     minimize: '最小化',

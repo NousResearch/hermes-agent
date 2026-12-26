@@ -382,16 +382,26 @@ def test_giant_single_line_match_is_bounded_at_the_engine(tmp_path, engine):
     assert env.max_stdout < _STDOUT_CEILING, f"{engine} sent {env.max_stdout} bytes: the line crossed whole"
 
 
-def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
-    if shutil.which("rg") is None:
-        pytest.skip("rg not installed")
+def _require_grep_offsets():
+    if not shutil.which("grep") or subprocess.run(
+        ["grep", "-nobF", "needle"], input=b"xneedle\n", capture_output=True, check=False
+    ).stdout.strip() != b"1:1:needle":
+        pytest.skip("grep lacks match byte offsets")
+
+
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path, engine):
+    if shutil.which(engine) is None:
+        pytest.skip(f"{engine} not installed")
+    if engine == "grep":
+        _require_grep_offsets()
     (tmp_path / "bundle.js").write_text("q" * 1200 + "needle()" + "z" * 300 + "\n", encoding="utf-8")
     (tmp_path / "cjk.txt").write_text("first\n" + "漢" * 200 + "needle" + "字" * 400 + "\n", encoding="utf-8")
     (tmp_path / "dump.json").write_text('{"k": "' + "x" * _GIANT + "needle" + "y" * 1000 + '"}', encoding="utf-8")
     (tmp_path / "exact.txt").write_text("a" * 494 + "needle\n", encoding="utf-8")
     env = _BashRecordingEnv(str(tmp_path))
     ops = ShellFileOperations(env)
-    ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
 
     previews = {os.path.basename(m.path): m.content
                 for m in ops.search("needle", path=str(tmp_path), target="content").matches}
@@ -400,6 +410,30 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"] and "first" not in previews["cjk.txt"]
     assert all(len(c) <= 500 for c in previews.values())
     assert env.max_stdout < _STDOUT_CEILING
+
+
+def test_grep_fallback_finds_a_value_deep_in_a_pruned_archive(tmp_path):
+    """A pruned archive is one JSON line under a dot-directory: without rg the row showed only its start."""
+    _require_grep_offsets()
+    archive = tmp_path / ".hermes" / "cache" / "pruned" / "s_terminal.json"
+    archive.parent.mkdir(parents=True)
+    archive.write_text(json.dumps({"output": "noise = 1\n" * 400 + "relay_ceiling = 48213\n" + "noise = 2\n" * 400}),
+                       encoding="utf-8")
+    ops = ShellFileOperations(_BashRecordingEnv(str(tmp_path)))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {"grep", "find"}
+    for pattern in ("relay_ceiling", "(?i)RELAY_CEILING"):
+        for root in (archive, archive.parent):
+            result = ops.search(pattern, path=str(root), target="content")
+            assert result.error is None and ["relay_ceiling = 48213" in m.content for m in result.matches] == [True]
+
+
+def test_grep_does_not_rescan_long_lines_with_an_unbounded_regex(tmp_path, monkeypatch):
+    (tmp_path / "events.log").write_text("error timeout " + "error " * 500, encoding="utf-8")
+    ops = ShellFileOperations(_BashRecordingEnv(str(tmp_path)))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {"grep", "find"}
+    monkeypatch.setattr("tools.builtin.files.search.Searcher._window_long_matches", lambda *_: pytest.fail("regex rescan"))
+    result = ops.search("error.*timeout", path=str(tmp_path), target="content")
+    assert result.error is None and len(result.matches) == 1
 
 
 def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_path, monkeypatch):

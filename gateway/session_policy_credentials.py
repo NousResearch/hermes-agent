@@ -376,6 +376,76 @@ def _refuse_or_drop(path, value, route, session, dropped, reported_as):
     dropped.append(tuple(path))
 
 
+# The references an entry authenticates with when it declares no literal key: a re-setup writes a new
+# name (it is derived from the entry), so a replaced name is a replaced credential, not a moved host
+# alone. ``api_key_env`` and ``key_env`` are both accepted by the runtime's entry reader.
+_CREDENTIAL_REFERENCE_KEYS = ('api_key_env', 'key_env')
+
+
+def _credential_references(entry, literal):
+    """The env references an entry authenticates with, plus the fingerprint of its literal key."""
+    return ({key: str(entry.get(key) or '').strip() for key in _CREDENTIAL_REFERENCE_KEYS}, literal)
+
+
+def _route_credential_entry(config, model):
+    """The provider entry the ``model:`` route in *config* takes its credential from, else None."""
+    from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+    provider = str((model or {}).get('provider') or '').strip()
+    return named_custom_provider_config_path(provider, config) if provider else None
+
+
+def replaced_route_endpoint(policy, home, skip=(), frozen_keys=None):
+    """``(field, detail)`` when the profile replaced the endpoint of the provider this session's route
+    pins AND the reference its entry authenticates with; else None.
+
+    A receipt's route is frozen on purpose: ``session_worker_construct.route_runtime`` resolves it inside
+    the frozen config, so a later ``model.base_url`` edit never carries this route's frozen credential to
+    the new host (R2-M2). What that keeps still is the CREDENTIAL — while the profile still declares the
+    entry the route authenticates with, the frozen route keeps dialing where its key was minted. Once the
+    profile has replaced both (a re-setup points that provider at another endpoint and writes a new
+    reference for its key), the frozen route can no longer authenticate where it dials: the turn runs
+    against the retired endpoint with a credential the profile no longer honors, and the provider answers
+    plain HTTP 401 — a failure the app cannot tell apart from a wrong key, and no refusal the user can act
+    on (#168422, #132640). Refuse by name instead, the way a revoked route secret already is.
+
+    A following session's route is the profile's, not the receipt's: its *skip* is its followed sections,
+    and those always carry ``model`` together with ``providers``/``custom_providers``
+    (``FOLLOW_MODEL_SECTIONS``), so a re-setup there is a key rotation the live profile supplies — the
+    same read ``recover_config_secrets`` already gives every other followed secret.
+
+    A route whose entry kept its reference keeps running (the edit moved a host, not the credential), and
+    a route that names no such entry (``custom`` at its own URL, a built-in provider) is not this
+    check's."""
+    if 'model' in skip:
+        return None
+    from gateway.run import _load_gateway_config
+    from hermes_cli.runtime_provider_custom import _entry_url
+    config = json.loads(policy.config_json)
+    model = config.get('model') if isinstance(config.get('model'), dict) else {}
+    selected = _route_credential_entry(config, model)
+    if selected is None:
+        return None
+    frozen = _defined(config, selected)
+    if not isinstance(frozen, dict):
+        return None
+    live = _load_gateway_config(home / 'config.yaml')
+    current_path = _route_credential_entry(live, model)
+    current = _defined(live, current_path) if current_path else _ABSENT
+    if not isinstance(current, dict):
+        return ('model.base_url', "the profile no longer declares this chat's provider endpoint")
+    if _url(_entry_url(frozen)) == _url(_entry_url(current)):
+        return None
+    # The frozen tree holds None for a literal key: compare the fingerprint the durable reference kept.
+    held = (frozen_keys or {}).get((*selected, 'api_key'))
+    key = current.get('api_key')
+    if _credential_references(frozen, held) == _credential_references(
+            current, None if key is None else _fingerprint(key)):
+        return None
+    return ('model.base_url', 'its endpoint and the credential this chat authenticates with were both '
+            'replaced in config.yaml since this session started')
+
+
+
 def _warn_once(reported_as, key, message, *args):
     """Log *message* the first time this process sees *key* for the reference *reported_as*: every turn
     re-reads the same never-pruned reference, so a drop and what it disables would otherwise re-log."""
@@ -402,6 +472,10 @@ def recover_config_secrets(authority, policy, skip=None):
         source = json.loads(ref[len(PREFIX):])
         home = authority_persistence(authority).scope.profile_dir
         _check_scope(authority, source, policy, home, skip)
+        frozen_keys = {tuple(path): fingerprint for path, fingerprint in source['entries']}
+        replaced = replaced_route_endpoint(policy, home, skip, frozen_keys)
+        if replaced is not None:
+            raise AuthorityRefusal('launch_credentials_unavailable', field=replaced[0], detail=replaced[1])
         cached = getattr(authority, '_local_config_secrets', {}).get(ref)
         if cached is not None:
             return {path: value for path, value in cached.items() if path[0] not in skip}

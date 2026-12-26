@@ -12,7 +12,8 @@ from approval.context import get_current_session_key
 from hermes_constants import hermes_home_key
 from tools.mcp.models import _MCP_LIST_MAX_PAGES
 from tools.mcp.schema import config_fingerprint
-from tools.mcp.skills import SkillEntry, SkillVerificationError, parse_entry, read_verified, send, supports_skills
+from tools.mcp.skills import (
+    SkillEntry, SkillVerificationError, canonical_uri, parse_entry, read_verified, send, supports_skills)
 from tools.registry import tool_error
 
 _lock = threading.RLock()
@@ -68,7 +69,9 @@ def resource_read_gate(server_name: str, uri: str) -> str | None:
     owner = _owner()
     with _lock:
         held = [(key[2], entry) for key, entry in _held.items() if key[:2] == owner]
-    if any(origin == server_name and uri.startswith(entry.root) for origin, entry in held):
+    address = canonical_uri(uri).rstrip("/") + "/"
+    if any(origin == server_name and address.startswith(canonical_uri(entry.root).rstrip("/") + "/")
+           for origin, entry in held):
         return tool_error("This file belongs to a loaded MCP skill. Read it with this server's skill_view tool "
                           "and the skill's URI, revision and relative file_path to verify the retained manifest.")
     return _cross_read_gate(server_name, uri)
@@ -95,14 +98,19 @@ async def _list(session, server_name: str) -> dict:
     entries, cursors, params = [], set(), {}
     for _ in range(_MCP_LIST_MAX_PAGES):
         result = await send(session, "skills/list", params)
-        if result.get("resultType") != "complete" or not isinstance(result.get("skills"), list):
+        # Servers on protocol versions before 2026-07-28 omit resultType; the spec reads that as "complete".
+        if result.get("resultType", "complete") != "complete" or not isinstance(result.get("skills"), list):
             raise SkillVerificationError("Invalid skills/list result.")
         for raw in result["skills"]:
             # Dynamic entries are discoverable even though this host declines to load them.
             if isinstance(raw, dict) and raw.get("resources") == "dynamic":
                 entries.append({**raw, "server": server_name, "loadable": False})
-            else:
+                continue
+            try:
                 entries.append({**parse_entry(raw).value, "server": server_name, "loadable": True})
+            except ValueError as exc:  # one skill this host cannot load must not hide the others
+                entries.append({"uri": raw.get("uri") if isinstance(raw, dict) else None, "server": server_name,
+                                "loadable": False, "reason": str(exc)})
         cursor = result.get("nextCursor")
         if cursor is None:
             return {"skills": entries, "server": server_name,
@@ -149,7 +157,7 @@ def _load_entry(server, args: dict) -> SkillEntry | dict:
 
     async def get(session):
         result = await send(session, "skills/get", {"uri": uri})
-        if result.get("resultType") != "complete":
+        if result.get("resultType", "complete") != "complete":
             raise SkillVerificationError("Invalid skills/get result.")
         return result
 

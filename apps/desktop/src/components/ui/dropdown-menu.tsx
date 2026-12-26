@@ -316,12 +316,14 @@ function hasRunningTransformTransition(element: HTMLElement): boolean {
     return false
   }
 
-  return element.getAnimations().some(
-    animation =>
-      animation.playState === 'running' &&
-      'transitionProperty' in animation &&
-      (animation as CSSTransition).transitionProperty === 'transform'
-  )
+  return element
+    .getAnimations()
+    .some(
+      animation =>
+        animation.playState === 'running' &&
+        'transitionProperty' in animation &&
+        (animation as CSSTransition).transitionProperty === 'transform'
+    )
 }
 
 function useViewportHorizontalClamp(

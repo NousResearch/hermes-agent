@@ -69,10 +69,14 @@ function decodePanels(raw: string): Record<string, ChatTool[]> {
  *  entry; one with no entry was never recorded and borrows the last layout. Keyed by the stored id alone (unique across
  *  profiles and machines: a timestamp and a random suffix), so a profile rename keeps every entry and
  *  a deleted profile's entries age out under the bound. */
-export const $chatToolPanels = persistentAtom<Record<string, ChatTool[]>>('hermes.desktop.chatToolPanels.v1', {}, {
-  decode: decodePanels,
-  encode: value => (Object.keys(value).length ? JSON.stringify(value) : null)
-})
+export const $chatToolPanels = persistentAtom<Record<string, ChatTool[]>>(
+  'hermes.desktop.chatToolPanels.v1',
+  {},
+  {
+    decode: decodePanels,
+    encode: value => (Object.keys(value).length ? JSON.stringify(value) : null)
+  }
+)
 
 function remember(chat: string, tools: readonly ChatTool[] | null): void {
   const saved = $chatToolPanels.get()
@@ -118,7 +122,8 @@ export function adoptDraftToolPanel(storedSessionId: string): void {
   draftTools = null
 }
 
-const isChatPaneId = (paneId?: string): boolean => paneId === 'workspace' || Boolean(paneId?.startsWith(TILE_PANE_PREFIX))
+const isChatPaneId = (paneId?: string): boolean =>
+  paneId === 'workspace' || Boolean(paneId?.startsWith(TILE_PANE_PREFIX))
 
 /** Count chat panes currently visible side-by-side in the layout tree. When more than one chat
  *  pane is on screen at once, they share the window's right-hand tool panel: hovering or clicking

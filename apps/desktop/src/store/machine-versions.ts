@@ -159,12 +159,20 @@ function publish(row: DesktopRegistryConnection, result: MachineVersion, target:
   const stored = $machineVersions.get()[row.id]
 
   // A background probe that could not reach a cold machine does not erase what it said when asked.
-  if (!interactive && result.state === 'unknown' && stored?.state === 'known' && answeredTargets.get(row.id) === target) {
+  if (
+    !interactive &&
+    result.state === 'unknown' &&
+    stored?.state === 'known' &&
+    answeredTargets.get(row.id) === target
+  ) {
     return
   }
 
   answeredTargets.set(row.id, target)
-  $machineVersions.setKey(row.id, row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result)
+  $machineVersions.setKey(
+    row.id,
+    row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result
+  )
 }
 
 /** Re-probe one machine (after its update, or on the user's ask). */
@@ -252,7 +260,10 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 }
 
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
-function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
+function probeOpenedMachines(
+  next: Readonly<Record<string, ConnectionSocketState>>,
+  previous: Readonly<Record<string, ConnectionSocketState>>
+) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
     if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
       void refreshMachineVersion(row)

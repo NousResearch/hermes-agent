@@ -720,7 +720,15 @@ describe('applyEverythingUpdate', () => {
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
     checkClientMock.mockReset().mockResolvedValue(status({ behind: 0, updateAvailable: false }))
     updateAllMock.mockReset().mockResolvedValue({ ok: true, results: [] })
-    machineCheckSpy.mockReset().mockResolvedValue({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+    machineCheckSpy
+      .mockReset()
+      .mockResolvedValue({
+        behind: 2,
+        can_apply: true,
+        current_version: '1.0.2',
+        install_method: 'git',
+        update_available: true
+      })
     updateHermesSpy.mockReset().mockResolvedValue({ ok: true, name: 'update' })
     checkHermesUpdateSpy.mockReset().mockResolvedValue({
       install_method: 'git',
@@ -1591,9 +1599,11 @@ describe('startUpdatePoller', () => {
       value: { updates: { check: checkMock, onProgress: onProgressMock } },
       writable: true
     })
-    vi.spyOn(window, 'addEventListener').mockImplementation((event: string, handler: EventListenerOrEventListenerObject) => {
-      listeners[event] = handler as Function
-    })
+    vi.spyOn(window, 'addEventListener').mockImplementation(
+      (event: string, handler: EventListenerOrEventListenerObject) => {
+        listeners[event] = handler as Function
+      }
+    )
     vi.spyOn(window, 'removeEventListener').mockImplementation(() => undefined)
     vi.useFakeTimers()
     stopUpdatePoller()

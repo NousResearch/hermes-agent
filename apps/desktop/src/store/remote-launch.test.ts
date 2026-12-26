@@ -13,7 +13,20 @@ import {
   onRemoteLaunchLiveSessions,
   type RemoteLaunchTarget
 } from './remote-launch'
-import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessionOwnerHint, setSessions } from './session'
+import {
+  $connection,
+  $gatewayState,
+  $messages,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  $sessions,
+  _resetSessionOwnerHintsForTests,
+  requestSessionResume,
+  setMessages,
+  setSelectedStoredSessionId,
+  setSessionOwnerHint,
+  setSessions
+} from './session'
 import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
@@ -28,9 +41,15 @@ const mkTarget = (overrides: Partial<RemoteLaunchTarget> = {}): RemoteLaunchTarg
   ...overrides
 })
 
-function setupDesktop(target: RemoteLaunchTarget | null, opts: { fresh?: boolean; search?: string; browser?: boolean } = {}) {
+function setupDesktop(
+  target: RemoteLaunchTarget | null,
+  opts: { fresh?: boolean; search?: string; browser?: boolean } = {}
+) {
   const listeners: Record<string, Array<(detail?: unknown) => void>> = { logout: [], changed: [], applied: [] }
-  const reg = (name: string) => (fn: (detail?: unknown) => void) => { listeners[name].push(fn); return () => {} }
+  const reg = (name: string) => (fn: (detail?: unknown) => void) => {
+    listeners[name].push(fn)
+    return () => {}
+  }
   window.history.replaceState(null, '', opts.search ? `/${opts.search}` : '/')
   if (opts.browser) {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
@@ -49,8 +68,19 @@ function setupDesktop(target: RemoteLaunchTarget | null, opts: { fresh?: boolean
   return listeners
 }
 
-function saveLive(target: RemoteLaunchTarget, sessions: Array<Record<string, unknown>>, selected: string | null, messages: Array<Record<string, unknown>>) {
-  $connection.set({ baseUrl: target.baseUrl, connectionId: target.connectionId ?? undefined, mode: 'remote', remoteHost: target.remoteHost, ssh: target.sshPort ? { port: target.sshPort } : undefined } as never)
+function saveLive(
+  target: RemoteLaunchTarget,
+  sessions: Array<Record<string, unknown>>,
+  selected: string | null,
+  messages: Array<Record<string, unknown>>
+) {
+  $connection.set({
+    baseUrl: target.baseUrl,
+    connectionId: target.connectionId ?? undefined,
+    mode: 'remote',
+    remoteHost: target.remoteHost,
+    ssh: target.sshPort ? { port: target.sshPort } : undefined
+  } as never)
   $activeGatewayProfile.set(target.profile)
   $gatewayState.set('open')
   setSessions(sessions as never)
@@ -86,15 +116,20 @@ describe('remote-launch single picture', () => {
     const boot = atom({ error: null as null | string, phase: 'init' })
     expect(installRemoteLaunchBoot(boot)).toBe(false)
 
-    saveLive(target, [
-      { id: 's1', title: 'mine', connection_id: 'conn-a', profile: 'default' },
-      { id: 's2', title: 'other-conn', connection_id: 'conn-b', profile: 'default' },
-      { id: 's3', title: 'other-prof', connection_id: 'conn-a', profile: 'work' }
-    ], 's1', [
-      { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'hi' }], pending: true },
-      { id: 'm2', role: 'assistant', parts: [{ type: 'tool-call', toolName: 'ask_user_question', args: {} }] },
-      { id: 'm3', role: 'assistant', parts: [{ type: 'text', text: 'hello' }], pending: true }
-    ])
+    saveLive(
+      target,
+      [
+        { id: 's1', title: 'mine', connection_id: 'conn-a', profile: 'default' },
+        { id: 's2', title: 'other-conn', connection_id: 'conn-b', profile: 'default' },
+        { id: 's3', title: 'other-prof', connection_id: 'conn-a', profile: 'work' }
+      ],
+      's1',
+      [
+        { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'hi' }], pending: true },
+        { id: 'm2', role: 'assistant', parts: [{ type: 'tool-call', toolName: 'ask_user_question', args: {} }] },
+        { id: 'm3', role: 'assistant', parts: [{ type: 'text', text: 'hello' }], pending: true }
+      ]
+    )
 
     expect(localStorage.length).toBe(1)
     expect(localStorage.key(0)).toBe(KEY)
@@ -111,10 +146,15 @@ describe('remote-launch single picture', () => {
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
     try {
       requestSessionResume('twin', { connectionId: 'conn-b', profile: 'default' })
-      saveLive(target, [
-        { id: 'twin', connection_id: 'conn-a', profile: 'default' },
-        { id: 'twin', connection_id: 'conn-b', profile: 'default' }
-      ], 'twin', [{ id: 'from-b', role: 'user', parts: [{ type: 'text', text: 'B' }] }])
+      saveLive(
+        target,
+        [
+          { id: 'twin', connection_id: 'conn-a', profile: 'default' },
+          { id: 'twin', connection_id: 'conn-b', profile: 'default' }
+        ],
+        'twin',
+        [{ id: 'from-b', role: 'user', parts: [{ type: 'text', text: 'B' }] }]
+      )
       const saved = JSON.parse(localStorage.getItem(KEY)!)
       expect(saved.sessions.map((row: { connection_id: string }) => row.connection_id)).toEqual(['conn-a'])
       expect(saved.lastMessages).toEqual([])
@@ -141,10 +181,15 @@ describe('remote-launch single picture', () => {
 
       // Competing row from another connection matching only via lineage alias skips selection and messages.
       _resetSessionOwnerHintsForTests({ storage: true })
-      saveLive(target, [
-        { id: 'only-a', connection_id: 'conn-a', profile: 'default' },
-        { id: 'alias-b', _lineage_root_id: 'only-a', connection_id: 'conn-b', profile: 'default' }
-      ], 'only-a', [{ id: 'from-alias', role: 'user', parts: [{ type: 'text', text: 'X' }] }])
+      saveLive(
+        target,
+        [
+          { id: 'only-a', connection_id: 'conn-a', profile: 'default' },
+          { id: 'alias-b', _lineage_root_id: 'only-a', connection_id: 'conn-b', profile: 'default' }
+        ],
+        'only-a',
+        [{ id: 'from-alias', role: 'user', parts: [{ type: 'text', text: 'X' }] }]
+      )
       const lineage = JSON.parse(localStorage.getItem(KEY)!)
       expect(lineage.lastSessionId).toBeNull()
       expect(lineage.lastMessages).toEqual([])
@@ -171,10 +216,19 @@ describe('remote-launch single picture', () => {
   })
 
   it('hydrates only when every identity field matches, adopts named profile (IbMOb), and clears on any mismatch (IbMOX)', () => {
-    const target = mkTarget({ profile: 'work', remoteKind: 'ssh', baseUrl: '', remoteHost: 'u@box', sshPort: 2222, remoteProfile: 'work' })
+    const target = mkTarget({
+      profile: 'work',
+      remoteKind: 'ssh',
+      baseUrl: '',
+      remoteHost: 'u@box',
+      sshPort: 2222,
+      remoteProfile: 'work'
+    })
     setupDesktop(target)
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
-    saveLive(target, [{ id: 'w1', connection_id: 'conn-a', profile: 'work' }], 'w1', [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'ok' }] }])
+    saveLive(target, [{ id: 'w1', connection_id: 'conn-a', profile: 'work' }], 'w1', [
+      { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'ok' }] }
+    ])
     const raw = localStorage.getItem(KEY)!
 
     // Exact match hydrates and adopts profile before render.
@@ -252,12 +306,19 @@ describe('remote-launch single picture', () => {
       const boot2 = atom({ error: null as null | string, phase: 'init' })
       expect(installRemoteLaunchBoot(boot2)).toBe(true)
 
-      if (trigger === 'logout') { listeners.logout.forEach(fn => fn()) }
-      else if (trigger === 'changed') { listeners.changed.forEach(fn => fn()) }
-      else if (trigger === 'applied') { listeners.applied.forEach(fn => fn()) }
-      else if (trigger === 'manual') { clearRemoteLaunchPicture(true) }
-      else if (trigger === 'connMismatch') { $connection.set({ baseUrl: 'https://other.example', connectionId: 'conn-a', mode: 'remote' } as never) }
-      else { boot2.set({ error: 'auth failed', phase: 'renderer.boot.error' }) }
+      if (trigger === 'logout') {
+        listeners.logout.forEach(fn => fn())
+      } else if (trigger === 'changed') {
+        listeners.changed.forEach(fn => fn())
+      } else if (trigger === 'applied') {
+        listeners.applied.forEach(fn => fn())
+      } else if (trigger === 'manual') {
+        clearRemoteLaunchPicture(true)
+      } else if (trigger === 'connMismatch') {
+        $connection.set({ baseUrl: 'https://other.example', connectionId: 'conn-a', mode: 'remote' } as never)
+      } else {
+        boot2.set({ error: 'auth failed', phase: 'renderer.boot.error' })
+      }
 
       expect(localStorage.getItem(KEY)).toBeNull()
       expect($remoteLaunchActive.get()).toBe(false)
@@ -270,13 +331,43 @@ describe('remote-launch single picture', () => {
   })
 
   it.each([
-    { detail: { connectionId: 'conn-b', reason: 'saved' }, event: 'changed', keeps: true, name: 'a gateway being added' },
-    { detail: { connectionId: 'conn-a', reason: 'saved' }, event: 'changed', keeps: true, name: 'this gateway being renamed' },
-    { detail: { connectionId: 'conn-b', reason: 'removed' }, event: 'changed', keeps: true, name: 'another gateway being removed' },
-    { detail: { connectionId: 'conn-b', reason: 'updated' }, event: 'changed', keeps: true, name: 'another gateway being edited' },
+    {
+      detail: { connectionId: 'conn-b', reason: 'saved' },
+      event: 'changed',
+      keeps: true,
+      name: 'a gateway being added'
+    },
+    {
+      detail: { connectionId: 'conn-a', reason: 'saved' },
+      event: 'changed',
+      keeps: true,
+      name: 'this gateway being renamed'
+    },
+    {
+      detail: { connectionId: 'conn-b', reason: 'removed' },
+      event: 'changed',
+      keeps: true,
+      name: 'another gateway being removed'
+    },
+    {
+      detail: { connectionId: 'conn-b', reason: 'updated' },
+      event: 'changed',
+      keeps: true,
+      name: 'another gateway being edited'
+    },
     { detail: { profile: 'work' }, event: 'applied', keeps: true, name: 'another profile moving' },
-    { detail: { connectionId: 'conn-a', reason: 'removed' }, event: 'changed', keeps: false, name: 'this gateway being removed' },
-    { detail: { connectionId: 'conn-a', reason: 'updated' }, event: 'changed', keeps: false, name: 'this gateway being edited' },
+    {
+      detail: { connectionId: 'conn-a', reason: 'removed' },
+      event: 'changed',
+      keeps: false,
+      name: 'this gateway being removed'
+    },
+    {
+      detail: { connectionId: 'conn-a', reason: 'updated' },
+      event: 'changed',
+      keeps: false,
+      name: 'this gateway being edited'
+    },
     { detail: { profile: 'default' }, event: 'applied', keeps: false, name: 'this profile moving' },
     { detail: {}, event: 'applied', keeps: false, name: 'an apply that names no profile' }
   ])('$name: the picture, the chats on screen and later saves survive: $keeps', ({ detail, event, keeps }) => {
@@ -309,7 +400,9 @@ describe('remote-launch single picture', () => {
 
     try {
       requestSessionResume('c1', { connectionId: 'conn-a', profile: 'work' })
-      saveLive(target, [chat, { id: 'other', connection_id: 'conn-a', profile: 'dad' }], 'c1', [{ id: 'm1', role: 'user', parts: [] }])
+      saveLive(target, [chat, { id: 'other', connection_id: 'conn-a', profile: 'dad' }], 'c1', [
+        { id: 'm1', role: 'user', parts: [] }
+      ])
 
       _resetRemoteLaunchForTests()
       $connection.set(null)
@@ -331,28 +424,68 @@ describe('remote-launch single picture', () => {
     }
   })
 
-  const row = (profile: string, id: string, older?: string) => ({ id, connection_id: 'conn-a', profile, ...(older ? { _lineage_root_id: older } : {}) })
+  const row = (profile: string, id: string, older?: string) => ({
+    id,
+    connection_id: 'conn-a',
+    profile,
+    ...(older ? { _lineage_root_id: older } : {})
+  })
 
   it.each([
-    { hint: undefined, name: "the mapped profile lists the chat's older id", rows: [row('mara', 'tip', 'root'), row('work', 'root')], saves: false },
-    { hint: undefined, name: "the Desktop profile lists the mapped chat's older id", rows: [row('work', 'tip', 'root'), row('mara', 'root')], saves: false },
-    { hint: undefined, name: 'both compressed chats came from one older id', rows: [row('mara', 'tip', 'root'), row('work', 'tip2', 'root')], saves: false },
-    { hint: 'work', name: 'the older id was last opened in the mapped profile', rows: [row('mara', 'tip', 'root')], saves: false },
-    { hint: 'mara', name: 'a mapped chat was started under the Desktop name', rows: [row('work', 'tip', 'root')], saves: true },
-    { hint: undefined, name: 'one profile lists both ids', rows: [row('work', 'tip', 'root'), row('work', 'root')], saves: true }
+    {
+      hint: undefined,
+      name: "the mapped profile lists the chat's older id",
+      rows: [row('mara', 'tip', 'root'), row('work', 'root')],
+      saves: false
+    },
+    {
+      hint: undefined,
+      name: "the Desktop profile lists the mapped chat's older id",
+      rows: [row('work', 'tip', 'root'), row('mara', 'root')],
+      saves: false
+    },
+    {
+      hint: undefined,
+      name: 'both compressed chats came from one older id',
+      rows: [row('mara', 'tip', 'root'), row('work', 'tip2', 'root')],
+      saves: false
+    },
+    {
+      hint: 'work',
+      name: 'the older id was last opened in the mapped profile',
+      rows: [row('mara', 'tip', 'root')],
+      saves: false
+    },
+    {
+      hint: 'mara',
+      name: 'a mapped chat was started under the Desktop name',
+      rows: [row('work', 'tip', 'root')],
+      saves: true
+    },
+    {
+      hint: undefined,
+      name: 'one profile lists both ids',
+      rows: [row('work', 'tip', 'root'), row('work', 'root')],
+      saves: true
+    }
   ])('checks every id of the last chat before saving or reopening it: $name: $saves', ({ hint, rows, saves }) => {
     const target = mkTarget({ profile: 'mara', remoteProfile: 'work' })
     setupDesktop(target)
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
 
     try {
-      if (hint) { setSessionOwnerHint('root', { connectionId: 'conn-a', profile: hint }) }
+      if (hint) {
+        setSessionOwnerHint('root', { connectionId: 'conn-a', profile: hint })
+      }
       saveLive(target, rows, 'tip', [{ id: 'm1', role: 'user', parts: [] }])
       const saved = JSON.parse(localStorage.getItem(KEY)!)
       expect([saved.lastSessionId, saved.lastMessages.length]).toEqual(saves ? ['tip', 1] : [null, 0])
 
       // A picture that names the chat anyway is held to the same rows when it loads.
-      localStorage.setItem(KEY, JSON.stringify({ ...saved, lastMessages: [{ id: 'm1', role: 'user', parts: [] }], lastSessionId: 'tip' }))
+      localStorage.setItem(
+        KEY,
+        JSON.stringify({ ...saved, lastMessages: [{ id: 'm1', role: 'user', parts: [] }], lastSessionId: 'tip' })
+      )
       _resetRemoteLaunchForTests()
       $connection.set(null)
       $gatewayState.set('connecting')
@@ -370,9 +503,12 @@ describe('remote-launch single picture', () => {
     const target = mkTarget()
     setupDesktop(target)
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
-    saveLive(target, [{ id: 'tip', _lineage_ids: ['root', 'tip'], _lineage_root_id: 'root', connection_id: 'conn-a' }], 'root', [
-      { id: 'm1', role: 'user', parts: [] }
-    ])
+    saveLive(
+      target,
+      [{ id: 'tip', _lineage_ids: ['root', 'tip'], _lineage_root_id: 'root', connection_id: 'conn-a' }],
+      'root',
+      [{ id: 'm1', role: 'user', parts: [] }]
+    )
 
     _resetRemoteLaunchForTests()
     $connection.set(null)
@@ -413,7 +549,16 @@ describe('remote-launch single picture', () => {
     saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
     const raw = localStorage.getItem(KEY)!
 
-    for (const opts of [{ search: '?peer=1' }, { search: '?win=hud' }, { search: '?win=secondary' }, { search: '?watch=1' }, { search: '?win=quick' }, { search: '?win=overlay' }, { search: '?win=wake' }, { browser: true }]) {
+    for (const opts of [
+      { search: '?peer=1' },
+      { search: '?win=hud' },
+      { search: '?win=secondary' },
+      { search: '?watch=1' },
+      { search: '?win=quick' },
+      { search: '?win=overlay' },
+      { search: '?win=wake' },
+      { browser: true }
+    ]) {
       vi.resetModules()
       setupDesktop(target, opts)
       const rl = await import('./remote-launch')
@@ -484,9 +629,18 @@ describe('remote-launch single picture', () => {
   it('drops corrupt pictures without throwing (IeVZr), resets provisional hash, and keeps live rows on abort between HTTP and WS (IeQDR)', () => {
     const target = mkTarget()
     const bad = {
-      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
-      lastMessages: [null], lastSessionId: 's1', profile: 'default', remoteHost: '', remoteKind: 'url',
-      remoteProfile: '', sessions: [{ id: 's1', profile: 42 }], sshPort: 22, version: 1
+      baseUrl: target.baseUrl,
+      connectionId: target.connectionId,
+      identity: target.identityFingerprint,
+      lastMessages: [null],
+      lastSessionId: 's1',
+      profile: 'default',
+      remoteHost: '',
+      remoteKind: 'url',
+      remoteProfile: '',
+      sessions: [{ id: 's1', profile: 42 }],
+      sshPort: 22,
+      version: 1
     }
     localStorage.setItem(KEY, JSON.stringify(bad))
     setupDesktop(target)
@@ -518,9 +672,18 @@ describe('remote-launch single picture', () => {
   it('ends provisional state forever on socket open even after a failed first list; unrelated events only delete storage (Iewb9)', () => {
     const target = mkTarget()
     const seed = JSON.stringify({
-      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
-      lastMessages: [], lastSessionId: 'abc', profile: 'default', remoteHost: '', remoteKind: 'url',
-      remoteProfile: '', sessions: [{ id: 'abc', connection_id: 'conn-a', profile: 'default' }], sshPort: 22, version: 1
+      baseUrl: target.baseUrl,
+      connectionId: target.connectionId,
+      identity: target.identityFingerprint,
+      lastMessages: [],
+      lastSessionId: 'abc',
+      profile: 'default',
+      remoteHost: '',
+      remoteKind: 'url',
+      remoteProfile: '',
+      sessions: [{ id: 'abc', connection_id: 'conn-a', profile: 'default' }],
+      sshPort: 22,
+      version: 1
     })
     for (const trigger of ['logout', 'rename', 'applied', 'bootError', 'draftSignInOrFailedSignOut'] as const) {
       localStorage.setItem(KEY, seed)
@@ -539,11 +702,17 @@ describe('remote-launch single picture', () => {
       expect($remoteLaunchActive.get()).toBe(false)
       expect($remoteLaunchPicture.get()).toBeNull()
 
-      if (trigger === 'logout') { listeners.logout.forEach(fn => fn()) }
-      else if (trigger === 'rename') { listeners.changed.forEach(fn => fn()) }
-      else if (trigger === 'applied') { listeners.applied.forEach(fn => fn()) }
-      else if (trigger === 'bootError') { boot.set({ error: 'later sign-in failed', phase: 'renderer.boot.error' }) }
-      else { clearRemoteLaunchPicture(true) }
+      if (trigger === 'logout') {
+        listeners.logout.forEach(fn => fn())
+      } else if (trigger === 'rename') {
+        listeners.changed.forEach(fn => fn())
+      } else if (trigger === 'applied') {
+        listeners.applied.forEach(fn => fn())
+      } else if (trigger === 'bootError') {
+        boot.set({ error: 'later sign-in failed', phase: 'renderer.boot.error' })
+      } else {
+        clearRemoteLaunchPicture(true)
+      }
 
       expect(localStorage.getItem(KEY)).toBeNull()
       expect(window.location.hash).toBe('#/abc')
@@ -557,12 +726,21 @@ describe('remote-launch single picture', () => {
   it('while provisional, abort resets any chat route incl. clicked row with query params and clears provisional resume request, keeping non-chat routes and live rows (Iewb7)', () => {
     const target = mkTarget()
     const seed = JSON.stringify({
-      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
-      lastMessages: [], lastSessionId: 'old', profile: 'default', remoteHost: '', remoteKind: 'url',
-      remoteProfile: '', sessions: [
+      baseUrl: target.baseUrl,
+      connectionId: target.connectionId,
+      identity: target.identityFingerprint,
+      lastMessages: [],
+      lastSessionId: 'old',
+      profile: 'default',
+      remoteHost: '',
+      remoteKind: 'url',
+      remoteProfile: '',
+      sessions: [
         { id: 'old', connection_id: 'conn-a', profile: 'default' },
         { id: 'B', connection_id: 'conn-a', profile: 'default' }
-      ], sshPort: 22, version: 1
+      ],
+      sshPort: 22,
+      version: 1
     })
     // Clicked row B with query params before live list arrived
     localStorage.setItem(KEY, seed)

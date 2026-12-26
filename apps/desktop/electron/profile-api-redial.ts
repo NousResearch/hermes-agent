@@ -17,17 +17,25 @@ export function backupSource(profile: string | null, options: RouteOptionsFor, r
 }
 
 /** The backend an unpinned POST of `path` for `profile` goes to right now. */
-export function profileRequestSource(profile: string | null, path: string, options: RouteOptionsFor, resolve: RemoteRouteFor) {
+export function profileRequestSource(
+  profile: string | null,
+  path: string,
+  options: RouteOptionsFor,
+  resolve: RemoteRouteFor
+) {
   const { backendProfile } = resolveProfileApiRequest(profile, path, options(profile, { method: 'POST', path }))
   const route = resolve(backendProfile)
-  return routeTransferSource(route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route)
+  return routeTransferSource(
+    route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route
+  )
 }
 
 export function checkTransferBackend(expected: string | undefined, current: ResolvedConnectionDescriptor) {
   if (expected === undefined) {
     return
   }
-  const remote = current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
+  const remote =
+    current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
   checkRouteTransferSource(expected, current.mode === 'local' ? null : remote)
 }
 

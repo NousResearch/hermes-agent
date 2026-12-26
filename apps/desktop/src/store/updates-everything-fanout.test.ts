@@ -31,19 +31,25 @@ vi.mock('@/api/system', () => ({
         : new Promise(resolve => {
             racedAsked()
             releaseRaced = () =>
-              resolve({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
+              resolve({
+                behind: 2,
+                can_apply: true,
+                current_version: '1.0.2',
+                install_method: 'git',
+                update_available: true
+              })
           })
       : owner.connectionId === 'hung'
-      ? new Promise(() => undefined)
-      : owner.connectionId === 'dark'
-      ? Promise.reject(new Error('ECONNREFUSED'))
-      : Promise.resolve({
-          behind: owner.connectionId === 'behind' ? 2 : 0,
-          can_apply: true,
-          current_version: '1.0.2',
-          install_method: 'git',
-          update_available: owner.connectionId === 'behind'
-        })
+        ? new Promise(() => undefined)
+        : owner.connectionId === 'dark'
+          ? Promise.reject(new Error('ECONNREFUSED'))
+          : Promise.resolve({
+              behind: owner.connectionId === 'behind' ? 2 : 0,
+              can_apply: true,
+              current_version: '1.0.2',
+              install_method: 'git',
+              update_available: owner.connectionId === 'behind'
+            })
 }))
 
 const { applyEverythingUpdate } = await import('@/store/updates')

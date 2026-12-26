@@ -25,7 +25,9 @@ const REMOTE_AUTH_MODES = new Set<RemoteLaunchTarget['authMode']>(['oauth', 'ssh
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0
 
 function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
-  if (!value || typeof value !== 'object') { return null }
+  if (!value || typeof value !== 'object') {
+    return null
+  }
   const r = value as Record<string, unknown>
   if (
     typeof r.baseUrl !== 'string' ||
@@ -34,7 +36,9 @@ function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
     (r.connectionId !== null && typeof r.connectionId !== 'string') ||
     !REMOTE_KINDS.has(r.remoteKind as RemoteLaunchTarget['remoteKind']) ||
     !REMOTE_AUTH_MODES.has(r.authMode as RemoteLaunchTarget['authMode'])
-  ) { return null }
+  ) {
+    return null
+  }
   return {
     authMode: r.authMode as RemoteLaunchTarget['authMode'],
     baseUrl: r.baseUrl,

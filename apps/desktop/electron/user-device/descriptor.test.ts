@@ -117,7 +117,10 @@ describe('detectDeviceFacts', () => {
 
 describe('hardware', () => {
   const smi = (memory: string) =>
-    host({ findOnPath: name => (name === 'nvidia-smi' ? '/usr/bin/nvidia-smi' : null), run: () => `NVIDIA X, ${memory}\n` })
+    host({
+      findOnPath: name => (name === 'nvidia-smi' ? '/usr/bin/nvidia-smi' : null),
+      run: () => `NVIDIA X, ${memory}\n`
+    })
 
   it('reads each Windows adapter with its own memory and skips virtual ones', () => {
     const key = String.raw`HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`

@@ -1019,6 +1019,20 @@ skills:
 
 Resolved once per session when the system prompt is first built (so the prompt stays cache-stable; edits apply to the next session). Missing or disabled skills warn and are skipped; `--ignore-rules` / `HERMES_IGNORE_RULES=1` suppresses the list. Agent-scoped. See [CLI — persistent auto-load](./cli.mdx#persistent-auto-load-via-config).
 
+### Gate turns on a skill being loaded
+
+`skills.required_load` code-gates a prompt-text discipline ("load the X skill before answering Y questions"). Each rule is `{match: <regex>, skill: <name>, action: block|flag}`. When the typed user message matches `match` (case-insensitive) and `skill` is not loaded this session — no `skill_view` call for it in the session, and not in `auto_load` — the gate fires before any inference:
+
+```yaml
+skills:
+  required_load:
+    - match: '(?i)\b(trade|trading|position|pnl|bybit|freqtrade)\b'
+      skill: trading-ops
+      action: block   # or flag (default): inject a "load trading-ops first" reminder into the turn
+```
+
+`block` vetoes the turn exactly like a `pre_llm_call` hook veto (the typed prompt is withheld, no model call runs); `flag` injects the reminder into the turn's user-message context, so the model loads the skill and answers. The gate fails open: a malformed rule or config error never breaks a turn. Agent-scoped.
+
 ### Skill index description width
 
 The system prompt lists every skill as `name: description`, and that description is the main signal the model uses to pick a skill. Each row shows the first 60 characters by default. Raise it when your skills put their trigger phrases past character 60:

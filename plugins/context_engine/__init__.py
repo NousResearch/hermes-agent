@@ -44,10 +44,14 @@ def configured_engine(config: object) -> str:
 
 
 def _is_context_engine_dir(path: Path) -> bool:
-    """Cheap text heuristic: ``__init__.py`` mentions the context engine contract."""
+    """Cheap text heuristic: ``__init__.py`` mentions the context engine contract.
+
+    The whole file is read: registration sits at the bottom of the module, after
+    whatever docstring the author wrote, so a length cap hides documented engines.
+    """
     init_file = path / "__init__.py"
     try:
-        source = init_file.read_text(errors="replace", encoding="utf-8-sig")[:8192]
+        source = init_file.read_text(errors="replace", encoding="utf-8-sig")
     except OSError:
         return False
     return "register_context_engine" in source or "ContextEngine" in source

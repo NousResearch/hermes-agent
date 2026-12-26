@@ -63,6 +63,7 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_checkpoint": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1324@v1.1.0
     "agent.conversation_compression_feasibility": "module",  # v0.23.0..v1.1.0: agent/agent_runtime_helpers.py:1842@v1.1.0
     "agent.conversation_compression_image_shrink": "module",  # v0.21.6..v1.1.0: agent/turn_request_assembly.py:139@v1.1.0
+    "agent.compaction.conversation_compression_image_shrink": "module",  # canary.20261226T064437Z-v1.1.1: agent/turn_request_assembly.py:139@canary.20261226T064437Z-v1.1.1
     "agent.conversation_compression_manual": "module",  # v0.21.6..v1.1.0: gateway/slash_commands_session.py:867@v1.1.0 (also CLI/TUI /compress: hermes_cli/cli_session_mixin.py:1030, tui_gateway/methods_slash.py:456)
     "agent.conversation_compression_reply_anchor": "module",  # v2026.9.24..v1.1.0: agent/conversation_compression.py:2284@v1.1.0
     "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0

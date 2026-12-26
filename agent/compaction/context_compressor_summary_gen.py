@@ -7,7 +7,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
     AuxiliaryExplicitCancellation,
     aux_interrupt_protection,
@@ -63,7 +63,7 @@ from agent.compaction.context_compressor_tool_summaries import (
     _MAX_PRUNED_SKILL_MARKERS,
     _extract_pruned_skill_names,
 )
-from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.error_classifier import FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement

@@ -15,8 +15,8 @@ from unittest.mock import patch
 import pytest
 
 from agent import relay_runtime
-from agent.compaction import compaction_events, relay_compaction
-from agent.compaction.relay_compaction import COMPACTION_DATA_SCHEMA, emit_compaction_mark
+from agent.compaction import compaction_events
+from agent.compaction.compaction_events import COMPACTION_DATA_SCHEMA, emit_compaction_mark
 from agent.relay_runtime import RelayRuntime, RelaySessionCoordinator
 
 
@@ -140,7 +140,7 @@ def test_no_relay_host_skips_quietly(monkeypatch):
 
 def test_stalled_relay_event_does_not_hold_the_caller(monkeypatch, relay):
     fake, runtime, coordinator = relay
-    monkeypatch.setattr(relay_compaction, "_stalled", False)
+    monkeypatch.setattr(compaction_events, "_stalled", False)
     coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="s1", platform="cli")
     release, finished = threading.Event(), threading.Event()
 

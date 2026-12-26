@@ -201,7 +201,7 @@ def _known_window(agent: Any) -> Optional[int]:
     if type(window) is not int or window <= 0 or not was_context_confirmed(
             window, getattr(compressor, "model", ""), getattr(compressor, "base_url", "")):
         return None  # a default or catalog guess the route's endpoint never confirmed is not its window
-    from agent.context_pin import agent_context_marker
+    from agent.compaction.context_pin import agent_context_marker
     return None if agent_context_marker(agent) else window
 
 

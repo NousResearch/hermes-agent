@@ -1,0 +1,44 @@
+name: iacgenius
+repo: https://github.com/RajaRenga/iacgenius-ce
+subdir: profiles/iacgenius/plugins/iacgenius
+sha: f60755e2ad6181d0a8d7351c782b8035aa43a2b3
+version: "0.2.0"
+title: IaCGenius — validated Terraform/OpenTofu missions
+description: >-
+  IaCGenius runs deterministic Terraform/OpenTofu missions on Hermes: a decision ledger asks the costly or
+  irreversible questions before spend, freezes the agreed scope as one build-sheet hash, grounds
+  every argument on the pinned binary provider schema, runs terraform validate / tflint / checkov /
+  secret scan as evidence, repairs within a bounded budget, and delivers a reviewable PR whose body
+  is the ledger. An IaC Board dashboard tab shows each mission's evidence and next step. The model
+  proposes; the toolchain decides. Disclosure — runs its bundled engine (python -m iacg_desk) as a
+  subprocess, or talks to a local Unix socket when a desk service is configured; reads its own
+  local.json + IACG_* config paths (not secrets); terraform init fetches providers read-only from the
+  public registry into a shared cache; while enabled it refuses terraform/tofu apply and cloud write
+  commands in every terminal call of every session, not only IaCGenius missions; approve, confirm and
+  deliver each raise Hermes's approval prompt so a person must grant them (never model-self-approved);
+  model-supplied tree/out paths are confined to the desk work dir; validation tools run under a
+  secret-free allowlisted env; holds no cloud credentials and never changes cloud state; GitHub
+  delivery uses IACG_GITHUB_TOKEN read through Hermes's secret scope only after the gates and a human
+  approval, then reads the commit back; the board page renders in a sandboxed iframe (scripts allowed,
+  no same-origin access); no telemetry, no self-update.
+maintainer: RajaRenga
+tier: community
+category: tools
+docs_url: https://github.com/RajaRenga/iacgenius-ce/tree/f60755e2ad6181d0a8d7351c782b8035aa43a2b3/profiles/iacgenius/plugins/iacgenius#readme
+image: https://raw.githubusercontent.com/RajaRenga/iacgenius-ce/f60755e2ad6181d0a8d7351c782b8035aa43a2b3/docs/media/marketplace-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/RajaRenga/iacgenius-ce/f60755e2ad6181d0a8d7351c782b8035aa43a2b3/docs/media/screens/01-board.png
+requires_hermes: ">=0.23.1"
+platforms: [linux]
+known_issues:
+  - "Needs terraform (or tofu), tflint and checkov on the PATH; a missing tool is reported as NOT_RUN."
+  - "Replaces iacg-desk and iacg-board: remove those two before installing."
+capabilities:
+  provides_tools:
+    - iacg_mission
+    - iacg_templates
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

@@ -588,11 +588,11 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
 
 # Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend
 # spends its whole page timeout (60 s) on one while the turn waits (#173175). Documents, images and media are
-# not here: some backends do read those.
+# not here: some backends do read those. Nor is .so: manual pages (/man/ld.so) and domain lookups end in it.
 _BINARY_DOWNLOAD_SUFFIXES = frozenset(
     ".safetensors .gguf .ggml .bin .pt .pth .ckpt .onnx .npz .npy .pkl .h5 .tflite .mlmodel .parquet "
     ".zip .7z .rar .tar .gz .tgz .bz2 .tbz2 .xz .txz .zst .lz4 .iso .img .dmg .pkg .deb .rpm .msi .exe .apk "
-    ".appimage .whl .jar .so .dll .dylib".split())
+    ".appimage .whl .jar .dll .dylib".split())
 
 
 def _is_binary_download(url: str) -> bool:

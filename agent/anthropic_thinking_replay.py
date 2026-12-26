@@ -202,20 +202,3 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     rejected.update(current)
     _persist(agent, rejected)
     return sum(strip_rejected_thinking(message, rejected) for message in api_messages)
-
-
-def carry_rejected_thinking_to_session(agent: Any, old_session_id: str) -> None:
-    """Compression publishes the child with the session's initial model_config while its retained
-    tail still holds the rejected canonical rows; carry the fingerprints onto ``agent.session_id``."""
-    cached = getattr(agent, "_anthropic_rejected_thinking", None)
-    if isinstance(cached, tuple) and cached[0] == old_session_id:
-        rejected = set(cached[1])
-    else:
-        from agent.agent_init_session import agent_interface
-        rejected = rejected_thinking_fingerprints(getattr(agent, "_session_db", None), old_session_id,
-                                                  persistence=agent_interface(agent))
-    if not rejected:
-        return
-    rejected |= _rejected(agent)
-    _bind(agent, getattr(agent, "session_id", None), rejected)
-    _persist(agent, rejected)

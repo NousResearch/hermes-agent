@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 from typing import Any
-from persistence.sqlite.conversation._store.compression import get_compression_chain
+from persistence.sqlite.conversation._store.compression import get_compression_chains
 from persistence.sqlite.conversation._store.portability import _get_session_rich_rows_batch
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
 
@@ -14,12 +14,9 @@ def project_compression_tips(
     """Replace each compression root's surfaced fields with its live tip's (root ``started_at`` kept
     for stable ordering), one batched query. ``_lineage_ids`` carries every chain id (a tile may
     hold a MIDDLE segment's id)."""
-    chain_by_root: dict[str, list[str]] = {}  # only roots whose tip differs from themselves
-    for s in sessions:
-        if s.get("end_reason") == "compression":
-            chain = get_compression_chain(db, s["id"])
-            if chain and chain[-1] != s["id"]:
-                chain_by_root[s["id"]] = chain
+    chains = get_compression_chains(db, [s["id"] for s in sessions if s.get("end_reason") == "compression"])
+    # Only roots whose tip differs from themselves.
+    chain_by_root = {root: chain for root, chain in chains.items() if chain and chain[-1] != root}
     tip_rows = (
         _get_session_rich_rows_batch(db,
             {chain[-1] for chain in chain_by_root.values()}, compact_rows=compact_rows,

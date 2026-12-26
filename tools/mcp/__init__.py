@@ -8,6 +8,7 @@ Modules:
 - ``runtime`` / ``policy``: background event loop, process-tree reaping, reconcile, shutdown, trust & retry safety, costs.
 - ``connection`` / ``transport`` / ``handlers``: ``MCPServerTask``, lazy SDK v2 loader, stdio/HTTP/SSE bring-up, OSV check, tool registration & invocation.
 - ``structured_output``: tolerant ``outputSchema`` revalidation, so a result failing its own schema still serves its content.
+- ``extensions`` / ``tasks``: the extensions declared to servers; MCP Tasks, a tool call answered with a task handle is polled to its result.
 - ``schema`` / ``errors`` / ``elicitation`` / ``events`` / ``auth/``: schema/content codecs, error taxonomy & liveness, form elicitation & sampling, webhooks, OAuth 2.1.
 """
 

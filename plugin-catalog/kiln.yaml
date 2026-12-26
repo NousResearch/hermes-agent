@@ -1,0 +1,28 @@
+name: kiln
+title: Kiln
+repo: https://github.com/codeofaxel/Kiln
+sha: a4ced75fd89246f3727b0dcb7ace225a6ae31889
+subdir: plugins/hermes
+description: "Design a part from a sentence or a photo, check it will print, slice it, and run it on your own 3D printer (Bambu Lab, Prusa, Creality, Elegoo, Klipper/Moonraker, OctoPrint, Duet, USB), with a 3D view of the part to turn over. It keeps a version history for each design: try a change on a branch, merge the one you like, and undo the last change. Portable Agent Plugins v1 package: one skill and a stdio MCP server run through uvx from the pinned kiln3d release on PyPI, so uv is required; slicing needs PrusaSlicer, OrcaSlicer or Bambu Studio. Disclosure — talks to printers on your local network or USB (MQTT, HTTP, serial) and starts a print only after you approve it; runs your slicer and OpenSCAD as local child processes; keeps its state in ~/.kiln, including printer access codes and your Kiln sign-in; sends tool calls that need Kiln's servers, and the meshes behind 3D-view links, to api.kiln3d.com (a free Kiln account works, paid plans add depth to some answers); searches model sites (MakerWorld, Thingiverse and others) only when asked; never updates itself (updates come only from `hermes plugins update kiln`); shares nothing on its own until the person says yes: Kiln asks once whether to share anonymous print results and a daily usage report, and `kiln sharing on` or `off` changes the answer; Kiln asks before every print; the optional `kiln install-mcp` command (not needed for a catalog install) edits Claude and Codex config files."
+maintainer: codeofaxel
+tier: community
+category: tools
+requires_hermes: ">=0.22.6"  # 0.22.5 and older cannot open the package guide (Hermes fix 9515798e4, first released in v0.22.6)
+docs_url: https://kiln3d.com/hermes
+version: "1.6.3"  # the kiln3d version plugins/hermes/mcp.json pins at the sha
+image: https://raw.githubusercontent.com/codeofaxel/Kiln/a4ced75fd89246f3727b0dcb7ace225a6ae31889/plugins/hermes/docs/social-preview.png
+screenshots:
+  - https://raw.githubusercontent.com/codeofaxel/Kiln/a4ced75fd89246f3727b0dcb7ace225a6ae31889/plugins/hermes/docs/hermes-3d-view.png
+platforms: [macos, linux]  # Windows: Kiln supports it, but this package was not tried there
+known_issues:
+  - "When Hermes shows Kiln's print-approval question, Kiln may not read Hermes' answer and asks again in the chat. Either way, nothing prints without your yes."
+  - "Printing needs the printer reachable from this computer (same network, or USB). Without one, Kiln still designs, checks and shows parts."
+  - "Slicing needs PrusaSlicer, OrcaSlicer or Bambu Studio installed; Kiln says which is missing."
+  - "The 3D view link lasts about 30 minutes; ask Kiln for a fresh one."
+  - "A Kiln connector named \"kiln\" added in Hermes silently takes the place of this package's server; keep one or the other. Seen on Hermes Desktop 2026-11-03."
+  - "Hermes Desktop's own STL preview can show blank; it is not Kiln's view. Kiln's 3D view is the browser link in the result (free sign-in), and signed out Kiln gives a still picture. Seen 2026-11-03."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

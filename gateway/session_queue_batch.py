@@ -82,7 +82,9 @@ async def ready_batch(authority, ref, live, pending):
     # The priority head may be anywhere in sequence order. It runs alone, never with the waiting FIFO.
     if any(row.get('intent') == 'redirect' for row in queued):
         return []
-    if len(queued) < 2 or live.source.platform == Platform.API_SERVER:
+    # Webhook admissions and webhook-rooted completions each carry independent delivery
+    # obligations and strict session pinning, so they must never be merged into one batch.
+    if len(queued) < 2 or live.source.platform in (Platform.API_SERVER, Platform.WEBHOOK):
         return []
     keys, batch = {}, []
     size = 0

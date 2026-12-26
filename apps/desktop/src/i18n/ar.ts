@@ -177,6 +177,15 @@ export const arOverrides = {
   agents: arCapabilities.agents,
   commandCenter: arCommandCenter.commandCenter,
   messaging: arCommandCenter.messaging,
+  webhooks: {
+    targetProfile: 'الملف الشخصي المستهدف',
+    executingProfile: 'الملف الشخصي المنفّذ',
+    executionProfile: 'ملف التنفيذ الشخصي',
+    botChatHint: 'أقوم بالتسليم إلى Bot Chat المحلي المعتمد. قد يشغّل Bot Chat المستقبِل نموذجه ويتسبب في تكلفة، حتى مع التسليم فقط.',
+    deliverOptions: {
+      'bot-chat': 'Bot Chat'
+    }
+  },
   profiles: arCommandCenter.profiles,
   modelAssignment: arSettings.modelAssignment,
   cron: arCommandCenter.cron,

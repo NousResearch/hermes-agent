@@ -587,6 +587,8 @@ def snapshot_automation(authority, adapter, event, identity):
         'event': {'message_id': identity}, 'provenance': provenance,
         'automation': {'identity': identity, 'owner': owner}}
     envelope['automation'].update(notification)
+    from gateway.webhooks.completion import inherit_webhook
+    envelope.update(inherit_webhook(authority, entry, identity))
     if getattr(event, '_heartbeat_session_id', None):
         envelope['automation']['heartbeat'] = event._heartbeat_session_id
     identities = event.metadata.get('automation_identities')
@@ -662,6 +664,11 @@ def check_automation_route(runner, payload, session_id, available_source, adapte
             or runner.session_store._generate_session_key(available_source) != entry.session_key
             or adapter is None or runner._adapter_for_source(event.source) is not adapter):
         raise AuthorityRefusal('admission_conflict')
+    if 'webhook_root' in envelope:
+        from gateway.webhooks.completion import verify_root
+        from gateway.webhooks.intents import _authorize
+        verify_root(authority, {'target_session_id': authority.logical_owner(session_id)}, envelope)
+        _authorize(authority, envelope, adapter)
     return event.source, entry.session_key
 
 
@@ -754,8 +761,8 @@ def restore_local_automation(authority, ref, row):
     return restore_origin(event, descriptor)
 
 
-async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None,
-                           coalesce=None):
+async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, incarnation=None,
+                           replay=None, coalesce=None):
     """``coalesce``: a predicate over the session's rows; a queued row it accepts answers this
     admission instead of a new write, checked inside the same ordered write. ``replaces``: a queued automation row of the same session this input supersedes (a liveness
     tick carrying the output of the one still waiting). Its cancellation commits in this admission's
@@ -763,6 +770,8 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
     batch absorbs (``QueuedFold``), given the tick admission ids it may sit behind. ``replay``: an
     ``AdmissionReplay`` the write stamps with created-versus-existing."""
     authority._require_admission_open()
+    if coalesce is not None and incarnation is not None:
+        raise AuthorityRefusal('invalid_params')
     payload, entry = snapshot_automation(authority, adapter, event, identity)
     from gateway.session_authority import LiveSession
     sid = (payload.get('local_automation_v1') or payload['native_text_v1']['automation'])['owner']
@@ -819,7 +828,8 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
             epoch=authority.epoch, principal_id='automation:' + entry.session_key, session_id=ref.session_id,
             request_id=identity, payload=payload, gate=gate,
             supersedes=replaces if fold is None else None,
-            fold=None if fold is None else QueuedFold(replaces, frozenset(fold)), hold_result=decision)
+            fold=None if fold is None else QueuedFold(replaces, frozenset(fold)),
+            incarnation=incarnation, hold_result=decision)
         # The replaced row, and whether this write inherited its stored hold (decided in that write).
         replaced[:] = [replaces, decision.held] if created and replaces is not None else []
         if replay is not None:

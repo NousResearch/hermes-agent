@@ -82,7 +82,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
                         hosted=None, fold=None, resumes_hold=False, inherits_hold_from=None,
-                        hold_result=None) -> tuple[dict, bool]:
+                        hold_result=None, incarnation=None) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay. Only the
@@ -128,7 +128,7 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
         raise_gate(gate)
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,
                             request_id=request_id, replaces=replaces, supersedes=supersedes,
-                            api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+                            api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold, incarnation=incarnation)
         # Every way of replacing a held row holds its replacement: the replacement carries its input.
         for previous in (replaces and replaces.admission_id, supersedes, fold and fold.admission_id):
             if previous is not None:

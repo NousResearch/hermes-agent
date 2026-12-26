@@ -14,14 +14,14 @@ def earlier_webhook_build():
     the provider's id header and without this build's ``webhook_identity`` envelope marker."""
     from gateway import session_envelope
     from gateway.platforms import webhook
-    snapshot = session_envelope._snapshot_native
+    snapshot = session_envelope._snapshot_native_source
 
     def unmarked(*args, **kwargs):
         payload = snapshot(*args, **kwargs)
         payload['native_text_v1'].pop('webhook_identity', None)
         return payload
     with ExitStack() as stack:
-        stack.enter_context(patch.object(session_envelope, '_snapshot_native', unmarked))
+        stack.enter_context(patch.object(session_envelope, '_snapshot_native_source', unmarked))
         stack.enter_context(patch.object(
             webhook, '_delivery_id', side_effect=lambda _family, headers, _body: webhook._header_delivery_id(headers)))
         yield

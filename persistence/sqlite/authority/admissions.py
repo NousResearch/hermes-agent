@@ -28,7 +28,7 @@ from persistence.authority.admissions import (
     UnheldMedia,
 )
 from persistence.authority.admissions import AdmissionWait
-from persistence.core.errors import PermanentStoreError
+from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 
 from .._backend import SQLiteStore, register_repository
 from . import _admission_media as media
@@ -38,6 +38,7 @@ from ._runtime import refused, retry_terminal_admission
 
 if TYPE_CHECKING:
     from persistence.gateway.hosted_rooms import HostedMemberGuard
+    from persistence.authority.webhooks import StoreIncarnation
 
 __all__ = ["SQLiteAdmissionRepository"]
 
@@ -82,13 +83,17 @@ class SQLiteAdmissionRepository:
               api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None,
               hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None,
               resumes_hold: bool = False, inherits_hold_from: str | None = None,
-              hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
+              hold_result: AdmissionHold | None = None,
+              incarnation: StoreIncarnation | None = None) -> tuple[AdmissionRecord, bool]:
         with refused():
+            if incarnation is not None and self._store._held is None:
+                raise AuthorityRefusal('admission_conflict')
             row, created = store.admit_session_input(
-                self._store.holder(), epoch=epoch, principal_id=principal_id, session_id=session_id,
+                self._store.holder(reacquire=incarnation is None), epoch=epoch, principal_id=principal_id, session_id=session_id,
                 request_id=request_id, payload=payload, intent=intent, gate=gate, replaces=replaces,
                 supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold,
-                resumes_hold=resumes_hold, inherits_hold_from=inherits_hold_from, hold_result=hold_result)
+                resumes_hold=resumes_hold, inherits_hold_from=inherits_hold_from, hold_result=hold_result,
+                incarnation=incarnation)
         return _record(row), created
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,

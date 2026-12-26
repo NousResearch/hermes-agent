@@ -231,6 +231,15 @@ export const zhHantOverrides = {
   agents: zhHantCapabilities.agents,
   commandCenter: zhHantCommandCenter.commandCenter,
   messaging: zhHantCommandCenter.messaging,
+  webhooks: {
+    targetProfile: '目標設定檔',
+    executingProfile: '執行設定檔',
+    executionProfile: '執行設定檔',
+    botChatHint: '我會投遞到標準的本機 Bot Chat。即使使用僅投遞模式，接收方 Bot Chat 仍可能執行模型並產生費用。',
+    deliverOptions: {
+      'bot-chat': 'Bot Chat'
+    }
+  },
   profiles: zhHantCommandCenter.profiles,
   modelAssignment: {
     saveFailed: 'Hermes 未儲存該模型變更。',

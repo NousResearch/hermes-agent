@@ -291,6 +291,7 @@ def deliver_to_live_owner(
     profile_home: Path | str, owner: dict[str, Any], message: str,
     *, delivery_id: str | None = None, author: dict[str, Any] | None = None,
     notification_category: str = "result", presentation: str | None = None,
+    expected_incarnation: dict | None = None,
 ) -> dict[str, Any]:
     """Return durable admission immediately, without waiting for the owner.
 
@@ -301,7 +302,8 @@ def deliver_to_live_owner(
     state. Reusing an id with a different payload is an error, never an overwrite.
     """
     return _door(authority_delivery, profile_home, owner, message, delivery_id=delivery_id, author=author,
-                 notification_category=notification_category, presentation=presentation)
+                 notification_category=notification_category, presentation=presentation,
+                 expected_incarnation=expected_incarnation)
 
 
 def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], message: str, *, delivery_id: str,
@@ -312,7 +314,7 @@ def settle_held_delivery(profile_home: Path | str, owner: dict[str, Any], messag
 
 
 def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, delivery_id=None, author=None,
-          notification_category="result", presentation=None):
+          notification_category="result", presentation=None, expected_incarnation=None):
     pinned = _owner(profile_home, owner)
     if not isinstance(message, str):
         raise ValueError("message must be a string")
@@ -326,7 +328,8 @@ def _door(call: Callable[[Path, dict], dict], profile_home, owner, message, *, d
         profile=home.name if home.parent.name == "profiles" else "default",
         message=message, **({"session_id": pinned["session_id"]} if pinned["session_id"] else {}),
         **({"author": dict(author)} if author else {}), **({"presentation": presentation} if presentation else {}),
-        **category)), **category}
+        **category,
+        **({'expected_incarnation': expected_incarnation} if expected_incarnation is not None else {}))), **category}
 
 
 def owner_holds_delivery(profile_home: Path | str, record: dict) -> bool:

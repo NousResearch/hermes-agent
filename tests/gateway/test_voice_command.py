@@ -1728,3 +1728,190 @@ class TestPcmToWav:
             assert w.getframerate() == 16000
             # 48kHz -> 16kHz is a 3x decimation of a 1s clip.
             assert w.getnframes() == 16000
+
+
+# =====================================================================
+# Named-channel joins: /voice join <channel name>
+# =====================================================================
+
+class TestVoiceChannelNamedJoin:
+    """`/voice join <name>` resolves a channel by name and joins it without the
+    requester being connected to voice. The unnamed form keeps joining the
+    requester's current channel."""
+
+    @pytest.fixture
+    def runner(self, tmp_path):
+        return _make_runner(tmp_path)
+
+    def _make_discord_event(self, text="/voice join General", chat_id="123",
+                            guild_id=111, user_id="user1"):
+        source = SessionSource(chat_id=chat_id, user_id=user_id, platform=MagicMock())
+        source.platform.value = "discord"
+        source.thread_id = None
+        event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source)
+        event.message_id = "msg42"
+        event.raw_message = SimpleNamespace(guild_id=guild_id, guild=None)
+        return event
+
+    def _make_adapter(self, named=None, user_channel=None):
+        adapter = AsyncMock()
+        adapter.join_voice_channel = AsyncMock(return_value=True)
+        adapter.get_user_voice_channel = AsyncMock(return_value=user_channel)
+        adapter.get_voice_channel_by_name = AsyncMock(return_value=named)
+        adapter.get_first_guild_id = MagicMock(return_value=None)
+        adapter._voice_text_channels = {}
+        adapter._voice_sources = {}
+        adapter._voice_input_callback = None
+        return adapter
+
+    @pytest.mark.asyncio
+    async def test_named_join_works_without_user_presence(self, runner):
+        """The point of the feature: the requester is NOT in voice, the name resolves."""
+        channel = MagicMock()
+        channel.name = "General"
+        adapter = self._make_adapter(named=channel, user_channel=None)
+        event = self._make_discord_event(text="/voice join General")
+        event.source.chat_type = "channel"
+        event.source.chat_name = "Hermes Server / #general"
+        runner.adapters[event.source.platform] = adapter
+
+        result = await runner._handle_voice_channel_join(event, target_name="General")
+
+        assert "General" in result
+        adapter.get_voice_channel_by_name.assert_awaited_once_with(111, "General")
+        adapter.get_user_voice_channel.assert_not_awaited()
+        adapter.join_voice_channel.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_named_join_unknown_channel_reports_name_and_skips_join(self, runner):
+        adapter = self._make_adapter(named=None)
+        event = self._make_discord_event(text="/voice join Nope")
+        runner.adapters[event.source.platform] = adapter
+
+        result = await runner._handle_voice_channel_join(event, target_name="Nope")
+
+        assert "Nope" in result
+        adapter.join_voice_channel.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_named_join_falls_back_to_sole_guild(self, runner):
+        """A named join from a context with no guild (DM / scheduled job) uses the
+        only guild the bot is in."""
+        channel = MagicMock()
+        channel.name = "General"
+        adapter = self._make_adapter(named=channel)
+        adapter.get_first_guild_id = MagicMock(return_value=111)
+        event = self._make_discord_event(text="/voice join General", guild_id=None)
+        runner.adapters[event.source.platform] = adapter
+
+        await runner._handle_voice_channel_join(event, target_name="General")
+
+        adapter.get_first_guild_id.assert_called_once()
+        adapter.get_voice_channel_by_name.assert_awaited_once_with(111, "General")
+        adapter.join_voice_channel.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_named_join_without_guild_context_and_ambiguous_guilds_is_refused(self, runner):
+        adapter = self._make_adapter(named=MagicMock())
+        adapter.get_first_guild_id = MagicMock(return_value=None)
+        event = self._make_discord_event(text="/voice join General", guild_id=None)
+        runner.adapters[event.source.platform] = adapter
+
+        await runner._handle_voice_channel_join(event, target_name="General")
+
+        adapter.get_voice_channel_by_name.assert_not_awaited()
+        adapter.join_voice_channel.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_unnamed_join_still_uses_requesters_channel(self, runner):
+        """Regression guard: bare /voice join must not consult the name resolver."""
+        channel = MagicMock()
+        channel.name = "General"
+        adapter = self._make_adapter(named=MagicMock(), user_channel=channel)
+        event = self._make_discord_event(text="/voice join")
+        runner.adapters[event.source.platform] = adapter
+
+        await runner._handle_voice_channel_join(event)
+
+        adapter.get_user_voice_channel.assert_awaited_once()
+        adapter.get_voice_channel_by_name.assert_not_awaited()
+        adapter.join_voice_channel.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("text,expected", [
+        ("/voice join General", "General"),
+        ("/voice channel General", "General"),
+        ("/voice join Music Lounge", "Music Lounge"),
+        ("/voice JOIN General", "General"),
+        ("/voice join", ""),
+        ("/voice channel", ""),
+    ])
+    async def test_voice_command_parses_optional_channel_name(self, runner, text, expected):
+        captured = {}
+
+        async def _fake_join(event, target_name=""):
+            captured["target"] = target_name
+            return "ok"
+
+        runner._handle_voice_channel_join = _fake_join
+        runner._voice_key_for_source = lambda source: "discord:123"
+        adapter = self._make_adapter()
+        event = self._make_discord_event(text=text)
+        runner.adapters[event.source.platform] = adapter
+
+        await runner._handle_voice_command(event)
+
+        assert captured["target"] == expected
+
+
+class TestDiscordVoiceChannelNameResolution:
+    """`get_voice_channel_by_name` / `get_first_guild_id` on the Discord adapter:
+    exact match wins, a unique substring matches, ambiguity resolves to nothing."""
+
+    GUILD_ID = 111
+
+    def _make_adapter(self, channel_names, guild_id=GUILD_ID):
+        from plugins.platforms.discord.adapter import DiscordAdapter
+        guild = SimpleNamespace(
+            id=guild_id,
+            voice_channels=[SimpleNamespace(name=name) for name in channel_names],
+        )
+        adapter = object.__new__(DiscordAdapter)
+        adapter._client = SimpleNamespace(
+            guilds=[guild],
+            get_guild=lambda gid: guild if gid == guild_id else None,
+        )
+        return adapter
+
+    @pytest.mark.asyncio
+    async def test_exact_match_wins_over_substring(self):
+        adapter = self._make_adapter(["General", "General Chat"])
+        channel = await adapter.get_voice_channel_by_name(self.GUILD_ID, "general")
+        assert channel.name == "General"
+
+    @pytest.mark.asyncio
+    async def test_unique_substring_matches(self):
+        adapter = self._make_adapter(["General", "Music Lounge"])
+        channel = await adapter.get_voice_channel_by_name(self.GUILD_ID, "lounge")
+        assert channel.name == "Music Lounge"
+
+    @pytest.mark.asyncio
+    async def test_ambiguous_substring_returns_none(self):
+        adapter = self._make_adapter(["Music One", "Music Two"])
+        assert await adapter.get_voice_channel_by_name(self.GUILD_ID, "music") is None
+
+    @pytest.mark.asyncio
+    async def test_blank_name_unknown_guild_and_missing_client_return_none(self):
+        adapter = self._make_adapter(["General"])
+        assert await adapter.get_voice_channel_by_name(self.GUILD_ID, "   ") is None
+        assert await adapter.get_voice_channel_by_name(999, "General") is None
+        adapter._client = None
+        assert await adapter.get_voice_channel_by_name(self.GUILD_ID, "General") is None
+
+    def test_first_guild_id_only_when_unambiguous(self):
+        adapter = self._make_adapter(["General"])
+        assert adapter.get_first_guild_id() == self.GUILD_ID
+        adapter._client.guilds.append(SimpleNamespace(id=222, voice_channels=[]))
+        assert adapter.get_first_guild_id() is None
+        adapter._client = None
+        assert adapter.get_first_guild_id() is None

@@ -51,10 +51,12 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
 from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
+from tools.context import is_interrupted
 
 logger = logging.getLogger(__name__)
 
@@ -1225,6 +1227,14 @@ _STOP_ACTION = (
     "rephrase it, and do NOT attempt the same outcome via a different path."
 )
 
+# A verdict or human answer that arrives after the tool executor abandoned the call
+# (deadline timeout or cancellation) is never applied: no command runs, no grant persists.
+_CANCELLED_DECISION_MESSAGE = (
+    "BLOCKED: the approval decision arrived after the tool call was cancelled or timed out, "
+    "so the action was not run and no approval was recorded. Do NOT retry this action; "
+    "issue a fresh call if it is still needed."
+)
+
 _COMMAND_GATE = _GateSpec(
     noun="command", transport=True, user_approved=True, redact_cli=False, pending_keys=True,
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
@@ -1297,6 +1307,15 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     normal, potentially persistent manual behavior.
     """
     verdict = _smart_verdict(command, description, pattern_key, pattern_keys, session_key)
+    if is_interrupted():
+        # The tool executor marked this worker abandoned (timeout or cancellation) while the
+        # guardian call was in flight. Applying the late verdict would dispatch after the
+        # caller already reported the call timed out/cancelled.
+        logger.warning(
+            "Smart approval: guardian verdict %r arrived after the tool call was cancelled or "
+            "timed out; not applying (pattern_key=%s, session=%s)", verdict, pattern_key, session_key)
+        return _denied(_CANCELLED_DECISION_MESSAGE, pattern_key=pattern_key,
+                       description=description, outcome="cancelled", noun=spec.noun), False
     if verdict == "approve":
         _reset_denials(session_key)
         logger.debug(spec.smart_log.format(command=command[:60], description=description, session_key=session_key))
@@ -1316,18 +1335,6 @@ def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: st
     }, True
 
 
-def _kind_field(kind: str, jobs: Optional[list] = None) -> dict:
-    """The card fields: none for a command (its payload is unchanged), ``jobs`` only on a batched card."""
-    return {**({} if kind == "command" else {"kind": kind}), **({"jobs": jobs} if jobs else {})}
-
-
-def _kept_jobs(result: dict, jobs: Optional[list], include) -> dict:
-    """An approved result, with the 1-based jobs a batched card's answer kept (``include``)."""
-    if jobs and include is not None:
-        result["include"] = sorted({int(i) for i in include if 1 <= int(i) <= len(jobs)})
-    return result
-
-
 def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
@@ -1345,29 +1352,6 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
                        noun=spec.noun)
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
-
-
-def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
-                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None) -> dict:
-    """Build display fields from already-redacted command and description."""
-    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-    # permanent or session scope.
-    data = {
-        "command": command, "pattern_key": pattern_key,
-        "pattern_keys": pattern_keys, "description": description,
-        "allow_permanent": allow_permanent,
-        "allow_session": not one_shot,
-        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
-    }
-    if runs_on:
-        data["runs_on"] = runs_on
-        if boundary:
-            data["boundary"] = boundary
-    if smart_denied:
-        data["smart_denied"] = True
-    return data
 
 
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
@@ -1402,13 +1386,19 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     """
     from agent.redact import redact_approval_display
 
-    smart_denied = False
     manual_only = not SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(pattern_keys)
+    smart_denied = False
     if smart and not manual_only:
         result, smart_denied = _smart_gate(spec, command, description, pattern_key, pattern_keys,
                                            session_key, human_present=is_cli or is_gateway or is_ask)
         if result is not None:
             return result
+        if is_interrupted():
+            logger.warning(
+                "approval: tool call was cancelled or timed out before the human could be asked; "
+                "not asking (pattern_key=%s, session=%s)", pattern_key, session_key)
+            return _denied(_CANCELLED_DECISION_MESSAGE, pattern_key=pattern_key,
+                           description=description, outcome="cancelled", noun=spec.noun)
     pending_body = pending_body() if pending_body else None
     # A command the scanners could not read to the end is approved one run at a time: a session or
     # always grant on its key would wave through every later command that trips the scan budget.
@@ -1436,7 +1426,14 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                        outcome=outcome, noun=spec.noun, **extra)
 
     def grant(choice: str, include=None) -> dict:
-        # Consent is an allow-list, not a deny-list: normalize the answer, then refuse anything
+        if is_interrupted():
+            # The answer arrived after the executor abandoned this tool call: it must not
+            # execute or persist a session/always grant (nothing is recorded).
+            logger.warning(
+                "approval: answer %r arrived after the tool call was cancelled or timed out; "
+                "not applying (pattern_key=%s, session=%s)", choice, pattern_key, session_key)
+            return _denied(_CANCELLED_DECISION_MESSAGE, pattern_key=pattern_key,
+                           description=description, outcome="cancelled", noun=spec.noun)        # Consent is an allow-list, not a deny-list: normalize the answer, then refuse anything
         # that is not one of CONSENT_ANSWERS rather than executing it. See the constant for why.
         choice = canonical_approval_choice(choice)
         if choice not in CONSENT_ANSWERS:

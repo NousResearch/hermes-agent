@@ -9,6 +9,11 @@ import pytest
 @pytest.fixture(autouse=True)
 def _isolate(tmp_path, monkeypatch):
     """Redirect HERMES_HOME and clear module caches."""
+    import pm.environments as pm_environments
+
+    # This source checkout has no sealed payload manifest; keep the lazy process
+    # bootstrap's probe out of the real ~/.hermes path.
+    monkeypatch.setattr(pm_environments, "_payload_manifest", lambda root: None)
     hermes_home = tmp_path / ".hermes"
     hermes_home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -593,7 +598,7 @@ class TestAuxInheritsCustomProviderExtraBody:
     approval just because ``auxiliary.approval.extra_body`` is empty. Task/caller keys still win, and a
     request to any other endpoint never inherits it."""
 
-    _PROXY = "https://proxy.example/v1"
+    _PROXY = "http://127.0.0.1:18080/v1"  # local-only approval route still exercises extra_body inheritance
 
     def _config(self, **auxiliary):
         return {
@@ -626,12 +631,15 @@ class TestAuxInheritsCustomProviderExtraBody:
         {"provider": "custom", "model": "some-model", "base_url": _PROXY, "api_key": "sk-x"},
     ], ids=["config-main", "live-runtime"])
     def test_approval_with_empty_task_extra_body_inherits_entry_body(self, tmp_path, main_runtime):
-        _write_config(tmp_path, self._config(approval={"extra_body": {}}))
+        _write_config(tmp_path, self._config(approval={
+            "provider": "custom", "base_url": self._PROXY, "model": "some-model", "extra_body": {}}))
         body = self._sent_extra_body(main_runtime=main_runtime)
         assert body["user"] == "proxy-user"
 
     def test_task_and_caller_keys_win_over_entry(self, tmp_path):
-        _write_config(tmp_path, self._config(approval={"extra_body": {"metadata": {"tier": "task"}}}))
+        _write_config(tmp_path, self._config(approval={
+            "provider": "custom", "base_url": self._PROXY, "model": "some-model",
+            "extra_body": {"metadata": {"tier": "task"}}}))
         body = self._sent_extra_body(extra_body={"user": "caller-user"})
         assert body["user"] == "caller-user"
         assert body["metadata"] == {"tier": "task"}

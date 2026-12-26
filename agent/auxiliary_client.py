@@ -42,6 +42,23 @@ from agent.errors import InvalidProviderResponseError
 from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
+from agent.approval_local_route import (
+    _ApprovalRoute,
+    _acquire_approval_async_slot, _acquire_approval_sync_slot,
+    _apply_approval_timeout, _entry_approval_fence, _guard_local_only_entry,
+    adispatch_approval_chat as _adispatch_approval_chat,
+    dispatch_approval_chat as _dispatch_approval_chat,
+    execute_approval_async as _execute_approval_async, execute_approval_sync as _execute_approval_sync,
+    get_local_only_text_auxiliary_client as _get_local_only_text_auxiliary_client,
+    prepare_approval_request as _prepare_approval_request,
+    resolve_local_only_client as _resolve_local_only_client,
+    run_isolated_approval_async as _run_isolated_approval_async, run_isolated_approval_sync as _run_isolated_approval_sync,
+    _local_only_async_call, _local_only_sync_call, _raise_single_attempt_failure,
+    _with_custom_endpoint_extra_body, _get_task_extra_body,
+    _get_task_timeout, _get_task_no_progress_timeout, _get_task_max_concurrency,
+    _cached_semaphore, _acquire_sync_aux_semaphore, _acquire_async_aux_semaphore, _reset_aux_semaphores,
+    _aux_sync_semaphores, _aux_async_semaphores, _aux_sem_lock,
+)
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,
@@ -195,15 +212,20 @@ def _openai_http_client_kwargs(base_url: Optional[str], *, async_mode: bool = Fa
     return {"http_client": client} if client is not None else {}
 
 
-def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
+def _create_openai_client(*, api_key: str, base_url: str, async_mode: bool = False, **kwargs: Any) -> Any:
     if _aux_probe_active():
         # Availability probe: resolved credentials/base_url are the answer.
         return _AuxProbeClientStub(api_key=api_key, base_url=base_url)
-    kwargs = {**_openai_http_client_kwargs(base_url), **kwargs}
+    if kwargs.get("http_client") is None:
+        kwargs.pop("http_client", None)
+        kwargs = {**_openai_http_client_kwargs(base_url, async_mode=async_mode), **kwargs}
     _apply_required_codex_headers(kwargs, access_token=api_key, base_url=base_url)
     apply_xai_grok_proxy_headers(kwargs, base_url=base_url)
     # Hermes owns aux retry/fallback policy (#54465); disable SDK-internal retries by default.
     kwargs.setdefault("max_retries", 0)
+    if async_mode:
+        from openai import AsyncOpenAI
+        return install_llm_response_hook(AsyncOpenAI(api_key=api_key, base_url=base_url, **kwargs))
     return install_llm_response_hook(OpenAI(api_key=api_key, base_url=base_url, **kwargs))
 
 
@@ -3165,6 +3187,17 @@ def _nous_portal_account_has_fresh_paid_access() -> bool:
 _DEFAULT_TRANSIENT_RETRIES = 2
 _TRANSIENT_RETRY_BACKOFF_BASE = 1.0  # Backoff base (seconds); overridable so tests can zero it out.
 
+# Auxiliary tasks whose route must stay exactly where the operator configured it: one attempt
+# on that route, no same-provider retry, no configured fallback chain, no main-agent-model
+# last resort and no auto-detection/discovery lane. Smart approval gates every flagged command
+# synchronously inside the tool call; a timeout must escalate to the explicit human ask within
+# its own budget instead of retrying or spending on another provider.
+_LOCAL_ONLY_AUX_TASKS = frozenset({"approval"})
+
+
+def _task_is_local_only(task: Optional[str]) -> bool:
+    return task in _LOCAL_ONLY_AUX_TASKS
+
 
 def _transient_retry_count() -> int:
     """Same-provider retries for a transient blip: ``auxiliary.transient_retries``
@@ -3969,6 +4002,8 @@ def _try_payment_fallback(
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Try the auto-detection chain after a payment/credit or connection error, skipping the failed
     provider (and the main-provider path when it maps to the same backend) and the walk's ``skip_lanes``."""
+    if _task_is_local_only(task):
+        return None, None, ""
     skip = failed_provider.lower().strip()
     # The SESSION's provider decides whether discovery is allowed: a live `/model xai-oauth` session
     # over a persisted ``provider: auto`` is a selection, so the disk value alone is not the answer.
@@ -4034,6 +4069,8 @@ def _try_main_agent_model_fallback(
     """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
     so a hung aux model says nothing about the main model's health. Returns (client, model, label) or (None, None, "")."""
+    if _task_is_local_only(task):
+        return None, None, ""
     main_provider = (_read_main_provider() or "").strip()
     main_model = (_read_main_model() or "").strip()
     if main_provider.lower() == "moa":
@@ -4130,7 +4167,7 @@ def _try_configured_fallback_chain(
     """Try auxiliary.<task>.fallback_chain entries in order (each needs ``provider``; model/base_url/api_key optional).
     ``failed_model`` scoping per ``_failed_backend_skip`` (sibling models on the same provider still run after a
     model-scoped failure); this walk's ``skip_lanes`` are passed over. Returns (client, model, label)."""
-    if not task:
+    if not task or _task_is_local_only(task):
         return None, None, ""
     chain = _get_auxiliary_task_config(task).get("fallback_chain")
     if not chain or not isinstance(chain, list):
@@ -4181,7 +4218,7 @@ def _try_configured_fallback_for_unavailable_client(
     """Task fallback_chain when an explicit aux provider cannot build a client (no key/OAuth/pool creds);
     stops at the per-task chain — the main-agent model stays the runtime last resort."""
     explicit = (failed_provider or "").strip().lower()
-    if not task or not explicit or explicit in {"auto"}:
+    if not task or not explicit or explicit in {"auto"} or _task_is_local_only(task):
         return None, None, ""
     return _try_configured_fallback_chain(task, explicit, reason="provider unavailable")
 
@@ -4216,6 +4253,8 @@ def _try_main_fallback_chain(
     """Top-level main-agent fallback chain for a ``provider: auto`` auxiliary call: auto tasks honour the
     user's main fallback policy before the built-in discovery chain; read via ``get_fallback_chain`` so
     ``fallback_providers`` and legacy ``fallback_model`` keep the main agent's order."""
+    if _task_is_local_only(task):
+        return None, None, ""
     try:
         from hermes_cli.config import load_config_readonly
         from hermes_cli.fallback_config import get_fallback_chain
@@ -4407,6 +4446,8 @@ def _resolve_auto_route(
     per-task overrides still win); (2) configured fallback policy — task chain, then the main agent's
     top-level chain; (3) OpenRouter → Nous → custom → Codex → API-key providers, only with no policy
     and no working main client."""
+    if _task_is_local_only(task):
+        return None, None, ""
     runtime = _normalize_main_runtime(main_runtime)
     _warn_stale_openai_base_url(runtime.get("provider", ""))
     main_provider, main_model, base_url, api_key, api_mode = _main_route_target(runtime, task)
@@ -5236,7 +5277,9 @@ def resolve_provider_client(
 # ── Public API ──────────────────────────────────────────────────────────────
 
 def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str, Any]] = None) -> tuple[Optional[OpenAI], Optional[str]]:
-    """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects auxiliary.<task> overrides."""
+    """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects ``auxiliary.<task>`` overrides."""
+    if _task_is_local_only(task):
+        return _get_local_only_text_auxiliary_client(task)
     provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None)
     return resolve_provider_client(
         provider, model=model, explicit_base_url=base_url, explicit_api_key=api_key,
@@ -5971,8 +6014,6 @@ def _resolve_task_provider_model(
     return "auto", resolved_model, None, None, resolved_api_mode
 
 
-_DEFAULT_AUX_TIMEOUT = 30.0
-
 # Reasoning compression models can exceed the default 120 s config timeout, falling back to the
 # deterministic marker. Bounded *floor* for config-derived compression timeouts only; never
 # overrides an explicit per-call timeout.
@@ -6050,41 +6091,6 @@ def _compression_fast_lane_controls(
     return max_tokens, body
 
 
-def _get_task_no_progress_timeout(task: str) -> Optional[float]:
-    """``auxiliary.<task>.no_progress_timeout`` from config, or None when unset/invalid
-    (the Codex and chat-stream watchdogs then keep the built-in ``_AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS``
-    default). Lets an operator widen the substantive-progress window independently of the
-    overall request timeout — see #108104."""
-    if not task:
-        return None
-    raw = _get_auxiliary_task_config(task).get("no_progress_timeout")
-    if raw is None:
-        return None
-    try:
-        value = float(raw)
-    except (ValueError, TypeError):
-        value = 0.0
-    if isinstance(raw, bool) or value <= 0:
-        # Fail clearly: a typo here silently leaving the 60s default is exactly the
-        # "why did my 600s request abort after 60s" confusion the key exists to remove.
-        logger.warning(
-            "auxiliary.%s.no_progress_timeout=%r is not a positive number of seconds; "
-            "using the built-in %.0fs default", task, raw, _AUX_STREAM_NO_PROGRESS_TIMEOUT_SECONDS)
-        return None
-    return value
-
-
-def _get_task_timeout(task: str, default: float = _DEFAULT_AUX_TIMEOUT) -> float:
-    """``auxiliary.<task>.timeout`` from config, else *default*."""
-    if not task:
-        return default
-    raw = _get_auxiliary_task_config(task).get("timeout")
-    if raw is not None:
-        with contextlib.suppress(ValueError, TypeError):
-            return float(raw)
-    return default
-
-
 def _effective_aux_timeout(task: str, timeout: Optional[float]) -> float:
     """Explicit ``timeout`` wins, else config; compression gets a floor so a reasoning model
     summarising a large context isn't cut off."""
@@ -6092,128 +6098,6 @@ def _effective_aux_timeout(task: str, timeout: Optional[float]) -> float:
         return timeout
     effective = _get_task_timeout(task)
     return max(effective, _COMPRESSION_TIMEOUT_FLOOR_SECONDS) if task == "compression" else effective
-
-
-def _with_custom_endpoint_extra_body(
-    extra_body: Optional[dict], provider: str, model: Optional[str], base_url: Optional[str],
-) -> Optional[dict]:
-    """Layer the destination custom provider's ``extra_body`` UNDER the task/caller body.
-
-    The main agent merges a ``custom_providers`` / ``providers:`` entry's ``extra_body`` into every
-    request to that endpoint (``agent_init._merge_custom_provider_extra_body``); an aux request routed
-    to the same entry must carry it too, or a proxy that 400s without e.g. a ``user`` field breaks
-    smart approval, titles and compression (#103738). Resolved per destination with the agent's own
-    matcher, so a fallback to another provider never inherits it; ``auxiliary.<task>.extra_body`` and
-    caller keys win on conflict, as request_overrides win over the entry on the main path."""
-    if not base_url:
-        return extra_body
-    try:
-        from agent.agent_init import _custom_provider_extra_body_for_agent
-        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
-        inherited = _custom_provider_extra_body_for_agent(
-            provider=provider or "", model=model or "", base_url=str(base_url),
-            custom_providers=get_compatible_custom_providers(load_config_readonly()),
-        )
-    except Exception:
-        logger.debug("custom provider extra_body lookup failed for aux request", exc_info=True)
-        return extra_body
-    if not inherited:
-        return extra_body
-    return {**inherited, **(extra_body or {})}
-
-
-def _get_task_extra_body(task: str) -> dict[str, Any]:
-    """Shallow copy of ``auxiliary.<task>.extra_body`` with ``reasoning_effort`` folded into
-    ``reasoning`` unless one is configured (more specific wins). MoA tasks are excluded: their
-    reasoning depth is per-slot in the preset."""
-    task_config = _get_auxiliary_task_config(task)
-    raw = task_config.get("extra_body")
-    result = dict(raw) if isinstance(raw, dict) else {}
-    if "reasoning" in result:
-        return result
-    effort = task_config.get("reasoning_effort")
-    if effort is None or effort == "":
-        return result
-    if task in ("moa_reference", "moa_aggregator"):
-        logger.warning(
-            "auxiliary.%s.reasoning_effort is not supported — MoA reasoning depth is per-slot: set reasoning_effort "
-            "on the preset's reference_models entries / aggregator instead (moa.presets.<name>...). Ignoring.",
-            task,
-        )
-        return result
-    from hermes_constants import parse_reasoning_effort
-    parsed = parse_reasoning_effort(effort)
-    if parsed is not None:
-        result["reasoning"] = parsed
-    else:
-        logger.warning(
-            "auxiliary.%s.reasoning_effort %r is not a valid level (none, minimal, low, medium, high, xhigh, max, ultra) — ignoring",
-            task, effort,
-        )
-    return result
-
-
-# Per-task concurrency limiting: many sessions can spawn background aux calls, and during provider incidents
-# each retries / fans out across the fallback chain, multiplying request volume on already-degraded endpoints.
-# A per-task semaphore caps in-flight calls so retry amplification stays bounded. See #23324.
-# Keyed by profile home as well: the limit is the profile's ``auxiliary.<task>.max_concurrency``, and two
-# multiplexed profiles with different limits would otherwise rebuild (and reset) one shared semaphore.
-_aux_sync_semaphores: dict[tuple[str, str], tuple[int, threading.BoundedSemaphore]] = {}
-_aux_async_semaphores: dict[Any, dict] = {}  # loop -> {(home, task): (limit, sem)} until closed: cache_bounds.live_loop_table
-_aux_sem_lock = threading.Lock()
-
-
-def _get_task_max_concurrency(task: Optional[str]) -> Optional[int]:
-    """``auxiliary.<task>.max_concurrency`` as a positive int, or None. Vision uses this key for
-    its encode/resize CPU pool; its LLM calls stay concurrent."""
-    if not task or task == "vision":
-        return None
-    try:
-        value = int(_get_auxiliary_task_config(task).get("max_concurrency"))
-    except (TypeError, ValueError):  # missing (None) or malformed
-        return None
-    return value if value > 0 else None
-
-
-def _cached_semaphore(store: dict, key: Any, limit: int, factory: Callable[[int], Any]) -> Any:
-    """Return the cached semaphore for ``key``, rebuilding it when the limit changed."""
-    with _aux_sem_lock:
-        entry = store.get(key)
-        if entry is None or entry[0] != limit:
-            store[key] = entry = (limit, factory(limit))
-        return entry[1]
-
-
-def _acquire_sync_aux_semaphore(task: Optional[str]) -> Optional[threading.BoundedSemaphore]:
-    """Get a per-task sync semaphore, rebuilding it after a config change."""
-    limit = _get_task_max_concurrency(task)
-    if limit is None:
-        return None
-    from hermes_constants import hermes_home_key
-    return _cached_semaphore(_aux_sync_semaphores, (hermes_home_key(), task), limit, threading.BoundedSemaphore)
-
-
-def _acquire_async_aux_semaphore(task: Optional[str]):
-    """Get a per-task, per-event-loop async semaphore after config lookup."""
-    limit = _get_task_max_concurrency(task)
-    if limit is None:
-        return None
-    import asyncio
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return None
-    from agent.cache_bounds import live_loop_table
-    from hermes_constants import hermes_home_key
-    tables = live_loop_table(_aux_async_semaphores, loop, _aux_sem_lock)
-    return _cached_semaphore(tables, (hermes_home_key(), task), limit, asyncio.Semaphore)
-
-
-def _reset_aux_semaphores() -> None:
-    """Drop cached semaphores (test helper)."""
-    with _aux_sem_lock:
-        _aux_sync_semaphores.clear()
-        _aux_async_semaphores.clear()
 
 
 # Anthropic-compatible endpoints reached via the OpenAI SDK wrapper; their image content blocks
@@ -6774,14 +6658,17 @@ def _affordable_max_tokens_from_error(exc: Exception) -> Optional[int]:
 
 
 def _create_with_progress(
-    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
+    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = "",
+    approval_route: Optional[_ApprovalRoute] = None, approval_deadline: Optional[float] = None, approval_fence: Any = None,
 ) -> Any:
     """Credit-aware :func:`_create_with_progress_once`: a 402 naming an affordable
     budget retries ONCE with that cap (only ever lowering); anything else re-raises (as a ``_ClassifiedAttempt``
     once the 402 was read)."""
     try:
-        return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider)
+        return _create_with_progress_once(client, kwargs, task, force_stream=force_stream, provider=provider, approval_route=approval_route, approval_deadline=approval_deadline, approval_fence=approval_fence)
     except Exception as exc:
+        if _task_is_local_only(task):
+            raise  # approval makes ONE attempt: no credit-limit retry either
         affordable = _affordable_max_tokens_from_error(exc)
         if affordable is None:
             raise
@@ -6820,10 +6707,13 @@ def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[di
 
 
 def _create_with_progress_once(
-    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
+    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = "",
+    approval_route: Optional[_ApprovalRoute] = None, approval_deadline: Optional[float] = None, approval_fence: Any = None,
 ) -> Any:
     """Stream when reporting progress or forced; only negotiated streams may fall back to plain create."""
     with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
+        if _task_is_local_only(task):
+            return _dispatch_approval_chat(client, kwargs, task, approval_route, approval_deadline, approval_fence)
         return _dispatch_chat(client, kwargs, task, force_stream, provider, clock)
 
 
@@ -7054,11 +6944,15 @@ def _async_client_streams_internally(client: Any) -> bool:
 
 
 async def _acreate_with_progress(
-    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
+    client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = "",
+    approval_route: Optional[_ApprovalRoute] = None, approval_deadline: Optional[float] = None, approval_fence: Any = None,
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
     with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
+        if _task_is_local_only(task):
+            return await _adispatch_approval_chat(
+                client, kwargs, task, approval_route, approval_deadline, approval_fence)
         return await _adispatch_chat(client, kwargs, task, force_stream, provider, clock)
 
 
@@ -7113,9 +7007,14 @@ def _resolve_call_client(
     api_key: Optional[str], resolved_provider: str, resolved_model: Optional[str],
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
     resolved_api_mode: Optional[str], main_runtime: Optional[dict[str, Any]], async_mode: bool,
+    deadline: Optional[float] = None,
 ) -> _ResolvedAuxRoute:
     """Resolve the client for one aux call: vision chain, or cached text client with the
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
+    if _task_is_local_only(task):
+        return _resolve_local_only_client(
+            task, provider=provider, model=model, base_url=base_url, api_key=api_key,
+            async_mode=async_mode, deadline=deadline)
     effective_provider = resolved_provider
     if task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
@@ -7137,7 +7036,7 @@ def _resolve_call_client(
             api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime,
             task=task)
         effective_provider = _effective_provider_for_client(client, resolved_provider)
-        if client is None:
+        if client is None and not _task_is_local_only(task):
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth / credential-pool auth).
             _explicit = (resolved_provider or "").strip().lower()
@@ -7181,6 +7080,7 @@ class _PreparedAuxRequest(NamedTuple):
     effective_timeout: float
     effective_extra_body: dict[str, Any]
     base_info: str
+    approval_route: Optional[_ApprovalRoute] = None
 
 
 def _prepare_aux_request(
@@ -7564,6 +7464,8 @@ def _next_fallback_after_quarantine(
     capacity error): remaining configured entries (task chain, then main chain on auto) before the
     discovery chain, past this walk's ``skip_lanes``. ``task_chain_only`` (explicit-provider auth error)
     stops at the task chain — the user never opted that task into discovery or the main model."""
+    if _task_is_local_only(task):
+        return None, None, ""
     walk = dict(reason="fallback candidate unavailable", failed_base_url=route.base_info,
                 failure_scope=failure_scope, skip_lanes=skip_lanes)
     fb = _try_configured_fallback_chain(task, resolved_provider or "auto", failed_model=failed_model, **walk)
@@ -7583,6 +7485,8 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     this request regardless of user intent. An auth error from an explicit provider may only use the
     task's own configured fallback_chain; it never implies an unconfigured provider hop."""
     task, tag, resolved_provider, first_err = route.task, route.tag, route.resolved_provider, failure.error
+    if _task_is_local_only(task):
+        return None
     is_auto = resolved_provider in {"auto", "", None}
     reason = aux_errors.fallback_label(failure, rung_spent=rung_spent)
     is_capacity_error = reason not in (None, aux_errors.AUTH_ERROR)
@@ -7764,10 +7668,42 @@ def call_llm(
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
     latency_info: Optional[dict[str, int]] = None, data_use: Iterable[str] = (),
+    _deadline: Optional[float] = None, _fence: Optional[Any] = None,
 ) -> Any:
     """Run an auxiliary LLM request, applying the configured task limit.
     ``data_use``: requirements of the conversation data the prompt was built from; joins the session floor."""
-    queue_started_at = time.monotonic()
+    started_at = time.monotonic()
+    if _task_is_local_only(task):
+        queue_started_at = started_at
+        request_started_at = time.monotonic()
+        if latency_info is not None:
+            latency_info["queue_wait_ms"] = _elapsed_ms(queue_started_at, request_started_at)
+        prior_progress_hook = getattr(_aux_progress, "hook", None)
+        with (
+            scoped_runtime_main(main_runtime), bind_session_data_use(data_use),
+            aux_progress_hook(
+                prior_progress_hook
+                if callable(prior_progress_hook)
+                else ((lambda: None) if latency_info is not None else None)
+            ),
+            _aux_thread_local_hook(_aux_dispatch, functools.partial(
+                _stamp_latency_once, latency_info, "provider_dispatch_ms", request_started_at)),
+            _aux_thread_local_hook(_aux_provider_response, functools.partial(
+                _stamp_latency_once, latency_info, "time_to_first_progress_ms", request_started_at)),
+        ):
+            try:
+                return _local_only_sync_call(
+                    task=task, stream=stream, provider=provider, model=model, base_url=base_url,
+                    api_key=api_key, main_runtime=main_runtime, messages=messages,
+                    temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=timeout,
+                    extra_body=extra_body, reasoning_config=reasoning_config,
+                    extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
+                    started_at=started_at, _deadline=_deadline, fence=_fence,
+                )
+            finally:
+                if latency_info is not None:
+                    latency_info["summary_generation_ms"] = _elapsed_ms(request_started_at)
+    queue_started_at = started_at
     semaphore = _acquire_sync_aux_semaphore(task)
     if semaphore is not None:
         semaphore.acquire()
@@ -7794,6 +7730,7 @@ def call_llm(
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, extra_headers=extra_headers, api_mode=api_mode,
                 stream=stream, stream_options=stream_options, route_info=route_info,
+                _deadline=None,
             )
         if stream and semaphore is not None:
             stream_semaphore = semaphore
@@ -7826,12 +7763,30 @@ def _plan_aux_call(
     messages: list, temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     timeout: Optional[float], extra_body: Optional[dict], reasoning_config: Optional[dict],
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
-    route_info: Optional[dict[str, str]],
+    route_info: Optional[dict[str, str]], deadline: Optional[float] = None, fence: Any = None,
 ) -> tuple[_PreparedAuxRequest, dict[str, Any], dict[str, Any]]:
     """Shared head of both call impls: prepare the request and bundle the kwargs the recovery
     drivers pass to ``_retry_same_provider_*`` / ``_call_fallback_candidate_*``. One immutable
     runtime snapshot for keying/resolution/retries/fallbacks, so a concurrent /model switch
     can't mix key and client from different runtimes."""
+    if _task_is_local_only(task):
+        req = _prepare_approval_request(
+            task, provider=provider, model=model, base_url=base_url, api_key=api_key,
+            messages=messages, temperature=temperature, max_tokens=max_tokens, tools=tools,
+            timeout=timeout, extra_body=extra_body, reasoning_config=reasoning_config,
+            extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
+            async_mode=async_mode, deadline=deadline, fence=fence)
+        candidate_kwargs = dict(
+            task=task, messages=messages, temperature=temperature, max_tokens=max_tokens,
+            tools=tools, effective_timeout=req.effective_timeout,
+            effective_extra_body=req.effective_extra_body, reasoning_config=reasoning_config,
+        )
+        retry_kwargs = dict(
+            candidate_kwargs, resolved_base_url=req.resolved_base_url,
+            resolved_api_key=req.resolved_api_key, resolved_api_mode=req.resolved_api_mode,
+            main_runtime={}, final_model=req.final_model, extra_headers=extra_headers,
+        )
+        return req, retry_kwargs, candidate_kwargs
     main_runtime = _normalize_main_runtime(main_runtime)
     req = _prepare_aux_request(
         task, provider=provider, model=model, base_url=base_url, api_key=api_key,
@@ -7905,18 +7860,28 @@ def _call_llm_impl(
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     extra_headers: Optional[dict[str, str]] = None, api_mode: str | None = None, stream: bool = False,
     stream_options: dict | None = None, route_info: Optional[dict[str, str]] = None,
+    _deadline: Optional[float] = None,
 ) -> Any:
     """Centralized synchronous LLM call: resolve provider/model, auth, kwargs, fallbacks.
     task: aux task whose provider:model comes from config (ignored if provider set); api_mode
     overrides task config; timeout=None reads auxiliary.{task}.timeout; extra_headers override
     client defaults. stream=True returns the raw SDK stream (caller consumes/falls back)
     instead of a validated response. RuntimeError if no provider is configured."""
+    started_at = time.monotonic()
+    if _task_is_local_only(task):
+        return _local_only_sync_call(
+            task=task, stream=stream, provider=provider, model=model, base_url=base_url, api_key=api_key,
+            main_runtime=main_runtime, messages=messages, temperature=temperature, max_tokens=max_tokens,
+            tools=tools, timeout=timeout, extra_body=extra_body, reasoning_config=reasoning_config,
+            extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
+            started_at=started_at, _deadline=_deadline)
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
         task, async_mode=False, provider=provider, model=model, base_url=base_url,
         api_key=api_key, main_runtime=main_runtime, messages=messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=timeout,
         extra_body=extra_body, reasoning_config=reasoning_config,
         extra_headers=extra_headers, api_mode=api_mode, route_info=route_info,
+        deadline=_deadline,
     )
     client, kwargs, request_provider = req.client, req.kwargs, req.request_provider
     # Streaming path (MoA aggregator): return the raw SDK stream, skipping validation and the fallback
@@ -8058,8 +8023,19 @@ async def async_call_llm(
     temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     route_info: Optional[dict[str, str]] = None, data_use: Iterable[str] = (),
+    _deadline: Optional[float] = None,
 ) -> Any:
     """Run an asynchronous auxiliary LLM request under the configured limit (``data_use``: see call_llm)."""
+    started_at = time.monotonic()
+    if _task_is_local_only(task):
+        with scoped_runtime_main(main_runtime), bind_session_data_use(data_use):
+            return await _local_only_async_call(
+                task=task, provider=provider, model=model, base_url=base_url, api_key=api_key,
+                main_runtime=main_runtime, messages=messages, temperature=temperature,
+                max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
+                reasoning_config=reasoning_config, route_info=route_info,
+                started_at=started_at, _deadline=_deadline,
+            )
     semaphore = _acquire_async_aux_semaphore(task)
     if semaphore is not None:
         await semaphore.acquire()
@@ -8070,6 +8046,7 @@ async def async_call_llm(
                 main_runtime=main_runtime, messages=messages, temperature=temperature,
                 max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
                 reasoning_config=reasoning_config, route_info=route_info,
+                _deadline=None,
             )
     finally:
         if semaphore is not None:
@@ -8082,15 +8059,25 @@ async def _async_call_llm_impl(
     temperature: Optional[float] = None, max_tokens: int | None = None, tools: list | None = None,
     timeout: float | None = None, extra_body: dict | None = None, reasoning_config: Optional[dict] = None,
     route_info: Optional[dict[str, str]] = None,
+    _deadline: Optional[float] = None,
 ) -> Any:
     """Centralized asynchronous LLM call; see call_llm() for full documentation.
     No per-request header / api_mode override on the async entry point."""
+    started_at = time.monotonic()
+    if _task_is_local_only(task):
+        return await _local_only_async_call(
+            task=task, provider=provider, model=model, base_url=base_url, api_key=api_key,
+            main_runtime=main_runtime, messages=messages, temperature=temperature,
+            max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
+            reasoning_config=reasoning_config, route_info=route_info,
+            started_at=started_at, _deadline=_deadline)
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
         task, async_mode=True, provider=provider, model=model, base_url=base_url,
         api_key=api_key, main_runtime=main_runtime, messages=messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=timeout,
         extra_body=extra_body, reasoning_config=reasoning_config,
         extra_headers=None, api_mode=None, route_info=route_info,
+        deadline=_deadline,
     )
     client, kwargs, request_provider = req.client, req.kwargs, req.request_provider
     _force_stream_async = _provider_requires_stream(request_provider, req.base_info or req.resolved_base_url)
@@ -8109,6 +8096,11 @@ async def _async_call_llm_impl(
     if exc is None:
         return resp
     failure = _primary_failure(req, exc)
+    if _task_is_local_only(task):
+        logger.warning(
+            "Auxiliary %s (async): local-only task; one attempt on %s failed (%s), no retry or provider fallback",
+            task, req.base_info or req.resolved_provider, failure.error)
+        _raise_single_attempt_failure(client, failure, " (async)")
     # The async Codex adapter wraps the sync stream via to_thread: same TimeoutError here.
     if _should_retry_same_provider(task, failure, " (async)"):
         logger.info("Auxiliary %s (async): transient transport error; retrying "

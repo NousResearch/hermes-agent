@@ -766,10 +766,68 @@ class TestSendVoice:
             assert uploaded_path == mp3_path
             send_payload = adapter._http_client.post.call_args_list[1].kwargs["json"]
             assert send_payload["type"] == "audio"
+            # Meta Cloud API: only an explicit ``voice: true`` renders the voice-note bubble (#80052).
+            assert send_payload["audio"]["voice"] is True
         finally:
             _os.unlink(mp3_path)
             if _os.path.exists(opus_path):
                 _os.unlink(opus_path)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_voice, expect_voice", [(None, True), (True, True), (False, False)])
+    async def test_send_voice_local_ogg_sets_voice_flag_unless_plain_audio(self, is_voice, expect_voice):
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(side_effect=[
+            _mock_upload_response("voice_id"),
+            _mock_message_response(),
+        ])
+        ogg_path = _tmpfile(".ogg", content=b"OggS")
+        try:
+            result = await adapter.send_voice("15551234567", ogg_path, is_voice=is_voice)
+            assert result.success is True
+            send_payload = adapter._http_client.post.call_args_list[1].kwargs["json"]
+            assert send_payload["type"] == "audio"
+            assert send_payload["audio"].get("voice", False) is expect_voice
+        finally:
+            _os.unlink(ogg_path)
+
+    @pytest.mark.asyncio
+    async def test_send_voice_plain_mp3_never_sets_voice_flag(self):
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(side_effect=[
+            _mock_upload_response("audio_id"),
+            _mock_message_response(),
+        ])
+        adapter._convert_to_opus = AsyncMock()
+        mp3_path = _tmpfile(".mp3", content=b"ID3")
+        try:
+            result = await adapter.send_voice("15551234567", mp3_path, is_voice=False)
+            assert result.success is True
+            adapter._convert_to_opus.assert_not_called()
+            send_payload = adapter._http_client.post.call_args_list[1].kwargs["json"]
+            assert "voice" not in send_payload["audio"]
+        finally:
+            _os.unlink(mp3_path)
+
+    @pytest.mark.asyncio
+    async def test_send_voice_mp3_without_ffmpeg_falls_back_without_voice_flag(self):
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(side_effect=[
+            _mock_upload_response("audio_id"),
+            _mock_message_response(),
+        ])
+        adapter._convert_to_opus = AsyncMock(return_value=None)
+        mp3_path = _tmpfile(".mp3", content=b"ID3")
+        try:
+            result = await adapter.send_voice("15551234567", mp3_path)
+            assert result.success is True
+            send_payload = adapter._http_client.post.call_args_list[1].kwargs["json"]
+            assert "voice" not in send_payload["audio"]
+        finally:
+            _os.unlink(mp3_path)
 
 
 # ---------------------------------------------------------------------------

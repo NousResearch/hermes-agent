@@ -586,7 +586,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     async def _send_media(
         self, chat_id: str, media_kind: str, *, media_id: Optional[str] = None,
         media_link: Optional[str] = None, caption: Optional[str] = None,
-        filename: Optional[str] = None, reply_to: Optional[str] = None,
+        filename: Optional[str] = None, reply_to: Optional[str] = None, voice: bool = False,
     ) -> SendResult:
         """POST a media message referencing exactly one of an uploaded ``media_id`` or a public
         ``link``. Caption is accepted on image/video/document; filename on document only."""
@@ -599,6 +599,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             media_block["caption"] = caption
         if filename and media_kind == "document":
             media_block["filename"] = filename
+        if voice and media_kind == "audio":
+            media_block["voice"] = True  # Meta: OGG/OPUS + voice=true renders a native voice note
         return await self._post_message_result(
             self._outbound_payload(chat_id, media_kind, media_block, reply_to),
             fail_log="[whatsapp_cloud] media send failed",
@@ -609,7 +611,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     async def _send_media_from_path_or_link(
         self, chat_id: str, source: str, media_kind: str, *, caption: Optional[str] = None,
         filename: Optional[str] = None, reply_to: Optional[str] = None,
-        mime_type: Optional[str] = None,
+        mime_type: Optional[str] = None, voice: bool = False,
     ) -> SendResult:
         """HTTPS URL → ``link`` send (one fewer round trip); local path → upload + ``id`` send.
         Local sends are indexed in ``rich_sent_store`` so a later quote of the attachment can be
@@ -620,7 +622,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if err:
                 return SendResult(success=False, error=err)
             ref = {"media_id": media_id}
-        result = await self._send_media(chat_id, media_kind, caption=caption, filename=filename, reply_to=reply_to, **ref)
+        result = await self._send_media(chat_id, media_kind, caption=caption, filename=filename, reply_to=reply_to, voice=voice, **ref)
         if result.success and result.message_id and "media_id" in ref:
             mime = mime_type or mimetypes.guess_type(source)[0] or _DEFAULT_MIME.get(media_kind, "application/octet-stream")
             await rich_sent_store.record_media_async(chat_id, result.message_id, [(source, mime)])
@@ -659,14 +661,16 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             if opus_path:
                 try:
                     return await self._send_media_from_path_or_link(
-                        chat_id, opus_path, "audio", caption=caption, reply_to=reply_to, mime_type="audio/ogg; codecs=opus",
+                        chat_id, opus_path, "audio", caption=caption, reply_to=reply_to, mime_type="audio/ogg; codecs=opus", voice=True,
                     )
                 finally:
                     with contextlib.suppress(OSError):  # the .ogg is a transient artifact next to the source MP3
                         os.unlink(opus_path)
             # No ffmpeg (warn-once logged in _convert_to_opus) → MP3 attachment.
             mime_type = "audio/mpeg"
-        return await self._send_media_from_path_or_link(chat_id, audio_path, "audio", caption=caption, reply_to=reply_to, mime_type=mime_type)
+        is_ogg = audio_path.lower().split("?")[0].endswith((".ogg", ".opus", ".oga"))
+        return await self._send_media_from_path_or_link(chat_id, audio_path, "audio", caption=caption, reply_to=reply_to,
+                                                        mime_type=mime_type, voice=bool(is_ogg and is_voice is not False))
 
     async def _convert_to_opus(self, mp3_path: str) -> Optional[str]:
         """MP3 → ``audio/ogg; codecs=opus`` sibling file; None if ffmpeg is missing or fails. The

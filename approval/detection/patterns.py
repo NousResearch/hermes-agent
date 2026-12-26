@@ -17,7 +17,8 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
-from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
+from approval.detection.git_options import (
+    _GIT, _GIT_CHECKOUT_ARGS, _GIT_PUSH, _GIT_PUSH_ARGS, _GIT_PUSH_OWN_ARGS, _join_escaped_word_chars)
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
@@ -523,6 +524,7 @@ _PS_EXE_AT_COMMAND_POSITION = (
 
 # An argument may open with a quote the shell strips (`"-f"`, `'+main'`, `"--force"`).
 _GIT_PUSH_ARG_START = r'''\s["']?'''
+_GIT_PUSH_MIRROR_DESCRIPTION = "git push --mirror/--prune (deletes remote branches missing locally)"
 _DEV_TCP_REDIRECT_DESCRIPTION = "reverse shell via /dev/tcp or /dev/udp redirect"
 # PowerShell verbs/aliases that write a registry key when given a provider path.
 _REG_WRITE_VERB = r'(?:sp|si|ni|set-item|new-item|md|mkdir)'
@@ -838,6 +840,12 @@ DANGEROUS_PATTERNS = [
     # --ha, --har): --hard is the only reset mode starting with "h", and `--help` is special-cased
     # by git before mode resolution.
     (rf'{_GIT}reset\s+--h(?:a(?:r(?:d)?)?)?\b', "git reset --hard (destroys uncommitted changes)"),
+    # --mirror force-updates every remote ref and deletes the ones absent locally; --prune deletes them.
+    # Unambiguous abbreviations count (`--mirr`, `--pru`); `git fetch --prune` only drops tracking refs.
+    # Listed before the force-push rules: the first match is what the user is asked about, and an
+    # approved force push must not cover deleting branches (`--force --mirror`).
+    (rf'{_GIT_PUSH}{_GIT_PUSH_OWN_ARGS}{_GIT_PUSH_ARG_START}--(?:m(?:i(?:r(?:r(?:or?)?)?)?)?|pru(?:ne?)?)(?![\w=-])',
+     _GIT_PUSH_MIRROR_DESCRIPTION),
     # Git force push. The flag search is bounded to the PUSH's own command segment, so a LATER
     # command's `-f` (grep -f, pkill -f) no longer trips the force-push prompt on a plain push.
     # The short form takes git's combined spelling (`-qf`), and the `+refspec` force spelling is a
@@ -852,6 +860,14 @@ DANGEROUS_PATTERNS = [
     # whole blank run sits between the option and its value (`-o  +foo`).
     (rf'{_GIT_PUSH}{_GIT_PUSH_ARGS}(?<!\s)(?<!\s-o)(?<!\s--push-option)\s+["\']?\+[^\s;&|\n]+',
      "git force push (rewrites remote history)"),
+    # Forced checkout/switch throws away uncommitted edits like `reset --hard`; without the flag git
+    # refuses instead, so a plain branch change stays ungated. A short cluster is read up to `b`/`c`,
+    # whose value is the rest of the word (`-bf` creates branch "f"); `--force-create` still refuses.
+    # `git checkout-index -f` is another command.
+    (rf'{_GIT}checkout(?=\s){_GIT_CHECKOUT_ARGS}{_GIT_PUSH_ARG_START}(?:-[ad-z0-9]*f|--f(?:o(?:r(?:ce?)?)?)?(?![\w=-]))',
+     "git checkout --force (discards uncommitted changes)"),
+    (rf'{_GIT}switch(?=\s){_GIT_CHECKOUT_ARGS}{_GIT_PUSH_ARG_START}(?:-[abd-z0-9]*f|--(?:force|di[a-z-]*)(?![\w=-]))',
+     "git switch --discard-changes (discards uncommitted changes)"),
     # `hermes config set` can rewrite the agent's own approval policy (approvals.mode, approvals.deny,
     # command_allowlist) — gate it like the file-tool path so a default empty deny list is not an open door.
     # Anchored to a real INVOCATION: the command must BE `hermes config set <policy key>`. The
@@ -951,6 +967,7 @@ _REMOVED_PATTERN_KEY_ALIASES = {
 _PATTERN_KEY_ALIASES: dict[str, set[str]] = {}
 for _canonical_key, _legacy_key in [
     (d, p.split(r'\b')[1] if r'\b' in p else p[:20]) for p, d in ((p.replace(_GIT, r'\bgit\s+'), d) for p, d in DANGEROUS_PATTERNS)
+    if d != _GIT_PUSH_MIRROR_DESCRIPTION  # newer than those keys: a stored `git\\s+push` approved force pushes only
 ] + list(_REMOVED_PATTERN_KEY_ALIASES.items()):
     _PATTERN_KEY_ALIASES.setdefault(_canonical_key, set()).update({_canonical_key, _legacy_key})
     _PATTERN_KEY_ALIASES.setdefault(_legacy_key, set()).update({_legacy_key, _canonical_key})

@@ -82,6 +82,76 @@ class TestGmiModelMetadata:
         assert result == 409600
 
 
+# GMI Cloud's models.dev entry (provider id "gmicloud"), trimmed to the fields Hermes reads.
+_GMICLOUD_MODELS_DEV = {
+    "gmicloud": {
+        "id": "gmicloud",
+        "name": "GMI Cloud",
+        "api": "https://api.gmi-serving.com/v1",
+        "models": {
+            "anthropic/claude-sonnet-4.6": {
+                "id": "anthropic/claude-sonnet-4.6",
+                "name": "Claude Sonnet 4.6",
+                "family": "claude-sonnet",
+                "attachment": True,
+                "reasoning": True,
+                "tool_call": True,
+                "modalities": {"input": ["text", "image"], "output": ["text"]},
+                "limit": {"context": 409600, "output": 128000},
+            },
+        },
+    },
+}
+
+
+class TestGmiModelsDevCatalog:
+    """GMI is keyed "gmicloud" on models.dev, so the profile must declare that id."""
+
+    def test_capabilities_come_from_the_gmicloud_entry(self):
+        from agent.models_dev import get_model_capabilities, lookup_models_dev_context
+
+        with patch("agent.models_dev.fetch_models_dev", return_value=_GMICLOUD_MODELS_DEV):
+            caps = get_model_capabilities("gmi", "anthropic/claude-sonnet-4.6")
+            context = lookup_models_dev_context("gmi", "anthropic/claude-sonnet-4.6")
+
+        assert caps is not None
+        assert caps.supports_vision is True
+        assert caps.supports_reasoning is True
+        assert caps.max_output_tokens == 128000
+        assert context == 409600
+
+    def test_endpoint_miss_falls_back_to_models_dev_context(self):
+        with patch(
+            "agent.model_metadata.get_cached_context_length",
+            return_value=None,
+        ), patch(
+            "agent.model_metadata.fetch_endpoint_model_metadata",
+            return_value={},
+        ), patch(
+            "agent.model_metadata.fetch_model_metadata",
+            return_value={},
+        ), patch(
+            "agent.models_dev.fetch_models_dev",
+            return_value=_GMICLOUD_MODELS_DEV,
+        ):
+            result = get_model_context_length(
+                "anthropic/claude-sonnet-4.6",
+                base_url="https://api.gmi-serving.com/v1",
+                api_key="gmi-test-key",
+                provider="gmi",
+            )
+
+        assert result == 409600
+
+    def test_vision_model_receives_images_natively(self):
+        from agent.image_routing import decide_image_input_mode
+
+        with patch("agent.models_dev.fetch_models_dev", return_value=_GMICLOUD_MODELS_DEV):
+            mode = decide_image_input_mode("gmi", "anthropic/claude-sonnet-4.6", {})
+
+        assert mode == "native"
+
+
 class TestGmiAuxiliary:
     def test_resolve_provider_client_uses_gmi_aux_default(self, monkeypatch):
         monkeypatch.setenv("GMI_API_KEY", "gmi-test-key")

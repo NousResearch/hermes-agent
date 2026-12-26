@@ -110,7 +110,7 @@ function baseName(filePath: string): string {
 const MONO_FONT = 'var(--font-mono)'
 const ROW_HEIGHT = '1.25rem'
 const CODE_SIZE = '0.7rem'
-const GUTTER_COLOR = 'color-mix(in oklab, var(--muted-foreground) 55%, transparent)'
+const GUTTER_COLOR = 'color-mix(in oklab, var(--dt-muted-foreground) 55%, transparent)'
 
 const LAYOUT_THEME = EditorView.theme({
   '&': {
@@ -129,8 +129,9 @@ const LAYOUT_THEME = EditorView.theme({
     paddingBottom: '0',
     paddingTop: '0'
   },
+  // Pinned while the code scrolls sideways beneath it, so it has to mask it.
   '.cm-gutters': {
-    backgroundColor: 'transparent',
+    backgroundColor: 'var(--ui-editor-surface-background)',
     border: 'none',
     color: GUTTER_COLOR,
     fontFamily: MONO_FONT,
@@ -296,6 +297,8 @@ export function CodeEditor({
     })
 
     const view = new EditorView({ parent: host, state })
+    // Keeps that mask filled under window glass (`[data-glass-opaque]` in styles.css).
+    view.dom.querySelector('.cm-gutters')?.setAttribute('data-glass-opaque', '')
     viewRef.current = view
 
     if (apiRef) {

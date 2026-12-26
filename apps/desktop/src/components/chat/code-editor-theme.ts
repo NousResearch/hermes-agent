@@ -79,7 +79,7 @@ function makeHighlightStyle(p: GithubPalette): HighlightStyle {
 const DARK_STYLE = makeHighlightStyle(DARK)
 const LIGHT_STYLE = makeHighlightStyle(LIGHT)
 
-// Editor chrome (caret, selection, active line, gutters) on a transparent
+// Editor chrome (caret, selection, active line) on a transparent
 // background so the pane surface shows through, paired with the matching
 // GitHub highlight style.
 export function githubEditorTheme(dark: boolean): Extension {
@@ -92,10 +92,8 @@ export function githubEditorTheme(dark: boolean): Extension {
         '&.cm-focused .cm-selectionBackground, .cm-content ::selection, .cm-selectionBackground': {
           backgroundColor: dark ? 'rgba(56,139,253,0.25)' : 'rgba(84,174,255,0.28)'
         },
-        // Match the read view's gutter: dim, right-aligned line numbers.
         '.cm-content': { caretColor: p.fg },
-        '.cm-cursor, .cm-dropCursor': { borderLeftColor: p.fg },
-        '.cm-gutters': { backgroundColor: 'transparent', border: 'none' }
+        '.cm-cursor, .cm-dropCursor': { borderLeftColor: p.fg }
       },
       { dark }
     ),

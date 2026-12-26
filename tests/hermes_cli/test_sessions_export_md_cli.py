@@ -1,5 +1,7 @@
 import sys
 
+import pytest
+
 from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
@@ -86,3 +88,63 @@ def test_sessions_export_redact_scrubs_secrets(monkeypatch, tmp_path):
     assert secret not in text
     assert "api key:" in text
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("extra", [
+    ["--format", "jsonl", "--source", "desktop"],
+    ["--format", "jsonl", "--session-id", "keep-me"],
+    ["--format", "html", "--session-id", "keep-me"],
+    ["--format", "trace", "--source", "desktop"],
+    ["--format", "jsonl", "--only", "user-prompts", "--source", "desktop"],
+    ["--format", "md", "--only", "user-prompts", "--session-id", "keep-me"],
+    ["--format", "html", "--source", "desktop"],
+    ["--format", "trace", "--session-id", "keep-me"],
+    ["--format", "qmd", "--only", "user-prompts", "--session-id", "keep-me"],
+])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_sessions_export_refuses_delete_after_verified_where_it_cannot_delete(monkeypatch, tmp_path, capsys,
+                                                                              extra, dry_run):
+    """Only md/qmd with --session-id verify and delete; every other export refuses the flag instead of
+    exporting, keeping the session and exiting 0."""
+    import hermes_cli.main as main_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "state.db"
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "keep-me", "desktop")
+        seed_messages(db, "keep-me", {"role": "user", "content": "hello"})
+    monkeypatch.setattr(sys, "argv", [
+        "hermes", "sessions", "export", *extra, "--delete-after-verified", "--yes",
+        *(["--dry-run"] if dry_run else []), str(tmp_path / "exports"),
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main_mod.main()
+
+    assert exit_info.value.code == 1
+    assert "--delete-after-verified is only supported" in capsys.readouterr().out
+    assert not (tmp_path / "exports").exists() or not any((tmp_path / "exports").iterdir())
+    with open_persistence_reader(path) as db:
+        assert db.sessions.get("keep-me") is not None
+
+
+@pytest.mark.parametrize("extra", [
+    ["--format", "jsonl"],
+    ["--format", "trace"],
+    ["--format", "jsonl", "--only", "user-prompts"],
+])
+def test_sessions_export_refuses_delete_after_verified_on_a_fresh_profile(monkeypatch, tmp_path, capsys, extra):
+    """With no store yet, the refusal still comes first instead of "No sessions found." and exit 0."""
+    import hermes_cli.main as main_mod
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", [
+        "hermes", "sessions", "export", *extra, "--delete-after-verified", "--yes", str(tmp_path / "exports"),
+    ])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main_mod.main()
+
+    assert exit_info.value.code == 1
+    assert "--delete-after-verified is only supported" in capsys.readouterr().out
+    assert not (tmp_path / "state.db").exists()

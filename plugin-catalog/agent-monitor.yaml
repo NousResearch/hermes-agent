@@ -2,24 +2,24 @@ name: agent-monitor
 title: Agent Monitor
 repo: https://github.com/j9kkk/hermes-plugins
 subdir: agent-monitor
-sha: "1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb"
-version: "1.6.1"
+sha: "44b806c10f779a1850b9d55045c5d99328046d56"
+version: "1.8.0"
 maintainer: j9kkk
 tier: community
 category: desktop
 requires_hermes: ">=1.0.1"
-description: "Self-contained real-time AI Agent telemetry HUD, native Desktop surfaces (statusbar live cost chip, Kanban card badges, sidebar session tags), and multi-dimensional cost ledger for Hermes Agent, Web Dashboard, and Desktop — works immediately after install with a built-in SQLite (WAL) backend, incremental watermark sync, and zero external services. Tracks five-bucket token usage, dual-view 3D work/token funnels, sandbox command audits, and cost breakdowns across projects, profiles, Kanban chains, and sessions with Hermes Dark, Hermes Light, and Classic HUD themes and EN/ZH UI. Disclosure — Stores telemetry locally in ~/.hermes/agent-monitor/telemetry.db and reads Hermes state.db, projects.db, and kanban.db strictly in read-only mode; defaults to read-only observe mode with optional interactive command gating that escalates back to Hermes native approval on timeout; never reads credential files and makes zero network requests (no external calls, no loopback probes); Desktop UI stores only theme, currency, and language preferences locally."
-docs_url: https://github.com/j9kkk/hermes-plugins/blob/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/README.md
-image: https://raw.githubusercontent.com/j9kkk/hermes-plugins/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/assets/banner.webp
+description: "Self-contained real-time AI Agent telemetry HUD, native Desktop surfaces (statusbar live cost chip, Kanban card badges, sidebar session tags), multi-dimensional cost ledger, and dedicated Settings page (Command Guard & Official Pricing with search/filter/sort and opt-in FX/catalog sync) for Hermes Agent, Web Dashboard, and Desktop — reads Hermes's native state.db, projects.db, and kanban.db strictly in read-only mode with zero historical database duplication and zero external services. Dynamically classifies true original model vendors, tracks five-bucket token usage, dual-view 3D work/token funnels, sandbox command audits, and cost breakdowns across projects, profiles, Kanban chains, and sessions with Hermes Dark, Hermes Light, and Classic HUD themes and EN/ZH UI. Disclosure — Reads Hermes state.db, projects.db, and kanban.db strictly in read-only mode (plus optional read-only lookup of ~/.hermes/cache/openrouter_model_metadata.json); persists only settings.json, pricing.json, and a tiny runtime.db control plane (approvals, live traces, sandbox logs) under ~/.hermes/agent-monitor; defaults to read-only observe mode with optional interactive command gating that escalates back to Hermes native approval on timeout; never reads credential files, sends zero telemetry, and makes zero background or startup network requests (optional manual-only pricing/FX sync accesses public no-key HTTPS endpoints with SSRF, redirect, and 15 MiB size protection plus Diff preview only when explicitly clicked in Settings); Desktop UI stores only theme, currency, and language preferences locally."
+docs_url: https://github.com/j9kkk/hermes-plugins/blob/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/README.md
+image: https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/banner.webp
 screenshots:
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/assets/screenshots/01-live-hud-dark.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/assets/screenshots/02-classic-hud-token-funnel.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/assets/screenshots/03-cost-ledger-projects.png
-  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/1ac9a3de8dcd29fa0d40b73433e44a2ee62b7fbb/agent-monitor/assets/screenshots/04-cost-kanban-light.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/01-live-hud-dark.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/02-classic-hud-token-funnel.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/03-cost-ledger-projects.png
+  - https://raw.githubusercontent.com/j9kkk/hermes-plugins/44b806c10f779a1850b9d55045c5d99328046d56/agent-monitor/assets/screenshots/04-cost-kanban-light.png
 readme: true
 platforms: []
 known_issues:
-  - "Screenshots use synthetic sample data; actual prices can be customized in the Official Pricing tab."
+  - "Screenshots use synthetic sample data; actual prices and guard policies can be customized in the Settings view."
 capabilities:
   provides_tools: []
   provides_hooks:

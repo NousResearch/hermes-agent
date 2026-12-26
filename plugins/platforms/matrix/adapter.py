@@ -8,10 +8,11 @@ Env vars (config.yaml ``matrix:`` keys alias several — env wins):
   MATRIX_RECOVERY_KEY_OUTPUT_FILE (one-time 0600 write of a bootstrapped key), MATRIX_PROXY;
   MATRIX_ALLOWED_USERS, MATRIX_ALLOWED_ROOMS (whitelist; DMs exempt), MATRIX_IGNORE_USER_PATTERNS
   (regexes for bridge ghosts), MATRIX_HOME_ROOM (cron delivery), MATRIX_REACTIONS (default true);
-  MATRIX_REQUIRE_MENTION (default true), MATRIX_THREAD_REQUIRE_MENTION, MATRIX_FREE_RESPONSE_ROOMS,
+  MATRIX_REQUIRE_MENTION (default true), MATRIX_THREAD_REQUIRE_MENTION, MATRIX_FREE_RESPONSE_ROOMS, MATRIX_MENTION_PATTERNS,
   MATRIX_PROCESS_NOTICES, MATRIX_ALLOW_ROOM_MENTIONS, MATRIX_ALLOW_PUBLIC_ROOMS (all default false);
   MATRIX_AUTO_THREAD (default true), MATRIX_DM_AUTO_THREAD, MATRIX_DM_MENTION_THREADS,
-  MATRIX_SESSION_SCOPE auto|room|thread; MATRIX_MAX_MESSAGE_LENGTH (UTF-8 bytes, default/max 15000),
+  MATRIX_SESSION_SCOPE auto|room|thread; MATRIX_OBSERVE_UNMENTIONED_GROUP_MESSAGES (default false) +
+  MATRIX_OBSERVE_ALLOWED_ROOMS (observe mode, see group_observe.py); MATRIX_MAX_MESSAGE_LENGTH (UTF-8 bytes, default/max 15000),
   MATRIX_MAX_MEDIA_BYTES, MATRIX_ROOM_IDENTITY_TTL_SECONDS; MATRIX_APPROVAL_REQUIRE_SENDER (default
   true), MATRIX_APPROVAL_TIMEOUT_SECONDS (default 300).
 
@@ -79,7 +80,10 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
+from plugins.platforms.matrix.group_observe import ObserveSettings, apply_observe_routing, observe_dropped_message, room_observed
+from plugins.platforms.matrix.mention_patterns import compile_matrix_mention_patterns, matches_mention_patterns
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
+from plugins.platforms.matrix.reply_fallback import _extract_reply_fallback, _split_reply_fallback, _strip_reply_fallback
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
@@ -172,67 +176,6 @@ def _normalize_matrix_bang_command(text: str) -> str:
     if resolved is None:
         return text
     return f"/{resolved}{match.group(2) or ''}"
-
-
-# Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
-_MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
-
-
-def _extract_reply_fallback(body: str) -> tuple[Optional[str], Optional[str]]:
-    """Return (quoted_text, author_mxid) from the inline reply fallback; author from the first-line pill."""
-    if not body or not body.startswith("> "):
-        return None, None
-    quoted_lines: list[str] = []
-    author_id: Optional[str] = None
-    for line in body.split("\n"):
-        if not line.startswith("> "):
-            break
-        content = line[2:]
-        if author_id is None:
-            pill_match = _MATRIX_REPLY_FALLBACK_PILL_RE.match(line)
-            if pill_match:
-                author_id = pill_match.group(1)
-                content = pill_match.group(2)  # drop the pill from the visible quote
-        quoted_lines.append(content)
-    quoted_text = "\n".join(quoted_lines).strip() or None
-    return quoted_text, author_id
-
-
-def _strip_reply_fallback(body: str) -> str:
-    """Strip the inline ``> quote\\n\\nreply`` fallback prefix; unchanged if absent."""
-    if not body or not body.startswith("> "):
-        return body
-    stripped = []
-    past_fallback = False
-    for line in body.split("\n"):
-        if not past_fallback:
-            if line.startswith("> ") or line == ">":
-                continue
-            past_fallback = True
-            if line == "":
-                continue
-        stripped.append(line)
-    return "\n".join(stripped) if stripped else body
-
-
-def _split_reply_fallback(body: str) -> tuple[str, str]:
-    """Split ``> quote\\n\\nreply`` into ``(quote_block, reply_text)``; ``("", body)`` when absent.
-
-    The two halves always concatenate back to *body* verbatim (``quote + reply == body``), so
-    callers can transform one half and rebuild the body without disturbing the other. The blank
-    separator line belongs to the quote block. Used to keep the ``> <@user:srv>`` reply pill —
-    the only mention text in a reply-to-the-bot — out of whole-body rewrites.
-    """
-    if not body or not body.startswith("> "):
-        return "", body
-    lines = body.split("\n")
-    idx = 0
-    while idx < len(lines) and (lines[idx].startswith("> ") or lines[idx] == ">"):
-        idx += 1
-    if idx < len(lines) and lines[idx] == "":
-        idx += 1  # the blank line separating the quote from the reply belongs to the quote
-    head = "\n".join(lines[:idx])
-    return (head, "") if idx >= len(lines) else (head + "\n", "\n".join(lines[idx:]))
 
 
 @dataclass(frozen=True)
@@ -693,7 +636,9 @@ class MatrixAdapter(BasePlatformAdapter):
         self._parked_voices = ParkedVoices()  # unmentioned voice awaiting a bare @mention
         self._require_mention: bool = self._parse_require_mention(config)
         self._thread_require_mention: bool = self._parse_thread_require_mention(config)
+        self._mention_patterns = compile_matrix_mention_patterns(config)  # opt-in wake words (plain names)
         self._free_rooms: set[str] = _extra_csv_set(config, "free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS")
+        self._observe = ObserveSettings.from_config(config)  # observe-unmentioned mode (group_observe.py)
         # If non-empty, bot ONLY responds in these rooms (whitelist); DMs exempt.
         self._allowed_rooms: set[str] = _extra_csv_set(config, "allowed_rooms", "MATRIX_ALLOWED_ROOMS")
         self._allow_room_mentions: bool = _env_truthy("MATRIX_ALLOW_ROOM_MENTIONS", "false")
@@ -1935,6 +1880,7 @@ class MatrixAdapter(BasePlatformAdapter):
                     logger.debug(
                         "Matrix: ignoring message %s in %s — no @mention "
                         "(set MATRIX_REQUIRE_MENTION=false to disable)", event_id, room_id)
+                    await observe_dropped_message(self, room_id, sender, event_id, body, source_content, thread_id, identity)
                     return None
             # thread_require_mention: even inside a bot thread require @mention — prevents
             # infinite reply loops when several bots share one thread.
@@ -1942,6 +1888,7 @@ class MatrixAdapter(BasePlatformAdapter):
                 logger.debug(
                     "Matrix: ignoring message %s in thread %s — no @mention (thread_require_mention=true)",
                     event_id, thread_id)
+                await observe_dropped_message(self, room_id, sender, event_id, body, source_content, thread_id, identity)
                 return None
         if is_mentioned and self._require_mention:
             # Strip the mention from the reply text only: the quote block carries the
@@ -1959,9 +1906,9 @@ class MatrixAdapter(BasePlatformAdapter):
         if not thread_id:
             if is_dm:
                 synthetic = (self._dm_mention_threads and is_mentioned) or self._dm_auto_thread
-            else:
-                synthetic = self._matrix_session_scope == "thread" or (
-                    self._matrix_session_scope != "room" and self._auto_thread)
+            else:  # an observed room keys one room session: a thread per mention would hide its context
+                synthetic = not room_observed(self, room_id, is_dm) and (self._matrix_session_scope == "thread" or (
+                    self._matrix_session_scope != "room" and self._auto_thread))
             if synthetic:
                 thread_id = event_id
         if voice_gate is not None:  # decided (parked or passing): don't hold bare mentions any longer
@@ -2013,7 +1960,7 @@ class MatrixAdapter(BasePlatformAdapter):
             ctx = await self._resolve_message_context(room_id, sender, event_id, body, source_content, relates_to)
         if ctx is None:
             return None
-        body, _is_dm, _chat_type, _thread_id, display_name, source = ctx
+        body, is_dm, _chat_type, _thread_id, display_name, source = ctx
         body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name = (
             await self._extract_reply_context(room_id, body, relates_to))
         media_msgtype = extra.pop("media_msgtype", None)
@@ -2023,12 +1970,12 @@ class MatrixAdapter(BasePlatformAdapter):
             extra["message_type"] = MessageType.COMMAND if body.startswith("/") else MessageType.TEXT
         elif _is_bare_media_filename(media_msgtype, body):
             body = ""  # transport filename, not user text
-        return MessageEvent(
+        return apply_observe_routing(self, MessageEvent(
             text=body, source=source, raw_message=source_content, message_id=event_id,
             reply_to_message_id=reply_to, reply_to_text=reply_to_text, reply_to_author_id=reply_to_author_id,
             reply_to_author_name=reply_to_author_name,
             # Top-level sender fields mirror source.* — downstream prompt code reads them.
-            user_id=sender, user_name=display_name, **extra)
+            user_id=sender, user_name=display_name, **extra), is_dm)
 
     async def _handle_text_message(
         self, room_id: str, sender: str, event_id: str, event_ts: float, source_content: dict,
@@ -2803,7 +2750,8 @@ class MatrixAdapter(BasePlatformAdapter):
     def _is_bot_mentioned(
         self, body: str, formatted_body: Optional[str] = None, mention_user_ids: Optional[list] = None) -> bool:
         """True if the bot is mentioned; ``m.mentions.user_ids`` (MSC3952) is authoritative
-        even when the body has no ``@bot`` text (pills may live only in formatted_body)."""
+        even when the body has no ``@bot`` text (pills may live only in formatted_body). A plain
+        display name counts only via the opt-in ``mention_patterns`` (mention_patterns.py)."""
         if mention_user_ids and self._user_id and self._user_id in mention_user_ids:
             return True
         if not body and not formatted_body:
@@ -2813,7 +2761,8 @@ class MatrixAdapter(BasePlatformAdapter):
         localpart = self._user_localpart()
         if localpart and re.search(r"\b" + re.escape(localpart) + r"\b", body, re.IGNORECASE):
             return True
-        return bool(formatted_body and self._user_id and f"matrix.to/#/{self._user_id}" in formatted_body)
+        return bool(formatted_body and self._user_id and f"matrix.to/#/{self._user_id}" in formatted_body) or (
+            matches_mention_patterns(self, body))
 
     def _voice_may_park(self, room_id: str, body: str, content: dict, relates_to: dict,
                         mention_claimed: bool) -> bool:
@@ -3099,6 +3048,8 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
     ("allowed_users", "MATRIX_ALLOWED_USERS", "csv"), ("free_response_rooms", "MATRIX_FREE_RESPONSE_ROOMS", "csv"),
     ("allowed_rooms", "MATRIX_ALLOWED_ROOMS", "csv"), ("ignore_user_patterns", "MATRIX_IGNORE_USER_PATTERNS", "csv"),
     ("max_message_length", "MATRIX_MAX_MESSAGE_LENGTH", "str"),
+    ("observe_unmentioned_group_messages", "MATRIX_OBSERVE_UNMENTIONED_GROUP_MESSAGES", "lower"),
+    ("observe_allowed_rooms", "MATRIX_OBSERVE_ALLOWED_ROOMS", "csv"), ("mention_patterns", "MATRIX_MENTION_PATTERNS", "json"),
 )
 
 

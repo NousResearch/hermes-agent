@@ -7,6 +7,7 @@
     "devops-inference-sh-cli",
     "devops-pinggy-tunnel",
     "devops-setup-wizard-generator",
-    "devops-watchers"
+    "devops-watchers",
+    "devops-windows-system-maintenance"
   ]
 }

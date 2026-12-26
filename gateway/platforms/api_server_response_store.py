@@ -291,7 +291,16 @@ class ResponseStore:
             self._conn.execute('UPDATE response_keys SET model_json=? WHERE request_key=? AND model_json IS NULL',
                                (json.dumps(fallback), key))
             row = self._conn.execute('SELECT model_json FROM response_keys WHERE request_key=?', (key,)).fetchone()
-        return json.loads(row[0]) if row is not None else fallback
+            if row is None:
+                return fallback
+            try:
+                return json.loads(row[0])
+            except (json.JSONDecodeError, UnicodeDecodeError, TypeError):
+                # Repair only the lost wire label; forgetting the key would lose its retry identity.
+                logger.warning('Corrupted model JSON in response store; restoring fallback label')
+                self._conn.execute('UPDATE response_keys SET model_json=? WHERE request_key=?',
+                                   (json.dumps(fallback), key))
+                return fallback
 
     @_locked
     def output_index(self, key: str, item_id: str) -> int:

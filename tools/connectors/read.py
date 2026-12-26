@@ -115,7 +115,7 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
         sign_in = _leg_failure(exc) in (NOT_SET_UP, SIGN_IN_EXPIRED)
         raise ConnectorReadError(exc.code, _SIGN_IN if sign_in else str(exc), sign_in=sign_in) from exc
     result = results[0] if results else {"error": {"code": "INVALID_RESPONSE", "message": "The gateway returned no result."}}
-    if error := result.get("error"):
+    if error := result.get("error") or result.get("notice"):
         if error["code"] in ("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"):
             again = " --reconnect" if error["code"] == "CONNECTION_EXPIRED" else ""
             raise ConnectorReadError(error["code"], f"Run `hermes connectors connect {connector}{again}` to sign in "

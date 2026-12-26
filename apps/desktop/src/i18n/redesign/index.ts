@@ -9,7 +9,7 @@
  * the redesign's English rather than classic's. Keys the locale translates take only its own
  * overlay.
  *
- * English is in the boot graph; the other eight overlays are code-split and arrive with their base
+ * English is in the boot graph; the other nine overlays are code-split and arrive with their base
  * catalog through `loadRedesignOverlay` (`./registry` starts the load and re-resolves when it lands).
  */
 
@@ -32,7 +32,8 @@ const LOADERS: LazyLocaleLoaders<RedesignOverlay> = {
   ja: load => load(() => import('./ja')).then(module => module.jaRedesign),
   ru: load => load(() => import('./ru')).then(module => module.ruRedesign),
   zh: load => load(() => import('./zh')).then(module => module.zhRedesign),
-  'zh-hant': load => load(() => import('./zh-hant')).then(module => module.zhHantRedesign)
+  'zh-hant': load => load(() => import('./zh-hant')).then(module => module.zhHantRedesign),
+  'pt-br': load => load(() => import('./pt')).then(module => module.ptRedesign)
 }
 
 /** The one owner of these chunks' load state (in flight, loaded, failed). */

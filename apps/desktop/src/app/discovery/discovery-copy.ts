@@ -341,6 +341,72 @@ const es: DiscoveryCopy = {
   formerlyLine: classic => `Antes ${classic}`
 }
 
+const pt: DiscoveryCopy = {
+  classicNames: {
+    sessions: 'Sessões',
+    profiles: 'Perfis',
+    artifacts: 'Artefatos',
+    cron: 'Tarefas cron',
+    gateways: 'Gateways'
+  },
+  tray: {
+    title: 'Notificações',
+    unseen: 'Há novidades',
+    empty: 'Nada de novo por enquanto.',
+    markAllRead: 'Marcar tudo como lido',
+    dismissNotification: 'Descartar notificação',
+    dismissNamed: headline => `Descartar notificação: ${headline}`,
+    closeTray: 'Fechar o painel',
+    unread: 'Não lido',
+    notifications: count => `${count} ${count === 1 ? 'notificação' : 'notificações'}`,
+    appUpdates: 'Atualizações do app',
+    fromHermes: 'De Hermes',
+    opensInNewTab: 'abre em uma nova aba',
+    openIntroduction: 'Abrir a apresentação'
+  },
+  renameItem: {
+    title: 'O Hermes está com um novo visual',
+    description: 'Veja os novos nomes e onde fica o seu trabalho',
+    action: 'Abrir'
+  },
+  updateItem: { title: 'Atualização disponível', description: 'Instale quando quiser', action: 'Atualizar' },
+  routineResult: { description: (agent, when) => `${agent} · concluído ${when}`, action: 'Abrir' },
+  mobileApp: {
+    title: 'Hermes no seu celular',
+    description: 'Escaneie com a câmera do seu celular para obter o app para iOS ou Android.',
+    action: 'Obter o app',
+    cloudDescription: 'Converse com seus agentes pelo celular. Seu plano inclui Hermes Cloud: copie seus agentes para lá e eles ficam sempre ligados, prontos no app.',
+    cloudAction: 'Transferir seus agentes para o Hermes Cloud',
+    qrLabel: 'Código QR para download do app móvel do Hermes'
+  },
+  newVersion: {
+    eyebrow: 'Atualização pronta',
+    title: 'Uma nova versão do Hermes está pronta',
+    description: 'Ela é carregada quando você inicia um novo chat. Nada do que você está fazendo se perde.',
+    notice: 'Um novo Hermes está pronto. Ele é carregado quando você inicia um novo chat.',
+    refresh: 'Atualizar agora',
+    later: 'Mais tarde'
+  },
+  renameSplash: {
+    eyebrow: 'Bem-vindo de volta / O que mudou',
+    title: 'O Hermes está com um novo visual',
+    subtitle: 'Nomes novos, conceitos familiares. Selecione uma linha para encontrar o novo lugar dela.',
+    listLabel: 'O que foi renomeado',
+    renamed: (classic, current) => `${classic}, agora ${current}`,
+    lines: {
+      chats: 'Cada chat fica sob o agente que o conduziu',
+      agents: 'Seus especialistas, com suas configurações e memórias',
+      library: 'Tudo o que seus agentes criam',
+      routines: 'Tarefas que continuam rodando em um horário',
+      machines: 'Onde seus agentes rodam'
+    },
+    atLeast: count => `${count}+`,
+    footnote: 'Clique em um item da navegação ou pressione Esc para fechar. Reabra a partir das Notificações.',
+    done: 'Mãos à obra'
+  },
+  formerlyLine: classic => `Antes ${classic}`
+}
+
 const ja: DiscoveryCopy = {
   classicNames: {
     sessions: 'セッション',
@@ -672,7 +738,7 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, pt, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const discoveryCopy = redesignCopy('discovery', COPY)
 

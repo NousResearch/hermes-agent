@@ -42,6 +42,14 @@ const copy: Record<BundledLocale, Copy> = {
     invalid: 'No se pudo verificar esta copia. Elimínala antes de volver a instalarla.',
     unavailable: 'No disponible para este equipo.'
   },
+  pt: {
+    description:
+      'Faça o download do ripgrep do GitHub para buscar arquivos com rg. Todos os agentes com permissão de terminal neste computador podem usá-lo. A instalação não concede acesso ao dispositivo.',
+    cancelled: 'Download cancelado.',
+    failed: 'Não foi possível fazer o download ou verificar o ripgrep.',
+    invalid: 'Não foi possível verificar esta cópia. Remova-a antes de reinstalar.',
+    unavailable: 'Não disponível para este computador.'
+  },
   ja: {
     description:
       'GitHub から ripgrep をダウンロードして rg でファイルを検索します。このコンピューターのターミナルの使用を許可されたすべてのエージェントが利用できます。インストールしてもデバイスへのアクセス権は付与されません。',

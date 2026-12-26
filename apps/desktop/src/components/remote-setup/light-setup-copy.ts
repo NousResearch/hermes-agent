@@ -212,6 +212,27 @@ const copy: Record<BundledLocale, Copy> = {
     emptyHelp: 'افتح بوابة Nous لإعداد وكيل سحابي لهذا الحساب.',
     returnHelp: 'بعد إعداد وكيلك في البوابة، حدّث القائمة هنا.',
     refreshList: 'تحديث قائمة الوكلاء'
+  },
+  pt: {
+    welcome: 'Boas-vindas ao Hermes Agent',
+    intro: 'Crie uma conta Nous ou faça login com uma que você já tem.',
+    other: 'Outras formas de usar o Hermes',
+    selfHosted: 'Conectar a um agente auto-hospedado',
+    remoteTitle: 'Conectar a um Hermes existente',
+    remoteHelp: 'Informe o endereço da instância do Hermes que você já executa.',
+    gateway: 'URL do gateway do Hermes',
+    choose: 'Escolha os seus agentes',
+    search: 'Buscar agentes',
+    noResults: 'Nenhum agente corresponde à sua busca.',
+    selected: count => `Selecionados: ${count}`,
+    signedIn: 'Com sessão iniciada em',
+    personal: 'Conta pessoal',
+    switchAccount: 'Trocar de conta',
+    signInAnother: 'Fazer login com outra conta',
+    choosePersonal: 'Escolha a sua conta pessoal no navegador.',
+    emptyHelp: 'Abra o portal da Nous para configurar um agente na nuvem para esta conta.',
+    returnHelp: 'Depois de configurar o seu agente no portal, atualize a lista aqui.',
+    refreshList: 'Atualizar a lista de agentes'
   }
 }
 

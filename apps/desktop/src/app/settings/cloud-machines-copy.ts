@@ -916,7 +916,105 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: CloudMachinesCopy = {
+  title: 'Hermes Cloud',
+  desc: 'Máquinas que a sua conta Nous executa no Hermes Cloud. Cada uma é salva aqui, com os seus agentes, assim que fica pronta.',
+  editorSignedIn:
+    'As suas máquinas do Hermes Cloud são salvas automaticamente e listadas em Hermes Cloud nesta página.',
+  accountProvider: 'O próprio login Nous deste Hermes',
+  accountMenu: team => `Opções da conta: ${team}`,
+  refresh: 'Atualizar',
+  refreshFailed: 'Não foi possível atualizar as máquinas do Hermes Cloud',
+  providerSignOutHint: 'Esta é a conta que o Hermes usa para modelos. Encerre a sessão dela nas configurações de Modelo.',
+  loading: 'Carregando as máquinas do Hermes Cloud',
+  loadFailed: 'Não foi possível ler as suas contas do Hermes Cloud.',
+  tooOld: 'Este Hermes é antigo demais para listar as suas máquinas do Cloud. Atualize-o para vê-las aqui.',
+  noGateway: 'O Hermes Cloud precisa do Hermes deste computador em execução, e ele não respondeu.',
+  retry: 'Tentar novamente',
+  noMachines: 'Ainda não há máquinas nesta equipe.',
+  listStale: error => `Não foi possível atualizar (${error}). Mostrando a última lista.`,
+  status: { running: 'Em execução', sleeping: 'Em repouso', starting: 'Iniciando', stopped: 'Parada', error: 'Erro' },
+  health: { degraded: 'Degradada', unhealthy: 'Com falhas' },
+  saved: 'Salva',
+  missing: 'Não está mais nesta equipe',
+  start: 'Iniciar',
+  startFailed: 'Não foi possível iniciar a máquina',
+  disconnect: 'Desconectar',
+  disconnected: 'Desconectada',
+  disconnectFailed: 'Não foi possível desconectar a máquina',
+  disconnectConfirmTitle: 'Desconectar máquina',
+  disconnectConfirmDesc: (label, active) =>
+    active
+      ? `“${label}” será desconectada deste app e esta janela voltará para Este dispositivo. O Hermes não a adicionará de volta automaticamente, e você poderá reconectá-la aqui a qualquer momento. A sua conta Nous permanece conectada.`
+      : `“${label}” será desconectada deste app. O Hermes não a adicionará de volta automaticamente, e você poderá reconectá-la aqui a qualquer momento. A sua conta Nous permanece conectada.`,
+  disconnectHandSavedDesc: (label, active) =>
+    active
+      ? `“${label}” será removida deste app e esta janela voltará para Este dispositivo. A sua conta Nous permanece conectada.`
+      : `“${label}” será removida deste app. A sua conta Nous permanece conectada.`,
+  reconnect: 'Reconectar',
+  reconnectFailed: 'Não foi possível reconectar a máquina',
+  signInAgain: 'Entrar novamente',
+  scopeRequiredHint:
+    'Este login é anterior ao acesso ao Hermes Cloud. Entre no Nous novamente (configurações de Provedores, ou `hermes auth add nous`) para abrir máquinas desta conta.',
+  signInNous: 'Entrar no Nous',
+  waking: label => `Despertando ${label}… isso pode levar até um minuto.`,
+  rowTeam: team => `Hermes Cloud · ${team}`,
+  removeAutoDesc: (label, team) =>
+    `“${label}” será desconectada deste app e o Hermes não a adicionará de volta automaticamente ao listar as máquinas de ${team}. Você pode reconectá-la no Hermes Cloud a qualquer momento.`,
+  removeAutoLegacyDesc: (label, team) =>
+    `“${label}” é removida deste app, mas o Hermes a adiciona de volta na próxima vez que listar as máquinas de ${team}.`,
+  page: {
+    savedTitle: 'Máquinas do Cloud salvas',
+    savedDesc: 'Máquinas que você salvou manualmente. Use uma sem alterar a sua padrão.',
+    useMachine: 'Usar máquina',
+    active: 'Ativa nesta janela',
+    thisDevice: 'Este dispositivo',
+    thisDeviceDesc: 'A máquina que você está usando agora. Ela não é salva como uma conexão.',
+    signInDesc:
+      'Faça o Hermes entrar no Nous (configurações de Provedores, ou `hermes auth add nous`) e toda máquina dessa conta aparece aqui.'
+  },
+  errors: {
+    account_deletion_pending:
+      'A sua conta Nous está programada para exclusão. Restaure-a no Nous Portal para iniciar máquinas.',
+    agent_manage_forbidden:
+      'Você pode ver esta máquina, mas não pode iniciá-la. Peça ao proprietário dela ou a um administrador da equipe.',
+    agent_not_found: 'Esta máquina não está mais nesta equipe. Atualize a lista.',
+    busy: 'Esta máquina está ocupada com outra alteração. Tente novamente em alguns segundos.',
+    forbidden:
+      'A sua conta não pode gerenciar as máquinas do Hermes Cloud nesta equipe. Peça acesso a um administrador da equipe.',
+    insufficient_balance: min =>
+      min === null
+        ? 'O seu saldo é baixo demais para iniciar uma máquina. Adicione créditos no Nous Portal e tente novamente.'
+        : `Iniciar uma máquina exige um saldo de pelo menos ${usd('pt', min)}. Adicione créditos no Nous Portal e tente novamente.`,
+    insufficient_scope:
+      'Este login não pode iniciar máquinas. Entre no Nous novamente (configurações de Provedores, ou `hermes auth add nous`) e tente novamente.',
+    internal_error: 'O Hermes Cloud encontrou um erro. Tente novamente.',
+    invalid_agent_id: 'O Hermes Cloud não conhece esta máquina. Atualize a lista.',
+    migration_in_progress: 'Esta máquina está sendo movida. Tente novamente em alguns minutos.',
+    not_connectable:
+      'Esta máquina ainda não está pronta para conectar. Atualize a lista quando ela terminar de iniciar.',
+    not_startable:
+      'Esta máquina não pode ser iniciada no estado atual. Atualize a lista para ver como ela está.',
+    org_access_denied:
+      'Você não tem mais acesso a esta equipe. Entre no Nous novamente com uma conta que participe dela.',
+    org_not_found: 'Esta equipe não existe mais no Hermes Cloud.',
+    org_selection_required:
+      'Este login não está vinculado a uma única equipe. Entre no Nous novamente e escolha uma equipe.',
+    owner_left_team:
+      'O proprietário desta máquina saiu da equipe, então ela não pode ser iniciada. Fale com um administrador da equipe.',
+    portal_error: 'O Nous Portal encontrou um erro ao iniciar esta máquina. Tente novamente.',
+    portal_signin_required:
+      'O seu login no Nous expirou. Entre novamente (configurações de Provedores, ou `hermes auth add nous`).',
+    portal_unreachable: 'Não foi possível acessar o Nous Portal. Verifique a sua conexão e tente novamente.',
+    rate_limited: 'Muitas solicitações ao Hermes Cloud. Aguarde um instante e tente novamente.',
+    temporarily_unavailable: 'O Hermes Cloud está temporariamente indisponível. Tente novamente em instantes.',
+    unknown: 'Algo deu errado. Tente novamente.',
+    unknown_account:
+      'Esta máquina pertence a uma conta do Nous na qual o Hermes não está mais conectado. Atualize a lista.'
+  }
+}
+
+const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

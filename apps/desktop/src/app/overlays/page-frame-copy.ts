@@ -81,6 +81,14 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     messagingDescription: 'تواصل مع وكلائك من تطبيقات الدردشة التي تستخدمها، واختر من يمكنه مراسلتهم.',
     schedulesDescription: 'مهام ينفّذها وكلاؤك وفق جدول زمني. غيّر ما تفعله المهمة من إعدادات وكيلها.',
     webhooksTitle: 'خطافات الويب'
+  },
+  pt: {
+    agentsDescription:
+      'Todos os agentes deste dispositivo e das máquinas que você conecta. Abra um para ver e mudar as configurações.',
+    libraryDescription: 'Imagens, arquivos e links que os seus agentes criaram ou salvaram, tudo em um só lugar.',
+    messagingDescription: 'Fale com os seus agentes pelos apps de mensagem que você já usa e escolha quem pode conversar com eles.',
+    schedulesDescription: 'Tarefas que os seus agentes executam em um horário. Mude o que uma rotina faz nas configurações do agente dela.',
+    webhooksTitle: 'Webhooks'
   }
 }
 

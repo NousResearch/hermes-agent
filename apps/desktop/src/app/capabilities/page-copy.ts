@@ -25,6 +25,11 @@ const DESCRIPTION: Record<BundledLocale, readonly [what: string, before: string,
     ' Para activar o desactivar algo en un agente, abre ',
     '.'
   ],
+  pt: [
+    'Tudo o que o Hermes pode usar: o que existe, o que é permitido e onde você está logado.',
+    ' Para ativar ou desativar algo para um agente, abra ',
+    '.'
+  ],
   ja: [
     'Hermes が使えるもの：存在するもの、許可されているもの、サインイン済みのもの。',
     '特定のエージェントでオン・オフするには、',

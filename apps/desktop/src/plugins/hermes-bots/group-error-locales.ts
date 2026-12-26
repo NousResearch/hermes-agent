@@ -92,4 +92,13 @@ export const GROUP_CHAT_ERRORS = {
     attachmentFallback: "مرفق",
     pastedImage: "صورة ملصقة"
   },
+  'pt': {
+    sendRouteRequired: 'Enviar para este chat de grupo exige a conexão, o perfil e o ID do chat de grupo',
+    savedMessagesUnreadable: 'Não foi possível ler as mensagens salvas do chat de grupo',
+    savedMessageUnreadable: 'Não foi possível ler uma mensagem salva do chat de grupo',
+    sendNeedsUpdate: 'Enviar para este chat de grupo exige um Desktop atualizado; reinicie o Hermes Desktop',
+    attachmentTooLarge: name => `${name}: grande demais (máx. 15 MB).`,
+    attachmentFallback: 'anexo',
+    pastedImage: 'imagem colada'
+  },
 } satisfies Record<keyof typeof CANONICAL_GROUP_LOCALES, GroupChatErrorMessages>

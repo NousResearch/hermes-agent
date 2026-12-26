@@ -186,6 +186,25 @@ const copy = {
     failed: 'فشل',
     running: 'قيد التشغيل',
     unread: 'غير مقروء'
+  },
+  pt: {
+    hiddenAgents: 'Agentes ocultos',
+    hide: 'Ocultar da lista de chats',
+    show: 'Mostrar',
+    showInChatList: 'Mostrar na lista de chats',
+    newChat: 'Novo chat com este agente',
+    manageAgent: 'Ver e gerenciar agente',
+    actions: 'Ações do agente',
+    hiddenNotMuted: 'Oculto, sem silenciar',
+    hideDescription: 'Remove este agente apenas da lista de chats. Os chats dele continuam pesquisáveis e ele segue trabalhando.',
+    notificationsContinue: 'As notificações continuam.',
+    attentionExplanation: 'Se este agente precisar de uma aprovação ou uma rotina falhar, um ponto aparece ao lado dos agentes ocultos.',
+    restoreExplanation: 'Você pode mostrá-lo de novo na seção de agentes ocultos ao final da lista de chats.',
+    approval: 'Aguardando sua aprovação',
+    input: 'Precisa da sua resposta',
+    failed: 'Falhou',
+    running: 'Em execução',
+    unread: 'Não lido'
   }
 } satisfies Record<BundledLocale, HiddenAgentCopy>
 

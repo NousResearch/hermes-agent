@@ -41,6 +41,15 @@ const copy = {
     copyPath: 'Copiar ruta de la carpeta del agente',
     defaultUnavailable: 'No se puede establecer un agente predeterminado para esta máquina en esta aplicación.'
   },
+  pt: {
+    disconnectedTitle: '{name} está desconectado',
+    disconnectedHelp: 'As mensagens enviadas para lá não chegarão a este agente até você reconectá-lo.',
+    duplicate: 'Duplicar agente',
+    setDefault: 'Definir como agente padrão',
+    openInNewWindow: 'Abrir agente em nova janela',
+    copyPath: 'Copiar caminho da pasta do agente',
+    defaultUnavailable: 'Definir um agente padrão não está disponível para esta máquina neste aplicativo.'
+  },
   ja: {
     disconnectedTitle: '{name} は切断されています',
     disconnectedHelp: '再接続するまで、そこで送信されたメッセージはこのエージェントに届きません。',

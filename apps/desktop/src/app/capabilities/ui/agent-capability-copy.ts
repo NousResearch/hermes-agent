@@ -250,6 +250,55 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
       inAppDesc: 'Los plugins de escritorio valen para todos los agentes a la vez. Cambiarlos o quitarlos aquí afecta a todos.'
     }
   },
+  pt: {
+    showAll: count => `Mostrar tudo (${count})`,
+    moreTools: count => `+${count} mais`,
+    less: 'Menos',
+    notAdded: 'Não adicionados a este agente',
+    notAddedDesc: 'No catálogo, mas ainda não neste agente.',
+    tools: {
+      summary: (toolsets, tools) =>
+        `${toolsets} conjuntos de ferramentas ativos · ${tools} ferramentas. Desative o que este agente não deve usar.`,
+      bannerTitle: 'Mais conjuntos de ferramentas no catálogo',
+      bannerBody: 'Busca, mídia, controle da área de trabalho e mais. Tudo integrado.',
+      onDesc: 'Um conjunto de ferramentas liga ou desliga todas as suas ferramentas de uma vez.',
+      offDesc: (shown, total) =>
+        shown < total
+          ? `Mostrando ${shown} de ${total}. Ative um para dar as ferramentas a este agente.`
+          : 'Ative um para dar as ferramentas a este agente.',
+      otherKeys: 'Outros'
+    },
+    skills: {
+      summary: count => `${count} ${count === 1 ? 'skill' : 'skills'} ativa${count === 1 ? '' : 's'} para este agente. Desative as que ele não deve usar.`,
+      bannerTitle: 'Dê novas habilidades a este agente',
+      bannerBody: count => `${count} skills prontas para usar, um clique para adicionar.`,
+      browse: 'Explorar o catálogo de skills',
+      builtIn: 'Integradas',
+      builtInDesc: (shown, total) =>
+        shown < total ? `Vêm com todos os agentes. Mostrando ${shown} de ${total}.` : 'Vêm com todos os agentes.',
+      added: 'Adicionadas do catálogo',
+      addedDesc: 'Instaladas apenas para este agente. Remover uma não afeta os outros agentes.'
+    },
+    connectors: {
+      bannerTitle: 'Traga seus apps para o chat',
+      bannerBody: 'Faça login uma vez e use em todos os agentes.',
+      browse: 'Conectar apps e adicionar servidores MCP',
+      connected: 'Apps conectados',
+      connectedDesc: 'Um único login para todos os agentes. Desative o que este agente não deve usar.',
+      servers: 'Servidores MCP',
+      serversDesc: 'Instalados apenas para este agente, com endereço de servidor e argumentos próprios.',
+      addServer: 'Adicionar servidor MCP'
+    },
+    plugins: {
+      bannerTitle: 'Estenda o Hermes com plugins',
+      bannerBody: count => `${count} plugins da Nous e da comunidade.`,
+      browse: 'Explorar o catálogo de plugins',
+      onAgent: 'Neste agente',
+      onAgentDesc: 'A cópia de cada plugin neste agente. Remover um aqui não afeta os outros agentes.',
+      inApp: 'Funcionam no app',
+      inAppDesc: 'Plugins da área de trabalho funcionam para todos os agentes de uma vez. O que você alterar ou remover aqui vale para todos.'
+    }
+  },
   ja: {
     showAll: count => `すべて表示（${count}）`,
     moreTools: count => `+${count}件`,

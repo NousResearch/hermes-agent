@@ -792,6 +792,91 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       import: 'استيراد',
       reset: 'إعادة الضبط…'
     }
+  },
+  pt: {
+    archive: 'Arquivo',
+    newSessions: 'Novos chats',
+    hostIntro: {
+      notifications: {
+        browser: 'Alertas deste navegador quando o Hermes precisar de você e a aba estiver em segundo plano.',
+        device: 'Alertas deste computador quando o Hermes precisar de você e o app estiver em segundo plano.'
+      },
+      keybinds: {
+        browser: 'Atalhos de teclado deste navegador. Clique em um atalho para alterá-lo.',
+        device: 'Atalhos de teclado deste computador. Clique em um atalho para alterá-lo.'
+      }
+    },
+    savedHere: { browser: 'Salvo neste navegador', device: 'Salvo neste computador' },
+    archiveChats: {
+      period: 'Arquivar após',
+      off: 'Nunca',
+      afterDays: days => (days === 1 ? 'Após 1 dia' : `Após ${days} dias`),
+      archived: 'Chats arquivados',
+      archivedDesc: 'Desarquive chats ou exclua-os permanentemente.',
+      view: 'Ver arquivo',
+      hide: 'Ocultar arquivo'
+    },
+    intro: {
+      account: 'Sua conta Nous: plano, créditos e pagamento. Igual em todo dispositivo em que você faz login.',
+      gateways:
+        'Onde seus agentes rodam e as máquinas que o Hermes pode alcançar. Os agentes são descobertos nas máquinas que você conecta.',
+      sessions: 'O histórico de chats e onde os novos começam, em todos os agentes.',
+      about: 'Detalhes de versão deste app e das suas máquinas.'
+    },
+    gateway: {
+      connectionMode: 'Modo de conexão',
+      thisHost: 'Esta máquina',
+      saved: 'Conexões salvas',
+      savedDesc: 'Cada máquina com Hermes que este app pode alcançar.',
+      manage: 'Gerenciar',
+      advancedDesc: 'Atualizações remotas e diagnóstico',
+      agents: count => (count === 1 ? '1 agente' : `${count} agentes`)
+    },
+    about: {
+      whatsNew: 'Novidades',
+      checkForUpdates: 'Buscar atualizações',
+      detailsDesc: 'Detalhes de build, execução e instalação'
+    },
+    keybinds: {
+      bindings: 'Atalhos de teclado',
+      reset: 'Restaurar os atalhos padrão'
+    },
+    notifications: {
+      advancedDesc: 'Alertas menos comuns',
+      browserAlerts: 'Notificações do navegador',
+      completionSound: 'Som de conclusão'
+    },
+    account: { planCredits: 'Plano e créditos' },
+    schedules: { scheduled: 'Agendadas', scheduledDesc: 'Cada execução começa do zero e publica onde você escolher.' },
+    model: {
+      fallbacks: 'Modelos de fallback',
+      fallbacksDesc:
+        'Pares de provedor e modelo de backup tentados em ordem se o modelo principal falhar ou atingir o limite de taxa.'
+    },
+    providers: { addKey: 'Adicionar chave' },
+    messaging: {
+      channels: 'Canais',
+      channelsDesc: 'As mensagens enviadas aqui chegam a este agente.',
+      addChannel: 'Adicionar canal',
+      manage: 'Gerenciar',
+      reconnect: 'Reconectar'
+    },
+    vault: {
+      credentials: 'Credenciais salvas',
+      credentialsDesc: 'Logins, cartões e endereços, armazenados de forma criptografada. O modelo nunca vê a senha.',
+      managers: 'Gerenciadores de senhas',
+      managersDesc: 'Desbloqueie uma vez por sessão para o agente poder usá-los.',
+      offline: 'O Hermes está offline. As credenciais salvas aparecem quando ele se reconectar.'
+    },
+    configuration: {
+      title: 'Configuração',
+      exportDesc: 'Baixe as configurações deste agente como um arquivo JSON.',
+      importDesc: 'Substitua as configurações por um arquivo JSON exportado anteriormente.',
+      resetDesc: 'Volte todas as configurações para os padrões do Hermes. Não é possível desfazer.',
+      export: 'Exportar',
+      import: 'Importar',
+      reset: 'Redefinir…'
+    }
   }
 }
 

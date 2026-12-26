@@ -126,6 +126,18 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
     switchToPortal: 'Cambiar a Portal'
+  },
+  pt: {
+    intro: 'Escolha a aparência do Hermes. Todas as configurações de aparência estão nesta página.',
+    reading: 'Leitura e exibição', size: 'Tamanho do texto',
+    sizeDescription: 'Ajusta o texto do chat e o campo de mensagem.',
+    defaultBadge: 'Padrão',
+    languageDescription: 'Idioma da interface. Os chats ficam no idioma em que você escreve.',
+    tips: 'Dicas e tours guiados', tipsDescription: 'Dicas ocasionais enquanto você aprende a usar o app. Desligam após 30 dias.',
+    artwork: 'Arte de fundo',
+    artworkDescription: 'Exibe uma arte atrás do app. Desligada, resta o fundo liso e seu granulado.',
+    artworkDisabledNote: 'A arte de fundo está disponível apenas no tema Portal padrão.',
+    switchToPortal: 'Mudar para o Portal'
   }
 }
 

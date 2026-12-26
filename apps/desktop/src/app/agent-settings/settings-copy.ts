@@ -216,6 +216,51 @@ const copy = {
       limits: 'Dónde se ejecutan los comandos de este agente y hasta dónde puede llegar cada ejecución.'
     }
   },
+  pt: {
+    general: 'Geral',
+    access: 'Acesso',
+    runtime: 'Execução',
+    limits: 'Execução e limites',
+    browser: 'Navegador e logins',
+    providers: 'Provedores e chaves',
+    safety: 'Segurança e aprovações',
+    invalid: 'Esta configuração não faz parte deste agente. Escolha uma seção abaixo.',
+    soulDescription: 'Texto simples ou Markdown. As alterações valem para novas conversas.',
+    characters: 'Caracteres',
+    voiceGroups: { conversation: 'Conversa', listening: 'Escuta', speaking: 'Fala' },
+    voiceAdvancedDescription: 'Gravação, transcrição e opções de provedor',
+    sttNotReady: provider =>
+      `${provider} ainda não está pronto para este agente. A entrada de voz falha até você concluir a configuração abaixo.`,
+    sttAutomatic: provider => `Automático: ${provider}`,
+    sttAutomaticNone: 'Automático: nada pronto',
+    sttAutomaticOff: 'Automático (voz para texto desativado)',
+    sttNotInPlan: 'Não está no seu plano',
+    sttNothingReady:
+      'Nenhum provedor de voz para texto pode funcionar para este agente ainda. A entrada de voz falha até você configurar um: Local Whisper abaixo, ou escolha outro provedor.',
+    sttOrApiKey: 'Ou use uma chave de API:',
+    sttNotEntitled: 'Seu plano da Nous não inclui voz para texto. Mude de plano ou escolha outro provedor.',
+    sttViewPlans: 'Ver planos',
+    voiceModeDescription:
+      'Há dois tipos de chamada de voz. A voz ao vivo (GPT-Live, Grok Voice, Gemini Live) conversa com você em tempo real e passa tarefas reais ao agente; ela precisa de login no ChatGPT ou no xAI, ou de uma chave de API da OpenAI, xAI ou Gemini (uma chave da OpenAI cobra US$ 0,05 por minuto pela camada de voz). O Voice Chat (não ao vivo) ouve você, deixa o agente responder e depois lê a resposta em voz alta, usando as configurações de voz para texto e de texto para voz abaixo.',
+    descriptions: {
+      general: 'O nome, a cor e onde este agente é executado.',
+      instructions: 'O prompt de sistema e a persona deste agente. Cada nova conversa começa a partir dele.',
+      model: 'Quais modelos este agente usa e o que acontece quando um falha.',
+      chat: 'Como este agente conversa com você e lida com o que você envia.',
+      memory: 'O que este agente lembra entre conversas e como ele lida com conversas longas.',
+      voice: 'Como este agente escuta e responde.',
+      tools: 'Desative as ferramentas que este agente não deve usar.',
+      skills: 'Escolha as skills que este agente pode usar.',
+      plugins: 'Os plugins instalados para este agente.',
+      messaging: 'Canais onde você pode conversar com este agente fora do Hermes.',
+      schedules: 'Tarefas que este agente executa em horários agendados e para onde envia os resultados.',
+      safety: 'Quando este agente pergunta antes e o que ele pode ver e acessar.',
+      browser: 'Logins salvos que este agente pode usar e como o navegador dele se comporta.',
+      providers: 'Contas e chaves que este agente usa para acessar modelos.',
+      workspace: 'Onde este agente trabalha e como o código dele é executado.',
+      limits: 'Onde os comandos deste agente são executados e até onde uma execução pode ir.'
+    }
+  },
   ja: {
     general: '一般',
     access: 'アクセス',
@@ -446,6 +491,7 @@ const duplicate = {
   fr: 'Dupliquer',
   de: 'Duplizieren',
   es: 'Duplicar',
+  pt: 'Duplicar',
   ja: '複製',
   zh: '复制',
   'zh-hant': '複製',
@@ -559,6 +605,27 @@ const general = {
     defaultAgentDescription: 'Se usa en los chats nuevos cuando no eliges un agente.',
     isDefaultAgentDescription:
       'Se usa en los chats nuevos cuando no eliges un agente. Para cambiarlo, haz que otro agente sea el predeterminado.'
+  },
+  pt: {
+    identity: 'Identidade',
+    nameDescription: 'Aparece na lista de agentes e nos cabeçalhos de conversa.',
+    profile: 'Arquivos',
+    folder: 'Pasta do agente',
+    folderDescription: 'Onde ficam a configuração, o SOUL.md e a memória deste agente.',
+    manage: 'Gerenciar',
+    duplicateDescription: 'Cria um novo agente a partir de uma cópia deste.',
+    deleteTitle: 'Excluir agente',
+    deleteDescription: 'Remove permanentemente este agente e as configurações dele.',
+    color: 'Cor',
+    colorDescription: 'Colore este agente na lista.',
+    colorSwatch: 'Cor',
+    envKeys: 'Chaves de ambiente',
+    envKeysDescription: 'Variáveis e chaves de API no arquivo .env deste agente.',
+    editKeys: 'Editar chaves',
+    defaultAgent: 'Agente padrão',
+    defaultAgentDescription: 'Usado em novas conversas quando você não escolhe um agente.',
+    isDefaultAgentDescription:
+      'Usado em novas conversas quando você não escolhe um agente. Para mudar, defina outro agente como padrão.'
   },
   ja: {
     identity: 'ID',

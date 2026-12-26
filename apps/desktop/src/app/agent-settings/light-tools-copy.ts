@@ -62,6 +62,18 @@ const copy: Record<BundledLocale, Copy> = {
     failed: 'No se pudieron descargar o verificar estas herramientas.',
     removeFailed: 'No se pudieron eliminar estas herramientas. Puede que un agente aún las esté usando.'
   },
+  pt: {
+    title: 'Comandos e uso do computador',
+    commands: 'Comandos',
+    computerUse: 'Uso do computador',
+    offer: (tools, megabytes) =>
+      `Faça o download de ${tools} do GitHub (cerca de ${megabytes} MB) para que os agentes que você permitir possam trabalhar neste computador. A instalação não concede acesso ao dispositivo.`,
+    downloading: percent => `Fazendo o download… ${percent}%`,
+    installed: 'Instalado. Disponível em novos chats.',
+    cancelled: 'Download cancelado.',
+    failed: 'Não foi possível fazer o download ou verificar estas ferramentas.',
+    removeFailed: 'Não foi possível remover estas ferramentas. Talvez um agente ainda as esteja usando.'
+  },
   ja: {
     title: 'コマンドとコンピューター操作',
     commands: 'コマンド',

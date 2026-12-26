@@ -195,6 +195,47 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importDone: count => `Asignaciones locales sincronizadas con este Hermes: ${count}.`,
     importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.'
   },
+  pt: {
+    newChat: 'Novo chat',
+    newChatIn: project => `Novo chat em ${project}`,
+    projectActions: project => `Ações do projeto: ${project}`,
+    renameLabel: project => `Renomear ${project}`,
+    addFolder: 'Adicionar pasta…',
+    attachFolder: 'Anexar pasta…',
+    choosingFolder: 'Escolhendo pasta…',
+    removeFolder: 'Remover pasta',
+    deleteProject: 'Excluir projeto',
+    deleteConfirmTitle: project => `Excluir “${project}”?`,
+    attachedFolderToast: project => `Pasta anexada a ${project}.`,
+    deletedToast: project => `${project} excluído.`,
+    createdToast: project => `${project} criado.`,
+    createTitle: 'Criar um novo projeto',
+    createForAgent: agent => `Criar um projeto para ${agent}.`,
+    createForAgentAndMove: (agent, session) => `Criar um projeto para ${agent} e mover ${session}.`,
+    nameLabel: 'Nome',
+    namePlaceholder: 'Preparação de lançamento',
+    nameTooLong: max => `Use ${max} caracteres ou menos para o nome caber na barra lateral.`,
+    nameDuplicate: name => `Um projeto chamado “${name}” já existe para este agente.`,
+    undo: 'Desfazer',
+    folderLabel: 'Pasta',
+    optionalLabel: 'Opcional',
+    folderHint: 'Novos chats neste projeto começam nesta pasta com Git e ferramentas de arquivo anexadas.',
+    creating: 'Criando…',
+    createAndMove: 'Criar e mover',
+    createProject: 'Criar projeto',
+    importPrompt: count =>
+      `Sincronizar ${count} organizaç${count === 1 ? 'ão' : 'ões'} local${count === 1 ? '' : 'is'} de chats em projetos neste Hermes?`,
+    importSync: 'Sincronizar',
+    importSyncing: 'Sincronizando…',
+    importDismiss: 'Descartar',
+    importRetry: count =>
+      `Sincronizar ${count} organizaç${count === 1 ? 'ão' : 'ões'} local${count === 1 ? '' : 'is'} de chats em projetos…`,
+    importPartial: (imported, failed) =>
+      `${imported} ${imported === 1 ? 'chat' : 'chats'} sincronizado${imported === 1 ? '' : 's'}; ${failed} com falha e pode tentar novamente.`,
+    importDone: count =>
+      `${count} organizaç${count === 1 ? 'ão' : 'ões'} local${count === 1 ? '' : 'is'} de chats em projetos sincronizada${count === 1 ? '' : 's'} neste Hermes.`,
+    importNothing: 'Todas as organizações locais de chats em projetos já estavam sincronizadas ou não se aplicam mais.'
+  },
   ja: {
     newChat: '新しいチャット',
     newChatIn: project => `${project} で新しいチャット`,

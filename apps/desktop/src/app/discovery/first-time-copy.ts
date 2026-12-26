@@ -1600,7 +1600,170 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const pt: FirstTimeCopy = {
+  splash: {
+    eyebrow: 'Hermes Agent',
+    title: 'Boas-vindas ao Hermes',
+    subtitle: 'Dê uma tarefa a ele. Ele aprende como você trabalha e segue trabalhando enquanto você está fora.',
+    listLabel: 'O que o Hermes faz',
+    placeNames: { connections: 'Conexões' },
+    lines: {
+      chats: {
+        line: 'Não apenas pergunte: atribua.',
+        example: 'ex.: “pesquise meus 5 maiores concorrentes, compare os preços, cite as fontes”'
+      },
+      agents: {
+        line: 'Uma equipe de especialistas. Cada um fica mais afiado com o tempo.',
+        example: 'ex.: um agente de pesquisa que conhece o seu setor'
+      },
+      routines: {
+        line: 'Configure uma vez. O Hermes continua verificando.',
+        example: 'ex.: uma mesa para 2 abrindo, um item esgotado de volta em estoque'
+      },
+      connections: {
+        line: 'Conecte seus apps do dia a dia.',
+        example: 'ex.: “verifique meu gmail, adicione a reunião ao meu calendário, publique as notas no slack e crie tarefas no Linear”'
+      }
+    },
+    style: {
+      title: 'Escolha seu estilo',
+      line: 'Tema e escolha a arte do seu Hermes.',
+      action: 'Deixe com a sua cara'
+    },
+    theme: {
+      eyebrow: 'Seu Hermes',
+      title: 'Deixe com a sua cara',
+      subtitle: 'Dê uma tarefa a ele. Ele aprende como você trabalha e segue trabalhando enquanto você está fora.',
+      back: 'Voltar',
+      color: 'Cor',
+      colors: {
+        blue: 'Azul',
+        violet: 'Violeta',
+        pink: 'Rosa',
+        red: 'Vermelho',
+        orange: 'Laranja',
+        yellow: 'Amarelo',
+        green: 'Verde',
+        cyan: 'Ciano'
+      },
+      artwork: {
+        title: 'Deixe bonito',
+        selected: 'Selecionado',
+        names: {
+          ascend: 'Ascend',
+          cathedral: 'Cathedral',
+          forest: 'Forest',
+          angel: 'Angel',
+          sword: 'Sword',
+          throne: 'Throne',
+          lattice: 'Lattice',
+          wing: 'Wing',
+          karborn: 'Karborn',
+          vanilla: 'Vanilla'
+        }
+      }
+    },
+    ready: 'Pronto para começar?',
+    footnote: 'Clique em qualquer lugar da navegação para fechar. Encontre isto de novo nas notificações.',
+    signUp: 'Criar conta',
+    lookAround: 'Dar uma olhada',
+    start: 'Vamos ao trabalho',
+    webApp: {
+      title: 'O Hermes também funciona no seu navegador',
+      body: 'Abra os agentes da sua máquina na nuvem de qualquer navegador, até do celular.',
+      open: 'Abrir no navegador',
+      dismiss: 'Dispensar'
+    }
+  },
+  tray: {
+    signUp: {
+      title: 'Pronto para começar?',
+      description: 'Seu próprio Hermes, configurado em cerca de um minuto.',
+      action: 'Criar conta para começar'
+    },
+    meet: {
+      title: 'Conheça o Hermes',
+      description: 'Veja o que o seu agente pode fazer.',
+      action: 'Abrir'
+    },
+    checkIn: {
+      title: 'Como o Hermes está indo até agora?',
+      description: 'Continue com o que funciona ou experimente algo novo.',
+      action: 'Abrir'
+    }
+  },
+  landing: {
+    title: 'Boas-vindas ao Hermes Agent',
+    titlePortal: 'Boas-vindas ao Hermes Portal',
+    signUp: 'Criar conta para começar',
+    placeholderIdeas: 'Dê uma tarefa ao Hermes',
+    placeholderRetired: 'Dê uma tarefa ao seu agente',
+    back: 'É bom ter você de volta.',
+    subtitleRetired: 'No que você quer que seu agente trabalhe?',
+    awayTitle: 'Bom te ver de novo.',
+    awayLine: 'Seus chats e sua Biblioteca estão aqui sempre que precisar.'
+  },
+  account: {
+    title: 'Crie uma conta',
+    body: 'Acesse mais de 200 modelos de ponta e ferramentas integradas.'
+  },
+  held: {
+    you: 'Você',
+    hermes: 'Hermes',
+    justNow: 'Agora mesmo',
+    title: 'Eu posso fazer isso',
+    body: 'Crie a conta e eu começo imediatamente. Seu próprio agente fica pronto em cerca de um minuto.',
+    signUp: 'Criar conta para começar'
+  },
+  recovery: {
+    eyebrow: 'Entrar / Recuperação',
+    title: 'Vamos tentar entrar de novo',
+    subtitleHeld: 'A janela de login fechou antes de terminarmos. Seu pedido continua salvo.',
+    subtitle: 'A janela de login fechou antes de terminarmos.',
+    listLabel: 'Onde está o login',
+    account: 'Sua conta',
+    accountLine: 'Uma conta para Hermes e Nous',
+    unverified: 'Não verificado',
+    request: 'Seu pedido',
+    saved: 'Salvo',
+    opening: 'Abrindo o Hermes',
+    openingLine: 'Isso deve levar só um momento',
+    waiting: 'Aguardando',
+    tryAgain: 'Tentar de novo',
+    otherEmail: 'Usar outro e-mail',
+    expired: 'O link do e-mail expirou?',
+    requestNew: 'Pedir um novo.'
+  },
+  checkIn: {
+    eyebrow: 'Visita de retorno / Check-in',
+    title: 'Como o Hermes está indo até agora?',
+    subtitle: 'Continue com o que funciona ou experimente algo novo.',
+    listLabel: 'Coisas para experimentar',
+    video: 'Transforme um vídeo em uma página',
+    videoLine: 'Uma forma útil de salvar o que você aprende',
+    weekly: 'Me mantenha atualizado semanalmente',
+    weeklyLine: 'Deixe uma rotina acompanhar um tema para você',
+    tour: 'Ver o tour de novo',
+    tourLine: 'Reabrir a introdução do produto',
+    try: 'Experimentar',
+    open: 'Abrir',
+    goingWell: 'Indo bem',
+    couldBeBetter: 'Pode melhorar',
+    dismiss: 'Dispensar'
+  },
+  developerView: {
+    eyebrow: 'Oferta contextual / Código detectado',
+    title: 'Quer a visão de desenvolvedor?',
+    body: 'Veja o seu agente trabalhar: o terminal, os arquivos e os diffs que ele usa, ao lado da conversa.',
+    preview: 'Veja o trabalho acontecer',
+    previewLine: 'Terminal, arquivos e diffs ao lado da conversa',
+    turnOn: 'Ativar a visão de desenvolvedor',
+    notNow: 'Agora não',
+    settingsNote: 'Mude isso quando quiser nas Configurações.'
+  }
+}
+
+const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, pt }
 
 export const firstTimeCopy = redesignCopy('firstTime', COPY)
 

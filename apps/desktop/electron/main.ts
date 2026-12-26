@@ -4145,6 +4145,9 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   return { unlocked: false }
 }
 
+const declinedRestartForUnsavedEdits = () =>
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? mainWindow, dialog)
+
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
 // The desktop is a pure consumer: it does NOT git pull / pip install / rebuild
@@ -4156,7 +4159,7 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 // Detection (checkUpdates / commit changelog / "N behind") stays in the UI;
 // only this apply action changed.
 async function applyUpdates(): Promise<UpdaterApplyResultWire> {
-  const declined = await confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? mainWindow, dialog)
+  const declined = await declinedRestartForUnsavedEdits()
 
   return declined ?? updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
     updateInFlight = true
@@ -16140,6 +16143,10 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // load the already-swapped bundle without asking the user to quit manually.
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
+  if (await declinedRestartForUnsavedEdits()) {
+    return
+  }
+
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
   relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
   void exitAfterBackendShutdown(0)

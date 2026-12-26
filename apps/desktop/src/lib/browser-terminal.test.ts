@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { $desktopBoot } from '@/store/boot'
+import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
@@ -248,6 +249,24 @@ describe('persistent browser terminals', () => {
     expect(Socket.instances).toHaveLength(2)
     expect(exit).toHaveBeenCalledWith({ code: null, signal: 'denied' })
     expect(Socket.instances[1].url.searchParams.get('profile')).toBe('original')
+  })
+
+  it('keeps terminals attached when a reload with an unsaved file edit is cancelled', async () => {
+    await import('@/store/active-work')
+    const api = install()
+    const session = await api.start({ cwd: '/original', restoreKey: 'tab-one' })
+    const state = vi.fn()
+    api.onState!(session.id, state)
+    setPreviewDirty('file:///repo/notes.md', true)
+
+    try {
+      expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false)
+      expect(state).toHaveBeenLastCalledWith('open')
+      window.dispatchEvent(new PageTransitionEvent('pagehide'))
+      expect(state).toHaveBeenLastCalledWith('reconnecting')
+    } finally {
+      setPreviewDirty('file:///repo/notes.md', false)
+    }
   })
 
   it('bounds network retries and resumes after bfcache without duplicating viewers', async () => {

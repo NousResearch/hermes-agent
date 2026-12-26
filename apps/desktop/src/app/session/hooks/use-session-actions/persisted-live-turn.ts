@@ -26,7 +26,7 @@ const renderedText = (raw: string) => {
 interface PersistedTurn {
   prompt: ChatMessage
   start: number
-  rawIntervals: string[]
+  rawIntervalTexts: string[][]
   messages: ChatMessage[]
 }
 
@@ -95,7 +95,11 @@ function candidateTurn(
   return {
     prompt: messages[displayStart],
     start: displayStart,
-    rawIntervals: intervals.map(texts => texts.join('\n\n')),
+    // Keep the persisted occurrences separate: the live stream joins them
+    // with whatever separator the model emitted, not the '\n\n' used to
+    // display them, so the suffix cut must match occurrences, not the
+    // joined text.
+    rawIntervalTexts: intervals,
     messages: turnMessages
   }
 }
@@ -143,26 +147,47 @@ function splitAtUsers(messages: ChatMessage[]) {
   return { intervals, users }
 }
 
-/** Prefix races are symmetric; cuts address raw producer text, never rendered Markdown. */
-function unrepresentedText(snapshot: string, stored: string): string {
+/**
+ * Prefix races are symmetric; cuts address raw producer text, never rendered Markdown.
+ *
+ * The backend concatenates stream deltas as received, so the separator the
+ * live stream used between two persisted occurrences is whatever the model
+ * emitted — not necessarily the '\n\n' the persisted rows are joined with.
+ * Match the occurrences in order at the current position, allowing only
+ * whitespace between them; anything after the last matched occurrence is
+ * the genuinely new suffix. Matching is positional, never a search, so
+ * equal prose elsewhere in the transcript cannot collapse unrelated turns.
+ */
+function unrepresentedText(snapshot: string, stored: string[]): string {
   // Separators between rounds can lead an interval after a correction.
   const leading = snapshot.length - snapshot.trimStart().length
-  const text = snapshot.slice(leading)
-  const prefix = stored.trim()
+  let text = snapshot.slice(leading)
 
-  if (!prefix) {
+  const occurrences = stored.map(occurrence => occurrence.trim()).filter(Boolean)
+
+  if (!occurrences.length) {
     return snapshot
   }
 
-  if (text.startsWith(prefix)) {
-    return text.slice(prefix.length)
+  for (const [index, occurrence] of occurrences.entries()) {
+    if (index > 0) {
+      // Only whitespace may separate occurrences in the live stream:
+      // anything else is genuinely new text and aborts the match below.
+      text = text.trimStart()
+    }
+
+    if (text.startsWith(occurrence)) {
+      text = text.slice(occurrence.length)
+    } else if (occurrence.startsWith(text)) {
+      // The live stream ends inside this occurrence; nothing is
+      // unrepresented yet.
+      return ''
+    } else {
+      return snapshot
+    }
   }
 
-  if (prefix.startsWith(text)) {
-    return ''
-  }
-
-  return snapshot
+  return text
 }
 
 function snapshotIntervals(inflight: NonNullable<SessionResumeResult['inflight']>): string[] {
@@ -271,16 +296,50 @@ export function reconcilePersistedLiveTurn(
 
   for (let index = 0; index < snapshots.length; index++) {
     const durable = stored.intervals[index] ?? []
-    const raw = turn.rawIntervals[index] ?? ''
+    const raw = turn.rawIntervalTexts[index] ?? []
     // No usable correction offsets means only the complete initial prefix can
     // be proven; don't apply a later interval's normalized length to this dump.
     const text = unrepresentedText(snapshots[index], raw)
 
     const final = index === snapshots.length - 1
     const error = final ? inflight.error?.trim() : undefined
+    const local = pairedLocal ? withoutCoveredAssistantPrefix(durable, cached.intervals[index] ?? []) : []
+
+    // When the snapshot suffix is fully covered, the durable row can regain
+    // liveness from the local pending tool call below. In that case the
+    // final empty projection would be a second pending bubble, not the
+    // stream's only placeholder.
+    const waitingToolCallIds = new Set(
+      previous
+        .filter(message => message.pending)
+        .flatMap(message =>
+          message.parts.flatMap(part =>
+            part.type === 'tool-call' && part.result === undefined && part.completedAt === undefined && part.toolCallId
+              ? [part.toolCallId]
+              : []
+          )
+        )
+    )
+    const durableCarriesLiveness = durable.some(
+      message =>
+        message.pending ||
+        message.parts.some(
+          part =>
+            part.type === 'tool-call' &&
+            part.result === undefined &&
+            part.completedAt === undefined &&
+            part.toolCallId !== undefined &&
+            waitingToolCallIds.has(part.toolCallId)
+        )
+    )
+    const localHasContent = local.some(
+      message =>
+        chatMessageText(message).trim() || message.parts.some(part => part.type !== 'text') || message.error
+    )
+    const suppressEmptyFinal = final && !text.trim() && !error && durableCarriesLiveness && !localHasContent
 
     const projected: ChatMessage[] =
-      text.trim() || final
+      text.trim() || (final && !suppressEmptyFinal)
         ? [
             {
               id: final
@@ -295,7 +354,6 @@ export function reconcilePersistedLiveTurn(
           ]
         : []
 
-    const local = pairedLocal ? withoutCoveredAssistantPrefix(durable, cached.intervals[index] ?? []) : []
     result.push(...durable, ...mergeLiveAssistantRun(projected, local))
 
     if (!final) {

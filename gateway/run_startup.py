@@ -1674,6 +1674,11 @@ class GatewayStartupMixin:
         except Exception:
             logger.debug("scale-to-zero: arm check failed at startup", exc_info=True)
         self._start_status_report_watcher()
+        # Resume-control watcher — applies pending ".miniapp_resume_requests.json" entries (the
+        # Telegram Mini App's "make this the active session" button) by performing the same switch
+        # /resume does, in-process.
+        from gateway.resume_control import watch_resume_requests
+        self._spawn_supervised(lambda: watch_resume_requests(self), "resume_control_watcher")
 
     def _start_status_report_watcher(self) -> None:
         """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""

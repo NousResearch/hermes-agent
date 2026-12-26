@@ -19,8 +19,8 @@ from typing import Any, Optional
 
 from tools import context as tool_context, schema_sanitizer
 from tools.registry import (
-    CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, discover_builtin_tools,
-    registry)
+    CHECK_FN_CACHE_BYPASS, check_fn_cache_epoch, check_fn_cache_scope, check_fn_verdict_window, current_session_tool_scope,
+    discover_builtin_tools, registry)
 from tools.toolsets import _is_delegated_child_context, _is_dispatcher_owned_worker, _select_tool_names
 
 logger = logging.getLogger(__name__)
@@ -152,7 +152,8 @@ def _tool_defs_cache_key(
 
     Covers every argument plus everything that changes the result without one:
     registry generation, check_fn cache epoch, config.yaml stat signature (dynamic
-    schemas), kanban context, profile scope. check_fn verdicts expire the entry
+    schemas), kanban context, profile scope, session tool scope (an editor session's MCP
+    overlay is visible only inside it). check_fn verdicts expire the entry
     itself (see get_tool_definitions).
     """
     profile_scope = check_fn_cache_scope()
@@ -166,7 +167,8 @@ def _tool_defs_cache_key(
         cfg_fp = None
     from terminal_backends.hosted_scope import hosted_scope
     return (
-        registry.current_scope_key(), frozenset(enabled_toolsets) if enabled_toolsets is not None else None,
+        registry.current_scope_key(), current_session_tool_scope(),
+        frozenset(enabled_toolsets) if enabled_toolsets is not None else None,
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
         _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),

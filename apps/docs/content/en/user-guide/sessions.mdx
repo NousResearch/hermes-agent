@@ -483,6 +483,24 @@ hermes sessions export --format trace --session-id 20250305_091523_a1b2c3d4 --up
 
 Trace exports are secret-redacted by default (they're meant to leave the machine); `--no-redact` opts out after manual review. `--upload` is private unless `--public`. Bulk trace export with filters writes one `<id>.trace.jsonl` per session.
 
+#### Transfer audit log
+
+Every `--upload` records two separate events in the profile's local audit log, `<profile>/audit/transfers.jsonl`:
+
+- **grant**: written when you approve the upload, before anything is sent. It holds the destination class (`huggingface-dataset`), the release policy version, your decision (redacted or not, private or public), the session id, and counts by category (messages per role, tool calls, bytes).
+- **transmitted**: written only after the destination confirms it received the trace, referencing its grant.
+
+A grant with no transmitted event is an upload you approved that never completed (cancelled with Ctrl-C, rejected token, network failure). The log never holds message text, titles, file paths, tokens or your Hugging Face account name. It stays on this machine and is kept until you delete the file.
+
+```bash
+# What this profile released, and whether each release arrived
+hermes sessions transfers
+hermes -p work sessions transfers --json
+
+# Export one profile's raw audit events (other profiles are never included)
+hermes -p work sessions transfers --output work-audit.jsonl
+```
+
 #### Markdown / QMD
 
 Pass `--format md` or `--format qmd` when you want a readable, file-based archive before hiding or deleting old sessions. Markdown/QMD exports write one file per session into a directory (default: `~/.hermes/session-exports`).

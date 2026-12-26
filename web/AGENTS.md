@@ -1,5 +1,9 @@
 # web/ + hermes_cli/web_routers/ — the dashboard (`hermes dashboard` → `/chat`)
 
+**The dashboard frontend (`web/src/`) is deprecated and being removed;** the Webapp (`hermes webapp`,
+the Desktop renderer) replaces it. Fix regressions here, build nothing new: a feature only the
+dashboard has is a gap to close in `apps/desktop/`. The routers stay: Desktop and the Webapp call them.
+
 Applies on top of the root `AGENTS.md`. Backend routers: `hermes_cli/web_routers/*.py`, one file per
 dashboard surface, mounted by `hermes_cli/web_server.py` (+ `web_server_*.py` siblings). Frontend:
 `web/src/`. Shared JSON-RPC/WS client: `apps/shared` (`@hermes/shared`), also used by the desktop.

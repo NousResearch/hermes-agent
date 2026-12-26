@@ -21,6 +21,7 @@ async def test_connect_opens_single_socket_and_receives_queued_events():
     connections = 0
     got = asyncio.Queue()
     events: list[dict] = []
+    received_all = asyncio.Event()
 
     async def daemon(ws):
         nonlocal connections
@@ -36,13 +37,15 @@ async def test_connect_opens_single_socket_and_receives_queued_events():
 
         async def record(event):
             events.append(event)
+            if len([e for e in events if (e.get("resp") or {}).get("type") == "newChatItems"]) >= 3:
+                received_all.set()
             await orig(event)
 
         adapter._handle_event = record
         assert await adapter.connect() is True
         await adapter.send("4", "boot notice")
         assert "boot notice" in await asyncio.wait_for(got.get(), 5)
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(received_all.wait(), 5)
         assert connections == 1
         assert len([e for e in events if (e.get("resp") or {}).get("type") == "newChatItems"]) == 3
         await adapter.disconnect()

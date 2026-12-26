@@ -363,10 +363,17 @@ See [Skill Settings](../configuration.mdx#skill-settings) and [Creating Skills �
 └── .bundled_manifest              # Tracks seeded bundled skills
 ```
 
-Third-party URL and GitHub installs include `SKILL.md` plus the exact local
-files it references under `references/`, `templates/`, `scripts/`, `assets/`,
-and `examples/`. Unreferenced repository files are not copied. Hermes scans the
-complete quarantined bundle and records the source URL, exact content hash,
+The install source determines which files Hermes fetches alongside `SKILL.md`:
+
+- **GitHub path** (`owner/repo/skills/example`): Hermes uses the repository
+  tree to collect files in the skill directory, including files that
+  `SKILL.md` doesn't mention. If the tree is unavailable, Hermes falls back
+  to the files referenced in `SKILL.md`.
+- **Direct URL** (including a raw GitHub URL): Hermes fetches only the
+  support files referenced directly in `SKILL.md`. It doesn't follow imports
+  or links in those files.
+
+Hermes scans the quarantined bundle and records the source URL, exact content hash,
 scanner version, findings, timestamp, and fresh-or-cached status in
 `skills/.hub/lock.json`.
 
@@ -879,11 +886,16 @@ Identifiers use the form `browse-sh/<hostname>/<task-id>` and match the slug exp
 
 #### 8. Direct URL (`url`)
 
-Install `SKILL.md` directly from any HTTP(S) URL — useful when an author hosts a skill on their own site (no hub listing, no GitHub path to type). Hermes also fetches explicitly referenced files under `references/`, `templates/`, `scripts/`, `assets/`, and `examples/`, then scans and installs the complete bundle.
+Install `SKILL.md` directly from an HTTP(S) URL when an author hosts a skill on their own site.
 
 - Hermes source id: `url`
 - Identifier: the URL itself (no prefix needed)
-- Scope: `SKILL.md` plus exact referenced support files in the allowlisted directories. Hermes does not enumerate or copy unrelated files from the host.
+- Scope: `SKILL.md` plus the exact paths it references under `references/`, `templates/`, `scripts/`, `assets/`, and `examples/`. Markdown links to sibling files such as `[Guide](./GUIDE.md)` also work.
+
+If `scripts/report.py` imports `scripts/helper.py`, mention both paths in
+`SKILL.md`. Otherwise the URL install can succeed but the first run can
+fail with a missing module. For a skill on GitHub, you can also install
+the directory with `hermes skills install owner/repo/skills/example`.
 
 ```bash
 hermes skills install https://sharethis.chat/SKILL.md

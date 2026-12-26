@@ -85,7 +85,10 @@ def add_notify_sub(
     existing row's value. ``delivery_mode``: ``None`` leaves an existing row
     untouched, an explicit valid value is last-write-wins, unknown falls back
     to ``"notify"``. ``delivery_metadata`` merges supplied routing anchors
-    into an existing row so re-subscribing never discards them. New subs start
+    into an existing row so re-subscribing never discards them.
+    ``notifier_profile`` is last-write-wins too: a sub stamped with a profile
+    that isn't pinned for its chat can never deliver, so re-subscribing must
+    heal the stamp, not silently keep it. New subs start
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
     """
@@ -125,12 +128,15 @@ def add_notify_sub(
         )
         # chat_type / delivery_mode are last-write-wins; delivery metadata
         # preserves existing routing fields while supplied fields overwrite them.
-        # user_id, user_id_alt and notifier_profile only self-heal legacy rows lacking one.
+        # user_id and user_id_alt only self-heal legacy rows lacking one.
+        # notifier_profile is last-write-wins: a mis-stamped sub is undeliverable
+        # (the route gate fail-closes on it every tick), so a re-subscribe
+        # heals the stamp instead of silently keeping the stale one.
         for column, value, fill_only in (
             ("chat_type", chat_type, False),
             ("user_id", user_id, True),
             ("user_id_alt", user_id_alt, True),
-            ("notifier_profile", notifier_profile, True),
+            ("notifier_profile", notifier_profile, False),
             ("delivery_mode", valid_mode, False),
             ("delivery_metadata", metadata_json, False),
         ):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from functools import partial
 from pathlib import Path
@@ -73,6 +74,31 @@ def diagnostic_event(ev) -> bool:
 # every 5 seconds forever. A genuinely dead chat still drops, just ~60s later — a fine trade for an
 # unattended gate where a false drop means silent work pileup.
 MAX_SEND_FAILURES = 12
+
+# Connection-level transport failures (host unreachable, connect refused, DNS down) are an
+# infra outage, not sub rot: a downed homeserver can burn a subscription to 12 strikes in
+# about an hour of 5s-cadence retries and permanently drop it. A dead chat (deleted, bot
+# kicked) drops via the counter; a dead HOST must not.
+_CONNECT_FAILURE_MARKERS = (
+    "cannot connect to host", "connection refused", "connection reset", "connection closed",
+    "temporary failure in name resolution", "name or service not known",
+    "network is unreachable", "connection timed out", "getaddrinfo failed",
+)
+_CONNECT_OUTAGE_WARNED: set[tuple] = set()
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    """True for a connection-level transport failure — infra outage, not a dead chat."""
+    if isinstance(exc, ConnectionError):
+        return True
+    try:
+        from aiohttp.client_exceptions import ClientConnectorError
+    except ImportError:  # aiohttp may be absent in a bare CLI process; the marker scan below is the fallback
+        ClientConnectorError = ()  # isinstance(x, ()) is always False
+    if isinstance(exc, ClientConnectorError):
+        return True
+    text = str(exc or "").lower()
+    return any(marker in text for marker in _CONNECT_FAILURE_MARKERS)
 
 _LOCAL_PATH_RE = re.compile(r"(?<![\w:/])(?:/(?:Users|home|private|tmp|var|etc|workspace)/[^\s,;]+|" r"[A-Za-z]:\\[^\s,;]+)")
 
@@ -559,9 +585,25 @@ class _KanbanNotification:
 
     def clear_failures(self) -> None:
         self.sub_fail_counts.pop(self.sub_key, None)
+        _CONNECT_OUTAGE_WARNED.discard(self.sub_key)
 
     async def delivery_failed(self, fmt: str, prefix: tuple, drop_fmt: str, exc: Exception, exc_info: bool) -> None:
-        """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries."""
+        """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries.
+
+        A connection-level failure is an infra outage, not sub rot: rewind without touching the
+        strike counter, so a downed host can never burn a live subscription to the drop limit.
+        Warn once per sub per outage episode, then DEBUG, so a long outage doesn't flood the log."""
+        if _is_connect_failure(exc):
+            first = self.sub_key not in _CONNECT_OUTAGE_WARNED
+            _CONNECT_OUTAGE_WARNED.add(self.sub_key)
+            logger.log(
+                logging.WARNING if first else logging.DEBUG,
+                "kanban notifier: connect-level failure for %s on %s (infra outage, strike counter "
+                "NOT incremented): %s", self.task_id, self.platform_str, exc,
+                exc_info=exc_info and first,
+            )
+            await self.rewind()
+            return
         fails = self.sub_fail_counts.get(self.sub_key, 0) + 1
         self.sub_fail_counts[self.sub_key] = fails
         logger.warning(fmt, *prefix, fails, MAX_SEND_FAILURES, exc, exc_info=exc_info)

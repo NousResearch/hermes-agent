@@ -467,8 +467,9 @@ export function useThreadResizePin({
         hold.set(false)
       }
 
-      // A smooth jump to the latest text passes over the start on its way down.
-      if (!following() || stickState.animation) {
+      // A smooth jump to the latest text passes over the start on its way down. An instant one is the
+      // library's own follow, which is what stops here.
+      if (!following() || (stickState.animation && stickState.animation.behavior !== 'instant')) {
         replyStart.pause()
 
         return top

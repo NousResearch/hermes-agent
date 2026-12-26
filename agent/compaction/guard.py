@@ -176,11 +176,11 @@ def evaluate_local(
                 new_recovery_deadline=armed,
             )
         if now_wall >= deadline:
-            # Probation probe: drop to 1 strike and disarm deadline.
-            blocked_by_refill = snapshot.refill_tripped and not ignore_cooldown
+            # Probation probe: drop to 1 strike, disarm deadline, and admit the single probe
+            # (matching base behavior: never spend the probe while reporting blocked).
             return GuardDecision(
-                allow=not blocked_by_refill,
-                reason=RAPID_REFILL_REASON if blocked_by_refill else None,
+                allow=True,
+                reason=None,
                 probe_released=True,
                 new_recovery_deadline=0.0,
                 new_ineffective_count=1,

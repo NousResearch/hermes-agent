@@ -22,7 +22,7 @@ from hermes_cli.archive_safe import (
 from hermes_cli import config_backend as _config_backend, projects_db
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
-from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
+from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, strip_cloned_entry, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
     scrub_export_secrets as _scrub_export_secrets)
@@ -59,7 +59,7 @@ _CLONE_ALL_STRIP: list[str] = [
     # lease. Copied verbatim, `screen stop` on the clone would kill the source's X server. Browser user data
     # stays, but Chromium's process markers must not let the clone attach to the source's live browser.
     "bot-desktop/launcher.pid", "bot-desktop/env", "bot-desktop/rfb.sock",
-    "bot-desktop/lease.json", "bot-desktop/lease.lock",
+    "bot-desktop/lease.json", "bot-desktop/lease.lock", "cache/browser/control-lease.json", "cache/browser/control-lease.lock", "cache/browser/viewers", "cache/browser/chromium-records",
     "bot-desktop/browser-profile/DevToolsActivePort",
     "bot-desktop/browser-profile/SingletonLock",
     "bot-desktop/browser-profile/SingletonCookie",
@@ -1226,8 +1226,8 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # Excluded history dirs (sessions/, cron/) must still exist as empty dirs so the clone runs.
     for subdir in _PROFILE_DIRS:
         (profile_dir / subdir).mkdir(parents=True, exist_ok=True)
-    for stale in _CLONE_ALL_STRIP:
-        (profile_dir / stale).unlink(missing_ok=True)
+    for rel_path in _CLONE_ALL_STRIP:
+        strip_cloned_entry(profile_dir, rel_path)
     # Drop copied single-use OAuth grants: refreshing a clone would revoke its source. Use the root pool instead.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
     stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)

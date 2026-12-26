@@ -176,9 +176,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
 
     def _refresh_allowed(lease=None) -> None:
+        from browser import screen_lease as _bs_lease
         if lease is None:
             lease = _lease.get(profile_key=profile_home)
-        allowed["input"] = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
+        allowed["input"] = (
+            lease.holder == _lease.HUMAN
+            and lease.viewer_id == viewer_id
+            and not _bs_lease.human_holds(profile_key=profile_home)
+        )
         allowed["at"] = loop.time()
 
     def _may_send_input() -> bool:

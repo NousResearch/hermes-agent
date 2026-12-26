@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, Optional
 
+from browser.session import run_fenced_raw
 from browser.supervisor import SUPERVISOR_REGISTRY
 from tools.registry import registry
 
@@ -71,20 +72,23 @@ def browser_dialog(
     task_id: Optional[str] = None,
 ) -> str:
     """Respond to a pending dialog on the active task's CDP supervisor."""
-    supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
-    if supervisor is None:
-        return json.dumps({
-            "success": False,
-            "error": (
-                "No CDP supervisor is attached to this task: no browser "
-                "session has been started yet. Call browser_exec or "
-                "/browser connect first."
-            ),
-        })
-    result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id)
-    if result.get("ok"):
-        return json.dumps({"success": True, "action": action, "dialog": result.get("dialog", {})})
-    return json.dumps({"success": False, "error": result.get("error", "unknown error")})
+    def _run() -> str:
+        supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
+        if supervisor is None:
+            return json.dumps({
+                "success": False,
+                "error": (
+                    "No CDP supervisor is attached to this task: no browser "
+                    "session has been started yet. Call browser_exec or "
+                    "/browser connect first."
+                ),
+            })
+        result = supervisor.respond_to_dialog(action=action, prompt_text=prompt_text, dialog_id=dialog_id)
+        if result.get("ok"):
+            return json.dumps({"success": True, "action": action, "dialog": result.get("dialog", {})})
+        return json.dumps({"success": False, "error": result.get("error", "unknown error")})
+
+    return run_fenced_raw(task_id, _run)
 
 
 def _browser_dialog_check() -> bool:

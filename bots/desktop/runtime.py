@@ -494,8 +494,12 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
     if idle is None or idle < limit:
         return None
     from bots.desktop import lease as _bd_lease
+    from browser import screen as _bs_screen, screen_lease as _bs_lease  # health: allow PLC0415 -- avoids import cycle with browser.screen
     abandoned_after = max(limit * HUMAN_LEASE_ABANDONED_WINDOWS, HUMAN_LEASE_ABANDONED_MIN_S)
-    if _bd_lease.get().holder == _bd_lease.HUMAN and idle < abandoned_after:
+    if (
+        (_bd_lease.get().holder == _bd_lease.HUMAN or _bs_lease.get().holder == _bs_lease.HUMAN or _bs_screen.has_active_viewer())
+        and idle < abandoned_after
+    ):
         return None
     return idle
 

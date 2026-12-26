@@ -42,6 +42,8 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
+from browser import screen_lease as _bs_lease
+from browser.session import run_fenced_raw
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 if TYPE_CHECKING:
@@ -325,7 +327,8 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
 
 
 def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
-    """The refusal for a write while a human holds the Bot Desktop screen, else None.
+    """The refusal for a write while a human holds control of this profile's browser (via the
+    cross-platform browser screen lease OR the Linux Bot Desktop screen), else None.
 
     Re-admit at every WRITE: the handler-level fence (_fenced_page_op) admitted before a possibly
     human-length prompt (enter_code waits for the user's code) or a run of focus checks; a takeover
@@ -333,7 +336,13 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
     epoch check only discards the result, and a fill is a side effect, not a result.
     """
     from tools.browser_vault_preview import active_page
-    if active_page() is not None or not _bot_desktop_browser_session(task_id):
+    if active_page() is not None:
+        return None
+    try:
+        _bs_lease.assert_agent_may_act()
+    except _bs_lease.HumanHasControl as exc:
+        return {"success": False, "error_type": "human_has_control", "error": str(exc)}
+    if not _bot_desktop_browser_session(task_id):
         return None
     from bots.desktop import lease as _bd_lease
     try:
@@ -1333,10 +1342,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     One exception: removing an operation's own stamps (``_stamps_removed``) still runs after a
     takeover. It reads and writes no value, moves no focus and fires no event, and the stamps carry
     a per-operation name that nothing else would ever remove."""
-    from browser.session import run_fenced, session_for_task
-
-    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()})
-    return res["raw"] if "raw" in res else json.dumps(res)
+    return run_fenced_raw(task_id, fn)
 
 
 def _handle_vault(args: dict[str, Any], **kwargs) -> str:

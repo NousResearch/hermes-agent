@@ -20,13 +20,16 @@ State lives here; sibling modules (``browser_session_*``) late-import this modul
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from agent.control_lease import control_moved
 from bots.desktop import placement, runtime as desktop_runtime
-from browser import lightpanda, session_real_profile
+from browser.launcher import get_browser
+from browser import lightpanda, screen as _bs_screen, screen_lease as _bs_lease, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
@@ -100,35 +103,131 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
+def _session_cdp_url(session_info: dict[str, Any]) -> Optional[str]:
+    """Return the CDP WebSocket URL for *session_info* when known (None if not yet resolved)."""
+    s_cdp = session_info.get("cdp_url")
+    if isinstance(s_cdp, str) and s_cdp:
+        return s_cdp
+    sup = session_info.get("supervisor")
+    sup_url = getattr(sup, "cdp_url", None) if sup is not None else None
+    if isinstance(sup_url, str) and sup_url:
+        return sup_url
+    if (session_info.get("features") or {}).get("local"):
+        lkey = session_info.get("launcher_key")
+        if lkey:
+            lb = get_browser(lkey)
+            ws_url = getattr(lb, "cdp_url", None) if lb is not None else None
+            if isinstance(ws_url, str) and ws_url:
+                return ws_url
+    return None
+
+
+def _session_is_watched_or_leased(session_info: Optional[dict[str, Any]], *, include_pending: bool = False) -> bool:
+    """True when *session_info* (or the profile when *session_info* is None) is actively watched
+    or controlled by a human."""
+    cdp_url = _session_cdp_url(session_info) if session_info is not None else None
+    if _bs_screen.has_active_viewer(cdp_url=cdp_url):
+        return True
+    if include_pending and _bs_screen.has_pending_observer(cdp_url=cdp_url):
+        return True
+    lease = _bs_lease.get()
+    if lease.holder == _bs_lease.HUMAN:
+        # A human browser lease keeps the controlled session alive (matching target_id or local
+        # shared browser when the lease targets a local tab; unwatched cloud sessions are not kept
+        # alive unless the lease targets one of their owned tabs or has no target_id).
+        if session_info is None or not lease.target_id:
+            return True
+        if (session_info.get("features") or {}).get("local"):
+            return True
+        owned = session_info.get("owned_targets") or ()
+        if lease.target_id in owned:
+            return True
+    return False
+
+
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
-    """True while a human holds the Bot Desktop lease over the browser ``session_info`` shares with them; the
-    janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
+    """True while a human holds control (via Bot Desktop OR the cross-platform browser screen) or is
+    actively watching this session's browser; the janitor treats that as activity so reaping never
+    kills a browser mid-watch or mid-login (#110064, #149488)."""
+    if _session_is_watched_or_leased(session_info, include_pending=False):
+        return True
     if not shares_bot_desktop_browser(session_info):
         return False
-    from bots.desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
+    return _bd_lease.human_holds()
+
+
+def should_skip_per_turn_browser_cleanup(task_id: Optional[str] = None) -> bool:
+    """True when per-turn browser teardown must defer to the inactivity janitor: headed mode,
+    an active human browser/desktop lease, an attached browser viewer, or a recently minted
+    ``browser.observe`` handshake for this task's session (so a fast turn does not kill Chromium
+    mid-attach without keeping unrelated cloud sessions alive)."""
+    from browser.session_cloud import is_headed_mode  # health: allow PLC0415 -- avoids import cycle with session_cloud
+    if is_headed_mode():
+        return True
+    session_info: Optional[dict[str, Any]] = None
+    if task_id is not None:
+        key = task_id or "default"
+        with _cleanup_lock:
+            session_info = _active_sessions.get(key)
+    if _session_is_watched_or_leased(session_info, include_pending=True):
+        return True
+    if session_info is not None and not shares_bot_desktop_browser(session_info):
+        return False
+    from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
     return _bd_lease.human_holds()
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is the bot's LOCAL browser.
+    """Run ``fn`` under the human-control fence (cross-platform browser screen lease for any browser,
+    plus Bot Desktop lease when ``session_info`` shares the profile's Bot Desktop display).
 
-    While a human holds the lease every action AND read against it is refused (the page may show their
-    credential); the fence brackets the whole run so a takeover mid-command also voids the result.
+    While a human holds control every action AND read is refused (the page may show their credential);
+    the fence brackets the whole run so a takeover mid-command also voids the result.
     """
-    if not shares_bot_desktop_browser(session_info):
-        return fn()
-    from bots.desktop import lease as _bd_lease
     try:
-        admitted = _bd_lease.assert_agent_may_act()
-    except _bd_lease.HumanHasControl as e:
+        admitted_browser = _bs_lease.assert_agent_may_act()
+    except _bs_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
+
+    bd_lease = None
+    admitted_desktop = None
+    if shares_bot_desktop_browser(session_info):
+        from bots.desktop import lease as bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
+        try:
+            admitted_desktop = bd_lease.assert_agent_may_act()
+        except bd_lease.HumanHasControl as e:
+            return {"success": False, "error": str(e), "code": "human_has_control"}
+
     result = fn()
-    if _bd_lease.get().epoch != admitted.epoch:
-        return {"success": False, "code": "human_has_control",
-                "error": "A human took over the bot's screen while this browser command ran; its result was "
-                         "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "
-                         "back control, check the result. Do not repeat a potentially duplicate action while its outcome is unknown."}
+    if control_moved(admitted_browser, _bs_lease.get()):
+        return {
+            "success": False,
+            "code": "human_has_control",
+            "error": "A human took control of the browser while this browser command ran; its result was "
+                     "discarded, but the action may have taken effect. Wait for them to hand back, then check "
+                     "the result. Do not repeat a potentially duplicate action while its outcome is unknown.",
+        }
+    if admitted_desktop is not None and bd_lease is not None and control_moved(admitted_desktop, bd_lease.get()):
+        return {
+            "success": False,
+            "code": "human_has_control",
+            "error": "A human took over the bot's screen while this browser command ran; its result was "
+                     "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "
+                     "back control, check the result. Do not repeat a potentially duplicate action while its outcome is unknown.",
+        }
     return result
+
+
+def run_fenced_raw(task_id: Optional[str], fn: Callable[[], str]) -> str:
+    """Run JSON-string-returning *fn* under ``run_fenced`` for *task_id*'s tracked session.
+
+    When *task_id* has no tracked ``browser_exec`` session (e.g. a remote ``/browser connect``
+    endpoint), falls back to ``{}`` so ``browser.screen_lease`` still fences the profile without
+    falsely tagging the session as a local Bot Desktop browser.
+    """
+    res = run_fenced(session_for_task(task_id) or {}, lambda: {"raw": fn()})
+    return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
 
 
 def ensure_screen_for_headed_chromium() -> None:

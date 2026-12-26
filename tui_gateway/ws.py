@@ -1050,6 +1050,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         ready_payload: dict = {
             "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
             "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
+            "browser_screen": True,
             **({"session_authority": True, "reply_surface": True} if authority_connection is not None else {}),
             **({"observe_computer": True} if getattr(authority_connection, "native_owner", False) is True else {}),
         }
@@ -1087,6 +1088,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             return
 
         lanes.start()
+        close_code: int | None = None
         while True:
             try:
                 raw = await lanes.unless_failed(ws.receive_text())
@@ -1095,7 +1097,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except _SendFailed:
                 raise
             except _WebSocketDisconnect as exc:
-                lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
+                close_code = getattr(exc, "code", None)
+                lanes.disconnect_reason = f"client_disconnect(code={close_code},reason={getattr(exc, 'reason', None)})"
                 break
             except Exception:
                 lanes.disconnect_reason = "receive_failed"
@@ -1128,7 +1131,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             await lanes.authority_connection.close()
         reaped_sessions = detached_sessions = 0
         if transport is not None:
-            server.unregister_live_transport(transport)
+            server.unregister_live_transport(transport, close_code=close_code)
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)

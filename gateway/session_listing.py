@@ -202,16 +202,23 @@ def _stored_closed(authority, actor, owner):
     """Boot leaves an ended session unrestored and a listing never restores one (a worker thread): judge
     its stored receipt as ``authorize`` and ``closed_and_unviewed`` would after a restore. No viewer.
     The stored receipt is judged by the checks a restore runs on it (``restorable_receipt``); the
-    restore's live route check (another session on its route) stays the restore's."""
+    restore's live route check (another session on its route) stays the restore's.
+
+    A session this gateway retired from memory with its row still open counts too (``retired_local``):
+    a background result ran as its turn after the viewer vanished, which reopened the row, and it idled
+    out again with no new stamp. The live feed walks only memory, so no other listing offers it. An open
+    row this gateway never let go (refused at boot, held elsewhere) stays out: a resume may not take it."""
     from gateway.session_local_recovery import restorable_receipt
     if actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
         return False
     store = authority_persistence(authority)
+    # Before the reads: a resume on the loop meanwhile drops it, and the live reply may predate that resume.
+    retired_here = owner in authority.retired_local
     try:
         receipt, entry = restorable_receipt(authority, owner)
         row = store.sessions.get(entry.session_id)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
-            and row is not None and row.ended_at is not None
+            and row is not None and (row.ended_at is not None or retired_here)
             and not store.admissions.list(session_id=owner))

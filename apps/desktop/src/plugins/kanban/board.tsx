@@ -151,6 +151,24 @@ function Meta({ children, icon }: { children: ReactNode; icon: string }) {
   )
 }
 
+function LineageChip({ lineage }: { lineage?: LineageInfo | null }) {
+  const k = useKanban()
+
+  if (!lineage) {
+    return null
+  }
+
+  const label = k.lineageChipTitle(lineage.rootTitle, lineage.rootId, lineage.size)
+
+  return (
+    <Tip label={label}>
+      <span aria-label={label} className="inline-flex shrink-0 cursor-help items-center">
+        <span className="size-1.5 rounded-full" style={{ backgroundColor: lineage.color }} />
+      </span>
+    </Tip>
+  )
+}
+
 function CardFooter({
   arc,
   lineage,
@@ -251,16 +269,7 @@ function CardFooter({
         {created && !task.assignee && !unassignedReady ? (
           <span className="text-(--ui-text-quaternary)">{created}</span>
         ) : null}
-        {lineage && (
-          <Tip label={k.lineageChipTitle(lineage.rootTitle, lineage.rootId, lineage.size)}>
-            <span
-              aria-label={k.lineageChipTitle(lineage.rootTitle, lineage.rootId, lineage.size)}
-              className="inline-flex shrink-0 cursor-help items-center"
-            >
-              <span className="size-1.5 rounded-full" style={{ backgroundColor: lineage.color }} />
-            </span>
-          </Tip>
-        )}
+        <LineageChip lineage={lineage} />
         <span className="min-w-0 truncate font-mono text-(--ui-text-quaternary)">{shortId(task.id)}</span>
       </div>
     </div>

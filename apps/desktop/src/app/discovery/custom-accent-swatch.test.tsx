@@ -44,6 +44,10 @@ describe('CustomAccentSwatch', () => {
     fireEvent.change(input, { target: { value: '#ae77f' } })
     expect($accentPreview.get()).toBeNull()
 
+    // An Enter that confirms IME candidate text leaves the picker open.
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(input.closest('[data-state]')?.getAttribute('data-state')).toBe('open')
+
     fireEvent.keyDown(input, { key: 'Enter' })
     await waitFor(() => expect(screen.queryByLabelText('Custom color (HEX)')).toBeNull())
     expect($portalAccent.get()).toBe('blue')

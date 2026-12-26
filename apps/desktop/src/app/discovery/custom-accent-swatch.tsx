@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { isSubmitEnter } from '@/lib/ime'
 import { $accentPreview, $visibleAccent, isCustomAccent, pickPortalAccent } from '@/store/portal-accent'
 
 export function CustomAccentSwatch() {
@@ -76,7 +77,7 @@ export function CustomAccentSwatch() {
           className="font-mono uppercase"
           onChange={event => preview(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Enter') {
+            if (isSubmitEnter(event)) {
               event.preventDefault()
               onOpenChange(false)
             }

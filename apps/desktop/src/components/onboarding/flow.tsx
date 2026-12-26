@@ -12,6 +12,7 @@ import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
 import { CheckCircle2, ExternalLink, Loader2 } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import {
   cancelOnboardingFlow,
@@ -113,7 +114,7 @@ export function FlowPanel({
         <Input
           autoFocus
           onChange={e => setOnboardingCode(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && !e.nativeEvent.isComposing && void submitOnboardingCode(ctx)}
+          onKeyDown={e => isSubmitEnter(e) && void submitOnboardingCode(ctx)}
           placeholder={t.onboarding.pasteAuthCode}
           value={flow.code}
         />
@@ -257,7 +258,7 @@ function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: Cl
           <Input
             disabled={flow.submitting}
             onChange={e => setCliSignInCode(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+            onKeyDown={e => isSubmitEnter(e) && submit()}
             placeholder={c.codePlaceholder}
             value={flow.code}
           />

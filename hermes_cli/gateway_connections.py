@@ -295,6 +295,11 @@ def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
     return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
 
 
+def _noted(registry: dict) -> dict:
+    """*registry* as every caller must see it: a client that edits from a list without the notes deletes them."""
+    return {**registry, "connections": with_notes(registry["connections"], store_path().parent)}
+
+
 def save_connection(payload: dict) -> tuple[dict, dict]:
     """Create or edit one connection: Electron ``saveRegistryConnection``. Returns
     ``(public connection, registry)``. Raises :class:`DuplicateConnection` on a label, URL or SSH
@@ -325,8 +330,7 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
     if entry["kind"] == "ssh" and ("description" in payload or not payload.get("id")):
         update_note(entry["id"], root, replace=not payload.get("id"),
                     description=normalize_description(payload.get("description")))
-    registry["connections"] = with_notes(registry["connections"], root)
-    return _public_connection(with_notes([entry], root)[0]), registry
+    return _public_connection(with_notes([entry], root)[0]), _noted(registry)
 
 
 def save_machine_facts(measured: dict, facts: dict) -> None:
@@ -338,7 +342,7 @@ def save_machine_facts(measured: dict, facts: dict) -> None:
 def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
     """Apply *change* (registry -> ``(registry, extra)``) to EVERY row under the store lock: the
     Cloud machine sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
-    return _mutate(change)[0]
+    return _noted(_mutate(change)[0])
 
 
 def remove_connection(connection_id: str) -> dict:
@@ -346,19 +350,19 @@ def remove_connection(connection_id: str) -> dict:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
     registry = _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
     update_note(connection_id, store_path().parent, replace=True)
-    return {**registry, "connections": with_notes(registry["connections"], store_path().parent)}
+    return _noted(registry)
 
 
 def set_primary(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0]
+    return _noted(_mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0])
 
 
 def set_launch_mode(mode: str) -> dict:
-    return _mutate(lambda reg: (set_connection_launch_mode(reg, mode), None))[0]
+    return _noted(_mutate(lambda reg: (set_connection_launch_mode(reg, mode), None))[0])
 
 
 def set_last_used(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_last_used_connection(reg, connection_id), None))[0]
+    return _noted(_mutate(lambda reg: (set_last_used_connection(reg, connection_id), None))[0])
 
 
 def _entry(connection_id: str) -> dict:

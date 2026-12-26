@@ -165,6 +165,9 @@ def test_notes_survive_an_older_apps_save_and_never_reach_the_next_machine_of_th
     store.save_connection({"kind": "ssh", "label": "Other", "host": "other.lan"})
     row = store.find_connection("farm")
     assert (row["description"], row["facts"]["cores"]) == ("nights only", 8)
+    # The Webapp edits from whichever answer came last, and sends its description back.
+    for answer in (store.set_primary("farm"), store.set_last_used("farm"), store.set_launch_mode("last-used")):
+        assert next(c for c in answer["connections"] if c["id"] == "farm")["description"] == "nights only"
 
     assert _run_cli(["remove", "farm"], capsys)[0] == 0
     assert _run_cli(["add", "farm", "me@farm.lan", "--no-test"], capsys)[0] == 0

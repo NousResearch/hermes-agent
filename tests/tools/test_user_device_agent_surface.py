@@ -38,6 +38,7 @@ def test_stored_prompt_is_reused_only_for_the_same_device():
     turning the setting on or off, or another computer, rebuilds it."""
     from agent.conversation_loop import _stored_prompt_matches_runtime
     from agent.user_device_prompt import agent_user_device_block
+    from tools.user_device.descriptor import device_fingerprint
     on, _ = _agent(DEVICE)
     block = agent_user_device_block(on)
     assert block.startswith("## User's computer") and "Git for Windows" not in block
@@ -54,6 +55,12 @@ def test_stored_prompt_is_reused_only_for_the_same_device():
     off, _ = _agent(None)
     assert not _stored_prompt_matches_runtime(off, stored)
     assert _stored_prompt_matches_runtime(off, "identity\n\nModel: m\nProvider: p")
+    for hardware in (None, {**DEVICE["hardware"], "memory_gb": 512, "gpus": []}):
+        measured, _ = _agent({**DEVICE, "hardware": hardware})
+        assert _stored_prompt_matches_runtime(measured, stored)
+        assert device_fingerprint({**DEVICE, "hardware": hardware}) == device_fingerprint(DEVICE)
+    mac, _ = _agent({**DEVICE, "arch": "arm64"})
+    assert not _stored_prompt_matches_runtime(mac, stored)
     other, _ = _agent({**DEVICE, "device_id": "otherdevice2", "hostname": "LAPTOP"})
     assert not _stored_prompt_matches_runtime(other, stored)
     no_bash, _ = _agent({**DEVICE, "shell_available": False})

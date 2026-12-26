@@ -10,7 +10,6 @@ import contextlib
 import contextvars
 import hashlib
 import json
-import sys
 from typing import Any, Iterator, Mapping, Optional
 
 from hermes_cli.machine_facts import hardware_summary, os_name, this_host_facts
@@ -19,8 +18,9 @@ from terminal_backends.config import _tenv
 # Tools whose schema gains ``device`` and whose ``device="user"`` call runs on the user's computer.
 DEVICE_TOOL_NAMES = ("terminal", "read_file", "write_file", "patch", "search_files")
 
-# What the agent's tools and prompt are built from; a change of any of these rebuilds the agent.
-_FINGERPRINT_FIELDS = ("device_id", "os", "arch", "hardware", "hostname", "username", "home", "shell",
+# What the agent's tools and prompt are built from; a change of any of these rebuilds the agent. ``hardware``
+# is left out: it is shown to new chats and must not rebuild a running one.
+_FINGERPRINT_FIELDS = ("device_id", "os", "arch", "hostname", "username", "home", "shell",
                        "shell_available", "cwd", "computer_use")
 
 _build_device: contextvars.ContextVar[Optional[Mapping[str, Any]]] = contextvars.ContextVar(
@@ -60,7 +60,7 @@ def agent_host_summary() -> str:
     backend = (_tenv("TERMINAL_ENV", "local") or "local").strip().lower()
     if backend != "local":
         return f"the {backend} terminal backend"
-    return hardware_summary(this_host_facts()) or os_name(sys.platform)
+    return hardware_summary(this_host_facts())
 
 
 def device_summary(descriptor: Mapping[str, Any]) -> str:

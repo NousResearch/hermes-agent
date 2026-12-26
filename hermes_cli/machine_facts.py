@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import functools
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -127,7 +128,7 @@ def this_host_facts() -> dict[str, Any]:
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", timeout=15)
         except (OSError, subprocess.TimeoutExpired):
-            return {}
+            return parse_facts(platform.system(), platform.machine(), "", [])
         (uname_s, uname_m, hostname, *_), fact_lines = split_probe_output(done.stdout + "\n\n\n")
         return parse_facts(uname_s, uname_m, hostname, fact_lines)
     from hermes_platform.host import facts as host

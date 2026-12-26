@@ -118,6 +118,25 @@ def test_prompt_describes_each_machine_on_its_own_lines_whatever_the_machine_rep
     assert _stored_prompt_matches_runtime(agent, f"identity\n\n{block}\n\nModel: m\nProvider: p")
 
 
+def test_new_facts_or_an_edited_note_keep_an_open_chats_prompt_but_a_new_target_does_not(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    row, _ = store.save_connection({"kind": "ssh", "label": "GPU (SSH) box", "host": "gpu.lan", "agentExec": True})
+    monkeypatch.setattr("tools.user_device.descriptor.this_host_facts", lambda: {"os": "Linux", "arch": "x64", "cores": 20})
+    stored = f"identity\n\n{agent_user_device_block(_build_agent(None)[0])}\n\nModel: m\nProvider: p"
+    monkeypatch.setattr("tools.user_device.descriptor.this_host_facts", lambda: {"os": "Linux", "arch": "x64", "cores": 1})
+    for note in ("training", "builds, nights", ""):
+        store.save_machine_facts(row, {"os": "Linux", "cores": 64, "gpus": ["A100 (80 GB)"]})
+        store.save_connection({"id": row["id"], "kind": "ssh", "label": row["label"], "description": note})
+        agent, _ = _build_agent(None)
+        block = agent_user_device_block(agent)
+        assert "64 cores" in block and ("User's note" in block) is bool(note)
+        assert _stored_prompt_matches_runtime(agent, stored)
+        assert _stored_prompt_matches_runtime(agent, f"identity\n\n{block}\n\nModel: m\nProvider: p")
+
+    store.save_connection({"id": row["id"], "kind": "ssh", "label": row["label"], "host": "other.lan"})
+    assert not _stored_prompt_matches_runtime(_build_agent(None)[0], stored)
+
+
 def test_a_machine_saved_without_facts_is_measured_once_after_it_answers(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     store.save_connection({"kind": "ssh", "label": "Fresh", "host": "fresh.lan", "agentExec": True})

@@ -7,11 +7,10 @@ never mutate the agent's tool schemas or cached system prompt.
 """
 from __future__ import annotations
 
-import contextvars
 import logging
-import threading
 from typing import Any, Mapping, Optional
 
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.gateway_connections import find_connection, read_registry
 from hermes_cli.gateway_connections_normalize import RESERVED_DEVICE_NAMES
 from hermes_cli.gateway_connections_ssh_transport import SshReachError, validate_key_path, validate_ssh_target
@@ -106,8 +105,7 @@ def measure_new_machine(machine: Mapping[str, Any]) -> None:
             logger.warning("Could not measure SSH machine %r; run `hermes machines test %s`",
                            machine["id"], machine["id"], exc_info=True)
 
-    context = contextvars.copy_context()
-    threading.Thread(target=context.run, args=(run,), name="measure-machine", daemon=True).start()
+    spawn_context_thread(run, name="measure-machine").start()
 
 
 def ssh_machine_overrides(machine: Mapping[str, Any]) -> dict[str, Any]:

@@ -133,19 +133,24 @@ def _is_response_format_rejection(exc: Exception) -> bool:
     return "response_format" in str(exc)
 
 
+_OPUS_FORMAT_FALLBACKS = ("mp3", "wav")
+
+
 def _openai_speech_create_with_format_fallback(client, create_kwargs: dict[str, Any]):
-    """Call ``audio.speech.create``; on an *opus* rejection, retry mp3.
+    """Call ``audio.speech.create``; on an *opus* rejection, walk mp3 then wav.
 
     Native opus is always requested first (from a ``.ogg`` target), so backends
-    that support it are unaffected. When the backend rejects opus, we retry
-    exactly once as ``mp3`` — a format the OpenAI speech API contract
-    guarantees — and let the downstream ``_repair_ogg_container`` step transcode
-    those mp3 bytes into a real Ogg/Opus container. The retry carries a fresh
+    that support it are unaffected. When the backend rejects opus, we walk a
+    fallback chain: ``mp3`` first — the format the OpenAI speech API contract
+    guarantees, and what OpenRouter's speech route accepts (#73470) — then
+    ``wav``, which the narrowest self-hosted endpoints implement (#161948).
+    The downstream ``_repair_ogg_container`` step rebuilds the Ogg/Opus
+    container from whichever format comes back. Each retry carries a fresh
     idempotency key because it is a distinct request.
 
-    The fallback is deliberately limited to ``opus``: ``_repair_ogg_container``
+    The chain is deliberately limited to ``opus``: ``_repair_ogg_container``
     only rewrites ``.ogg`` outputs, so retrying a rejected ``wav``/``flac``/
-    ``pcm`` request as mp3 would leave mp3 bytes mislabeled under the requested
+    ``pcm`` request would leave bytes mislabeled under the requested
     extension. Those rejections propagate unchanged (#73470 review).
     """
     try:
@@ -154,14 +159,22 @@ def _openai_speech_create_with_format_fallback(client, create_kwargs: dict[str, 
         requested = create_kwargs.get("response_format")
         if requested != "opus" or not _is_response_format_rejection(exc):
             raise
-        logger.warning(
-            "TTS backend rejected response_format=%r — retrying as 'mp3' "
-            "(the .ogg container is rebuilt post-synthesis).",
-            requested,
-        )
-        retry_kwargs = dict(create_kwargs, response_format="mp3")
-        retry_kwargs["extra_headers"] = {"x-idempotency-key": str(uuid.uuid4())}
-        return client.audio.speech.create(**retry_kwargs)
+        last_exc = exc
+        for fmt in _OPUS_FORMAT_FALLBACKS:
+            logger.warning(
+                "TTS backend rejected response_format=%r — retrying as %r "
+                "(the .ogg container is rebuilt post-synthesis).",
+                requested, fmt,
+            )
+            retry_kwargs = dict(create_kwargs, response_format=fmt)
+            retry_kwargs["extra_headers"] = {"x-idempotency-key": str(uuid.uuid4())}
+            try:
+                return client.audio.speech.create(**retry_kwargs)
+            except Exception as retry_exc:
+                if not _is_response_format_rejection(retry_exc):
+                    raise
+                last_exc = retry_exc
+        raise last_exc
 
 
 def _generate_openai_tts(

@@ -10,11 +10,21 @@ export const zhPluginUpdate = {
   updated: (name: string) => `${name} 已更新到当前目录固定提交。重启网关后生效。`,
   folderAccess: {
     title: '文件夹访问',
-    hint: (name: string) => `${name} 可以读取和修改这些文件夹中的文件。撤销后立即生效。`,
+    hint: (name: string) =>
+      `${name} 可以读取和修改这些文件夹中的文件，但下方每个文件夹排除的内容除外。撤销后立即生效。`,
     revoke: '撤销',
     revokeLabel: (path: string) => `撤销对 ${path} 的访问`,
     revoked: (name: string, path: string) => `${name} 已无法再使用 ${path}。`,
     revokeFailed: (name: string) => `无法撤销 ${name} 的文件夹访问`,
+    excludedLabel: '已排除：',
+    excludedReasonSensitive: '密钥或凭据',
+    excludedReasonProtected: '文件访问受限',
+    excludedMore: (count: number) => `另有 ${count} 项`,
+    excludedNone: '本次检查未发现被排除的路径。',
+    excludedTruncated: '只检查了此文件夹的一部分；相同的规则仍适用于其中的所有内容。',
+    excludedLoadFailed: '无法检查此文件夹排除了哪些内容。',
+    enforcementScope: (name: string) =>
+      `这些限制仅在 ${name} 通过其文件夹访问权限打开文件时生效。${name} 自身的代码未被沙盒隔离，不受这些限制约束。`,
     pickerTitle: (name: string) => `为 ${name} 选择文件夹`,
     pickerButton: '允许访问',
     refusedProtected: (name: string) =>

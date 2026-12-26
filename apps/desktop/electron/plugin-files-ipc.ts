@@ -72,6 +72,10 @@ export function registerPluginFilesIpc(deps: PluginFilesIpcDeps): PluginFiles {
     return revoked
   })
 
+  deps.ipcMain.handle('hermes:pluginFiles:exclusions', async (_event, pluginId: unknown, folderId: unknown) =>
+    files.exclusions(pluginId, folderId)
+  )
+
   deps.ipcMain.handle('hermes:pluginFiles:op', async (_event, pluginId: unknown, request) =>
     files.run(pluginId, request)
   )

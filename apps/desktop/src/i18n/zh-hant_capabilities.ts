@@ -31,11 +31,21 @@ export const zhHantCapabilities = {
           : `${count} 個外掛需要重新啟動 Hermes 才能生效：${names}。`,
       folderAccess: {
         title: '資料夾存取',
-        hint: (name: string) => `${name} 可以讀取和修改這些資料夾中的檔案。撤銷後立即生效。`,
+        hint: (name: string) =>
+          `${name} 可以讀取和修改這些資料夾中的檔案，但下方每個資料夾排除的內容除外。撤銷後立即生效。`,
         revoke: '撤銷',
         revokeLabel: (path: string) => `撤銷對 ${path} 的存取`,
         revoked: (name: string, path: string) => `${name} 已無法再使用 ${path}。`,
         revokeFailed: (name: string) => `無法撤銷 ${name} 的資料夾存取`,
+        excludedLabel: '已排除：',
+        excludedReasonSensitive: '金鑰或憑證',
+        excludedReasonProtected: '檔案存取受限',
+        excludedMore: (count: number) => `另有 ${count} 項`,
+        excludedNone: '本次檢查未發現被排除的路徑。',
+        excludedTruncated: '只檢查了此資料夾的一部分；相同的規則仍適用於其中的所有內容。',
+        excludedLoadFailed: '無法檢查此資料夾排除了哪些內容。',
+        enforcementScope: (name: string) =>
+          `這些限制僅在 ${name} 透過其資料夾存取權開啟檔案時生效。${name} 本身的程式碼未經沙箱隔離，不受這些限制約束。`,
         pickerTitle: (name: string) => `為 ${name} 選擇資料夾`,
         pickerButton: '允許存取',
         refusedProtected: (name: string) =>

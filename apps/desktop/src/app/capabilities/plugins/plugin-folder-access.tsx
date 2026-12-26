@@ -17,6 +17,68 @@ interface PluginFolderAccessProps {
 
 const grantsKey = (pluginId: string) => [...PLUGIN_FOLDER_GRANTS_KEY, pluginId]
 
+// Enough rows to recognise the folder's secrets; the rest is a count.
+const EXCLUDED_SHOWN = 8
+
+type FolderAccessCopy = ReturnType<typeof useI18n>['t']['skills']['plugins']['folderAccess']
+
+/** What inside one granted folder the plugin is refused, read from main's
+ *  own checks (so it matches what a call gets), never guessed here. Older
+ *  shells without the read show nothing rather than a claim. */
+function GrantExclusions({ copy, folderId, pluginId }: { copy: FolderAccessCopy; folderId: string; pluginId: string }) {
+  const door = window.hermesDesktop?.pluginFiles
+
+  const { t } = useI18n()
+  const { data, isError, isFetching, refetch } = useQuery({
+    enabled: Boolean(door?.exclusions),
+    queryFn: () => door!.exclusions!(pluginId, folderId),
+    queryKey: [...grantsKey(pluginId), 'exclusions', folderId],
+    retry: false
+  })
+
+  if (!door?.exclusions || (!data && !isError)) {
+    return null
+  }
+
+  const caption = 'text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
+
+  if (isError || !data?.ok) {
+    return (
+      <div className="flex items-center gap-2">
+        <span className={caption}>{copy.excludedLoadFailed}</span>
+        <Button disabled={isFetching} onClick={() => void refetch()} size="xs" variant="text">
+          {t.common.retry}
+        </Button>
+      </div>
+    )
+  }
+
+  const shown = data.excluded.slice(0, EXCLUDED_SHOWN)
+  const hidden = data.excluded.length - shown.length
+
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5" data-testid={`plugin-folder-exclusions-${folderId}`}>
+      {data.excluded.length ? (
+        <>
+          <span className={caption}>{copy.excludedLabel}</span>
+          {shown.map(row => (
+            <span className={`${caption} flex min-w-0 gap-1.5`} key={row.path}>
+              <span className="truncate font-mono">{row.isDirectory ? `${row.path}/` : row.path}</span>
+              <span className="shrink-0">
+                {row.reason === 'sensitive' ? copy.excludedReasonSensitive : copy.excludedReasonProtected}
+              </span>
+            </span>
+          ))}
+          {hidden > 0 && <span className={caption}>{copy.excludedMore(hidden)}</span>}
+        </>
+      ) : data.truncated ? null : (
+        <span className={caption}>{copy.excludedNone}</span>
+      )}
+      {data.truncated && <span className={caption}>{copy.excludedTruncated}</span>}
+    </div>
+  )
+}
+
 /** The folders the user granted a desktop plugin through `ctx.files`, each
  *  with a Revoke that takes effect on the plugin's next call. Renders nothing
  *  when the plugin holds no grant (or the shell predates the door), and a
@@ -88,13 +150,16 @@ export function PluginFolderAccess({ plugin, name }: PluginFolderAccessProps) {
         {copy.hint(name)}
       </div>
       {grants.map(grant => (
-        <div className="flex min-w-0 items-center gap-2" key={grant.id}>
-          <Codicon name="folder" size="0.85rem" />
-          <span className="flex min-w-0 flex-1 flex-col" title={grant.path}>
-            <span className="truncate text-xs text-(--ui-text-secondary)">{grant.name}</span>
-            <span className="truncate font-mono text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-              {grant.path}
+        <div className="flex min-w-0 items-start gap-2" key={grant.id}>
+          <Codicon className="mt-0.5" name="folder" size="0.85rem" />
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="flex min-w-0 flex-col" title={grant.path}>
+              <span className="truncate text-xs text-(--ui-text-secondary)">{grant.name}</span>
+              <span className="truncate font-mono text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                {grant.path}
+              </span>
             </span>
+            <GrantExclusions copy={copy} folderId={grant.id} pluginId={pluginId} />
           </span>
           <Button
             aria-label={copy.revokeLabel(grant.path)}
@@ -107,6 +172,9 @@ export function PluginFolderAccess({ plugin, name }: PluginFolderAccessProps) {
           </Button>
         </div>
       ))}
+      <div className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+        {copy.enforcementScope(name)}
+      </div>
     </div>
   )
 }

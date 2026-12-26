@@ -42,11 +42,21 @@ export const arCapabilities = {
           : `تحتاج ${count} إضافات إلى إعادة تشغيل Hermes حتى يبدأ مفعولها: ${names}.`,
       folderAccess: {
         title: 'الوصول إلى المجلدات',
-        hint: (name: string) => `يمكن لـ ${name} قراءة الملفات وتعديلها في هذه المجلدات. يسري الإلغاء فورًا.`,
+        hint: (name: string) =>
+          `يمكن لـ ${name} قراءة الملفات وتعديلها في هذه المجلدات، باستثناء ما يستبعده كل مجلد أدناه. يسري الإلغاء فورًا.`,
         revoke: 'إلغاء',
         revokeLabel: (path: string) => `إلغاء الوصول إلى ${path}`,
         revoked: (name: string, path: string) => `لم يعد بإمكان ${name} استخدام ${path}.`,
         revokeFailed: (name: string) => `تعذر إلغاء وصول ${name} إلى المجلدات`,
+        excludedLabel: 'مستبعد:',
+        excludedReasonSensitive: 'مفاتيح أو بيانات اعتماد',
+        excludedReasonProtected: 'الوصول إلى الملف مقيّد',
+        excludedMore: (count: number) => `و${count} أخرى`,
+        excludedNone: 'لم يُعثر على مسارات مستبعدة في هذا الفحص.',
+        excludedTruncated: 'تم فحص جزء من هذا المجلد فقط؛ تنطبق القواعد نفسها على كل محتواه.',
+        excludedLoadFailed: 'تعذّر التحقق مما يستبعده هذا المجلد.',
+        enforcementScope: (name: string) =>
+          `تنطبق هذه الحدود عندما يفتح ${name} الملفات عبر وصوله إلى المجلدات. شيفرة ${name} نفسها ليست معزولة ولا تخضع لها.`,
         pickerTitle: (name: string) => `اختر مجلدًا لـ ${name}`,
         pickerButton: 'السماح بالوصول',
         refusedProtected: (name: string) =>

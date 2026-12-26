@@ -34,6 +34,7 @@ from agent.compaction.cut_plan import (
     find_last_user_idx as _cut_find_last_user_idx,
     is_real_user_turn as _cut_is_real_user_turn,
     real_user_indices_desc as _cut_real_user_indices_desc,
+    sanitize_tool_pairs as _cut_sanitize_tool_pairs,
 )
 from session_rules import turns as _turns
 from session_rules.turns import (
@@ -322,44 +323,8 @@ class HandoffAndInflightMixin:
         return set(tool_call_id_variants(tc))
 
     def _sanitize_tool_pairs(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Remove orphaned tool results and strip orphaned tool_calls after compression.
-        Stubs would be dropped by repair_message_sequence when call_id != id."""
-        from agent.agent_runtime_helpers import _classify_tool_call_orphans
-        _, result_call_ids, orphaned_result_msgs, missing_tool_calls = _classify_tool_call_orphans(messages)
-        orphaned_results = {id(m) for m in orphaned_result_msgs}
-        if orphaned_results:
-            messages = [m for m in messages if id(m) not in orphaned_results]
-            if not self.quiet_mode:
-                logger.info("Compression sanitizer: removed %d orphaned tool result(s)", len(orphaned_results))
-        # Strip orphaned tool_calls (not stub them: stubs get dropped by repair_message_sequence
-        # when call_id != id). A call survives if ANY id variant still has a result.
-        if not missing_tool_calls:
-            return messages
-        # In-flight protection: compression can fire before the executor appends the result, so the last non-tool
-        # assistant's calls are presumed pending and kept verbatim (skip trailing tool results first: a multi-call
-        # batch between appends is still in flight). Unanswered survivors are stubbed pre-API by sanitize_api_messages.
-        idx = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") != "tool"), -1)
-        trailing_inflight = messages[idx] if idx >= 0 and messages[idx].get("role") == "assistant" else None
-        stripped_count = 0
-        for msg in messages:
-            tcs = msg.get("tool_calls")
-            if msg.get("role") != "assistant" or msg is trailing_inflight or not tcs:
-                continue
-            kept = [tc for tc in tcs if self._tool_call_id_variants(tc) & result_call_ids]
-            if len(kept) == len(tcs):
-                continue
-            stripped_count += len(tcs) - len(kept)
-            if kept:
-                msg["tool_calls"] = kept
-            else:
-                msg.pop("tool_calls", None)
-                # Keep visible content so the API does not reject an empty turn.
-                content = msg.get("content")
-                if not content or (isinstance(content, str) and not content.strip()):
-                    msg["content"] = "(tool call removed)"
-        if stripped_count and not self.quiet_mode:
-            logger.info("Compression sanitizer: stripped %d orphaned tool_call(s) from assistant messages", stripped_count)
-        return messages
+        """Remove orphaned tool results and strip orphaned tool_calls after compression."""
+        return _cut_sanitize_tool_pairs(messages, quiet_mode=self.quiet_mode)
 
     def _align_boundary_forward(self, messages: list[dict[str, Any]], idx: int) -> int:
         """Push a compress-start boundary forward past any orphan tool results."""

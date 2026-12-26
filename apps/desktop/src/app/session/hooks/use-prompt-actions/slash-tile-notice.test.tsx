@@ -61,7 +61,7 @@ describe('slash notice appended to a tile runtime', () => {
     await handle.submitText('/yolo', { sessionId: TILE_RUNTIME })
 
     const toggles = requestGateway.mock.calls.filter(([method]) => method === 'config.set')
-    expect(toggles).toEqual([['config.set', { key: 'yolo', session_id: TILE_RUNTIME, value: '1' }]])
+    expect(toggles).toEqual([['config.set', { key: 'yolo', session_id: TILE_RUNTIME }]])
 
     const tileUpdates = updates.filter(update => update.sessionId === TILE_RUNTIME)
     expect(tileUpdates.length).toBeGreaterThan(0)

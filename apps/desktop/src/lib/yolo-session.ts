@@ -1,6 +1,6 @@
 import { $gateway } from '@/store/gateway'
 import { $activeSessionId, setYoloActive } from '@/store/session'
-import { requestForOwnedSession } from '@/store/session-states'
+import { requestForOwnedSession, writeSessionState } from '@/store/session-states'
 
 export type GatewayRequester = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -29,7 +29,14 @@ export async function setSessionYolo(
 
   const active = result?.value === '1'
 
-  setYoloActive(active)
+  // The next transcript update copies the chat's cached value back over `$yoloActive`, so keep it current.
+  writeSessionState(sessionId, state => ({ ...state, yolo: active }))
+
+  // `$yoloActive` describes the chat in front (and arms the next new chat from a draft), so a
+  // toggle for a chat in another pane must not touch it.
+  if ($activeSessionId.get() === sessionId) {
+    setYoloActive(active)
+  }
 
   return active
 }

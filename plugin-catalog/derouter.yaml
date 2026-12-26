@@ -1,0 +1,30 @@
+name: derouter
+title: deRouter
+repo: https://github.com/derouterapp/hermes-derouter
+sha: 144f2b0d678a25293c3502aa2e65e139db66f0b2
+subdir: derouter
+description: >-
+  A router for 550+ AI models with uncensored open models by default, paid with SOL or USDC.
+  Use it with `--provider derouter`, or pick deRouter in `hermes model`. The picker lists the chat
+  models that can run an agent, context windows come from deRouter's own model list, and the cost
+  shown for a call is the one deRouter charged.
+  Disclosure: registers one model provider and nothing else (no tools, hooks, middleware, commands,
+  background work, shell commands or file access). Hermes sends prompts, conversation history, tool
+  definitions, tool results and attached images to https://api.derouter.app/v1 (or DEROUTER_BASE_URL)
+  with DEROUTER_API_KEY, and deRouter passes each request to a supplier that runs the model. The
+  plugin reads the public model list from the same address without the key and keeps it in memory
+  only. Usage is billed to the credit of the wallet that made the key. No telemetry, no
+  self-updating code, no Python dependencies.
+maintainer: derouterapp
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://derouter.app/docs/tools/hermes-agent
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - DEROUTER_API_KEY

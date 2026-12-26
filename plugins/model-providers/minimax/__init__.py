@@ -8,7 +8,7 @@ accept top-level reasoning_effort; the global route also uses reasoning_split.
 from typing import Any
 from urllib.parse import urlparse
 
-from agent.reasoning_effort import clamp_effort, requested_effort
+from agent.reasoning_effort import clamp_effort
 from providers import register_provider
 from providers.base import ProviderProfile
 
@@ -37,7 +37,8 @@ class MiniMaxProfile(ProviderProfile):
         if not host or name not in _MINIMAX_ADAPTIVE_MODELS | {"minimax-m3"}:
             return {}, {}
 
-        disabled = isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False
+        config = reasoning_config if isinstance(reasoning_config, dict) else {}
+        disabled = config.get("enabled") is False
         extra_body: dict[str, Any] = {}
         top_level: dict[str, Any] = {}
         # Preserve the original global route's split-thinking request shape.
@@ -51,7 +52,7 @@ class MiniMaxProfile(ProviderProfile):
         # M4 and M3.1-Flash always think. Explicit disable requests use the
         # minimum supported effort, while unset config leaves the server default.
         if name in _MINIMAX_ADAPTIVE_MODELS:
-            effort = "low" if disabled else requested_effort(reasoning_config)
+            effort = "low" if disabled else str(config.get("effort") or "").strip().lower()
             clamped = clamp_effort(effort, _MINIMAX_ADAPTIVE_EFFORTS)
             if clamped in _MINIMAX_ADAPTIVE_EFFORTS:
                 top_level["reasoning_effort"] = clamped

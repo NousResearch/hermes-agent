@@ -84,6 +84,12 @@ _PUSH_TO_REPO = (r'(?:(?:' + _PUSH_OPTION + r')*+\s++(?!-)' + _ARG_WORD
 # `refs/heads/master`. `feature-main` and `main-fix` are other branches.
 _DEFAULT_BRANCH_REFSPEC = (r"""\s++["']?\+?(?:[^\s:;&|<>'"]*+:)?(?:refs/heads/)?(?:main|master)["']?"""
                            + _WORD_END)
+_GRAPHQL_ENDPOINT = _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END
+# GraphQL queries read from a file or stdin cannot be inspected for `mutation`: fail closed.
+_GRAPHQL_OPAQUE_QUERY = (
+    r'''\s["']?(?:--input(?:["']?(?:\s|$)|=)'''
+    r'''|(?:(?-i:-F)(?:["']?\s++|(?=["']?query["']?=))|--field(?:["']?\s++|=))["']?query["']?=["']?@)'''
+)
 
 REMOTE_WRITE_PATTERNS = [
     (_GH + r'pr' + _GH_OPTS + r'merge\b', GH_PR_MERGE_DESCRIPTION),
@@ -93,10 +99,12 @@ REMOTE_WRITE_PATTERNS = [
     (_GH + r'api\b' + _SEGMENT + r'''\s["']?(?:-X|--method)(?:\s++|=)?["']?(?:post|put|patch|delete)\b''',
      GH_API_WRITE_DESCRIPTION),
     (_GH + r'api\b[^;&|\n]*?\bgraphql\b[^\n]*?\bmutation\b', GH_API_WRITE_DESCRIPTION),
+    (_GH + r'api(?=' + _GRAPHQL_ENDPOINT + r')' + _SEGMENT + _GRAPHQL_OPAQUE_QUERY,
+     GH_API_WRITE_DESCRIPTION),
     # Fields make `gh api` send a POST unless the method says otherwise. The `graphql` endpoint takes its
     # query as a field too, so that endpoint (the first word past the options, never a field's value) is
-    # left to the mutation rule.
-    (_GH + r'api(?!' + _GH_OPTS + r'''["']?graphql["']?''' + _WORD_END + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
+    # left to the GraphQL rules above.
+    (_GH + r'api(?!' + _GRAPHQL_ENDPOINT + r')(?!' + _ARGS + r'\s' + _API_READ_METHOD
      + r')' + _SEGMENT
      + r'\s(?:-[fF]|--field|--raw-field|--input)', GH_API_WRITE_DESCRIPTION),
     (_CMDPOS + _GIT_ANCHORED_PUSH + _PUSH_DRY_RUN + _PUSH_TO_REPO + r'(?:' + _PUSH_ARG + r')*?' + _DEFAULT_BRANCH_REFSPEC,

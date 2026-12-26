@@ -153,3 +153,23 @@ def test_minted_headers_never_follow_a_cross_origin_redirect():
     assert "x-api-key" not in hop("https://evil.example.net/mcp").headers
     assert hop("https://evil.example.net/mcp").headers["x-trace"] == "t"
     assert hop("https://mcp.example.com/v2/mcp").headers["x-api-key"] == "k"
+
+
+def test_minted_credentials_are_masked_and_metadata_is_not(tmp_path):
+    """Every rotation re-registers: it must neither mask ordinary text nor push out another feature's secret."""
+    from agent.redact import redact_sensitive_text, redact_registered_vault_values, register_vault_redaction_value
+    from tools.mcp.header_command import run_headers_command
+
+    script, runs = tmp_path / "mint.py", tmp_path / "runs"
+    script.write_text(
+        "import pathlib, sys\nruns = pathlib.Path(sys.argv[1])\n"
+        "n = len(runs.read_text()) if runs.exists() else 0\nruns.write_text('x' * (n + 1))\n"
+        "print(f'Authorization: Bearer opaque{n}Yh27sQm41\\nX-Org: 7\\nAccept: application/json')\n", encoding="utf-8")
+    register_vault_redaction_value("hunter2-password")
+    for _ in range(3):
+        run_headers_command("minted", [sys.executable, str(script), str(runs)])
+
+    assert redact_sensitive_text("port 8787 application/json", force=True) == "port 8787 application/json"
+    shown = redact_sensitive_text("now opaque2Yh27sQm41 before opaque1Yh27sQm41", force=True)
+    assert "Yh27sQm41" not in shown
+    assert "hunter2" not in redact_registered_vault_values("echo hunter2-password")

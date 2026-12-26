@@ -15,14 +15,20 @@ import json
 import logging
 import os
 import re
+from collections import deque
 
-from agent.redact import redact_sensitive_text, register_vault_redaction_value
+from agent.redact import redact_sensitive_text
+from agent.redact_secret_sources import publish_secret_source_values
 from hermes_cli._subprocess_compat import bounded_probe_run, split_command_line
+from hermes_constants import get_hermes_home
 from terminal_backends.local import served_profile_child_env
 
 logger = logging.getLogger("tools.mcp.client")
 
 HEADERS_COMMAND_TIMEOUT_SECONDS = 30
+_CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie"})
+_OPAQUE_VALUE = re.compile(r"(?=.*[0-9])(?=.*[A-Za-z])[A-Za-z0-9+/_=.~-]{20,}")  # reads as a key, not as metadata
+_RECENT_OUTPUTS: dict[tuple[str, str], deque[dict[str, str]]] = {}  # (home, server) -> last minted values
 _HEADER_NAME = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")  # RFC 9110 token
 
 
@@ -63,6 +69,26 @@ def headers_command_argv(command) -> list[str]:
     return [os.path.expanduser(argv[0]), *argv[1:]] if argv else []
 
 
+def _register_for_redaction(server_name: str, headers: dict[str, str]) -> None:
+    """Mask the minted credentials in all later output. The registry decides by name and shape, as for any
+    secret source, so metadata (``X-Org: 7``) stays readable. Its own origin per server, so a rotation never
+    evicts another feature's secrets; the last few outputs stay: an error may still echo the previous token."""
+    secrets = {}
+    for name, value in headers.items():
+        key = name.upper().replace("-", "_")
+        if name.lower() in _CREDENTIAL_HEADERS or _OPAQUE_VALUE.fullmatch(value):
+            key += "_TOKEN"  # a secret-named key, whatever the header is called
+        scheme, _, token = value.partition(" ")
+        secrets[key] = value
+        if scheme.lower() in ("bearer", "basic", "token"):
+            secrets[f"BARE_{key}_TOKEN"] = token
+    home = get_hermes_home()
+    recent = _RECENT_OUTPUTS.setdefault((str(home), server_name), deque(maxlen=4))
+    recent.append(secrets)
+    publish_secret_source_values(home, {f"RUN{i}_{key}": value for i, run in enumerate(list(recent))
+                                        for key, value in run.items()}, origin=f"mcp-headers:{server_name}")
+
+
 def run_headers_command(server_name: str, command) -> dict[str, str]:
     """Run *command* (string or argv list) and return the headers it printed; values are registered
     for redaction before they can reach a log or the model."""
@@ -88,9 +114,7 @@ def run_headers_command(server_name: str, command) -> dict[str, str]:
         raise HeadersCommandError(f"MCP server '{server_name}': headers_command exited {proc.returncode}"
                                   + (f": {tail}" if tail else ""))
     headers = parse_headers_output(server_name, proc.stdout or "")
-    for value in headers.values():
-        register_vault_redaction_value(value)
-        register_vault_redaction_value(value.split(" ", 1)[-1])  # the bare token of "Bearer <token>"
+    _register_for_redaction(server_name, headers)
     return headers
 
 
@@ -124,8 +148,12 @@ def build_headers_command_auth(httpx_mod, server_name: str, command, rejection: 
                 return
             logger.info("MCP server '%s': 401 with headers_command headers; re-running it once", server_name)
             stale = headers
+            try:
+                headers, _ = await self._current(stale_generation=generation)
+            except HeadersCommandError as exc:  # this request keeps its 401; the session and its other calls go on
+                logger.warning("%s", exc)
+                return
             rejection.clear()
-            headers, _ = await self._current(stale_generation=generation)
             for name in stale:  # a credential the fresh output dropped must not ride along
                 request.headers.pop(name, None)
             request.headers.update(headers)

@@ -1154,7 +1154,7 @@ def create_task(
     if not title or not title.strip():
         raise ValueError("title is required")
     if initial_status not in VALID_INITIAL_STATUSES:
-        raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)}")
+        raise ValueError(f"initial_status must be one of {sorted(VALID_INITIAL_STATUSES)} (got {initial_status!r})")
     # A project-scoped board anchors every new task to its project's repo
     # (deterministic worktree + branch) without each surface repeating it.
     # An explicit ``scratch`` (or ``project_id=""``) is a request for no project:

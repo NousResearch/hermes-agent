@@ -4,13 +4,28 @@ import os
 import shutil
 import stat
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Literal, Optional
 
 from hermes_cli.backup_staging import staged_backup_file
 from utils import fsync_directory
 
 _DIR_FSYNC_UNSUPPORTED = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
+
+
+@dataclass(frozen=True)
+class FullZipResult:
+    """The outcome of this attempt, independent of older archives still on disk."""
+
+    status: Literal["complete", "incomplete", "failed", "empty", "busy"]
+    path: Path | None = None
+    errors: int = 0
+
+    @property
+    def complete_path(self) -> Path | None:
+        """Only complete archives may rotate prior backups or be offered for restore."""
+        return self.path if self.status == "complete" else None
 
 
 def _fsync_file(path: Path) -> None:

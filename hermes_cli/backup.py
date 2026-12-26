@@ -12,7 +12,7 @@ import zlib
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
@@ -24,7 +24,7 @@ from sqlite_support import RETIRED_GENERATION_DIR_SUFFIX, is_zeroed_sqlite_file
 
 from agent.provider_media import GENERATED_SUBDIR
 from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_parts
-from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
+from hermes_cli.backup_atomic import FullZipResult, _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
@@ -1081,14 +1081,11 @@ def _prune_incomplete_zips(backup_dir: Path, prefix: str, what: str) -> int:
 
 
 def _create_prefixed_full_backup(
-    hermes_home: Optional[Path], prefix: str, keep: int, what: str, prune_what: str) -> Optional[Path]:
-    """Write ``<HERMES_HOME>/backups/<prefix><timestamp>.zip`` and prune older same-prefix zips.
-    Returns the path, or ``None`` if nothing to back up, the write failed, or the archive is
-    incomplete (kept as ``<prefix><timestamp>.incomplete.zip``, excluded from retention).
-    Never raises."""
+    hermes_home: Optional[Path], prefix: str, keep: int, what: str, prune_what: str) -> FullZipResult:
+    """Write a timestamped archive and rotate complete and incomplete backups separately."""
     hermes_root = hermes_home or get_default_hermes_root()
     if not hermes_root.is_dir():
-        return None
+        return FullZipResult("empty")
     backup_dir = hermes_root / _PRE_UPDATE_BACKUPS_DIR
     try:
         backup_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1096,23 +1093,26 @@ def _create_prefixed_full_backup(
             os.chmod(backup_dir, 0o700)
     except OSError as exc:
         logger.warning("Could not create %s backup dir %s: %s", what, backup_dir, exc)
-        return None
+        return FullZipResult("failed")
     out_path = backup_dir / f"{prefix}{datetime.now().strftime('%Y-%m-%d-%H%M%S')}.zip"
-    if _write_full_zip_backup(out_path, hermes_root) is None:
-        # Incomplete runs publish straight to ``*.incomplete.zip`` (all-failed runs are discarded);
-        # cap those salvages at one without letting them rotate complete backups out.
+    result = _write_full_zip_result(out_path, hermes_root)
+    if result.complete_path is None:
         _prune_incomplete_zips(backup_dir, prefix, prune_what)
-        return None
-    _prune_prefixed_zips(backup_dir, prefix, keep, prune_what)
-    return out_path
+    else:
+        _prune_prefixed_zips(backup_dir, prefix, keep, prune_what)
+    return result
+
+
+def create_pre_update_backup_result(
+    hermes_home: Optional[Path] = None, keep: int = _PRE_UPDATE_DEFAULT_KEEP) -> FullZipResult:
+    """Report this update's archive separately from its quick snapshot."""
+    return _create_prefixed_full_backup(hermes_home, _PRE_UPDATE_PREFIX, max(keep, 1), "pre-update", "backup")
 
 
 def create_pre_update_backup(
     hermes_home: Optional[Path] = None, keep: int = _PRE_UPDATE_DEFAULT_KEEP) -> Optional[Path]:
-    """Full zip backup to ``backups/pre-update-<timestamp>.zip``, auto-pruned; ``None`` if nothing
-    was found, the backup failed, or it was incomplete (salvage kept as ``*.incomplete.zip``).
-    Never raises — ``hermes update`` continues anyway."""
-    return _create_prefixed_full_backup(hermes_home, _PRE_UPDATE_PREFIX, max(keep, 1), "pre-update", "backup")
+    """Return the complete pre-update zip path, or None on failure or a partial backup."""
+    return create_pre_update_backup_result(hermes_home, keep).complete_path
 
 
 def create_pre_migration_backup(
@@ -1122,7 +1122,7 @@ def create_pre_migration_backup(
     so ``hermes import`` finds it. ``None`` if nothing was found, the write failed, or it was
     incomplete (salvage kept as ``*.incomplete.zip``). Never raises."""
     return _create_prefixed_full_backup(
-        hermes_home, _PRE_MIGRATION_PREFIX, max(keep, 0), "pre-migration", "pre-migration backup")
+        hermes_home, _PRE_MIGRATION_PREFIX, max(keep, 0), "pre-migration", "pre-migration backup").complete_path
 
 
 # ---------------------------------------------------------------------------
@@ -1914,26 +1914,30 @@ def run_quick_backup(args) -> None:
 # Shared full-zip backup helper
 # ---------------------------------------------------------------------------
 
-def _write_full_zip_backup(out_path: Path, hermes_root: Path, extra: list[tuple[Path, Path]] = ()) -> Optional[Path]:
-    """Single-flight wrapper for automatic full zip backups; ``extra``: ``(path, arcname)`` outside the home."""
+def _write_full_zip_backup(out_path: Path, hermes_root: Path, extra: Sequence[tuple[Path, Path]] = ()) -> Optional[Path]:
+    return _write_full_zip_result(out_path, hermes_root, extra).complete_path
+
+
+def _write_full_zip_result(out_path: Path, hermes_root: Path, extra: Sequence[tuple[Path, Path]] = ()) -> FullZipResult:
+    """Single-flight automatic backup with optional (path, arcname) pairs outside the home."""
     try:
         with _backup_operation_lock(hermes_root):
             return _write_full_zip_backup_locked(out_path, hermes_root, list(extra))
     except BackupInProgressError as exc:
         logger.warning("Full-zip backup skipped: %s", exc)
-        return None
+        return FullZipResult("busy")
 
 
-def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list[tuple[Path, Path]]) -> Optional[Path]:
+def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list[tuple[Path, Path]]) -> FullZipResult:
     scan_started = time.monotonic()
     logger.info("automatic backup phase=scan status=started")
     try:
         files_to_add = list(_iter_backup_files(hermes_root, out_path)) + extra
     except OSError as exc:
         logger.warning("Full-zip backup: walk failed: %s", exc)
-        return None
+        return FullZipResult("failed")
     if not files_to_add:
-        return None
+        return FullZipResult("empty")
     logger.info("automatic backup phase=scan status=complete duration_ms=%.1f files=%d",
                 (time.monotonic() - scan_started) * 1000, len(files_to_add))
 
@@ -1977,11 +1981,11 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
     except (OSError, _SQLiteSnapshotError) as exc:
         # The hidden partial is already gone; ``out_path`` may be a previous valid backup: keep it.
         logger.warning("Full-zip backup: zip write failed: %s", exc)
-        return None
+        return FullZipResult("failed")
 
     if published is None:
         logger.warning("Full-zip backup: every entry failed, nothing salvaged: %s", _capped_errors())
-        return None
+        return FullZipResult("failed", errors=len(errors))
     zip_size = published.stat().st_size
     if published != out_path:
         logger.warning(
@@ -1989,11 +1993,8 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
             "bytes=%d salvage=%s skipped=%s",
             (time.monotonic() - archive_started) * 1000, len(files_to_add), len(errors), zip_size,
             salvage_path, _capped_errors())
-        return None
+        return FullZipResult("incomplete", published, len(errors))
 
     logger.info("automatic backup phase=archive status=complete duration_ms=%.1f files=%d bytes=%d",
                 (time.monotonic() - archive_started) * 1000, len(files_to_add), zip_size)
-    return out_path
-
-
-# ---------------------------------------------------------------------------
+    return FullZipResult("complete", published)

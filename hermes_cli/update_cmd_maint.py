@@ -898,9 +898,12 @@ def _run_quick_snapshots() -> Optional[str]:
 
 def _run_full_backup() -> None:
     """Zip HERMES_HOME under ``backups/`` (restorable via ``hermes import``). Never raises."""
+    from hermes_cli.update_cmd import _record_update_step
+
     try:
-        from hermes_cli.backup import create_pre_update_backup
+        from hermes_cli.backup import create_pre_update_backup_result
     except Exception as exc:
+        _record_update_step("pre_update_full_backup", False, "backup module unavailable")
         print(f"⚠ Pre-update backup: could not load backup module ({exc}); continuing update.")
         print()
         return
@@ -913,16 +916,30 @@ def _run_full_backup() -> None:
     print("◆ Creating pre-update backup...")
     t0 = _time.monotonic()
     try:
-        out_path = create_pre_update_backup(keep=int(_keep))
+        result = create_pre_update_backup_result(keep=int(_keep))
     except Exception as exc:  # defensive — helper already swallows, but just in case
+        _record_update_step("pre_update_full_backup", False, "failed")
         print(f"  ⚠ Backup failed: {exc}")
         print("  Continuing with update.")
         print()
         return
     elapsed = _time.monotonic() - t0
 
+    detail: str = result.status
+    if result.path is not None:
+        detail += f" archive={result.path.name}"
+    if result.errors:
+        detail += f" errors={result.errors}"
+    out_path = result.complete_path
+    _record_update_step("pre_update_full_backup", out_path is not None, detail)
     if out_path is None:
-        print("  ⚠ Backup skipped (no files found or write failed); continuing update.")
+        if result.path is not None:
+            print(
+                f"  ⚠ Full backup incomplete. Failed entries: {result.errors}. "
+                f"Partial archive saved in backups/{result.path.name}."
+            )
+        else:
+            print(f"  ⚠ Full backup {result.status}. Continuing with update.")
         print()
         return
 

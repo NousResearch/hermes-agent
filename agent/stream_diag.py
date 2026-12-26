@@ -472,8 +472,9 @@ def connect_exhausted_notice(error: BaseException, *, attempts: int, base_url: A
     names the host, the attempt count and the serialized request size so a body-size limit is
     distinguishable from an outage without reading agent.log."""
     from urllib.parse import urlparse
+    from agent.chat_completion_stream_monitor import StreamStaleKilled
     from agent.stream_max_lifetime import StreamLifetimeExceeded
-    if isinstance(error, StreamLifetimeExceeded):  # the stream DID open; the opt-in cap cut every attempt
+    if isinstance(error, (StreamLifetimeExceeded, StreamStaleKilled)):
         return f"❌ {error} ({attempts} attempt{'s' if attempts != 1 else ''})"
     request = _failed_request(error)
     host = urlparse(str(getattr(request, "url", None) or base_url or "")).hostname or "the endpoint"

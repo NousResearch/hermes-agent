@@ -1,0 +1,18 @@
+name: post-social
+title: Post Social
+repo: https://github.com/sirakinb/post-social-plugin
+sha: 501d02d519fbe65b7c1ff0d0112d3a4bd31ca2fa
+version: "1.1.0"
+description: "Schedule, publish and track social media posts on Instagram, Facebook Pages, Threads, YouTube, TikTok, LinkedIn, Bluesky and X through Post Social's hosted MCP server (Streamable HTTP at https://www.postsocial.xyz/mcp, OAuth sign-in, no keys in config). Bundles one workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call goes to www.postsocial.xyz and acts on the user's Post Social workspace; the tools are served by that server at runtime and are not covered by the pinned sha. Published posts go out to the user's connected social accounts. Other tools reply to, hide and delete comments, send direct messages, and create automations that keep replying and messaging from Post Social's servers without further prompts until turned off. Tools also delete posts and media, disconnect social accounts, change workspace settings and export the email addresses collected by automations. X posts are charged per post, and automated messages past the free monthly amount are charged. The package marks the server untrusted, so Hermes asks before its tools run and refuses them in unattended runs. A read-only choice is offered at sign-in."
+maintainer: sirakinb
+tier: community
+category: tools
+docs_url: https://www.postsocial.xyz/docs/connect#hermes
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

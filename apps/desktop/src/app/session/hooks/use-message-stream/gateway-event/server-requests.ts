@@ -652,7 +652,8 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    upload: p.action === 'upload' ? (p.upload as PreviewActAction['upload']) : undefined
   }
 
   void (async () => {

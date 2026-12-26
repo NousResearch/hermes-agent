@@ -1,0 +1,239 @@
+"""Integration tests for API-server attachments: Chat, Responses and session chat,
+plus the /v1/files store routes. Stub pattern follows
+``test_api_server_input_audio.py``: real handlers, patched ``_run_agent``."""
+
+import base64
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+from gateway.config import PlatformConfig
+from gateway.platforms.api_server import APIServerAdapter, _session_chat_user_message_async
+from gateway.platforms.api_server_files_store import FilesStore
+
+
+def _b64(raw: bytes) -> str:
+    return base64.b64encode(raw).decode()
+
+
+def _app(adapter):
+    app = web.Application()
+    app["api_server_adapter"] = adapter
+    app.router.add_post("/v1/chat/completions", adapter._handle_chat_completions)
+    app.router.add_post("/v1/responses", adapter._handle_responses)
+    return app
+
+
+async def _post(path, body):
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    captured = {}
+
+    async def _stub(**kwargs):
+        captured.update(kwargs)
+        return {"final_response": "ok", "messages": [], "api_calls": 1}, {
+            "input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+
+    async with TestClient(TestServer(_app(adapter))) as cli:
+        with patch.object(adapter, "_run_agent", new=MagicMock(side_effect=_stub)):
+            resp = await cli.post(path, json=body)
+            return resp.status, await resp.json(), captured
+
+
+def _cap(monkeypatch, limit=10):
+    # api_server_attachments resolves its own imported name; base resolves
+    # validate_inbound_media_size's. Patch both so either lookup sees the cap.
+    monkeypatch.setattr(
+        "gateway.platforms.api_server_attachments.get_inbound_media_max_bytes", lambda: limit)
+    monkeypatch.setattr(
+        "gateway.platforms.base.get_inbound_media_max_bytes", lambda: limit)
+
+
+@pytest.mark.asyncio
+async def test_chat_file_part_base64_txt_inlines_content():
+    status, _, captured = await _post("/v1/chat/completions", {
+        "model": "hermes-agent",
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "what is this?"},
+            {"type": "file", "file": {"file_data": _b64(b"hello note"), "filename": "note.txt"}}]}]})
+    assert status == 200
+    assert "[Content of note.txt]:" in repr(captured["user_message"])
+    assert "hello note" in repr(captured["user_message"])
+
+
+@pytest.mark.asyncio
+async def test_chat_file_part_unknown_file_id_is_404():
+    status, err, captured = await _post("/v1/chat/completions", {
+        "model": "hermes-agent",
+        "messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"file_id": "file_does_not_exist_xyz", "filename": "note.txt"}}]}]})
+    assert status == 404
+    assert err["error"]["code"] == "file_not_found"
+    assert not captured
+
+
+@pytest.mark.asyncio
+async def test_chat_file_part_seeded_file_id_inlines(tmp_path, monkeypatch):
+    # Seed under an explicit HERMES_HOME (conftest isolates it per test); the
+    # handler's FilesStore() resolves the same env var at request time.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "seeded-home"))
+    record = FilesStore().upload(b"seeded note body", "note.txt", "text/plain")
+    status, _, captured = await _post("/v1/chat/completions", {
+        "model": "hermes-agent",
+        "messages": [{"role": "user", "content": [
+            {"type": "file", "file": {"file_id": record["id"]}}]}]})
+    assert status == 200
+    assert "[Content of note.txt]:" in repr(captured["user_message"])
+    assert "seeded note body" in repr(captured["user_message"])
+
+
+@pytest.mark.asyncio
+async def test_chat_system_file_part_is_400_invalid_content_part():
+    status, err, captured = await _post("/v1/chat/completions", {
+        "model": "hermes-agent",
+        "messages": [
+            {"role": "system", "content": [
+                {"type": "file", "file": {"file_data": _b64(b"hello"), "filename": "note.txt"}}]},
+            {"role": "user", "content": "hi"}]})
+    assert status == 400
+    assert err["error"]["code"] == "invalid_content_part"
+    assert not captured
+
+
+@pytest.mark.asyncio
+async def test_responses_input_file_http_url_is_400_invalid_file_url():
+    status, err, captured = await _post("/v1/responses", {
+        "model": "hermes-agent",
+        "input": [{"role": "user", "content": [
+            {"type": "input_file", "file_url": "http://example.com/a.pdf", "filename": "a.pdf"}]}]})
+    assert status == 400
+    assert err["error"]["code"] == "invalid_file_url"
+    assert not captured
+
+
+@pytest.mark.asyncio
+async def test_responses_input_file_oversized_base64_is_400(monkeypatch):
+    _cap(monkeypatch, limit=10)
+    status, err, captured = await _post("/v1/responses", {
+        "model": "hermes-agent",
+        "input": [{"role": "user", "content": [
+            {"type": "input_file", "file_data": _b64(b"0123456789abcdefghij"),
+             "filename": "note.txt"}]}]})
+    assert status == 400
+    assert err["error"]["type"] == "invalid_request_error"
+    assert err["error"]["code"] == "file_too_large"
+    assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False])
+async def test_prepare_session_chat_audio_requires_native_model(native):
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    audio = {"type": "input_audio", "input_audio": {"data": _b64(b"RIFF"), "format": "wav"}}
+    request = MagicMock(headers={}, match_info={"session_id": "session-audio"},
+                        json=AsyncMock(return_value={"message": [audio]}))
+    with patch.object(adapter, "_get_existing_session_or_404", return_value=({}, None)), \
+            patch("gateway.platforms.api_server_media_parts.audio_input_native", return_value=native) as gate:
+        ctx, err = await adapter._prepare_session_chat(request)
+    assert gate.call_args.kwargs["session_key"] == "session-audio"
+    if native:
+        assert err is None and ctx["run_kwargs"]["user_message"] == [audio]
+    else:
+        assert ctx is None and err.status == 400 and "unsupported_content_type" in err.text
+
+
+@pytest.mark.asyncio
+async def test_session_chat_duplicate_files_cached_once():
+    part = {"type": "file", "file": {"file_data": _b64(b"hello"), "filename": "note.txt"}}
+    with patch("gateway.platforms.api_server_attachments.cache_media_bytes_async", return_value="/cache/note.txt") as cache:
+        content, err = await _session_chat_user_message_async({"message": [part, part]})
+    assert err is None and len(content) == 2
+    cache.assert_awaited_once()
+
+
+def test_responses_history_omits_only_inline_images():
+    from session_rules.api_payloads import history_without_audio
+
+    keep = [{"type": "text", "text": "caption"}, {"type": "image_url", "image_url": {"url": "https://example.com/a"}}]
+    parts = [*keep, {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]
+    history = history_without_audio([{"content": parts, "api_content": parts}])
+    expected = [*keep, {"type": "text", "text": "[image omitted: not kept after the request settled]"}]
+    assert history == [{"content": expected, "api_content": expected}]
+    assert "data:" not in repr(history) and "data:" in repr(parts)
+
+
+@pytest.mark.asyncio
+async def test_session_chat_async_inlines_base64_txt():
+    content, err = await _session_chat_user_message_async({"message": [
+        {"type": "file", "file": {"file_data": _b64(b"hello session"), "filename": "note.txt"}}]})
+    assert err is None
+    assert "[Content of note.txt]:" in repr(content)
+    assert "hello session" in repr(content)
+
+
+@pytest.mark.asyncio
+async def test_session_chat_async_file_id_is_400():
+    content, err = await _session_chat_user_message_async({"message": [
+        {"type": "file", "file": {"file_id": "file_does_not_exist_xyz", "filename": "note.txt"}}]})
+    assert content is None
+    assert err is not None
+    assert err.status == 400
+
+
+def _files_app(adapter):
+    app = web.Application()
+    app["api_server_adapter"] = adapter
+    for method, path, handler in adapter._http_route_table():
+        if path == "/v1/files" or path.startswith("/v1/files/"):
+            getattr(app.router, f"add_{method.lower()}")(path, handler)
+    return app
+
+
+@pytest.mark.asyncio
+async def test_files_upload_list_content_delete_then_404():
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=note.txt", data=b"hello files",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 200
+        record = await resp.json()
+        file_id = record["id"]
+        assert record["filename"] == "note.txt"
+
+        resp = await cli.get("/v1/files")
+        assert resp.status == 200
+        assert any(entry["id"] == file_id for entry in (await resp.json())["data"])
+
+        resp = await cli.get(f"/v1/files/{file_id}/content")
+        assert resp.status == 200
+        assert await resp.read() == b"hello files"
+
+        resp = await cli.delete(f"/v1/files/{file_id}")
+        assert resp.status == 200
+        assert await resp.json() == {"deleted": True}
+
+        resp = await cli.get(f"/v1/files/{file_id}")
+        assert resp.status == 404
+        assert (await resp.json())["error"]["code"] == "file_not_found"
+
+
+@pytest.mark.asyncio
+async def test_files_upload_corrupt_index_is_storage_error():
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        with patch.object(FilesStore, "upload", side_effect=ValueError("corrupt index")):
+            resp = await cli.post("/v1/files", data=b"hello")
+        assert resp.status == 500
+        assert (await resp.json())["error"]["code"] == "storage_error"
+
+
+@pytest.mark.asyncio
+async def test_files_oversized_upload_is_400(monkeypatch):
+    _cap(monkeypatch, limit=10)
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        resp = await cli.post("/v1/files?filename=big.txt", data=b"12345678901234567890",
+                              headers={"Content-Type": "text/plain"})
+        assert resp.status == 400
+        assert (await resp.json())["error"]["code"] == "file_too_large"

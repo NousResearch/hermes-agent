@@ -2,7 +2,7 @@
 ``input_audio`` part; every other model keeps the refusal; a settled admission keeps no clip."""
 
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -36,6 +36,56 @@ async def _post(path, body, *, native):
                 "gateway.platforms.api_server_media_parts.audio_input_native", return_value=native):
             resp = await cli.post(path, json=body)
             return resp.status, await resp.json(), captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", ["%89PNG%0D%0A", "x"])
+async def test_non_base64_images_rejected_before_size_check(monkeypatch, payload):
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: 2)
+    part = {"type": "image_url", "image_url": {"url": f"data:image/png,{payload}"}}
+    status, err, captured = await _post("/v1/chat/completions", {
+        "model": "hermes-agent", "messages": [{"role": "user", "content": [part]}]}, native=True)
+    assert status == 400 and err["error"]["code"] == "unsupported_content_type" and not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("locked,native", [(False, True), (True, True), (True, False)])
+async def test_session_audio_runtime_and_lock_admission(locked, native):
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    request = MagicMock(headers={}, match_info={"session_id": "audio"},
+                        json=AsyncMock(return_value={"message": [CORE]}))
+    runtime = {"require_model_lock": True, "requested": {"model": "locked"},
+               "route": {"model": "locked"}, "route_source": "request"} if locked else {}
+    with patch.object(adapter, "_get_existing_session_or_404", return_value=({"model": "stored"}, None)), \
+            patch.object(adapter, "_effective_session_runtime_request", return_value=runtime), \
+            patch.object(adapter, "_persist_session_runtime_lock", return_value=True) as persist, \
+            patch("gateway.platforms.api_server_request_options.resolve_agent_runtime",
+                  return_value=("model", {})) as resolve, \
+            patch("agent.media_input.decide_media_input_mode", return_value="native" if native else "tool"):
+        ctx, err = await adapter._prepare_session_chat(request)
+    if not native:
+        assert ctx is None and err.status == 400
+        persist.assert_not_called()
+        return
+    assert err is None
+    if locked:
+        persist.assert_called_once_with("audio", runtime)
+    kwargs = resolve.call_args.kwargs
+    assert kwargs["session_model"] == ctx["run_kwargs"]["session_model"] == (None if locked else "stored")
+    assert kwargs["confirmed_runtime_lock"] == ctx["run_kwargs"]["confirmed_runtime_lock"] == locked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("part", [CORE, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{WAV}"}}])
+async def test_inline_media_decoded_size_boundary(monkeypatch, part):
+    size = len(base64.b64decode(WAV))
+    body = {"model": "hermes-agent", "messages": [{"role": "user", "content": [part]}]}
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: size)
+    status, _, _ = await _post("/v1/chat/completions", body, native=True)
+    assert status == 200
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: size - 1)
+    status, err, captured = await _post("/v1/chat/completions", body, native=True)
+    assert status == 400 and err["error"]["code"] == "file_too_large" and not captured
 
 
 @pytest.mark.asyncio

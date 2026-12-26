@@ -1,0 +1,115 @@
+"""Local on-disk file store for the API server (per profile)."""
+
+import hashlib
+import json
+import os
+import secrets
+import tempfile
+import threading
+from datetime import datetime, UTC
+from pathlib import Path
+
+from gateway.platforms.base import validate_inbound_media_size
+from hermes_constants import get_hermes_home
+
+_LOCK = threading.Lock()
+
+
+def _root() -> Path:
+    return get_hermes_home() / "files"
+
+
+def _load_index(root: Path) -> list[dict]:
+    try:
+        with open(root / "index.json", encoding="utf-8-sig") as fh:
+            records = json.load(fh)
+    except FileNotFoundError:
+        return []
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"corrupt files index: {exc}") from exc
+    if not isinstance(records, list):
+        raise ValueError("corrupt files index: expected a JSON list")
+    return records
+
+
+def _write_index(root: Path, records: list[dict]) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=root, prefix=".index.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(records, fh)
+        os.replace(tmp, root / "index.json")
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class FilesStore:
+    def upload(self, data: bytes, filename: str, mime_type: str = "") -> dict:
+        validate_inbound_media_size(len(data))
+        file_id = "file_" + secrets.token_hex(12)
+        record = {
+            "id": file_id,
+            "filename": filename,
+            "mime_type": mime_type,
+            "size": len(data),
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "created_at": datetime.now(UTC).isoformat(),
+        }
+        with _LOCK:
+            root = _root()
+            records = _load_index(root)
+            root.mkdir(parents=True, exist_ok=True)
+            payload = root / file_id
+            try:
+                payload.write_bytes(data)
+                records.append(record)
+                _write_index(root, records)
+            except BaseException:
+                try:
+                    payload.unlink()
+                except OSError:
+                    pass
+                raise
+        return dict(record)
+
+    def list_files(self) -> list[dict]:
+        with _LOCK:
+            return [dict(r) for r in _load_index(_root())]
+
+    def get(self, file_id: str) -> dict | None:
+        with _LOCK:
+            for record in _load_index(_root()):
+                if record.get("id") == file_id:
+                    return dict(record)
+        return None
+
+    def read(self, file_id: str) -> bytes | None:
+        with _LOCK:
+            root = _root()
+            if not any(r.get("id") == file_id for r in _load_index(root)):
+                return None
+            try:
+                return (root / file_id).read_bytes()
+            except FileNotFoundError:
+                return None
+
+    def delete(self, file_id: str) -> bool:
+        with _LOCK:
+            root = _root()
+            records = _load_index(root)
+            remaining = [r for r in records if r.get("id") != file_id]
+            if len(remaining) == len(records):
+                return False
+            _write_index(root, remaining)
+            try:
+                (root / file_id).unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                _write_index(root, records)
+                raise
+            return True

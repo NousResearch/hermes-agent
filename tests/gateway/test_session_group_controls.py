@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -15,7 +16,7 @@ from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, 
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
-def test_group_management_on_ordinary_authenticated_socket(tmp_path):
+def _ordinary_authenticated_home(tmp_path):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -31,12 +32,18 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
     }))
     env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
                              PYTHONPATH=str(root), PYTHONUNBUFFERED='1')
+    return root, home, env
+
+
+def test_group_management_on_ordinary_authenticated_socket(tmp_path):
+    """Independent cold scenario: the first request the daemon serves is the ticketed native
+    session socket. No HTTP route is called and the lazy dashboard mount is never warmed first."""
+    root, home, env = _ordinary_authenticated_home(tmp_path)
 
     async def probe(desc):
-        with pytest.raises(InvalidStatus):
-            async with connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws'):
-                pass
-        async with websocket(home, desc) as ws:
+        # ``open_timeout`` is a hang detector, not a speed bound: the first attach loads
+        # ``tui_gateway.ws`` cold (a supervised daemon does not preload it).
+        async with websocket(home, desc, open_timeout=60) as ws:
             capabilities = await rpc(ws, 'groups.capabilities')
             assert 'result' in capabilities, capabilities
             assert 'groups.create' in capabilities['result']['methods']
@@ -114,6 +121,49 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             print(json.dumps({'group_management': 'passed', 'profiles': profiles['result'], 'capabilities': capabilities['result']}))
 
     with daemon(root, home, env, barrier=False) as (_, desc):
+        asyncio.run(probe(desc))
+
+
+def test_unticketed_dashboard_socket_refused_cold(tmp_path):
+    """Cold refusal: the first request the daemon serves is an unticketed /api/ws dial. No HTTP
+    route is called first, so the lazy dashboard mount is never warmed; the handshake is refused
+    while the ticketed native socket still attaches afterwards."""
+    root, home, env = _ordinary_authenticated_home(tmp_path)
+
+    async def probe(desc):
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws',
+                               open_timeout=60):
+                pass
+        assert refused.value.response.status_code == 403
+        async with websocket(home, desc, open_timeout=60) as ws:
+            capabilities = await rpc(ws, 'groups.capabilities')
+            assert 'result' in capabilities, capabilities
+
+    with daemon(root, home, env, barrier=False) as (_, desc):
+        asyncio.run(probe(desc))
+
+
+def test_unticketed_dashboard_socket_refused_after_http_mount(tmp_path):
+    """Separate warmed scenario: READY precedes the lazy dashboard mount, so the first HTTP
+    request mounts it; afterwards an unticketed /api/ws dial is refused at the handshake while
+    the ticketed native socket still attaches. Kept apart from the cold attach above so the
+    cold handshake cannot pass only because an earlier request warmed the dashboard."""
+    root, home, env = _ordinary_authenticated_home(tmp_path)
+
+    async def probe(desc):
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws',
+                               open_timeout=60):
+                pass
+        assert refused.value.response.status_code == 403
+        async with websocket(home, desc, open_timeout=60) as ws:
+            capabilities = await rpc(ws, 'groups.capabilities')
+            assert 'result' in capabilities, capabilities
+
+    with daemon(root, home, env, barrier=False) as (_, desc):
+        mounted = httpx.get(desc['api_origin'] + '/api/config', trust_env=False, timeout=180)
+        assert mounted.status_code == 401
         asyncio.run(probe(desc))
 
 
@@ -379,3 +429,89 @@ def test_profiles_list_cache_sees_changes_inside_one_mtime_tick(tmp_path, monkey
     assert g._discovered_profile_meta('writer', meta) == {'display_name': 'BBBB'}
     meta.unlink()
     assert g._discovered_profile_meta('writer', meta) == {}
+
+
+def test_polled_profiles_list_skips_detail_probes_on_owner(tmp_path, monkeypatch):
+    """The owner row needs profile metadata, not a synchronous inventory of local services."""
+    from hermes_cli import profiles
+
+    home = _roster_home(tmp_path, monkeypatch)
+    (home / 'profile.yaml').write_text(
+        'description:  Team lead\ndisplay_name:  Pilot\nui_meta: {app: {v: 2}}\n_ui_meta_revisions: {app: 3}\n')
+    seen = []
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail('polled roster ran a synchronous skill or service probe')
+
+    monkeypatch.setattr(profiles, '_cached_skill_count', lambda path: seen.append(path) or 23)
+    for name in ('_check_gateway_running', '_read_distribution_meta', '_count_skills'):
+        monkeypatch.setattr(profiles, name, forbidden)
+    for _ in range(2):
+        rows = _list_profiles(home)['result']['profiles']
+        row = next(r for r in rows if r['name'] == 'default')
+        assert (row['description'], row['display_name'], row['model']) == ('Team lead', 'Pilot', 'fixture-model')
+        assert row['skill_count'] == 23
+        assert (row['ui_meta'], row['ui_meta_revisions']) == ({'app': {'v': 2}}, {'app': 3})
+        row['ui_meta']['app']['v'] = 99  # a caller cannot mutate the next response
+    assert seen == [home, home]
+    (home / 'profile.yaml').write_bytes(b'\xff')
+    rows = _list_profiles(home)['result']['profiles']
+    row = next(r for r in rows if r['name'] == 'default')
+    assert row['display_name'] == '' and 'ui_meta' not in row
+    assert any(r['name'] == 'writer' for r in rows)
+
+
+def test_polled_profiles_list_refreshes_owner_skill_count_off_request(tmp_path, monkeypatch):
+    """The polled roster's owner row reads the real skill-count cache: a cold poll returns
+    immediately with the temporary 0 while the scan runs on the ``hermes-skill-count`` thread,
+    and after the scan completes the next poll reports the exact count. Discovered rows stay
+    metadata-only: their skills trees are never walked."""
+    import threading
+
+    from hermes_cli import profiles
+    from tests.waiting import wait_until
+
+    home = _roster_home(tmp_path, monkeypatch)
+    for target in (home, home / 'profiles' / 'writer'):
+        for index in range(3):
+            skill = target / 'skills' / 'cat' / f's{index}'
+            skill.mkdir(parents=True)
+            (skill / 'SKILL.md').write_text('# s\n', encoding='utf-8')
+    monkeypatch.setattr(profiles, '_SKILL_COUNT_CACHE', {})
+    monkeypatch.setattr(profiles, '_SKILL_COUNT_NEXT_CHECK', {})
+    monkeypatch.setattr(profiles, '_SKILL_COUNT_SCAN_LOCKS', {})
+
+    started, release = threading.Event(), threading.Event()
+    walks = []
+    real_walk = profiles._walk_skill_count
+
+    def delayed_walk(skills_dir):
+        walks.append(str(skills_dir))
+        started.set()
+        assert release.wait(10), 'the test never released the skill scan'
+        return real_walk(skills_dir)
+
+    monkeypatch.setattr(profiles, '_walk_skill_count', delayed_walk)
+
+    def rows_by_name():
+        return {row['name']: row for row in _list_profiles(home)['result']['profiles']}
+
+    try:
+        first = rows_by_name()
+        assert started.wait(10), 'the roster did not schedule the background skill scan'
+        assert walks == [str(home / 'skills')]
+        assert first['default']['skill_count'] == 0  # temporary zero, never a blocking walk
+        assert first['writer']['skill_count'] == 0
+        # Polls inside the recheck window neither walk nor schedule another scan.
+        for _ in range(3):
+            rows = rows_by_name()
+            assert rows['default']['skill_count'] == 0
+        assert walks == [str(home / 'skills')]
+    finally:
+        release.set()
+
+    rows = wait_until(lambda: current if (current := rows_by_name())['default']['skill_count'] == 3 else None,
+                      timeout=10, what='owner skill count refresh')
+    assert rows['default']['skill_count'] == 3
+    assert rows['writer']['skill_count'] == 0  # discovered profile: metadata-only, no walk
+    assert walks == [str(home / 'skills')]

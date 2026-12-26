@@ -22,10 +22,11 @@
 :root[data-shell='portal'] {
   /* A font the person chose in Appearance (`--dt-font-chosen`, themes/context.tsx) leads both faces:
      it is there for readability, so it is not left to the theme's stack behind the brand's. */
-  /* H1, panel, dialog and drawer titles, the wordmark. */
-  --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans);
-  /* Every other line of UI. */
-  --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans);
+  /* H1, panel, dialog and drawer titles, the wordmark. Keep bundled Oswald in the fallback chain
+     so an uninstalled chosen font falls back to the bundled face instead of generic sans-serif. */
+  --portal-font-display: var(--dt-font-chosen, 'Oswald'), 'Oswald', var(--dt-font-sans);
+  /* Every other line of UI. Keep bundled Mona Sans in the fallback chain for the same reason. */
+  --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), 'Mona Sans', var(--dt-font-sans);
   /* Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry
      meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. */
   --portal-font-mono: var(--dt-font-mono);
@@ -105,4 +106,13 @@
   --portal-tracking-ui: 0.01em;
   --portal-tracking-chip: 0.04em;
   --portal-tracking-caption: 0.06em;
+}
+
+/* Restore standard weights when the user picks a custom font instead of the bundled Mona Sans face
+   whose +100 weight shift was calibrated specifically for Mona Sans on dark surfaces (HADESK-332). */
+:root[data-shell='portal'][data-font-chosen='true'] {
+  --portal-weight-regular: 400;
+  --portal-weight-medium: 500;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
 }

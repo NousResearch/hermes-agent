@@ -249,6 +249,13 @@ let
     fileset = npmWorkspaceFiles;
   };
 
+  # The pnpm store includes platform-specific optional deps, so its hash
+  # differs between linux and darwin; linux systems share the store hash,
+  # darwin systems add nix/pnpm-deps-hash.<system>.
+  pnpmDepsHashFile =
+    if stdenv.hostPlatform.isLinux then ./pnpm-deps-hash
+    else if builtins.pathExists ./pnpm-deps-hash.${stdenv.hostPlatform.system} then ./pnpm-deps-hash.${stdenv.hostPlatform.system}
+    else throw "no pnpm store hash recorded for ${stdenv.hostPlatform.system}, run nix run .#update-pnpm-lockfile there";
   # The pnpm store for the whole lockfile, shared by all members; each
   # build installs only its own slice of it.  nixpkgs has no hashless pnpm
   # importer, so this is a fixed-output derivation pinned by
@@ -271,7 +278,7 @@ let
       export NIX_NPM_REGISTRY=''${NIX_NPM_REGISTRY:-https://registry.npmjs.org/}
       export PATH=${pmNode}/bin:$PATH
     '';
-    hash = lib.fileContents ./pnpm-deps-hash;
+    hash = lib.fileContents pnpmDepsHashFile;
   };
 
   # Build a per-package pnpm source: workspace resolution files + the
@@ -371,9 +378,17 @@ in
 
     PATH=${nodejs}/bin:$PATH ${lib.getExe' pnpm "pnpm"} install --lockfile-only
 
-    # pnpmDeps is pinned by one fixed-output hash: build it with an empty
+    # pnpmDeps is pinned by a fixed-output hash: build it with an empty
     # hash and take the real one from Nix's mismatch report.
-    : > nix/pnpm-deps-hash
+    # The store hash is shared across linux systems; other systems record
+    # their own hash file.
+    system=$(nix eval --impure --raw --expr 'builtins.currentSystem')
+    hash_file=nix/pnpm-deps-hash
+    case "$system" in
+      *-linux) ;;
+      *) hash_file="$hash_file.$system" ;;
+    esac
+    : > "$hash_file"
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     nix build .#pnpm-deps --no-link 2>&1 | tee "$log" || true
@@ -382,7 +397,7 @@ in
       echo "update-pnpm-lockfile: no hash in the nix build output above" >&2
       exit 1
     fi
-    echo "$hash" > nix/pnpm-deps-hash
+    echo "$hash" > "$hash_file"
 
     nix build .#tui .#web .#webapp .#desktop
     echo "Lockfile and pnpmDeps hash updated and all pnpm packages built."

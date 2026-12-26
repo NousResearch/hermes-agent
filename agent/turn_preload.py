@@ -16,7 +16,7 @@ logger = logging.getLogger("agent.conversation_loop")
 
 POST_LLM_TURN_MODULES = (
     "agent.rate_limit_tracker",
-    "agent.context_pin",
+    "agent.compaction.context_pin",
     "agent.transports.video_read",
     "agent.tool_call_batches",
     "agent.tool_attempts",

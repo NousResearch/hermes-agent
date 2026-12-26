@@ -553,7 +553,7 @@ def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, bas
     model and route (``model.context_length`` when it describes this route, else the endpoint's
     per-model, then entry-level, override). Showing another level made the panel display a value
     the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
-    from agent.context_pin import configured_context_length_for_runtime
+    from agent.compaction.context_pin import configured_context_length_for_runtime
     if not model or not base_url:
         return None
     return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)

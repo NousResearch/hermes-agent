@@ -41,6 +41,8 @@ class MiniMaxProfile(ProviderProfile):
 minimax = MiniMaxProfile(
     name="minimax", aliases=("mini-max",), api_mode="anthropic_messages", env_vars=("MINIMAX_API_KEY",),
     base_url="https://api.minimax.io/anthropic", auth_type="api_key", default_aux_model="MiniMax-M3",
+    # The /anthropic base has no /models route (404); the live catalog lives at /anthropic/v1/models.
+    models_url="https://api.minimax.io/anthropic/v1/models",
 )
 
 minimax_cn = MiniMaxProfile(
@@ -55,6 +57,7 @@ minimax_oauth = MiniMaxProfile(
     signup_url="https://api.minimax.io/",
     env_vars=(),  # OAuth — tokens in auth.json, not env
     base_url="https://api.minimax.io/anthropic", auth_type="oauth_external", default_aux_model="MiniMax-M2.7",
+    models_url="https://api.minimax.io/anthropic/v1/models",
 )
 
 register_provider(minimax)

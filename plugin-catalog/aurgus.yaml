@@ -1,0 +1,18 @@
+name: aurgus
+title: Aurgus
+repo: https://github.com/iTsUnconventional/aurgus-hermes
+sha: a1566b0afdaf475a34daa79a481aaf9acb96bd52
+version: "1.0.1"
+description: "US GAAP accounting figures computed from the numbers you give, with the steps and the ASC paragraph, through Aurgus's hosted MCP server (Streamable HTTP at https://mcp.aurgus.com/api/mcp/calculator, no account or sign-in): lessee lease liability and right-of-use schedule (ASC 842), transaction-price allocation (ASC 606), commission amortization (ASC 340-40), co-op and MDF payment splits (ASC 606-10-32-26), and the treatment of rebates, chargebacks, billbacks and vendor rebates (ASC 606, ASC 705-20). Bundles five skills. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted connector run by the plugin's author, with no local code. The numbers and question in each tool call go to mcp.aurgus.com; Aurgus does not store the inputs or the result, and records which tool was used, the date and a session identifier if one is supplied. All three tools (calculate, explain, help) are read-only and run without a Hermes approval prompt. The tool list is served at runtime and is not covered by the pinned sha. Output is not accounting advice."
+maintainer: Aurgus
+tier: community
+category: tools
+docs_url: https://github.com/iTsUnconventional/aurgus-hermes/blob/a1566b0afdaf475a34daa79a481aaf9acb96bd52/README.md
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

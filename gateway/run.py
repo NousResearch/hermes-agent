@@ -2731,30 +2731,10 @@ def _format_concise_process_notification(
 def _format_gateway_process_notification(evt: dict) -> str | None:
     """Format a watch pattern event from completion_queue into a [IMPORTANT:] message."""
     evt_type = evt.get("type", "completion")
-    _sid = evt.get("session_id", "unknown")
-    _cmd = evt.get("command", "unknown")
-
-    # watch_disabled / overflow events carry their summary in `message` (process_registry formatter).
-    if evt_type in ("watch_disabled", "watch_overflow_tripped", "watch_overflow_released"):
-        return f"[IMPORTANT: {evt.get('message', '')}]"
-
-    if evt_type == "watch_match":
-        _pat = evt.get("pattern", "?")
-        _out = evt.get("output", "")
-        _sup = evt.get("suppressed", 0)
-        text = (
-            f"[IMPORTANT: Background process {_sid} matched "
-            f"watch pattern \"{_pat}\".\n"
-            f"Command: {_cmd}\nMatched output:\n{_out}")
-        if _sup:
-            text += f"\n({_sup} earlier matches were suppressed by rate limit)"
-        text += "]"
-        return text
-
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS, format_process_notification
-    if evt_type in ("async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
+    if evt_type in ("watch_match", "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
+                    "async_delegation", "heartbeat", *WAKE_NOTICE_KINDS):
         return format_process_notification(evt)
-
     return None
 
 

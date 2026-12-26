@@ -51,7 +51,7 @@ def _ctrl_c_on() -> Iterator[None]:
     has no call that reads it back: it is set again where SIGINT is ignored too, as in that gateway,
     which SIG_IGN protects in the meantime.
     """
-    ignore_ctrl_c = ctypes.windll.kernel32.SetConsoleCtrlHandler  # type: ignore[attr-defined]
+    ignore_ctrl_c = ctypes.windll.kernel32.SetConsoleCtrlHandler  # ty: ignore[missing-attribute] -- Windows-only
     with _ctrl_c_lock:
         ignore_ctrl_c(None, 0)
         try:

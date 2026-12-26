@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import stat
-from typing import NoReturn
+from typing import Callable, NoReturn
 
 
 SYSTEMD_IDENTITY_PROPERTIES = (
@@ -30,6 +30,10 @@ class Unverified(ValueError):
     def __init__(self, check: str):
         super().__init__("service_identity_unverified")
         self.check = check
+
+
+class ExecArgvUnavailable(Unverified):
+    """The manager's structured command could not be read. This is an absent answer, not a conflicting one."""
 
 
 def _unverified(check: str) -> NoReturn:
@@ -110,7 +114,7 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
     only this root's installer forms count: no legacy ``python -m``, and a ``hermes`` launcher must be
     one this root's installer writes (``_own_store_launcher``). The stderr-timestamp wrapper holds its inner
     ``hermes`` to the same rule. A bare unwrapped ``hermes`` keeps verifying by name, as older
-    systemd/schtasks/launchd definitions persisted it (binding those is a separate change)."""
+    systemd/schtasks/launchd definitions persisted it. Systemd also binds managed launcher paths."""
     from gateway.status import looks_like_gateway_command_line
     from hermes_cli.gateway_windows_store import is_own_alias
 
@@ -135,6 +139,10 @@ def verify_gateway_argv(argv: list[str], home: Path, *, wrapped: bool = False) -
         args = argv[1:]
     else:
         _unverified(f"{Path(argv[0]).name} is not this install's Python or hermes launcher")
+    _verify_gateway_args(args, home)
+
+
+def _verify_gateway_args(args: list[str], home: Path) -> None:
     profiles = []
     filtered = []
     index = 0
@@ -225,7 +233,8 @@ def apply_unset_environment(env: dict[str, str], value: str) -> dict[str, str]:
     return env
 
 
-def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, system: bool) -> None:
+def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, system: bool,
+                   read_exec_argv: Callable[[], list[str]] | None = None) -> None:
     import pwd
 
     # systemd 259 omits empty exec-command lists and EnvironmentFiles from
@@ -259,13 +268,106 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
     if not configured:
         configured = str(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir) / ".hermes")
     verify_home(home, configured)
-    match = re.fullmatch(r"\{ path=(.*?) ; argv\[\]=(.*?) ; ignore_errors=(?:yes|no) ;(?:.*?)\}", props["ExecStart"])
+    # A unit for a different home must never require access to its structured command.
+    _verify_systemd_command(props["ExecStart"], home, configured, read_exec_argv)
+
+
+def _verify_systemd_command(
+    command: str, home: Path, configured: str, read_exec_argv: Callable[[], list[str]] | None,
+) -> None:
+    match = re.fullmatch(r"\{ path=(.+?) ; argv\[\]=(.+?) ; ignore_errors=no ;[^{}]*\}", command)
     if not match or any(char in match[2] for char in ("$", "\\", "{", "}")):
         _unverified("ExecStart is not a plain command line")
-    argv = shlex.split(match[2])
-    if not argv or match[1] != argv[0]:
+    path, display = match.groups()
+    if not display.startswith(path + " "):
         _unverified("ExecStart's path and argv[0] differ")
-    verify_gateway_argv(argv, home)
+    arguments = display[len(path) + 1:]
+    inline = arguments.startswith("-I -c ")
+    managed = Path(path).name.lower() in {"hermes", "hermes.exe"} and _managed_systemd_launcher(path)
+    if not (inline or managed):
+        verify_gateway_argv([path, *shlex.split(arguments)], home)
+        return
+
+    # systemctl flattens argv. A single "gateway run" argument is not a gateway subcommand.
+    try:
+        argv = read_exec_argv() if read_exec_argv is not None else []
+    except ExecArgvUnavailable:
+        if not managed:
+            raise
+        # The launcher path is already proven ours, and a managed install must still start its
+        # own service without ``busctl --json``. Only the inline bootstrap needs exact arguments.
+        verify_gateway_argv([path, *shlex.split(arguments)], home)
+        return
+    if not argv or argv[0] != path or " ".join(argv) != display:
+        _unverified("systemd did not confirm the displayed command's arguments")
+    if managed:
+        verify_gateway_argv(argv, home)
+        return
+    from hermes_cli import gateway
+    from hermes_cli._launchers import runtime_command
+
+    # The system installer preserves the spelling of a symlinked HERMES_HOME.
+    # Both allowed forms refer to the same home, already checked by verify_home.
+    python = _same_interpreter(argv[0], gateway.get_python_path())
+    if not any(argv[:4] == runtime_command(gateway.PROJECT_ROOT, python=python, home=pin)
+               for pin in (configured, str(home.resolve()))):
+        _unverified("the systemd bootstrap is not this installation's command for this home")
+    _verify_gateway_args(argv[4:], home)
+
+
+def _same_interpreter(recorded: str, ours: str) -> str:
+    """``recorded`` when it is another name for ``ours`` in the same directory (``python``/``python3``), else ``ours``.
+
+    Two environments can link to one base interpreter, so the same file alone proves nothing.
+    """
+    try:
+        if Path(recorded).parent.resolve() == Path(ours).parent.resolve() and os.path.samefile(recorded, ours):
+            return recorded
+    except OSError:
+        pass
+    return ours
+
+
+def _managed_systemd_launcher(executable: str) -> bool:
+    from hermes_cli import gateway
+
+    root = Path(gateway.PROJECT_ROOT).resolve()
+    paths = (root / ".hermes/bin/hermes", root / "libexec/hermes")
+    program = Path(executable)
+    def managed_directory(path: Path) -> bool:
+        return path.parent.match(".hermes/bin") or path.parent.name == "libexec"
+
+    try:
+        # The system installer keeps the account's spelling of its home, and ``/home`` can link to
+        # ``/var/home``. Only the path to this checkout may differ. Check the launcher at its real place.
+        for path in paths:
+            layout = path.relative_to(root)
+            if program.match(str(layout)) and program.parents[len(layout.parts) - 1].resolve() == root:
+                program = path
+        if program in paths:
+            if not stat.S_ISREG(program.lstat().st_mode):
+                _unverified("the published systemd launcher is not a regular file")
+            # PM can publish through a direct directory link at .hermes or bin.
+            # Do not traverse a second install's publication link or a linked payload.
+            expected = program
+            if program == paths[0]:
+                for directory in (root / ".hermes", program.parent):
+                    if directory.is_symlink():
+                        output = directory.parent / directory.readlink()
+                        expected = output.parent.resolve() / output.name / program.relative_to(directory)
+                        break
+            if (program.resolve(strict=True) != expected
+                    or expected != program and managed_directory(expected)):
+                _unverified("the systemd launcher resolves to a different installation")
+            return True
+        # Preserve legacy unwrapped commands on installs without a managed
+        # launcher. Check the directory independently of the executable's case.
+        if (managed_directory(program) or managed_directory(program.resolve())
+                or any(path.exists() or path.is_symlink() for path in paths)):
+            _unverified("the systemd launcher belongs to a different installation")
+    except (OSError, RuntimeError) as exc:
+        raise Unverified("cannot resolve this installation's systemd launcher") from exc
+    return False
 
 
 def _verify_launchd_argv(argv: list[str], home: Path) -> None:

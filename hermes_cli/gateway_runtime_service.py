@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
+from functools import partial
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -108,6 +110,45 @@ def _exists(path: Path) -> bool:
         return False
 
 
+def _systemd_exec_argv(unit: str, system: bool, deadline: float) -> list[str]:
+    """Read one loaded ExecStart with argument boundaries intact, in the same manager scope."""
+    from hermes_cli.gateway_runtime_service_identity import ExecArgvUnavailable, Unverified
+
+    # systemd escapes each non-alphanumeric byte, including '_' itself. Our names start with 'h'.
+    label = "".join(chr(b) if chr(b).isascii() and chr(b).isalnum() else f"_{b:02x}" for b in unit.encode())
+    cmd = ["busctl", "--system" if system else "--user", "--json=short", "get-property",
+           "org.freedesktop.systemd1", f"/org/freedesktop/systemd1/unit/{label}",
+           "org.freedesktop.systemd1.Service", "ExecStart"]
+    try:
+        result = _run(cmd, deadline)
+    except TimeoutError:
+        raise
+    except OSError as exc:
+        raise ExecArgvUnavailable("busctl could not read systemd's ExecStart") from exc
+    if result.returncode:  # including systemd before 240, whose busctl has no --json
+        raise ExecArgvUnavailable("busctl could not read systemd's ExecStart")
+    try:
+        data = json.loads(result.stdout)
+    except ValueError as exc:
+        raise Unverified("busctl did not return systemd's ExecStart as JSON") from exc
+    # a(sasbttttuii) carries path, argv, ignore_errors, then timestamps and process status.
+    match data:
+        case {"type": "a(sasbttttuii)", "data": [[path, [*argv], False, *status]]}:
+            if (len(status) == 7 and argv and path == argv[0]
+                    and all(isinstance(arg, str) for arg in argv)):
+                return argv
+    raise Unverified("busctl did not confirm one systemd ExecStart command")
+
+
+def _systemd_properties(output: str) -> dict[str, str]:
+    fields = [line.split("=", 1) for line in output.splitlines() if "=" in line]
+    props = dict(fields)
+    # ExecStart is a list. Never silently select its last command.
+    if sum(key == "ExecStart" for key, _ in fields) > 1:
+        props["ExecStart"] = ""
+    return props
+
+
 def _systemd(home: Path, deadline: float) -> ExistingService | None:
     from hermes_cli import gateway as gw
     from hermes_cli.service_manager import _s6_running
@@ -130,7 +171,7 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
         command = gw._systemctl_cmd(system)
         result = _run([*command, "show", unit, "--no-pager", "--all",
                        "--property=LoadState,ActiveState,SubState,UnitFileState," + ",".join(SYSTEMD_IDENTITY_PROPERTIES)], deadline)
-        props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        props = _systemd_properties(result.stdout)
         if not _exists(paths[int(system)]) and (result.returncode or props.get("LoadState") == "not-found"):
             # Nothing installed in this scope: an unreachable or empty manager there has no
             # unit that could serve or block this home.
@@ -151,7 +192,8 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
             raise RuntimeStartError("service_identity_unverified", detail=_child_failure(
                 [*command, "show-environment"], environment.returncode, environment.stderr or environment.stdout))
         try:
-            verify_systemd(props, environment.stdout, home, system=system)
+            verify_systemd(props, environment.stdout, home, system=system,
+                           read_exec_argv=partial(_systemd_exec_argv, unit, system, deadline))
         except ForeignRoot:
             # A unit named like ours but pinned to another HOME root belongs to a
             # different install (a sandbox HOME beside a real one); it neither serves
@@ -336,7 +378,7 @@ def discover_existing_gateway_service(home: Path, *, deadline: float) -> Existin
         raise RuntimeStartError("unsupported_supervisor_platform")
     try:
         return backend(home, deadline)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, TimeoutError):
         raise TimeoutError from None
     except (OSError, ValueError) as exc:
         raise RuntimeStartError("service_manager_unavailable") from exc

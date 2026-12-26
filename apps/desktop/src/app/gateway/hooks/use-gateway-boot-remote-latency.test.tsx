@@ -6,6 +6,11 @@ import { closeSecondaryGateways } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
+import {
+  RemoteLivenessTracker,
+  type RemoteRevalidateOptions,
+  revalidatePooledRemoteBackends
+} from '../../../../electron/remote-liveness'
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
@@ -292,4 +297,47 @@ it('initial boot retry bounds a hung revalidateConnection with a timeout and sti
 
   expect(revalidateConnection).toHaveBeenCalled()
   expect(getConnection.mock.calls.length).toBeGreaterThanOrEqual(2)
+})
+
+it.each([
+  { alive: true, kept: true, name: 'keeps a healthy SSH tunnel another window is using' },
+  { alive: false, kept: false, name: 'retires an SSH tunnel that stays dead' }
+])('initial boot retry $name', async ({ alive, kept }) => {
+  const sshConn = { ...remote, baseUrl: 'http://127.0.0.1:4100', connectionId: 'ssh-a', remoteKind: 'ssh' as const }
+  const pool = new Map([
+    ['conn:ssh-a::default', { connectionPromise: Promise.resolve(sshConn), remoteBaseUrl: sshConn.baseUrl }]
+  ])
+  const probe = vi.fn(async () => {
+    if (!alive) {
+      throw new Error('ECONNREFUSED')
+    }
+  })
+  const tracker = new RemoteLivenessTracker()
+
+  // Main's side of the call, over the pool every window shares.
+  Object.assign(window.hermesDesktop as object, {
+    getConnection: vi.fn(async () => sshConn),
+    revalidateConnection: async (opts?: RemoteRevalidateOptions) => {
+      const { dropped } = await revalidatePooledRemoteBackends({
+        entries: pool.entries(),
+        force: opts?.force,
+        log: () => undefined,
+        probe,
+        stopBackend: key => void pool.delete(key),
+        tracker
+      })
+
+      return { ok: true, rebuilt: dropped.length > 0 }
+    }
+  })
+  FakeWebSocket.mode = 'fail'
+  FakeWebSocket.openDelayMs = 1
+
+  bootHarness()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(30_000)
+  })
+
+  expect(pool.has('conn:ssh-a::default')).toBe(kept)
 })

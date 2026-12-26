@@ -605,9 +605,11 @@ def heartbeat_current_worker_from_env() -> bool:
     try:
         from hermes_cli import kanban_db_dispatch as kbd
         with _board(None, quiet_close=True) as (kb, conn):
+            run_id = _worker_run_id(tid)
             ops: tuple[tuple[str, Callable[[], Any]], ...] = (
-                ("heartbeat_claim", lambda: kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))),
-                ("heartbeat_worker", lambda: kbd.heartbeat_worker(conn, tid, note=None, expected_run_id=_worker_run_id(tid))),
+                ("heartbeat_claim", lambda: kb.heartbeat_claim(
+                    conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"), expected_run_id=run_id)),
+                ("heartbeat_worker", lambda: kbd.heartbeat_worker(conn, tid, note=None, expected_run_id=run_id)),
             )
             succeeded = True
             for op, call_op in ops:
@@ -975,11 +977,12 @@ def _handle_heartbeat(args: dict, **kw) -> str:
     tid = _worker_guard("kanban_heartbeat", args)
     from hermes_cli import kanban_db_dispatch as kbd
     with _board(args.get("board")) as (kb, conn):
-        # The dispatcher pins HERMES_KANBAN_CLAIM_LOCK at spawn; the default
-        # claimer covers locally-driven workers that bypassed the dispatcher.
-        kb.heartbeat_claim(conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"))
-        ok = kbd.heartbeat_worker(
-            conn, tid, note=args.get("note"), expected_run_id=_worker_run_id(tid))
+        # The dispatcher pins HERMES_KANBAN_CLAIM_LOCK and HERMES_KANBAN_RUN_ID at spawn;
+        # the defaults cover locally-driven workers that bypassed the dispatcher.
+        run_id = _worker_run_id(tid)
+        kb.heartbeat_claim(
+            conn, tid, claimer=os.environ.get("HERMES_KANBAN_CLAIM_LOCK"), expected_run_id=run_id)
+        ok = kbd.heartbeat_worker(conn, tid, note=args.get("note"), expected_run_id=run_id)
         _check(ok, f"could not heartbeat {tid} (unknown id or not running)")
         return _ok(task_id=tid)
 

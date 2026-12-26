@@ -2239,25 +2239,25 @@ def goal_run_status(
 
 def heartbeat_claim(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None,
+    claimer: Optional[str] = None, expected_run_id: Optional[int] = None,
 ) -> bool:
     """Extend a running claim; True if we still own it."""
-    expires = int(time.time()) + _resolve_claim_ttl_seconds(ttl_seconds)
-    lock = claimer or _claimer_id()
+    expires, lock = int(time.time()) + _resolve_claim_ttl_seconds(ttl_seconds), claimer or _claimer_id()
+    where = "WHERE id = ? AND status = 'running' AND claim_lock = ?"
+    params: tuple = (expires, task_id, lock)
+    if expected_run_id is not None:
+        where += " AND current_run_id = ?"
+        params += (int(expected_run_id),)
     with write_txn(conn):
-        cur = conn.execute(
-            "UPDATE tasks SET claim_expires = ? "
-            "WHERE id = ? AND status = 'running' AND claim_lock = ?", (expires, task_id, lock),
-        )
-        if cur.rowcount != 1:
+        if conn.execute(f"UPDATE tasks SET claim_expires = ? {where}", params).rowcount != 1:
             return False
-        _extend_run_claim(conn, task_id, expires)
+        _extend_run_claim(conn, task_id, expires, run_id=expected_run_id)
         return True
 
 
-def _extend_run_claim(conn: sqlite3.Connection, task_id: str, expires: int) -> Optional[int]:
+def _extend_run_claim(conn: sqlite3.Connection, task_id: str, expires: int, *, run_id: Optional[int] = None) -> Optional[int]:
     """Mirror a task claim extension onto its active run row; returns that run id."""
-    run_id = _current_run_id(conn, task_id)
+    run_id = int(run_id) if run_id is not None else _current_run_id(conn, task_id)
     if run_id is not None:
         conn.execute("UPDATE task_runs SET claim_expires = ? WHERE id = ?", (expires, run_id))
     return run_id
@@ -2297,7 +2297,7 @@ def release_stale_claims(
     host_prefix = _host_prefix()
     stale = conn.execute(
         "SELECT id, claim_lock, worker_pid, worker_started_at, claim_expires, last_heartbeat_at, "
-        "       assignee "
+        "       assignee, current_run_id "
         "FROM tasks "
         "WHERE status = 'running' AND claim_expires IS NOT NULL "
         "  AND claim_expires < ?", (now,),
@@ -2324,7 +2324,7 @@ def release_stale_claims(
         if _worker_survived_termination(termination):
             _defer_reclaim_for_live_worker(
                 conn, row["id"], row["claim_lock"], now, termination,
-                reason="ttl_expired_worker_alive",
+                reason="ttl_expired_worker_alive", expected_run_id=row["current_run_id"],
             )
             continue
         with write_txn(conn):
@@ -2427,7 +2427,7 @@ def reclaim_task(
     """Operator reclaim regardless of TTL: release the claim, restore the source
     phase, reset the failure counter. False when not running."""
     row = conn.execute(
-        "SELECT status, claim_lock, worker_pid, worker_started_at FROM tasks WHERE id = ?", (task_id,),
+        "SELECT status, claim_lock, worker_pid, worker_started_at, current_run_id FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
     if not row:
         return False
@@ -2443,7 +2443,7 @@ def reclaim_task(
             "UPDATE tasks SET status = ?, claim_lock = NULL, "
             "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL "
             "WHERE id = ? AND status IN ('running', 'ready', 'blocked') "
-            "AND claim_lock IS ?", (retry_status, task_id, prev_lock),
+            "AND claim_lock IS ? AND current_run_id IS ?", (retry_status, task_id, prev_lock, row["current_run_id"]),
         )
         if cur.rowcount != 1:
             return False

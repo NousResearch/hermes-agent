@@ -1,13 +1,26 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
-import { app, BrowserWindow, desktopCapturer, ipcMain, shell, systemPreferences } from 'electron'
+import { app, BrowserWindow, desktopCapturer, ipcMain, session, shell, systemPreferences } from 'electron'
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
 
 import { createScreenshotCapture } from './command-screenshot-capture'
 import { CommandScreenshotMonitor } from './command-screenshot-monitor'
 import type { ScreenshotStatus } from './command-screenshot-types'
+import { installDisplayMediaScreenShare } from './display-media-screen-share'
 import { sendToEveryWindow } from './presence'
+
+export function installScreenCapture(rendererUrl: string, getMainWindow: () => BrowserWindow | null) {
+  installCommandScreenshot({ rendererUrl })
+  if (process.platform === 'linux') {
+    installDisplayMediaScreenShare({
+      getMainWindow,
+      getSources: options => desktopCapturer.getSources(options),
+      rendererUrl,
+      session: session.defaultSession
+    })
+  }
+}
 
 /** Device-local, opt-in native gesture. No renderer can request an arbitrary screenshot. */
 export function installCommandScreenshot({ rendererUrl }: { rendererUrl: string }): () => void {

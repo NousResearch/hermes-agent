@@ -464,12 +464,8 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   }
 }
 
-function activeSwitchBusy(busy: boolean, sessionLoading: boolean): boolean {
-  return busy && !sessionLoading
-}
-
-function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boolean {
-  return replyPaused && !sessionLoading
+function activeWhenLoaded(active: boolean, sessionLoading: boolean): boolean {
+  return active && !sessionLoading
 }
 
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
@@ -1512,7 +1508,7 @@ export const ChatBar = memo(function ChatBar({
   // dictation owns Escape first; otherwise this is the Stop-button halt (parks the queue).
   useComposerEscCancel({
     awaitingInput,
-    busy: activeSwitchBusy(busy, sessionLoading),
+    busy: activeWhenLoaded(busy, sessionLoading),
     dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     onCancelReply: () => clearReplyTarget(replySessionKey),
@@ -1565,13 +1561,13 @@ export const ChatBar = memo(function ChatBar({
     <ComposerControls
       autoSpeak={autoSpeak}
       busy={busy}
-      {...pausedReplyControls(activePausedReply(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
+      {...pausedReplyControls(activeWhenLoaded(replyPaused, sessionLoading), busyAction, canSteer ? () => steerDraft('steer') : undefined)}
       canSubmit={canSubmit}
       cardWaiting={cardWaiting}
       compactModelPill={poppedOut || compactPill}
       conversation={{
         active: voiceConversationActive,
-        screenShare: geminiScreenShare ?? undefined,
+        screenShare: geminiScreenShare,
         levelStore: conversation.levelStore,
         muted: conversation.muted,
         onEnd: endConversation,

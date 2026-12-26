@@ -983,7 +983,7 @@ export function useComposerVoice({
     cancelVoicePending: liveConversation.cancelPending,
     conversation,
     dictate,
-    geminiScreenShare: geminiConnected ? geminiScreenShare : null,
+    geminiScreenShare: geminiConnected ? geminiScreenShare : undefined,
     endConversation,
     handleToggleAutoSpeak,
     startConversation,

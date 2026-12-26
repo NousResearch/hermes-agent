@@ -26,7 +26,6 @@ import {
   BrowserWindow,
   clipboard,
   crashReporter,
-  desktopCapturer,
   dialog,
   net as electronNet,
   webContents as electronWebContents,
@@ -151,7 +150,7 @@ import { closeStopFailureMessage, finishWindowsCloseStop, type RuntimeLock } fro
 import { isCloudLoginRequired, needsNewSignIn, withCloudSignInSentinel } from './cloud-auth-errors'
 import { shouldAttemptCloudBootCascade } from './cloud-boot-cascade'
 import { routeCloudSignInToMainWindow } from './cloud-signin-window'
-import { installCommandScreenshot } from './command-screenshot'
+import { installScreenCapture } from './command-screenshot'
 import { composerImageTimestamp } from './composer-image-name'
 import { writeComposerPaste } from './composer-paste'
 import { applyConnectionChange, cancelSshStateForward, teardownSshState } from './connection-apply'
@@ -283,7 +282,6 @@ import {
   type UninstallSummaryDetails
 } from './desktop-uninstall'
 import { describeDevCdpDecision, resolveDevCdpPort } from './dev-cdp'
-import { installDisplayMediaScreenShare } from './display-media-screen-share'
 import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
@@ -16796,13 +16794,7 @@ app.whenReady().then(async () => {
   applyQuickEntrySettings(readQuickEntrySettings())
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
-  installCommandScreenshot({ rendererUrl: bootRendererUrl })
-  installDisplayMediaScreenShare({
-    getMainWindow: () => mainWindow,
-    getSources: options => desktopCapturer.getSources(options),
-    rendererUrl: bootRendererUrl,
-    session: session.defaultSession
-  })
+  installScreenCapture(bootRendererUrl, () => mainWindow)
   installHudModifierTap({
     rendererUrl: bootRendererUrl,
     summon: () => {

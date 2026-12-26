@@ -7,6 +7,7 @@ Model routing: ``auxiliary.review`` when configured, else the parent agent's cre
 passed as ``credentials_cfg`` to ``delegate_task`` so native-SDK providers, api_mode
 detection and credential pools behave identically to ``delegation.provider`` pins.
 Surfaces (CLI/gateway ``/review``, TUI/Desktop) snapshot, call :func:`start_review`, print the note.
+``/review second <provider:model> ...`` is the read-only second-opinion mode (``agent/second_opinion.py``).
 """
 
 from __future__ import annotations
@@ -166,6 +167,9 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     when there is nothing to review or the dispatch is rejected/errored."""
     if parent_agent is None:
         raise ValueError("No active agent — send a message first.")
+    from agent.second_opinion import is_second_opinion, run_second_opinion
+    if is_second_opinion(user_prompt):  # `/review second <provider:model>`: frozen packet, one read-only call
+        return {"status": "second_opinion", "note": run_second_opinion(parent_agent, messages, user_prompt)}
     snapshot = snapshot_recent_messages(messages)
     if not snapshot:
         raise ValueError("Nothing to review yet — the conversation is empty.")
@@ -253,6 +257,8 @@ def _extract_review_text(result: dict[str, Any], cap: int = _REVIEW_TEXT_CAP) ->
 
 def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     """Human-facing one-liner for a successful dispatch. Shared by surfaces."""
+    if result.get("status") == "second_opinion":
+        return str(result.get("note") or "")
     if result.get("status") == "dispatched":
         return "Review started. Results will return here."
     model = str(result.get("review_model") or "").strip()

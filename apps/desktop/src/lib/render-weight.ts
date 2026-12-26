@@ -1,4 +1,4 @@
-import { isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
+import { isCardTool, isFileEditTool, isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 
 /**
  * Render cost of one message's content parts, in budget units.
@@ -38,7 +38,7 @@ const MAX_MEASURED_MESSAGE_CHARS = 300 * RENDER_WEIGHT_CHARS
 
 const storeWeightCache = new WeakMap<object, number>()
 const paintWeightCache = new WeakMap<object, number>()
-const heightWeightCache = new WeakMap<object, number>()
+const heightCache = new WeakMap<object, string>()
 const NON_RENDERED_CONTENT_FIELDS = new Set(['id', 'role', 'toolCallId', 'toolName', 'type'])
 const DATA_URI_BASE64 = /^data:[^,]{0,120};base64,/i
 const INLINE_DATA_URI_BASE64 = /data:[^,\s)"']{0,120};base64,[A-Za-z0-9+/=]+/gi
@@ -226,13 +226,17 @@ export function messagePaintWeight(content: unknown): number {
   return weight
 }
 
-function partHeightWeight(part: unknown, measure: (parts: readonly unknown[]) => number): number {
+/** Marks a height entry whose message holds work that a settled turn folds away. */
+const FOLDED_WORK = 'w'
+
+/** What one part keeps on screen in a settled turn, or null when it folds into the turn's work line. */
+function partHeightWeight(part: unknown, measure: (parts: readonly unknown[]) => number): null | number {
   if (!isRecord(part)) {
     return 1
   }
 
   if (part.type === 'reasoning') {
-    return COLLAPSED_ROW_WEIGHT
+    return null
   }
 
   if (part.type === 'image' || part.type === 'file') {
@@ -249,25 +253,19 @@ function partHeightWeight(part: unknown, measure: (parts: readonly unknown[]) =>
     return 0
   }
 
-  // Virtualized turns are settled history where file-edit tool calls fold into
-  // the turn's summary row rather than mounting a full diff panel.
-  if (!isCardTool(toolName) || isFileEditTool(toolName)) {
-    return COLLAPSED_ROW_WEIGHT
-  }
-
-  return CARD_WEIGHT
+  return keepsWhenWorkFolded({ result: part.result, toolName }) ? CARD_WEIGHT : null
 }
 
-/** Estimate the visual height weight of a settled turn for `contain-intrinsic-size`,
- *  keeping `messagePaintWeight` unchanged for the DOM render budget: folded file edits
- *  count as one collapsed row, image/file attachments count as a fixed card, and
- *  inline base64 data URLs do not contribute characters. */
-export function messageHeightWeight(content: unknown): number {
+/** One message's share of its settled turn's height, as an entry for `turnHeightWeight`: the
+ *  weight of what stays on screen, marked when the message also holds work that folds. Separate
+ *  from `messagePaintWeight`, which the DOM render budget spends: attachments count as a fixed
+ *  card and inline base64 data URLs contribute no characters. */
+export function messageHeightEntry(content: unknown): string {
   if (!Array.isArray(content)) {
-    return 1
+    return '1'
   }
 
-  const cached = heightWeightCache.get(content)
+  const cached = heightCache.get(content)
 
   if (cached !== undefined) {
     return cached
@@ -283,13 +281,24 @@ export function messageHeightWeight(content: unknown): number {
   }
 
   let weight = 0
+  let folds = false
 
   for (const part of content) {
-    weight += partHeightWeight(part, measure)
+    const height = partHeightWeight(part, measure)
+    weight += height ?? 0
+    folds ||= height === null
   }
 
-  weight = Math.max(1, weight)
-  heightWeightCache.set(content, weight)
+  const entry = folds ? `${weight}${FOLDED_WORK}` : `${Math.max(1, weight)}`
+  heightCache.set(content, entry)
 
-  return weight
+  return entry
+}
+
+/** Height weight of one settled turn for `contain-intrinsic-size`: what its messages keep on
+ *  screen, plus one row for the "Worked for…" line all of their thoughts and calls fold into. */
+export function turnHeightWeight(entries: readonly (string | undefined)[]): number {
+  const visible = entries.reduce((sum, entry) => sum + (parseInt(entry ?? '1', 10) || 0), 0)
+
+  return visible + (entries.some(entry => entry?.endsWith(FOLDED_WORK)) ? COLLAPSED_ROW_WEIGHT : 0)
 }

@@ -26,7 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
-import { messageHeightWeight, messagePaintWeight } from '@/lib/render-weight'
+import { messageHeightEntry, messagePaintWeight, turnHeightWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 import {
@@ -937,7 +937,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
   )
   const heightSignature = useAuiState(s =>
-    s.thread.messages.map(message => messageHeightWeight(message.content)).join(',')
+    s.thread.messages.map(message => messageHeightEntry(message.content)).join(',')
   )
 
   const { t } = useI18n()
@@ -1040,11 +1040,17 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // sum — not the row JSX. Settled content hits messagePaintWeight's WeakMap.
   const weightedGroups = useMemo(() => {
     const weights = weightSignature.split(',').map(w => Number(w) || 1)
-    const heights = heightSignature.split(',').map(w => Number(w) || 1)
-    const sum = (arr: number[], group: (typeof groups)[number]) =>
-      group.kind === 'turn' ? group.indices.reduce((acc, index) => acc + (arr[index] ?? 1), 0) : (arr[group.index] ?? 1)
+    const heights = heightSignature.split(',')
 
-    return groups.map(group => ({ ...group, heightWeight: sum(heights, group), weight: sum(weights, group) }))
+    return groups.map(group => {
+      const indices = group.kind === 'turn' ? group.indices : [group.index]
+
+      return {
+        ...group,
+        heightWeight: turnHeightWeight(indices.map(index => heights[index])),
+        weight: indices.reduce((sum, index) => sum + (weights[index] ?? 1), 0)
+      }
+    })
   }, [groups, heightSignature, weightSignature])
 
   // The turn floor and the newest-turn exemption apply to a real page only.

@@ -3,7 +3,7 @@ import { type Dispatch, type RefObject, type SetStateAction, startTransition, us
 import { isScrollbarThumbDragging, onScrollbarThumbDragEnd } from './use-thread-resize-pin'
 
 /** Estimate an unrendered settled turn's intrinsic height from its visual height
- *  weight (`messageHeightWeight`: folded file edits count as one row, image/file
+ *  weight (`turnHeightWeight`: folded work counts as one row, image/file
  *  attachments as a fixed card, base64 data URLs ignored). Once rendered, `auto`
  *  lets Chromium keep the exact measured height. */
 export const estimateGroupIntrinsicHeightPx = (weight: number): number =>

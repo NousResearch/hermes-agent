@@ -527,7 +527,7 @@ def test_idle_connections_are_reclaimed_across_database_files(tmp_path, monkeypa
             d.close()
 
 
-@pytest.mark.parametrize(("soft", "ceiling"), [(None, 24), (256, 24), (1024, 64), (4096, 256), (1 << 20, 512)])
+@pytest.mark.parametrize(("soft", "ceiling"), [(None, 256), (256, 24), (1024, 64), (4096, 256), (1 << 20, 256)])
 def test_process_read_ceiling_follows_the_descriptor_limit(monkeypatch, soft, ceiling):
     """The process ceiling is a share of RLIMIT_NOFILE: the 256 a service manager hands out keeps the
     #98573 bound, while a raised limit lets a gateway with more profiles than 24 keep one idle reader per
@@ -572,6 +572,23 @@ def test_many_profiles_reuse_their_idle_readers_under_a_raised_limit(tmp_path, m
             for d in dbs:
                 assert get_session(d, "s1") is not None
         assert opened == [], f"{len(opened)} read connections reopened across 30 warm profiles"
+    finally:
+        for d in dbs:
+            d.close()
+
+
+@pytest.mark.requires_wal
+def test_the_store_read_longest_ago_gives_up_its_reader(tmp_path, monkeypatch):
+    """At the ceiling a background read of a third store must not cost the chat in use its warm reader."""
+    monkeypatch.setattr(readpool_module, "process_read_ceiling", lambda: 2)
+    dbs = [StoreHolder(tmp_path / name / "state.db") for name in ("in_use", "quiet", "background")]
+    in_use, quiet, background = dbs
+    try:
+        for d in dbs:
+            create_session(d, "s1", "cli", model="m")
+        for d in (in_use, quiet, in_use, background):
+            assert get_session(d, "s1") is not None
+        assert [d._read_pool.qsize() for d in dbs] == [1, 0, 1]
     finally:
         for d in dbs:
             d.close()

@@ -51,12 +51,13 @@ _READ_POOL_PROCESS_MIN = 24
 
 # The ceiling grows with the descriptor table: read connections may hold 1/_READ_POOL_FD_SHARE of the soft
 # RLIMIT_NOFILE (a WAL reader holds two descriptors, the database and its -wal), never less than
-# _READ_POOL_PROCESS_MIN and never more than _READ_POOL_PROCESS_CAP. A fixed 24 sized for the 256 a service
-# manager hands out turned a gateway with more profiles than 24 into a pool that closes one profile's idle
-# reader to open another's on nearly every read, re-parsing the schema each time; at 256 the floor still
-# applies, so the #98573 bound is unchanged there.
+# _READ_POOL_PROCESS_MIN and never more than _READ_POOL_PROCESS_CAP (each idle reader keeps 1-2 MB of pages). A
+# fixed 24 sized for the 256 a service manager hands out turned a gateway with more profiles than 24 into a pool
+# that closes one profile's idle reader to open another's on nearly every read, re-parsing the schema each time;
+# at 256 the floor still applies, so the #98573 bound is unchanged there. No limit at all (Windows, or
+# RLIM_INFINITY) leaves only the cap.
 _READ_POOL_FD_SHARE = 16
-_READ_POOL_PROCESS_CAP = 512
+_READ_POOL_PROCESS_CAP = 256
 
 # Warn past this many store holders on one file in one process (diagnostic:
 # writer connections cannot be rationed the way read connections can).
@@ -212,7 +213,7 @@ def process_read_ceiling() -> int:
     """Read connections this process may hold open at once over every database file."""
     soft = _fd_soft_limit()
     if soft is None:
-        return _READ_POOL_PROCESS_MIN
+        return _READ_POOL_PROCESS_CAP
     return max(_READ_POOL_PROCESS_MIN, min(_READ_POOL_PROCESS_CAP, soft // _READ_POOL_FD_SHARE))
 
 
@@ -246,9 +247,10 @@ _process_read_permits = _ProcessReadPermits()
 
 def _reclaim_idle_read_conn_anywhere() -> bool:
     """Close one idle read connection on ANY path: the process ceiling is shared
-    across files, so a quiet profile must not hold descriptors a busy one needs."""
+    across files, so a quiet profile must not hold descriptors a busy one needs.
+    The file read longest ago gives one up first, so the chat in use keeps its warm readers."""
     with _read_budgets_lock:
-        budgets = list(_read_budgets.values())
+        budgets = sorted(_read_budgets.values(), key=lambda budget: budget.last_read)
     return any(budget.reclaim_idle() for budget in budgets)
 
 
@@ -273,6 +275,7 @@ class _PathReadBudget:
         # Counters for sizing the pool from data, cumulative since this budget was created. The budget lives while
         # a handle on the file does (see _read_budgets), so they restart when the last handle on the file goes.
         self._in_use = 0
+        self.last_read = 0.0  # monotonic, stamped at each borrow (_reclaim_idle_read_conn_anywhere's order)
         self._stats = {"reads": 0, "peak_in_use": 0, "waits": 0, "wait_s_total": 0.0, "wait_s_max": 0.0,
                        "waits_unserved": 0, "writer_reads": 0}
         self._stats_logged_at = time.monotonic()  # the first line comes one window in, never on a file's first read
@@ -361,6 +364,7 @@ class _PathReadBudget:
         """A pooled reader was handed to a read."""
         with self._lock:
             self._in_use += 1
+            self.last_read = time.monotonic()
             st = self._stats
             st["reads"] += 1
             st["peak_in_use"] = max(st["peak_in_use"], self._in_use)

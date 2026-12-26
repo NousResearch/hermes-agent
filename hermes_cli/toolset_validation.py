@@ -101,8 +101,15 @@ def saved_toolset_resolver(config: dict) -> Callable[[str], bool]:
 
     @cache
     def plugin_names() -> frozenset:
-        from hermes_cli.plugins import get_plugin_toolset_keys_nowait, get_portable_mcp_server_names_nowait
+        from hermes_cli.plugins import (
+            discover_plugins,
+            get_plugin_toolset_keys_nowait,
+            get_portable_mcp_server_names_nowait,
+        )
 
+        # During startup the probes can see last launch's cache or a partial registry.
+        # Wait for current registrations before deciding a saved name is unknown.
+        discover_plugins()
         portable = get_portable_mcp_server_names_nowait()
         return frozenset(get_plugin_toolset_keys_nowait() | portable | {f"mcp-{name}" for name in portable})
 

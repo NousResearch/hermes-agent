@@ -290,6 +290,11 @@ describe('Hermes Cloud on the Machines page', () => {
       copy.errors.insufficient_balance(5)
     ],
     [
+      'plan_required',
+      '402: {"detail":{"code":"plan_required","message":"Choose a plan"}}',
+      'Starting this machine needs a plan that includes it. Choose one on Nous Portal, then try again.'
+    ],
+    [
       'insufficient_scope',
       '403: {"detail":{"code":"insufficient_scope","message":"No"}}',
       copy.errors.insufficient_scope

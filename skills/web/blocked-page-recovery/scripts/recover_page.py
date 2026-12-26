@@ -33,6 +33,9 @@ USER_AGENT = (
 )
 
 ARCHIVE_TODAY_HOSTS = ["archive.ph", "archive.md", "archive.li", "archive.is"]
+ARCHIVE_MIRROR_TITLES = frozenset(
+    (*ARCHIVE_TODAY_HOSTS, "archive.today", "archive.fo", "archive.vn")
+)
 
 # Titles that mean "this is not the page you asked for".
 INTERSTITIAL_TITLES = (
@@ -43,6 +46,20 @@ INTERSTITIAL_TITLES = (
     "access denied",
     "are you a robot",
     "one more step",
+    "security check",
+    "ddos-guard",
+    "human verification",
+    "bot verification",
+)
+
+# Visible-text boilerplate from Cloudflare / archive.today CAPTCHA interstitials
+# whose <title> is often just the bare mirror host (e.g. "archive.li").
+INTERSTITIAL_BODY_MARKERS = (
+    "please complete the security check to access",
+    "why do i have to complete a captcha",
+    "completing the captcha proves you are a human",
+    "checking if the site connection is secure",
+    "enable javascript and cookies to continue",
 )
 
 # Below these floors a body is a stub or an error page, not content.
@@ -51,6 +68,12 @@ MIN_BODY_BYTES = {"wayback": 3072, "archive_today": 3072, "jina": 512}
 REDIRECT_STUB_RE = re.compile(
     r'http-equiv=["\']?refresh|window\.location|location\.replace', re.IGNORECASE
 )
+CHALLENGE_WIDGET_RE = re.compile(
+    r'id=["\']?challenge-form["\']?|cf-turnstile|\bg-recaptcha\b|\bh-captcha\b',
+    re.IGNORECASE,
+)
+SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+TAG_RE = re.compile(r"<[^>]+>")
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 
 
@@ -87,9 +110,25 @@ def _fetch_follow(url: str, timeout: int) -> tuple[int, bytes, str]:
         return 0, b"", url
 
 
-def _page_title(body: bytes) -> str:
-    m = TITLE_RE.search(body[:65536].decode("utf-8", "replace"))
+def _page_title(head: str) -> str:
+    m = TITLE_RE.search(head)
     return re.sub(r"\s+", " ", m.group(1)).strip().lower() if m else ""
+
+
+def _visible_text(head: str) -> str:
+    cleaned = SCRIPT_STYLE_RE.sub(" ", head)
+    cleaned = TAG_RE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _body_mentions_target(body: bytes, target_host: str) -> bool:
+    if not target_host:
+        return False
+    bare_host = target_host.removeprefix("www.")
+    lowered = body.lower()
+    return target_host.encode("utf-8") in lowered or (
+        bool(bare_host) and bare_host.encode("utf-8") in lowered
+    )
 
 
 def validate(body: bytes, route: str, target_url: str) -> str | None:
@@ -97,15 +136,28 @@ def validate(body: bytes, route: str, target_url: str) -> str | None:
     floor = MIN_BODY_BYTES.get(route, 3072)
     if len(body) < floor:
         return f"body_too_small:{len(body)}<{floor}"
-    title = _page_title(body)
+    head = body[:65536].decode("utf-8", "replace")
+    title = _page_title(head)
     for marker in INTERSTITIAL_TITLES:
         if marker in title:
             return f"interstitial_title:{marker!r}"
+    target_host = (urllib.parse.urlsplit(target_url).hostname or "").lower()
+    if route.startswith("archive_today") and title in ARCHIVE_MIRROR_TITLES and target_host not in ARCHIVE_MIRROR_TITLES:
+        return f"archive_mirror_interstitial:{title!r}"
+    visible = _visible_text(head)
+    for marker in INTERSTITIAL_BODY_MARKERS:
+        if marker in visible:
+            return f"interstitial_body:{marker!r}"
+    if (
+        route.startswith("archive_today")
+        and CHALLENGE_WIDGET_RE.search(head)
+        and not _body_mentions_target(body, target_host)
+    ):
+        return "captcha_interstitial"
     # Redirect stub: small-ish page whose only job is bouncing back to the
     # original (blocked) host — the classic AMP-cache failure mode.
     if len(body) < 8192 and REDIRECT_STUB_RE.search(body.decode("utf-8", "replace")):
-        target_host = urllib.parse.urlsplit(target_url).hostname or ""
-        if target_host and target_host.encode() in body:
+        if target_host and target_host.encode("utf-8") in body.lower():
             return "redirect_stub_to_origin"
     return None
 

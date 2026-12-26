@@ -1,0 +1,27 @@
+name: bullmodel-provider
+repo: https://github.com/BullModel/hermes-bullmodel-provider
+sha: 8338c2bbbf5c7a5beccd1e91172461952c753bd6
+subdir: ""
+title: "BullModel"
+description: >-
+  BullModel multi-model OpenAI-compatible gateway across 220+ live models
+  (Claude, GPT, DeepSeek, Gemini, Qwen, GLM) at api.bullmodel.com/v1, reading
+  public catalog metadata from www.bullmodel.com/assets/model-catalog.json.
+  Disclosure: model provider; prompts, tool schemas, and BULLMODEL_API_KEY
+  go to api.bullmodel.com (or BULLMODEL_BASE_URL when set), and catalog lookups
+  read www.bullmodel.com/assets/model-catalog.json unauthenticated (retried
+  every 10 minutes on failure) or GET {base_url}/models when a key or custom
+  endpoint is configured. No tools, hooks, middleware, or background processes.
+maintainer: BullModel
+tier: community
+category: models
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/BullModel/hermes-bullmodel-provider#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BULLMODEL_API_KEY

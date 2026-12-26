@@ -37,6 +37,29 @@ def test_linked_checkout_is_told_to_pull_where_it_lives(tmp_path):
 
 
 @pytest.mark.platforms("posix")
+def test_linked_plugin_with_a_stale_sidecar_row_is_not_an_update_target(tmp_path):
+    """A row left behind by an older install must not make a link look tracked: the check would then
+    offer an update that the apply path refuses as "no longer installed", once per tick."""
+    from hermes_cli.plugins_updates import check_provenanced
+
+    checkout = _checkout(tmp_path / "src" / "plug")
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    os.symlink(checkout, plugins / "plug")
+    (plugins / ".install-metadata.json").write_text(
+        '{"plug": {"pinned": false, "revision": "' + "a" * 40
+        + '", "source": "https://example.invalid/o/plug.git"}}')
+
+    (prov,) = plugins_provenance(plugins)
+    result = check_provenanced(prov, fetch=lambda url: "", ls_remote=lambda src: "b" * 40)
+
+    assert prov.klass.value == "self-cloned" and prov.row is None
+    assert result.klass == "self-cloned"
+    assert result.update_available is None  # never offered to the auto-apply tick
+    assert str(checkout) in result.reason
+
+
+@pytest.mark.platforms("posix")
 def test_named_verb_on_a_linked_plugin_says_where_to_update_it(tmp_path, monkeypatch, capsys):
     from hermes_cli.plugins_cmd_update import cmd_adopt
 

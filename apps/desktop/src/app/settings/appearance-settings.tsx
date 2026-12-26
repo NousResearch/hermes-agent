@@ -39,6 +39,7 @@ import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enable
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
+import { $sidebarChatTabs } from '@/store/sidebar-chat-tabs'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
 import { $textDirection, setTextDirection, TEXT_DIRECTIONS, type TextDirection } from '@/store/text-direction'
 import { $hideThreadTimeline, setHideThreadTimeline } from '@/store/thread-timeline'
@@ -787,6 +788,22 @@ function SessionDensityRow() {
   )
 }
 
+function SidebarChatTabsRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($sidebarChatTabs)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.sidebarChatTabsDesc}
+      id={settingElementId(ids.sidebarChatTabs)}
+      label={a.sidebarChatTabsTitle}
+      onChange={on => $sidebarChatTabs.set(on)}
+    />
+  )
+}
+
 function TabStripRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -853,6 +870,7 @@ function WindowDeviceRows() {
 
   return (
     <>
+      <SidebarChatTabsRow />
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
       {Boolean(window.hermesDesktop?.minimizeToTray) && (

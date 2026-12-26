@@ -364,6 +364,8 @@ export const zhHantSettings = {
       sessionDensityCompact: '緊湊',
       sessionDensityComfortable: '舒適',
       sessionDensityDetailed: '詳細',
+      sidebarChatTabsTitle: '在新分頁中開啟側邊欄對話',
+      sidebarChatTabsDesc: '進階模式下，按一下對話會開啟新分頁，已開啟的則直接切換。按住 Ctrl 或 ⌘ 點按可重用主分頁。',
       tabStripTitle: '分頁列',
       tabStripDesc: '在分區上方顯示分頁。自動模式會在分區只有一個面板時隱藏分頁，除非還開著其他聊天或磚塊分區。',
       tabStripAuto: '自動',

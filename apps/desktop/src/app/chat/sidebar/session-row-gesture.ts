@@ -26,7 +26,7 @@ export interface SessionRowClickModifiers {
  */
 export function resolveSessionRowClick(
   { altKey, ctrlKey, metaKey, shiftKey }: SessionRowClickModifiers,
-  opts: { canOpenWindow: boolean }
+  opts: { canOpenWindow: boolean; newTabByDefault?: boolean }
 ): SessionRowClickAction {
   const primaryModifier = metaKey || ctrlKey
 
@@ -34,17 +34,17 @@ export function resolveSessionRowClick(
     return 'archive'
   }
 
-  if (primaryModifier && shiftKey && opts.canOpenWindow) {
-    return 'newWindow'
-  }
-
-  if (primaryModifier) {
-    return 'newTab'
+  if (primaryModifier && shiftKey) {
+    return opts.canOpenWindow ? 'newWindow' : 'newTab'
   }
 
   if (shiftKey) {
     return 'pin'
   }
 
-  return 'resume'
+  if (opts.newTabByDefault && !altKey) {
+    return primaryModifier ? 'resume' : 'newTab'
+  }
+
+  return primaryModifier ? 'newTab' : 'resume'
 }

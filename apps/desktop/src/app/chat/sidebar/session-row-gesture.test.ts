@@ -11,6 +11,17 @@ describe('resolveSessionRowClick', () => {
     expect(resolveSessionRowClick(NO_MODS, WINDOW_OK)).toBe('resume')
   })
 
+  it('swaps plain and primary clicks without overriding other gestures', () => {
+    const opts = { ...WINDOW_OK, newTabByDefault: true }
+
+    expect(resolveSessionRowClick(NO_MODS, opts)).toBe('newTab')
+    expect(resolveSessionRowClick({ ...NO_MODS, ctrlKey: true }, opts)).toBe('resume')
+    expect(resolveSessionRowClick({ ...NO_MODS, metaKey: true }, opts)).toBe('resume')
+    expect(resolveSessionRowClick({ ...NO_MODS, shiftKey: true }, opts)).toBe('pin')
+    expect(resolveSessionRowClick({ ...NO_MODS, altKey: true, shiftKey: true }, opts)).toBe('archive')
+    expect(resolveSessionRowClick({ ...NO_MODS, ctrlKey: true, shiftKey: true }, opts)).toBe('newWindow')
+  })
+
   it('pins on ⇧-click', () => {
     expect(resolveSessionRowClick({ ...NO_MODS, shiftKey: true }, WINDOW_OK)).toBe('pin')
   })

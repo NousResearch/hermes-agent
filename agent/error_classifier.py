@@ -1618,11 +1618,41 @@ def _classify_400(c: _Ctx) -> Verdict:
     verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
+    return _classify_400_fallback(c, size_text)
+
+
+# Trailing relay trace/request-id tags (e.g. new-api's ``(request id: ...)``) stripped before
+# judging whether an HTTP 400 ``upstream_error`` message is generic/opaque.
+_RELAY_REQ_ID_SUFFIX_RE = re.compile(r"\s*[\(\[]\s*(?:request|req|trace)[\s_-]*id\s*[:=][^\)\]]*[\)\]]\s*$")
+_OPAQUE_UPSTREAM_ERROR_MSG_RE = re.compile(
+    r"^(?:error|an error occurred|something went wrong|upstream_error"
+    r"|(?:internal |upstream |gateway |server |temporary |transient |unknown )?(?:server |service |provider |gateway )?error(?: occurred)?"
+    r"|upstream(?: (?:provider|service|server|request))? (?:failed|error|unavailable)"
+    r"|(?:the )?request (?:could not be completed|failed)|bad gateway|service unavailable|provider returned error)$"
+)
+
+
+def _is_opaque_upstream_error(c: _Ctx, body_msg: str) -> bool:
+    """HTTP 400 with structured ``upstream_error`` and an empty or generic/opaque message (#173497).
+    Relays such as new-api stamp ``type="upstream_error"`` as a default on deterministic 400s too,
+    so descriptive schema/range/policy messages stay non-retryable."""
+    err_type = str(_error_payload(c.body).get("type") or "").strip().lower()
+    if c.code != "upstream_error" and err_type != "upstream_error":
+        return False
+    clean_msg = _RELAY_REQ_ID_SUFFIX_RE.sub("", body_msg.rstrip(".! ")).rstrip(".! ")
+    return not clean_msg or _OPAQUE_UPSTREAM_ERROR_MSG_RE.fullmatch(clean_msg) is not None
+
+
+def _classify_400_fallback(c: _Ctx, size_text: str) -> Verdict:
+    """Fallback for 400s unclaimed by specific rules: opaque relay ``upstream_error``, bare
+    large-session overflow, else ``format_error``."""
+    body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
+    if _is_opaque_upstream_error(c, body_msg):
+        return _V_SERVER_ERROR
     # Generic 400 + large session → probable overflow (Anthropic can return a
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
-    body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
+    response_limit = size_text != c.msg and (_BYTE_SIZE_OVERFLOW.search(c.msg) or "larger than" in c.msg)
     if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR

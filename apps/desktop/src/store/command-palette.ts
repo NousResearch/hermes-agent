@@ -31,7 +31,7 @@ export function openCommandPalettePage(page: string, seed?: string): void {
 // owes typing focus to whatever the user was writing, not to its trigger.
 // Skipped when the palette action itself moved focus (navigating to a route,
 // opening a dialog): those surfaces claim focus after this runs.
-function setOpen(open: boolean): void {
+function setOpen(open: boolean, release = true): void {
   const wasOpen = $commandPaletteOpen.get()
 
   $commandPaletteOpen.set(open)
@@ -40,7 +40,7 @@ function setOpen(open: boolean): void {
     $commandPalettePage.set(null)
     $commandPaletteSeed.set(null)
 
-    if (wasOpen) {
+    if (wasOpen && release) {
       releaseTypingFocus()
     }
   }
@@ -48,6 +48,12 @@ function setOpen(open: boolean): void {
 
 export function closeCommandPalette(): void {
   setOpen(false)
+}
+
+/** Close for an action that runs once the palette is gone and may take focus itself (find bar, model
+ *  menu). Its caller releases typing focus after the action, which then only fills a gap. */
+export function closeCommandPaletteForAction(): void {
+  setOpen(false, false)
 }
 
 export function setCommandPaletteOpen(open: boolean): void {

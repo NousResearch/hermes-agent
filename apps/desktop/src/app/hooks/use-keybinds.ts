@@ -73,7 +73,7 @@ import {
   toggleRightSide,
   toggleSidebarOpen
 } from '@/store/layout'
-import { requestNewAgent } from '@/store/new-agent-request'
+import { createAgentFromAnywhere, requestNewAgent } from '@/store/new-agent-request'
 import { notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
@@ -559,7 +559,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'profile.next': () => cycleProfile(1),
     'profile.prev': () => cycleProfile(-1),
     'profile.toggleAll': toggleShowAllProfiles,
-    'profile.create': requestProfileCreate,
+    // The redesign has no profile rail to answer the request; its Agents page creates agents.
+    'profile.create': () =>
+      $portalShell.get() ? createAgentFromAnywhere(() => navigate(PROFILES_ROUTE)) : requestProfileCreate(),
     'agents.new': requestNewAgent
   }
 

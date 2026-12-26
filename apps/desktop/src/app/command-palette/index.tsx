@@ -126,9 +126,11 @@ import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
+import { useKeybindActionRows } from './keybind-actions'
 import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
+import { useRunOnClosed } from './run-on-closed'
 import { settingsDestinationItems } from './settings-destinations'
 import { useUpdateRowLabel } from './use-update-row-label'
 
@@ -163,6 +165,9 @@ interface PaletteItem {
   action?: string
   /** Renders a trailing check: this row IS the current setting (theme, mode). */
   active?: boolean
+  /** Run once the closed palette has let go of focus: an action that opens a menu or focuses a
+   *  field would lose it again to a palette that is still fading out. */
+  afterClose?: boolean
   /** Static trailing combo hint for a modifier-variant select (e.g. `mod+enter`). */
   comboHint?: string
   /** A second line under the label (the redesign's renamed places: "Formerly Sessions"). */
@@ -345,6 +350,9 @@ const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
 // cmdk selection values must be unique; labels alone can repeat (a settings
 // field and a session can share a title). The id suffix disambiguates.
 const paletteValue = (item: PaletteItem): string => `${item.label}\u0001${item.id}`
+
+const itemsByValue = (groups: readonly PaletteGroup[]): Map<string, PaletteItem> =>
+  new Map(groups.flatMap(group => group.items.map(item => [paletteValue(item), item] as const)))
 
 const EMPTY_GROUPS: PaletteGroup[] = []
 
@@ -696,6 +704,29 @@ export function useEnsurePaletteProjects(): void {
       void scanAndRecordRepos()
     }
   }, [])
+}
+
+/** Gives the paint back to the committed appearance when the theme rows stop showing. */
+function useClearPreview(page: null | string, clearThemePreview: () => void): void {
+  // A preview lives only while its rows show. If the page changes, give the
+  // paint back to the committed appearance.
+  useEffect(() => {
+    clearThemePreview()
+  }, [page, clearThemePreview])
+
+  // Clear at close START, not at unmount. The body stays mounted through the
+  // whole exit animation (see CommandPalette), so an unmount clear would
+  // revert the theme only after the fade. The unmount return is the backstop
+  // for a body that dies without a close (a remount on reopen).
+  const paletteOpen = useStore($commandPaletteOpen)
+
+  useEffect(() => {
+    if (!paletteOpen) {
+      clearThemePreview()
+    }
+  }, [paletteOpen, clearThemePreview])
+
+  useEffect(() => clearThemePreview, [clearThemePreview])
 }
 
 /** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
@@ -1206,6 +1237,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     updateVersionLabel
   ])
 
+  const { keybindRows, namedGroups } = useKeybindActionRows(baseGroups, t)
+
   // The long, granular lists (settings fields, API keys, MCP servers, archived
   // chats) only surface once the user types — otherwise they'd bury the
   // navigation entries on an empty palette.
@@ -1311,6 +1344,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         }
       ]
     })
+
+    if (keybindRows.length > 0) {
+      result.push({ heading: t.keybinds.title, items: keybindRows })
+    }
 
     // Apply a theme directly from the root search (e.g. "nous" → Nous). Live
     // preview via keepOpen, mirroring the nested theme picker. If the theme
@@ -1458,6 +1495,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     connections,
     go,
     goSession,
+    keybindRows,
     mcpServers,
     mode,
     pinnedSessions,
@@ -1483,8 +1521,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const oldNameGroups = useOldNameRows(search, portal && !page, go)
 
   const groups = useMemo(
-    () => [...oldNameGroups, ...baseGroups, ...searchGroups, ...branchGroup],
-    [baseGroups, branchGroup, oldNameGroups, searchGroups]
+    () => [...oldNameGroups, ...namedGroups, ...searchGroups, ...branchGroup],
+    [branchGroup, namedGroups, oldNameGroups, searchGroups]
   )
 
   // Settings-scoped page (⌘K on the Settings overlay, or its search pill):
@@ -1672,17 +1710,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // or hover) from the cmdk store. Resolve it back to its PaletteItem so
   // preview-capable rows (the theme pickers) can paint live. Any other
   // highlight clears the preview.
-  const itemByValue = useMemo(() => {
-    const map = new Map<string, PaletteItem>()
-
-    for (const group of visibleGroups) {
-      for (const item of group.items) {
-        map.set(paletteValue(item), item)
-      }
-    }
-
-    return map
-  }, [visibleGroups])
+  const itemByValue = useMemo(() => itemsByValue(visibleGroups), [visibleGroups])
 
   const handleHighlight = useCallback(
     (value: string) => {
@@ -1697,25 +1725,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [clearThemePreview, itemByValue]
   )
 
-  // A preview lives only while its rows show. If the page changes, give the
-  // paint back to the committed appearance.
-  useEffect(() => {
-    clearThemePreview()
-  }, [page, clearThemePreview])
-
-  // Clear at close START, not at unmount. The body stays mounted through the
-  // whole exit animation (see CommandPalette), so an unmount clear would
-  // revert the theme only after the fade. The unmount return is the backstop
-  // for a body that dies without a close (a remount on reopen).
-  const paletteOpen = useStore($commandPaletteOpen)
-
-  useEffect(() => {
-    if (!paletteOpen) {
-      clearThemePreview()
-    }
-  }, [paletteOpen, clearThemePreview])
-
-  useEffect(() => clearThemePreview, [clearThemePreview])
+  useClearPreview(page, clearThemePreview)
+  const { onCloseAutoFocus, runOnClosed } = useRunOnClosed()
 
   const handleSelect = (item: PaletteItem) => {
     if (item.to) {
@@ -1730,6 +1741,12 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
     if (!$setupGuideOnboarding.get()) {
       leaveIntro()
+    }
+
+    if (item.afterClose) {
+      runOnClosed(item.run)
+
+      return
     }
 
     if (item.runWithEvent) {
@@ -1772,6 +1789,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             onExited()
           }
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
         <Command className="bg-transparent" loop shouldFilter={false}>

@@ -203,9 +203,10 @@ def _tools_call_id(request):
 
 async def _clear_prior_rpc_status(request) -> None:
     """An OAuth resend can run without returning headers to the response hook."""
-    statuses = _TOOL_CALL_STATUSES.get()
-    if statuses and (rid := _tools_call_id(request)) is not None:
-        statuses.pop(rid, None)
+    prior = [seen for seen in (_TOOL_CALL_STATUSES.get(), _TOOL_CALL_REJECTIONS.get()) if seen]
+    if prior and (rid := _tools_call_id(request)) is not None:
+        for seen in prior:
+            seen.pop(rid, None)
 
 
 def _make_http_rejection_recorder(sink: dict):

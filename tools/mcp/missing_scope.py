@@ -7,11 +7,18 @@ memory and loads newer modules beside them, so a name added to them would fail i
 import re
 from typing import Optional
 
+from hermes_constants import display_hermes_home, profile_cli_selector
+
 _MISSING_SCOPE_MSG = (
     "MCP server '{s}' refused this call because the current sign-in was not given the access it needs{scopes}. The "
     "call did NOT run. The sign-in is still valid and other tools on this server keep working. Do NOT retry this tool "
-    "— ask the user whether to allow it. If so, they first {first}, then run `hermes mcp login {s}`. If the server "
+    "— {ask}")
+_ALLOW_IT = (
+    "ask the user whether to allow it. If so, they first {first}, then run `hermes {p}mcp login {s}`. If the server "
     "still refuses after that, their account does not have this access.")
+_ASK_ELSEWHERE = (
+    "tell the user that the server {why}, so signing in again will not help: the server's documentation or its admin "
+    "has to say which permission this tool needs.")
 # The server wrote these names and the user is asked to run them, so only plain ones reach a command.
 _PLAIN_SCOPES = re.compile(r"[\w.:/+*@ -]{1,1000}", re.ASCII)
 
@@ -27,13 +34,18 @@ def insufficient_scope(response) -> Optional[str]:
     return extract_scope_from_www_auth(response) or ""
 
 
-def missing_scope_message(server_name: str, missing: str, granted: Optional[str]) -> str:
-    """What to tell the model. A plain re-login asks for the same scopes again, so the fix sets ``oauth.scope``
-    to the *granted* scopes plus the *missing* ones first."""
-    plain = _PLAIN_SCOPES.fullmatch(missing) is not None
-    if plain and granted and _PLAIN_SCOPES.fullmatch(granted) and re.fullmatch(r"[\w-]+", server_name, re.ASCII):
-        wanted = " ".join(dict.fromkeys([*granted.split(), *missing.split()]))
-        first = f'run `hermes config set mcp_servers.{server_name}.oauth.scope "{wanted}"`'
+def missing_scope_message(server_name: str, missing: str, known: str) -> str:
+    """What to tell the model. A plain re-login asks for the same scopes again, so the fix first sets
+    ``oauth.scope`` to the *known* scopes (configured, then granted) plus the *missing* ones."""
+    if not _PLAIN_SCOPES.fullmatch(missing):
+        why = "named the permission in a form that is not safe to show" if missing else "did not name the permission"
+        return _MISSING_SCOPE_MSG.format(s=server_name, scopes="", ask=_ASK_ELSEWHERE.format(why=why))
+    profile = profile_cli_selector()
+    if _PLAIN_SCOPES.fullmatch(known) and re.fullmatch(r"[\w-]+", server_name, re.ASCII):
+        wanted = " ".join(dict.fromkeys([*known.split(), *missing.split()]))
+        first = f'run `hermes {profile}config set mcp_servers.{server_name}.oauth.scope "{wanted}"`'
     else:
-        first = f"set `oauth.scope` for '{server_name}' in config.yaml to the scopes it already uses plus the missing ones"
-    return _MISSING_SCOPE_MSG.format(s=server_name, scopes=f" ({missing})" if plain else "", first=first)
+        first = (f"set `oauth.scope` for '{server_name}' in {display_hermes_home()}/config.yaml to the scopes it already "
+                 "uses plus the missing ones")
+    ask = _ALLOW_IT.format(first=first, p=profile, s=server_name)
+    return _MISSING_SCOPE_MSG.format(s=server_name, scopes=f" ({missing})", ask=ask)

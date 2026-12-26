@@ -1535,12 +1535,15 @@ class MCPOAuthManager:
             logger.info("MCP OAuth '%s': tokens file changed (mtime %d -> %d), forcing reload", server_name, old, mtime_ns)
             return True
 
-    def granted_scope(self, server_name: str) -> str | None:
-        """The scopes this server's stored sign-in is known to carry, or None."""
+    def known_scopes(self, server_name: str) -> str:
+        """The scopes in this server's ``oauth.scope``, then any others its stored sign-in carries."""
         with self._entries_lock:
             entry = self._entries.get(self._key(server_name))
-        tokens = entry.provider.context.current_tokens if entry is not None and entry.provider is not None else None
-        return tokens.scope if tokens is not None else None
+        if entry is None or entry.provider is None:
+            return ""
+        tokens = entry.provider.context.current_tokens
+        both = (entry.provider._hermes_configured_scope, tokens.scope if tokens is not None else None)
+        return " ".join(dict.fromkeys(" ".join(scope or "" for scope in both).split()))
 
     async def _recover_401(
         self,

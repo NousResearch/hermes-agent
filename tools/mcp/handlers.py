@@ -213,7 +213,7 @@ def _handle_missing_scope(server_name: str, exc: BaseException, _retry_call, op_
     if srv is not None and _is_session_expired_error(exc):  # an approval that was started but not finished
         _loop._signal_reconnect_and_wait(server_name, srv, op_description=f"{op_description} after a scope refusal")
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- the OAuth stack loads on first use
-    message = missing_scope_message(server_name, missing, get_manager().granted_scope(server_name))
+    message = missing_scope_message(server_name, missing, get_manager().known_scopes(server_name))
     return tool_error(message, insufficient_scope=True, server=server_name)
 
 

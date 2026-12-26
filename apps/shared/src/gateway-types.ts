@@ -21,6 +21,9 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_state?: string
   queue_held?: boolean | null
   install_warning?: string
+  // Upstream tip the update check compared against, so the banner can say "up to date" at 0.
+  update_upstream_sha?: string | null
+  update_upstream_date?: string | null
   pending_submissions?: Array<{
     admission_id: string
     input_id?: string

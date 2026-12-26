@@ -6,6 +6,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from hermes_cli import source_check
 # Historical updater import (tests/compat/old_updater_surface.json). In-tree callers use the owner.
@@ -253,7 +254,10 @@ def format_banner_version_label() -> str:
 # === Non-blocking update check ===
 
 _update_result: Optional[int] = None
+_update_status: Optional[dict] = None
 _update_check_done = threading.Event()
+_update_refresh_lock = threading.Lock()
+_update_refresh_inflight = False
 
 
 def _daemon(name: Optional[str], target) -> None:
@@ -280,7 +284,7 @@ def _skip_background_prefetch() -> bool:
     return "PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules
 
 
-def prefetch_update_check():
+def prefetch_update_check(force: bool = False):
     """Kick off update check in a background daemon thread.
 
     No-op under pytest — see ``_skip_background_prefetch``.
@@ -289,11 +293,37 @@ def prefetch_update_check():
         _update_check_done.set()
         return
 
+    global _update_refresh_inflight
+    with _update_refresh_lock:
+        if _update_refresh_inflight:
+            return
+        _update_refresh_inflight = True
+
     def _run():
-        global _update_result
-        _update_result = source_check.check_for_updates(passive=True).get("behind")
-        _update_check_done.set()
+        global _update_result, _update_status, _update_refresh_inflight
+        try:
+            _update_status = source_check.check_for_updates(passive=True, force=force)
+            _update_result = _update_status.get("behind")
+        finally:
+            with _update_refresh_lock:
+                _update_refresh_inflight = False
+            _update_check_done.set()
     _daemon(None, _run)
+
+
+def refresh_update_check_if_stale(max_age_seconds: float = 900.0) -> None:
+    """Re-run the check in the background when the prefetched status is older than ``max_age_seconds``.
+
+    A gateway can run for days; the banner must not keep advertising the tip it saw at startup.
+    """
+    if _skip_background_prefetch():
+        return
+    if not _update_check_done.is_set():
+        return  # the initial prefetch is still in flight
+    fetched_at = (_update_status or {}).get("fetchedAt")
+    if isinstance(fetched_at, (int, float)) and (time.time() * 1000 - fetched_at) < max_age_seconds * 1000:
+        return
+    prefetch_update_check(force=True)
 
 
 _banner_data_prefetch_started = False
@@ -328,6 +358,12 @@ def get_update_result(timeout: float = 0.5) -> Optional[int]:
     """Get result of prefetched check. Returns None if not ready."""
     _update_check_done.wait(timeout=timeout)
     return _update_result
+
+
+def get_update_status(timeout: float = 0.5) -> Optional[dict]:
+    """The whole prefetched check (behind, upstreamSha, upstreamDate), or None if not ready."""
+    _update_check_done.wait(timeout=timeout)
+    return _update_status
 
 
 def _format_update_notice(behind: int) -> str:

@@ -1509,11 +1509,15 @@ def _session_info(agent, session: dict | None = None) -> dict:
         info["system_prompt"] = (
             mirror.get("system_prompt") if "system_prompt" in mirror else getattr(agent, "_cached_system_prompt", "") or "")
     with contextlib.suppress(Exception):
-        from hermes_cli.banner import get_update_result
+        from hermes_cli.banner import get_update_result, get_update_status, refresh_update_check_if_stale
         from hermes_cli.config import recommended_update_command
         # Two assignments (not one info.update): if recommended_update_command() raises,
         # update_behind must still be reported, as on main.
+        refresh_update_check_if_stale()
         info["update_behind"] = get_update_result(timeout=0.5)
+        status = get_update_status() or {}
+        info["update_upstream_sha"] = status.get("upstreamSha") or status.get("targetSha")
+        info["update_upstream_date"] = status.get("upstreamDate")
         info["update_command"] = recommended_update_command()
     if live_agent and (warn := _probe_credentials(agent)):
         info["credential_warning"] = warn

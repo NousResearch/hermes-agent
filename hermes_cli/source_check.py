@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -25,6 +26,10 @@ UPDATE_AVAILABLE_NO_COUNT = -1
 _UPDATE_CHECK_CACHE_SECONDS = 24 * 3600
 _UPDATE_CHECK_FAILURE_CACHE_SECONDS = 3600
 _RUNTIME_LOOKUP_SECONDS = 8.0
+_READ_LIMIT_BYTES = 2 * 1024 * 1024
+# The compare payload grows with the diff (up to 250 commits and 300 file
+# patches); the default read truncates it mid-JSON for large distances.
+_COMPARE_READ_LIMIT_BYTES = 32 * 1024 * 1024
 
 
 def _quiet(fn, default=None):
@@ -141,7 +146,8 @@ def _github_compare(current_rev: str, target_rev: str, repository: str = OFFICIA
     if not (_is_full_sha(current_rev) and _is_full_sha(target_rev)):
         return None
     payload = _quiet(lambda: json.loads(_request(
-        f"https://api.github.com/repos/{repository}/compare/{current_rev}...{target_rev}")))
+        f"https://api.github.com/repos/{repository}/compare/{current_rev}...{target_rev}",
+        limit=_COMPARE_READ_LIMIT_BYTES)))
     return payload if isinstance(payload, dict) else None
 
 
@@ -151,7 +157,7 @@ def _github_compare_behind(current_rev: str, target_rev: str, repository: str = 
     return ahead if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0 else None
 
 
-def _request(url: str, accept: str = "application/vnd.github+json") -> str:
+def _request(url: str, accept: str = "application/vnd.github+json", limit: int = _READ_LIMIT_BYTES) -> str:
     """GET an api.github.com resource with the credential ladder in hermes_cli.github_api.
 
     A token GitHub rejects drops this request to anonymous rather than failing the
@@ -162,7 +168,7 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
 
     token = github_token()
     try:
-        return _request_with(url, accept, token)
+        return _request_with(url, accept, token, limit)
     except urllib.error.HTTPError as exc:
         spent = exc.headers is not None and exc.headers.get("x-ratelimit-remaining") == "0"
         if token is None or exc.code not in (401, 403) or spent:
@@ -170,19 +176,19 @@ def _request(url: str, accept: str = "application/vnd.github+json") -> str:
             raise
         logger.debug("GitHub rejected the configured token; retrying anonymously")
     try:
-        return _request_with(url, accept, None)
+        return _request_with(url, accept, None, limit)
     except urllib.error.HTTPError as exc:
         exc.hermes_authenticated = False
         raise
 
 
-def _request_with(url: str, accept: str, token: str | None) -> str:
+def _request_with(url: str, accept: str, token: str | None, limit: int = _READ_LIMIT_BYTES) -> str:
     headers = {"Accept": accept, "User-Agent": "hermes-update-check"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as response:
-        return response.read(2 * 1024 * 1024).decode("utf-8-sig").strip()
+        return response.read(limit).decode("utf-8-sig").strip()
 
 
 def _branch_tip(repository: str | None, branch: str, root: Path, git: str,
@@ -507,6 +513,18 @@ def _hold_refused_release(result: dict, co: _Checkout, home: Path) -> None:
         result.update(updateAvailable=False, behind=0, held="downgrade", rollback=False)
 
 
+def local_main_tip(root: Path | None = None, git: str = "git") -> tuple[Optional[str], Optional[str]]:
+    """``(sha, commit date)`` of the local ``origin/main`` ref, for the banner when the tip probe fails."""
+    from hermes_cli.config import get_project_root
+
+    repo = Path(root or get_project_root())
+    sha = _git_stdout(["rev-parse", "refs/remotes/origin/main"], cwd=repo, git=git)
+    if not sha:
+        return None, None
+
+    return sha, _git_stdout(["show", "-s", "--format=%cI", sha], cwd=repo, git=git)
+
+
 def _resolve_channel(result: dict, channel: str, co: _Checkout, *, forward_only: bool = False):
     """Resolve a release channel's target into ``result``; the SourceTarget, or None on error.
 
@@ -579,7 +597,20 @@ def _unhealable_reason(co: _Checkout, branch: str) -> Optional[str]:
     return "unmerged"  # Unknown merge state keeps the branch.
 
 
-def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
+def _merge_base_with(co: _Checkout, head: str, refs: list[str]) -> Optional[str]:
+    """The newest locally-known commit ``HEAD`` shares with the first resolvable ref.
+
+    Probes never lazy-fetch (``source_git_env``), so a ref this clone has not
+    fetched is skipped, not downloaded.
+    """
+    for ref in refs:
+        base = _git_stdout(["merge-base", head, ref], cwd=co.root, git=co.git)
+        if base:
+            return base
+    return None
+
+
+def _behind_count(co: _Checkout, target: str, branch: Optional[str] = None) -> tuple[int, list[dict]]:
     """``(behind, commits)`` for ``target``: local ancestry first, then the GitHub compare API."""
     if co.head == target or (_commit_is_local(co, target) and _git_ok(
             ["merge-base", "--is-ancestor", target, co.head], cwd=co.root, git=co.git)):
@@ -589,7 +620,49 @@ def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
         ahead = (payload or {}).get("ahead_by")
         if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
             return ahead, (_quiet(lambda: _commits(payload), []) if ahead else [])
+        # A fork-only HEAD is a SHA upstream has never seen, so the API cannot
+        # compare it. The merge base with the tracked branch does exist upstream:
+        # the commits ``target`` gained since it are how far behind HEAD is.
+        head = co.head
+        if head and not co.embedded:
+            refs = [target]
+            if branch:
+                refs.append(f"refs/remotes/origin/{branch}")
+            refs.append("refs/remotes/origin/main")
+            base = _merge_base_with(co, head, list(dict.fromkeys(refs)))
+            if base and base != co.head:
+                payload = _github_compare(base, target, co.repository)
+                ahead = (payload or {}).get("ahead_by")
+                if isinstance(ahead, int) and not isinstance(ahead, bool) and ahead >= 0:
+                    return ahead, (_quiet(lambda: _commits(payload), []) if ahead else [])
     return UPDATE_AVAILABLE_NO_COUNT, []
+
+
+def _target_commit_date(co: _Checkout, target: str, commits: list) -> Optional[str]:
+    # Only read the local object for HEAD: an unfetched release target in a partial clone can
+    # trigger a long promisor walk, and a stale refs/remotes tip is never the checked target.
+    if target == co.head:
+        date = _git_stdout(["show", "-s", "--format=%cI", "HEAD"], cwd=co.root, git=co.git)
+        if date:
+            return date
+    for row in commits:
+        if isinstance(row, dict) and row.get("sha") == target:
+            at = row.get("at")
+            if isinstance(at, (int, float)) and not isinstance(at, bool) and at > 0:
+                return datetime.fromtimestamp(at / 1000, tz=UTC).isoformat()
+    return None
+
+
+def _record_upstream_target(result: dict, co: _Checkout, target: Optional[str] = None) -> None:
+    """Expose the exact target this check compared against, never a stale local ref."""
+    sha = target or result.get("targetSha") or result.get("upstreamSha")
+    if not isinstance(sha, str) or not _is_full_sha(sha):
+        return
+    result["upstreamSha"] = sha
+    commits = result.get("commits")
+    date = _target_commit_date(co, sha, commits if isinstance(commits, list) else [])
+    if date:
+        result["upstreamDate"] = date
 
 
 def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
@@ -604,6 +677,13 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
                   else "is gone from the remote but has commits that are not in main")
         result.update(error="branch-local-only", localOnly=True,
                       message=f"Branch '{selected_branch}' {detail}; keeping it instead of switching to main.")
+        # The pinned branch is the one the user keeps working on, so still say how far the upstream
+        # main it rebases onto has moved: leaving `behind` unset silences the banner, --version and
+        # --check on exactly the carried-commits checkout that needs the notice.
+        main_tip, _, _ = _branch_tip(co.repository, "main", co.root, co.git, remote if co.embedded else "origin")
+        if main_tip:
+            result["behind"], result["commits"] = _behind_count(co, main_tip, "main")
+            result["upstreamSha"] = main_tip
         return
     if missing and selected_branch != "main":
         result["branch"] = "main"
@@ -615,7 +695,7 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
                       message=f"Could not resolve the remote branch tip: {failure}" if failure
                       else "Could not resolve the remote branch tip.")
         return
-    behind, commits = _behind_count(co, target)
+    behind, commits = _behind_count(co, target, result["branch"])
     result["commits"] = commits
     result.update(targetSha=target, behind=behind, updateAvailable=behind != 0)
 
@@ -682,6 +762,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         cached = {**cached, "dirty": co.dirty, "currentBranch": co.current_branch}
         if cached.get("channel"):
             _hold_refused_release(cached, co, home)
+        _record_upstream_target(cached, co)
         return cached
     result["fetchedAt"] = int(now * 1000)
     source_target = None
@@ -697,6 +778,8 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         heal = branch_config_path and not branch and configured_branch == selected_branch
         _check_branch(result, co, selected_branch,
                       heal=(branch_config_path, desktop_config) if heal else None)
+    if "error" not in result:
+        _record_upstream_target(result, co)
     _write_cache(cache_file, identity, now, result)
     if result.get("channel"):
         _hold_refused_release(result, co, home)

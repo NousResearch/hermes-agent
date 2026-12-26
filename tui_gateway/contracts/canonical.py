@@ -215,6 +215,8 @@ class SessionInventoryFields(Result):
     release_date: str | None = None
     update_behind: JsonValue | None = None
     update_command: str | None = None
+    update_upstream_sha: str | None = None
+    update_upstream_date: str | None = None
     branch: str | None = None
     project: ProjectRef | None = None
     system_prompt: str | None = None

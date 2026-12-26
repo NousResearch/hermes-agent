@@ -69,6 +69,21 @@ from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
 
+# The executor binds an absolute wall-clock cutoff before copying context to
+# workers. Recompute the window after queueing, approvals and retry backoff.
+tool_wait_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "hermes_tool_wait_deadline", default=None,
+)
+
+
+def cap_tool_wait(seconds: int) -> int:
+    """Limit a blocking wait to whole seconds left. Zero means do not block."""
+    deadline = tool_wait_deadline.get()
+    if deadline is None:
+        return seconds
+    return max(0, int(min(seconds, deadline - time.time())))
+
+
 # --- Interruption ---
 
 # Opt-in debug tracing — pairs with HERMES_DEBUG_INTERRUPT in terminal_backends/environment.py.

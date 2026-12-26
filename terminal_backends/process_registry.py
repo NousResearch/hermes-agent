@@ -44,7 +44,8 @@ from terminal_backends.process_registry_results import (
 from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
-from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_registry_wait import ProcessLingerMixin, wait_window
+from tools.context import cap_tool_wait
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -1567,21 +1568,17 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with status exited|timeout|interrupted|not_found|error and an output snapshot."""
         from tools.context import consume_yield as _consume_yield, is_interrupted as _is_interrupted
 
-        max_timeout = max_wait_timeout()
         # The schema says minimum=1 but not every caller enforces it; timeout=0 is
         # falsy and would silently fall through to the default wait.
         if timeout is not None and timeout <= 0:
             return {"status": "error", "error": f"timeout must be positive (got {timeout})"}
-        timeout_note = None
-        effective_timeout = timeout or max_timeout
-        if timeout and timeout > max_timeout:
-            effective_timeout = max_timeout
-            timeout_note = f"Requested wait of {timeout}s was clamped to configured limit of {max_timeout}s"
         session = self.get(session_id)
         if session is None:
             return _not_found(session_id)
+        effective_timeout, timeout_note = wait_window(timeout)
         deadline = time.monotonic() + effective_timeout
-        while time.monotonic() < deadline:
+        # Even with no time to block, return the latest exit status or output.
+        while True:
             session = self._refresh_detached_session(session)
             if session is None:
                 return _not_found(session_id)
@@ -1621,7 +1618,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session.started_at:
             base_note += f" Uptime: {int(time.time() - session.started_at)}s."
         # Only the caller-facing policy knows whether an exit message can reach this turn.
-        if not session.notify_on_complete:
+        if not session.notify_on_complete and cap_tool_wait(1):
             base_note += " Poll again later or wait again for the result."
         result["timeout_note"] = f"{timeout_note}. {base_note}" if timeout_note else base_note
         return result

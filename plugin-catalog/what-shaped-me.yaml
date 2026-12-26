@@ -1,0 +1,32 @@
+name: what-shaped-me
+title: "A Personality Plugin for Hermes Agent — What Shaped Me"
+repo: https://github.com/lvshou170/hermes-personality-plugin-what-shaped-me
+sha: 88c888796f39655ba186db7a4d88e9f55e53b3bc
+subdir: what-shaped-me
+description: "Trace a change of mind back to the original journal entry. See what Hermes read and who picked it. For one local user. English, Chinese and Japanese."
+maintainer: lvshou170
+tier: community
+category: memory
+requires_hermes: ">=1.1.1"
+version: "0.1.1"
+platforms: [windows]
+docs_url: https://github.com/lvshou170/hermes-personality-plugin-what-shaped-me/blob/88c888796f39655ba186db7a4d88e9f55e53b3bc/README.md
+readme: false
+image: https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/catalog-cover.png
+screenshots:
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-journal.png
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-choices.png
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-journal-zh.png
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-choices-zh.png
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-journal-ja.png
+  - https://raw.githubusercontent.com/lvshou170/hermes-personality-plugin-what-shaped-me/88c888796f39655ba186db7a4d88e9f55e53b3bc/docs/images/screens/sdk-choices-ja.png
+capabilities:
+  provides_tools:
+    - what_shaped_me_journal
+    - what_shaped_me_read
+  provides_hooks:
+    - on_session_end
+    - post_llm_call
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

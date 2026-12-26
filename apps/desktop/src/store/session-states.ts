@@ -1300,6 +1300,9 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
 
     if (visibleTileScope === WINDOW_TILE_BUCKET) {
       foldTilesIntoWindow()
+    } else {
+      // Kept, this set would resurrect tabs closed in classic.
+      delete tilesByProfile[WINDOW_TILE_BUCKET]
     }
 
     saveTiles([...live, ...(tilesByProfile[visibleTileScope] ?? []).filter(tile => !ids.has(tile.storedSessionId))])

@@ -192,4 +192,16 @@ describe('redesign: the tab strip belongs to the window', () => {
     expect(Object.keys(persisted).sort()).toEqual(['__bots_workspace__', '__window__'])
     expect(persisted.__bots_workspace__).toEqual([bot])
   })
+
+  it('does not bring back a tab closed in classic after returning from it', async () => {
+    const { ids, tiles } = await launch()
+    const shell = await import('./shell-variant')
+    tiles.openSessionTile('closed-in-classic')
+
+    shell.$shellChoice.set(false)
+    tiles.discardSessionTile('closed-in-classic')
+    shell.$shellChoice.set(null)
+
+    expect(ids()).toEqual([])
+  })
 })

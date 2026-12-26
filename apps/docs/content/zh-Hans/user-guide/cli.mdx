@@ -292,6 +292,8 @@ Hermes Agent has been suspended. Run `fg` to bring Hermes Agent back.
 
 在 shell 中输入 `fg` 即可从中断处恢复会话。Windows 不支持此功能。
 
+如果 Hermes 不是由 shell 启动的（`tmux new-session hermes`、`ssh -t host hermes`、直接运行 `hermes` 的终端配置），就没有任何东西能用 `fg` 把它恢复，因此 Ctrl+Z 会让会话继续运行并给出说明。要使用 Ctrl+Z，请从 shell 提示符启动 Hermes。
+
 ## 工具进度显示
 
 CLI 在 agent 工作时显示动态反馈：

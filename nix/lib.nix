@@ -271,6 +271,12 @@ let
       export NIX_NPM_REGISTRY=''${NIX_NPM_REGISTRY:-https://registry.npmjs.org/}
       export PATH=${pmNode}/bin:$PATH
     '';
+    # pnpm's directory-clone probe runs only on macOS and leaves an empty
+    # v11/links dir in the store; archived, it diverges the store hash from
+    # Linux. rmdir is a no-op on Linux and refuses a non-empty directory.
+    preFixup = ''
+      rmdir "$storePath/v11/links" || true
+    '';
     hash = lib.fileContents ./pnpm-deps-hash;
   };
 

@@ -625,7 +625,7 @@ import {
   type SecretStoragePolicy,
   writeSecretStoragePolicy
 } from './secret-storage-policy'
-import { selectPathsDialogProperties } from './select-paths-dialog'
+import { selectPaths, selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
@@ -15238,15 +15238,14 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
     title: options?.title || 'Add context',
     defaultPath: resolvedDefaultPath,
     properties: properties as any,
-    filters: Array.isArray(options?.filters) ? options.filters : undefined
-  }
-  const result = await (mainWindow ? dialog.showOpenDialog(mainWindow, openOpts) : dialog.showOpenDialog(openOpts))
-
-  if (result.canceled) {
-    return []
+    filters: Array.isArray(options?.filters) ? options.filters : undefined,
+    rememberAs: options?.rememberAs
   }
 
-  return result.filePaths
+  return selectPaths(openOpts, {
+    showOpenDialog: opts => (mainWindow ? dialog.showOpenDialog(mainWindow, opts) : dialog.showOpenDialog(opts)),
+    statePath: path.join(app.getPath('userData'), 'picker-state.json')
+  })
 })
 
 // Clipboard text read/write for the renderer (clipboard-ipc.ts).

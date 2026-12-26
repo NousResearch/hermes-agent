@@ -29,6 +29,7 @@ from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
+from hermes_cli.config import load_config_readonly
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -1367,6 +1368,22 @@ def _kill_process_windows(proc) -> None:
         proc.wait(timeout=2.0)
 
 
+def _memory_limit_prelude() -> str:
+    """Shell prelude capping a foreground command at ``terminal.memory_limit_mb`` (``""`` when unset: the
+    default). ``ulimit -v`` sets the soft and hard address-space limit, which every descendant inherits,
+    so a runaway build fails with an allocation error instead of pushing the machine into swap. A
+    prelude, not ``preexec_fn``, which is unsafe in a threaded process. Never blocks the command: an
+    unreadable setting or a refused ``ulimit`` runs it without the cap."""
+    if _IS_WINDOWS:
+        return ""
+    try:
+        limit_mb = int(((load_config_readonly() or {}).get("terminal") or {}).get("memory_limit_mb") or 0)
+    except Exception as exc:  # health: allow BLE001 -- a bad setting must never stop the terminal; logged
+        logger.warning("terminal.memory_limit_mb could not be read (%s); commands run without a memory limit", exc)
+        return ""
+    return f"ulimit -v {limit_mb * 1024} 2>/dev/null || true; " if limit_mb > 0 else ""
+
+
 # --- Foreground cgroup isolation for gateway-spawned local commands -----------------
 # #70716 isolates *background* executors in a transient systemd scope. A foreground
 # command still runs inside the gateway's own cgroup, so a memory-heavy foreground
@@ -1693,7 +1710,8 @@ class LocalEnvironment(HostEnvShell):
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
             launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
-            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
+            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []),
+                    "-c", _memory_limit_prelude() + cmd_string]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

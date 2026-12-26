@@ -812,6 +812,9 @@ class CLILoopsMixin:
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
                 return  # not parked
+            from agent.estop import check_paused
+            if check_paused("goal", logging.getLogger(__name__)):
+                return  # `hermes pause`: the wait stays saved until `hermes resume`
             if mgr.is_waiting(resuming=True):
                 return  # barrier still holds (is_waiting() also applies the age cap)
             prompt = mgr.next_continuation_prompt()

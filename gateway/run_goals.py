@@ -466,9 +466,10 @@ class GatewayGoalsMixin:
             return
         self._prime_revived_route(adapter, source)
         round_key = goal_round_key(state)
+        if source.platform != Platform.LOCAL and not await runner._authorize_source_prepared(
+                source, lambda: self._revived_sender_authorized(source, "goal", sid)):
+            return  # neither lane below re-checks the inbound allowlist
         if await self._admit_goal_wake(source, prompt, round_key) or source.platform == Platform.LOCAL:
-            return
-        if not await runner._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "goal", sid)):
             return
         event = self._synthetic_prompt_event(source, prompt, internal=True)
         event._goal_round = round_key
@@ -545,6 +546,7 @@ class GatewayGoalsMixin:
         sid = session_entry.session_id
 
         def current() -> str:
+            from agent.estop import check_paused
             from hermes_cli.goals import GoalManager, count_active_delegations
             mgr = GoalManager(session_id=sid)
             if mgr.state is None or not mgr.is_active():
@@ -553,6 +555,8 @@ class GatewayGoalsMixin:
                 return "legacy reminder for a replaced goal"
             if row_round is not None and goal_round_key(mgr.state) != row_round:
                 return "goal replaced or a new round began"
+            if mgr.state.parked() and check_paused("goal", logger):
+                return "`hermes pause` is on"  # the saved wait offers it again after `hermes resume`
             with mgr.unless_replaced():  # is_waiting may clear an expired barrier
                 if mgr.is_waiting():
                     return "goal parked on a wait barrier"

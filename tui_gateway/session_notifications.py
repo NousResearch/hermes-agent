@@ -527,6 +527,7 @@ def _maybe_resume_tui_parked_goal(sid: str, session: dict) -> None:
     CLI's ``_maybe_resume_parked_goal`` idle hook. Only a poll holding the turn consumes the barrier, and
     a dispatch that does not start restores it for the next poll.
     """
+    from agent.estop import check_paused
     from agent.i18n import t
     from hermes_cli.goals import GoalManager
     if not (sid_key := session.get("session_key") or ""):
@@ -536,6 +537,8 @@ def _maybe_resume_tui_parked_goal(sid: str, session: dict) -> None:
         return  # not parked, or the gateway owns the routed conversation
     if mgr.is_waiting(resuming=True, clear=False):
         return  # still holds; looking must not claim the turn, a racing prompt would read the chat as busy
+    if check_paused("goal", logger):
+        return  # `hermes pause`: the wait stays saved, so the goal resumes after `hermes resume`
     if not _notif_claim_turn(session):
         return  # busy, Stop pending or not admitted: the barrier stays for the next poll
     barrier = {f: getattr(mgr.state, f) for f in _GOAL_BARRIER_FIELDS}
@@ -547,9 +550,9 @@ def _maybe_resume_tui_parked_goal(sid: str, session: dict) -> None:
         return  # paused, cleared or parked again meanwhile
     started = False
     try:
-        _emit("status.update", sid, {"kind": "goal", "text": t("cli.goal.barrier_lifted")})  # ty: ignore[unresolved-reference]  # server globals
-        _emit("message.start", sid)  # ty: ignore[unresolved-reference]  # server globals
-        started = bool(_run_prompt_submit(f"__goal__{int(time.time() * 1000)}", sid, session, prompt))  # ty: ignore[unresolved-reference]  # server globals
+        started = bool(_run_prompt_submit(f"__goal__{int(time.time() * 1000)}", sid, session, prompt, report_ownership_refusal=False))  # ty: ignore[unresolved-reference]  # server globals
+        if started:  # a refused resume is offered again on every poll: say nothing until one is accepted
+            _emit("status.update", sid, {"kind": "goal", "text": t("cli.goal.barrier_lifted")})  # ty: ignore[unresolved-reference]  # server globals
     except Exception:  # health: allow BLE001 -- dispatch boundary: release the claim, keep the poller alive
         logger.warning("parked goal resume failed for %s", sid_key, exc_info=True)
     if not started:

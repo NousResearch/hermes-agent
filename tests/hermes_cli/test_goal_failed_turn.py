@@ -47,11 +47,22 @@ def test_temporary_failures_back_off_then_pause_and_a_judged_turn_starts_over(mg
     ("billing", None, "paused", None),
     ("auth", None, "paused", None),
     ("interpreter_shutdown", None, "active", None),  # Hermes is closing: the goal is untouched
+    ("workspace_unavailable", None, "active", None),  # refused before it ran
+    ("invalid_response", None, "active", 60),  # only empty replies
 ])
 def test_the_cause_decides_between_waiting_pausing_and_leaving_the_goal_alone(mgr, reason, reset_in, status, wait):
     extra = {"failure_resets_at": time.time() + reset_in} if reset_in else {}
     _fail(mgr, reason, **extra)
     assert (mgr.state.status, _wait(mgr)) == (status, wait)
+
+
+def test_a_message_sent_during_the_wait_keeps_the_retry_or_pauses_with_the_new_cause(mgr):
+    _fail(mgr, "overloaded")
+    planned = mgr.state.waiting_until
+    assert mgr.after_failed_turn({"failed": True, "failure_reason": "overloaded"}) == ""
+    assert (mgr.state.waiting_until, mgr.state.outage_retries) == (planned, 1)
+    assert mgr.after_failed_turn({"failed": True, "failure_reason": "auth"})
+    assert (mgr.state.status, mgr.state.paused_reason) == ("paused", "turn failed (auth)")
 
 
 def test_a_due_loop_does_not_swallow_the_goals_own_wakeup(mgr):

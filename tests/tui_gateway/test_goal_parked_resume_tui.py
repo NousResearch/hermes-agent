@@ -71,9 +71,11 @@ def test_poller_resumes_a_goal_whose_timed_wait_expired(server, session):
     server._get_db().sessions.create(NewSession(session_id=key, source="desktop"))
     _park(key, expired=True)
     dispatched: list[str] = []
+    submitted = threading.Event()
 
     def submit(rid, sid_, session_, text, **kw):
         dispatched.append(text)
+        submitted.set()
         return True
 
     stop = threading.Event()
@@ -81,8 +83,7 @@ def test_poller_resumes_a_goal_whose_timed_wait_expired(server, session):
         t = threading.Thread(target=server._notification_poller_loop, args=(stop, sid, s), daemon=True)
         t.start()
         deadline = time.monotonic() + 8
-        while not dispatched and time.monotonic() < deadline:
-            time.sleep(0.1)
+        assert submitted.wait(max(0.0, deadline - time.monotonic()))
         stop.set()
         t.join(timeout=5)
 
@@ -91,13 +92,16 @@ def test_poller_resumes_a_goal_whose_timed_wait_expired(server, session):
     assert _load(key).waiting_until == 0.0 and _load(key).status == "active"
 
 
-@pytest.mark.parametrize("case", ["still_waiting", "busy", "paused"])
+@pytest.mark.parametrize("case", ["still_waiting", "busy", "paused", "hermes_pause"])
 def test_resume_is_a_no_op_while_parked_busy_or_inactive(server, session, case):
     sid, key, s = session
     mgr = _park(key, expired=case != "still_waiting")
     if case == "paused":
         mgr.pause()
     s["running"] = case == "busy"
+    if case == "hermes_pause":
+        from agent import estop
+        estop.engage(reason="test")
     with patch.object(server, "_run_prompt_submit", MagicMock()) as submit, patch.object(server, "_emit"):
         server._maybe_resume_tui_parked_goal(sid, s)
     submit.assert_not_called()

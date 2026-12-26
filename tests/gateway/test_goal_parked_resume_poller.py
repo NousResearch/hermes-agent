@@ -15,7 +15,9 @@ from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, build_session_key
 from hermes_cli.goals import manager as goals
-from hermes_cli.goals.parked import list_resumable_goals
+from hermes_cli.goals.parked import list_resumable_goals, store_has_parked_goal
+from persistence.conversation.sessions import NewSession
+from persistence.core.identity import SessionId
 
 SID = "parked-goal"
 
@@ -38,7 +40,8 @@ class _Adapter(BasePlatformAdapter):
 def parked(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     goals._DB_CACHE.clear()
-    goals._get_session_db()
+    db = goals._get_session_db()
+    db.sessions.create(NewSession(session_id=SID, source="discord"))
     source = SessionSource(platform=Platform.DISCORD, chat_id="7", user_id="7", chat_type="thread", message_id="m1")
     key = build_session_key(source)
     adapter = _Adapter(PlatformConfig(enabled=True, typing_indicator=False), Platform.DISCORD)
@@ -113,3 +116,27 @@ async def test_stop_pauses_a_waiting_goal_so_it_cannot_wake_the_chat_again(parke
     _state = goals.GoalManager(session_id=SID).state
     assert (_state.status, _state.waiting_until) == ("paused", 0.0)
     assert list_resumable_goals() == []
+
+
+@pytest.mark.asyncio
+async def test_hermes_pause_drops_a_queued_wake_but_keeps_the_wait(parked):
+    from agent import estop
+
+    runner, _adapter, key, _received = parked
+    _expire()
+    event = runner._synthetic_prompt_event(runner._orphaned_loop_source(SID, None)[0], "go", internal=True)
+    event._goal_round = goals.goal_round_key(goals.GoalManager(session_id=SID).state)
+    entry = type("Entry", (), {"session_id": SID, "session_key": key})
+    estop.engage(reason="test")
+    assert await runner._goal_continuation_is_current(event, entry) is False
+    estop.disengage()
+    assert len(list_resumable_goals()) == 1  # offered again once `hermes resume` ran
+
+
+def test_a_goal_of_an_ended_session_is_dormant_and_does_not_keep_the_gateway_awake(parked):
+    _expire()
+    db = goals._get_session_db()
+    assert store_has_parked_goal(db)
+    db.sessions.end(SessionId(SID), "test")
+    assert list_resumable_goals() == [] and not store_has_parked_goal(db)
+    assert goals.load_goal(SID).parked()  # still saved for when the session is reopened

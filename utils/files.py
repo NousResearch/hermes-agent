@@ -585,24 +585,43 @@ def _roundtrip_load(path: Path):
     return yaml_rt, data if isinstance(data, CommentedMap) else CommentedMap(data or {})
 
 
+def _is_block_collection(container, key) -> bool:
+    """Whether *container[key]* has entries of its own to file a comment on. An inline ``[a]``/``{a: 1}``
+    does not (the line would land inside the brackets), nor does an alias: its entries are the anchor's."""
+    value = container[key]
+    if not (isinstance(value, (dict, list)) and value and hasattr(value, "ca")) or value.fa.flow_style():
+        return False
+    at = (container.lc.data or {}).get(key)
+    return not (value.anchor.value and at and value.lc.line < at[0])
+
+
 def _entry_tail(container, key):
     """``(node, key, slot)`` of the comment that ends *container[key]*: its deepest last entry.
     ruamel stores the lines that follow an entry (blank lines, the next section's banner, the
     next key's description) in that same token, after the entry's own end-of-line comment."""
-    value = container[key]
-    while isinstance(value, (dict, list)) and value and hasattr(value, "ca"):
-        container, key = value, (next(reversed(value)) if isinstance(value, dict) else len(value) - 1)
-        value = container[key]
+    while _is_block_collection(container, key):
+        container = container[key]
+        key = next(reversed(container)) if isinstance(container, dict) else len(container) - 1
+        if container.ca.end:  # the lines after it are filed on the list itself
+            break
     return container, key, 2 if isinstance(container, dict) else 0
+
+
+def _comment_lines(tokens) -> str:
+    """The text of whole-line comment *tokens*, as written."""
+    return "".join(" " * token.column + token.value for token in tokens or ())
 
 
 def _take_following(container, key) -> str:
     """Detach and return the lines after *container[key]*; its own end-of-line comment stays."""
     node, k, slot = _entry_tail(container, key)
+    end = ""
+    if node is not container:  # a block list whose last item is inline keeps the lines after it on itself
+        end, node.ca.end = _comment_lines(node.ca.end), []
     slots = node.ca.items.get(k)
     token = slots[slot] if slots else None
     if token is None:
-        return ""
+        return end
     own, _, rest = token.value.partition("\n")
     if rest:
         if own.strip():
@@ -612,7 +631,7 @@ def _take_following(container, key) -> str:
             leaf = node[k]
             if hasattr(leaf, "ca") and leaf.ca.comment and leaf.ca.comment[0] is token:
                 leaf.ca.comment[0] = None
-    return rest
+    return rest + end
 
 
 def _give_following(container, key, rest: str) -> None:
@@ -623,6 +642,9 @@ def _give_following(container, key, rest: str) -> None:
     from ruamel.yaml.tokens import CommentToken
 
     node, k, slot = _entry_tail(container, key)
+    if node is not container and node.ca.end:
+        node.ca.end.append(CommentToken(rest, CommentMark(0), None))
+        return
     slots = node.ca.items.setdefault(k, [None, None, None, None])
     token = slots[slot]
     if token is None:
@@ -632,14 +654,16 @@ def _give_following(container, key, rest: str) -> None:
 
 
 def _rt_remove(container, key) -> str:
-    """Remove ``container[key]``; the lines that followed it move to the previous sibling,
-    or to the next sibling's pre-key comment slot when removing the first key."""
+    """Remove ``container[key]``; the lines around it move to the previous sibling, or to the next
+    sibling's pre-key comment slot when removing the first key. ruamel files the lines *above* a key
+    on the key itself when an inline, empty or null value precedes it."""
     rest = _take_following(container, key)
     keys = list(container) if isinstance(container, dict) else list(range(len(container)))
     idx = keys.index(key)
     del container[key]
     if isinstance(container, dict):
-        container.ca.items.pop(key, None)
+        slots = container.ca.items.pop(key, None)
+        rest = _comment_lines(slots and slots[1]) + rest
     if not rest:
         return ""
     if idx > 0:

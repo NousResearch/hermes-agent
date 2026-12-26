@@ -450,7 +450,7 @@ def hint_pairs(cli) -> list[tuple[str, str]]:
     """Keys that do something right now, for the footer's right half."""
     if any(getattr(cli, attr, None) for attr in (
             "_approval_state", "_clarify_state", "_sudo_state", "_secret_state", "_connection_state",
-            "_slash_confirm_state", "_model_picker_state", "_command_palette_state")):
+            "_slash_confirm_state", "_model_picker_state", "_command_palette_state", "_diff_browser")):
         return []
     if getattr(cli, "_agent_running", False):
         enter = {"steer": "steer", "queue": "queue"}.get(getattr(cli, "busy_input_mode", ""), "interrupt")

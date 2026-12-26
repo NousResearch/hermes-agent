@@ -295,7 +295,7 @@ describe('selectReviewFile', () => {
     expect($reviewSelectedPath.get()).toBe('a.ts')
     expect($reviewDiff.get()).toBe('the diff')
     expect($reviewDiffLoading.get()).toBe(false)
-    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'uncommitted', null, false)
+    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'uncommitted', null, false, { ignoreWhitespace: false })
   })
 
   it('fetches the diff for the selected scope and base', async () => {
@@ -303,12 +303,12 @@ describe('selectReviewFile', () => {
     $reviewScope.set('branch')
 
     await selectReviewFile(file('a.ts'))
-    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'branch', null, false)
+    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'branch', null, false, { ignoreWhitespace: false })
 
     $reviewScope.set('lastTurn')
     $reviewTurnBase.set({ '/repo': 'abc123' })
     await selectReviewFile(file('a.ts'))
-    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'lastTurn', 'abc123', false)
+    expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'lastTurn', 'abc123', false, { ignoreWhitespace: false })
   })
 
   it('sets diff null when there is no bridge', async () => {

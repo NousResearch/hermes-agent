@@ -458,7 +458,9 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   }
 }
 
-async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
+// `ignoreWhitespace` hides whitespace-only differences (`git diff -w`) from the DISPLAYED diff.
+// Every write (stage, unstage, revert) acts on the raw file by path, never on this text.
+async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin, options?: { ignoreWhitespace?: boolean }) {
   if (gitBin === null) {
     return ''
   }
@@ -478,7 +480,9 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   }
 
   const { env, git } = read
-  const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
+  const ws = options?.ignoreWhitespace ? ['-w'] : []
+  const raw = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
+  const safe = args => raw([...ws, ...args])
 
   if (scope === 'branch') {
     const base = await branchBase(git)
@@ -496,7 +500,8 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   const worktree = await safe(['--', filePath])
 
-  if (worktree.trim()) {
+  // An empty filtered diff of a tracked file means "only whitespace changed", not "untracked".
+  if (worktree.trim() || (ws.length > 0 && (await raw(['--', filePath])).trim())) {
     return worktree
   }
 

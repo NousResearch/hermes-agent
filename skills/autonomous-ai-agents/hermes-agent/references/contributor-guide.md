@@ -86,15 +86,16 @@ run_conversation():
 
 ### Testing
 
-Use `scripts/run_tests.sh` for CI parity. It clears credentials, sets
-`TZ=UTC`, and runs each test file in a separate subprocess through
-`scripts/run_tests_parallel.py` on every platform. It does not use xdist.
+Use `scripts/run_tests.sh` for a clean environment with credentials cleared and
+`TZ=UTC`. For broad unit runs prefer `--pooled`, as in Linux unit CI. Files in a
+batch share a pytest process, so clean up shared state. Keep the per-file default
+for focused tests and E2E. `--no-pooled` overrides `HERMES_TEST_POOLED=1`.
 
 ```bash
-scripts/run_tests.sh                          # full suite
-scripts/run_tests.sh tests/tools/             # one directory
-scripts/run_tests.sh tests/tools/test_x.py    # one file
-scripts/run_tests.sh -v --tb=long             # pass-through pytest flags
+scripts/run_tests.sh --pooled                       # full unit suite
+scripts/run_tests.sh --pooled tests/tools/          # one directory
+scripts/run_tests.sh tests/tools/test_x.py          # one file
+scripts/run_tests.sh --no-pooled tests/tools/ -v    # compare in isolation
 ```
 
 - Tests auto-redirect `HERMES_HOME` to temp dirs — never touch real `~/.hermes/`.
@@ -102,8 +103,8 @@ scripts/run_tests.sh -v --tb=long             # pass-through pytest flags
 - Run `python -m pm.build_env --source . --out .venv --group dev --group test`.
   The output must not exist. Stop its processes and intentionally remove only
   that disposable environment before regeneration.
-- The runner probes repository `.venv`, `venv`, and the standard source-install
-  venv before falling back to `HERMES_PYTHON`. Each candidate must contain pytest.
+- Outside an activated environment, set `HERMES_PYTHON` to the test interpreter
+  to use it explicitly. It must contain pytest.
 - **Windows:** run the same wrapper through Git Bash. See `references/windows-quirks.md`.
 - After editing `pyproject.toml`, run `hermes pm lock`, re-source `./activate`, and
   commit `pyproject.toml` with `uv.lock`.

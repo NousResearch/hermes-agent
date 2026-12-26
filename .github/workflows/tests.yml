@@ -95,7 +95,8 @@ jobs:
           "$HERMES_PYTHON" -c "import sqlite3, sys, hermes_agent.compat as compat; compat.install(); import sqlite_support as w; v = w.is_sqlite_wal_reset_vulnerable(); print(f'Python {sys.version.split()[0]}, SQLite {sqlite3.sqlite_version}, WAL-reset vulnerable: {v}'); sys.exit(1 if v else 0)"
 
       - name: Restore per-file duration cache
-        # scripts/run_tests_parallel.py raises a file's timeout to
+        # Cached durations guide batch sizing and timeouts in run_tests_pooled.py.
+        # For isolated files, scripts/run_tests_parallel.py raises the timeout to
         # 3x its last healthy duration (_effective_file_timeout) so a
         # known-slow file dilated by load is not SIGKILL'd at the flat cap
         # and laundered into a FLAKY retry. The scaler reads
@@ -111,13 +112,10 @@ jobs:
             test-durations-
 
       - name: Run tests
-        # Per-file isolation via scripts/run_tests.sh: each test file runs
-        # in its own freshly-spawned `python -m pytest <file>` subprocess
-        # with bounded parallelism. No xdist, no shared workers, no
-        # module-level state leakage between files.
-        #
-        # No --files: the runner discovers the suite itself. The discovered
-        # set is identical to the list the removed matrix job used to pass in.
+        # Linux unit tests share a pytest process within each batch. The
+        # runner isolates files flagged by run_tests_pooled.needs_isolation
+        # and retries ordinary failures individually. Tests must clean up
+        # shared state (see tests/_fixtures/pooled_state_reset.py).
         run: just test-all
         env:
           HERMES_TEST_SLICE: ${{ matrix.slice }}/6
@@ -249,7 +247,7 @@ jobs:
           NOUS_API_KEY: ""
 
       - name: Run e2e tests
-        # One subprocess per file, in parallel: the core suites spawn real
+        # Isolate each file (or --split-over chunk). The core suites spawn real
         # processes (serve, gateway, tui_gateway, MCP servers, SQLite writers)
         # and must not share interpreter state.
         # tests/e2e/core/upgrade runs in its own job (e2e-upgrade) below.

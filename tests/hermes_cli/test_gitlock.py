@@ -65,7 +65,7 @@ def no_git_running(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the process guard: pretend no git process is running.
 
     The removal tests exercise the sweep itself, not the guard.  Without
-    this pin they are flaky on CI: the parallel per-file test runner is
+    this pin they are flaky on CI: the parallel test runner is
     almost always running a real ``git`` subprocess somewhere, the
     ``pgrep -x git`` probe hits, and the sweep (correctly) refuses to
     remove anything — failing the assertion for reasons unrelated to the

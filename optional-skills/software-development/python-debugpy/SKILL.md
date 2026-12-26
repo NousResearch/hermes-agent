@@ -98,7 +98,7 @@ Use `terminal` and the canonical runner for noninteractive diagnostics:
 scripts/run_tests.sh tests/path/to/test_file.py --showlocals --tb=long
 ```
 
-`scripts/run_tests.sh` captures each file in a separate subprocess, so `--pdb`
+`scripts/run_tests.sh` captures output from isolated and pooled workers, so `--pdb`
 or `--trace` cannot provide an interactive prompt there. For an interactive
 debugger only, use the independent development/test interpreter prepared in
 Recipe 5 (never a production generation):
@@ -320,7 +320,7 @@ Long-lived. Use `remote-pdb` at a handler, or `debugpy` with `--wait-for-client`
 
 ## Common Pitfalls
 
-1. **pdb under a parallel/output-capturing runner silently does nothing.** You won't see the prompt, the test just hangs (true of pytest-xdist and of `scripts/run_tests.sh`'s captured per-file subprocesses). Run pytest directly on a single file for interactive debugging.
+1. **pdb under a parallel/output-capturing runner silently does nothing.** You won't see the prompt, the test just hangs (true of pytest-xdist and of `scripts/run_tests.sh`'s captured workers). Run pytest directly on a single file for interactive debugging.
 
 2. **`breakpoint()` in CI / non-TTY contexts hangs the process.** Safe locally; never commit it. Add a pre-commit grep as a safety net.
 

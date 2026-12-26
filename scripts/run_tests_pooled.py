@@ -1,8 +1,7 @@
-"""Pooled persistent-worker batching for ``scripts/run_tests_parallel.py``.
+"""Batch eligible files into pytest subprocesses for ``scripts/run_tests_parallel.py``.
 
-Groups unit-test files into bounded multi-file pytest subprocesses so Python
-startup and conftest imports are amortized across ~25-30 files while keeping
-isolation guarantees intact:
+Files in a batch share interpreter state and pay startup and conftest import
+costs once. The runner still reports results per file.
 
 * **Pytest 9.1.1 CLI-order fix:** Every batch sorts its CLI paths deepest-first
   (``(-rel.count("/"), rel)``), so a shallower or root ``tests/test_*.py`` path

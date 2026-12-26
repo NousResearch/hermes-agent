@@ -85,7 +85,7 @@ def _fork_server_for_run(repo_root: Path) -> _ForkServer | None:
             _fork_server_checked = True
             if os.environ.pop("HERMES_TEST_FORKSERVER", "") == "1" and sys.platform == "linux":
                 _fork_server = _start_fork_server(repo_root)
-                print("  fork server: on (third-party imports shared; each file still a fresh process)", flush=True)
+                print("  fork server: on (shared third-party imports for isolated pytest processes)", flush=True)
         return _fork_server
 
 

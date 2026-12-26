@@ -1,0 +1,29 @@
+# Community catalog entry — hermes-metrics (the "Usage" tab)
+#
+# Owner-submitted: the PR author (`Zacaria`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex) at Usage 0.11.5. No self-updating code: the desktop half is the
+# static `desktop/plugin.js`, which only calls the plugin's own backend and the desktop SDK.
+name: hermes-metrics
+repo: https://github.com/Zacaria/hermes-metrics
+sha: f5f1e71e0c5cf62151cf43525056b5a08fda43de   # Usage 0.11.5
+title: Usage
+description: "Where your Hermes tokens go and what they cost, in the web dashboard and the desktop app: API-equivalent cost per model, project, day and hour, each chat request, sub-agent and Kanban card with its duration, tokens, cost and a difficulty level (simple, medium, hard), savings leads, and Fix me, which writes an investigation card you review before it is sent. Disclosure — reads every profile's state.db (including message times, roles and the first message given to a sub-agent), every Kanban board, the project list, project folder names and config.yaml, all read-only; a post_api_request hook records time, model and token counts of each call, never a prompt or an answer, in plugin-data; creates one Kanban card only when you click Send in Fix me; no network request of its own, but Hermes's price lookup may download a public price list or ask a provider for its model list with your key. No telemetry."
+maintainer: Zacaria
+tier: community
+category: desktop
+docs_url: https://github.com/Zacaria/hermes-metrics#readme
+version: "0.11.5"
+requires_hermes: ">=1.0.4"
+image: https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/img/feature-costs.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/img/feature-tasks.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/img/feature-models.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/img/feature-savings.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-metrics/f5f1e71e0c5cf62151cf43525056b5a08fda43de/docs/img/feature-calendar.png
+platforms: [linux, macos]   # the platforms it has been run on
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_api_request]
+  provides_middleware: []
+  requires_env: []

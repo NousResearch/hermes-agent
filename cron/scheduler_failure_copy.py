@@ -3,7 +3,8 @@
 The scheduler classifies the failure text through ``agent.error_classifier.classify_api_error``
 (one classifier for the whole app, no cron-local regex ladder) and looks the verdict up here.
 Every notice says WHAT happened and WHAT TO DO, and names the exact ``hermes cron`` command plus
-the real output directory — "cron output" alone sent operators hunting.
+the real output directory — "cron output" alone sent operators hunting. The failure text itself
+starts at ``failed_run_error``, the scheduler's verdict on a finished turn.
 """
 
 from __future__ import annotations
@@ -22,6 +23,32 @@ def cron_output_dir_display(job_id: str) -> str:
 _HTTP_STATUS_IN_TEXT = re.compile(r"(?:\bHTTP\b|\bError code\b|\bstatus(?: code)?\b)\W{0,3}(\b[45]\d\d\b)", re.IGNORECASE)
 _LEADING_EXC_TYPE = re.compile(r"^(?:[\w.]+\.)?([A-Z]\w*(?:Error|Timeout|Exception))\s*:")
 
+_GUARDRAIL_STOP = "the tool-loop guardrail stopped the run"
+# Per-turn caps halt on volume, not on lack of progress: code -> (tool, config key).
+_LOOP_CAP_STOPS = {
+    "loop_web_search_cap": ("web_search", "max_web_searches"),
+    "loop_subagent_cap": ("delegate_task", "max_subagents"),
+}
+
+
+def failed_run_error(result: dict, *, max_iteration_summary: bool) -> Optional[str]:
+    """Return the agent's failure or halt reason, preserving a max-iteration handoff."""
+    if result.get("failed") is True or (result.get("completed") is False and not max_iteration_summary):
+        return result.get("error") or (result.get("final_response") or "").strip() or "agent reported failure"
+    if result.get("turn_exit_reason") != "guardrail_halt":
+        return None
+
+    # The turn completed normally, but nobody can send `continue` to an unattended job.
+    halt = result.get("guardrail") or {}
+    if cap := _LOOP_CAP_STOPS.get(halt.get("code")):
+        return f"{_GUARDRAIL_STOP} at the per-turn {cap[0]} limit (tool_loop_guardrails.loop_caps.{cap[1]})"
+    tool = halt.get("tool_name") or "a tool"
+    count = halt.get("count")
+    if not count:
+        return f"{_GUARDRAIL_STOP} because {tool} made no progress"
+    attempts = "once" if count == 1 else f"{count} times"
+    return f"{_GUARDRAIL_STOP} after {tool} ran {attempts} without making progress"
+
 
 def classify_cron_failure_reason(text: str) -> str:
     """``FailoverReason`` value for a cron failure string (``"unknown"`` when unclassifiable).
@@ -31,6 +58,10 @@ def classify_cron_failure_reason(text: str) -> str:
     ``status`` (a bare ``429`` inside a job id or hash never counts, #83188) and a leading
     ``ReadTimeout:``-style type prefix."""
     from agent.error_classifier import classify_api_error
+
+    # A guardrail stop is not a provider failure, whatever its tool is called (``check_quota``).
+    if _GUARDRAIL_STOP in text:
+        return "unknown"
 
     status = _HTTP_STATUS_IN_TEXT.search(text)
     type_name = _LEADING_EXC_TYPE.match(text)

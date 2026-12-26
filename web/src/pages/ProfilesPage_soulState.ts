@@ -18,24 +18,25 @@ export function useSoulEditor(showToast: ShowToast, onSaved: () => void) {
   const [saving, setSaving] = useState(false);
   const [unread, setUnread] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
-  // Tracks the latest SOUL request so out-of-order responses don't overwrite
-  // newer state when the user switches profiles or closes the editor.
-  const activeRequest = useRef<string | null>(null);
+  // Identifies the latest SOUL request, so a late response (from another profile,
+  // or an earlier open of this one) never changes the editor on screen.
+  const activeRequest = useRef<symbol | null>(null);
 
   const load = useCallback(
     async (name: string) => {
       setText("");
       setUnread(true);
       setReadError(null);
-      activeRequest.current = name;
+      const request = Symbol(name);
+      activeRequest.current = request;
       try {
         const soul = await api.getProfileSoul(name);
-        if (activeRequest.current === name) {
+        if (activeRequest.current === request) {
           setText(soul.content);
           setUnread(false);
         }
       } catch (e) {
-        if (activeRequest.current === name) {
+        if (activeRequest.current === request) {
           setReadError(errorMessage(e));
           showToast(`${t.status.error}: ${errorMessage(e)}`, "error");
         }

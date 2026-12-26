@@ -28,6 +28,21 @@ from utils.env import TRUTHY_STRINGS
 logger = logging.getLogger(__name__)
 
 
+def platform_receives_inbound(config: Any) -> bool:
+    """False when the platform block sets ``receive: false``: a send-only platform.
+
+    ``send_message``, ``hermes send``, cron delivery and notices still resolve it as configured, but the
+    gateway starts no adapter for it (no polling, no webhook), because another service owns its inbound
+    updates. ``enabled: false`` would switch every send off too.
+    """
+    return _gateway_bool((getattr(config, "extra", None) or {}).get("receive"), True)
+
+
+def platform_served(config: Any) -> bool:
+    """True when the gateway runs an adapter for this platform block: enabled, and not send-only."""
+    return bool(config.enabled) and platform_receives_inbound(config)
+
+
 def _env_multiplex_profiles_override() -> bool | None:
     """GATEWAY_MULTIPLEX_PROFILES operator override: True/False for a recognized token.
 

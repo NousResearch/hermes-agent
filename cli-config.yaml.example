@@ -1243,6 +1243,10 @@ agent:
   # inactivity guards instead of a fixed cap.
   # max_turns: 500
 
+  # Optional aggregate charged iterations across a root turn and its in-process
+  # subagents. Includes grace calls; existing refunds still apply. Default: unlimited.
+  # max_total_iterations: 500
+
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
   # API responses.  Only fires after the agent has been idle for this duration.

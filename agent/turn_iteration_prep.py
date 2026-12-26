@@ -400,7 +400,7 @@ def begin_iteration(
 ) -> IterationStart:
     """Iteration entry in the original order: apply a pending redirect, reset the checkpoint
     dedup, then the interrupt / review-budget / iteration-budget exits. ``api_call_count`` is
-    incremented here (the grace call consumes its flag instead of the budget)."""
+    incremented here (a grace call also reserves any opt-in aggregate capacity)."""
     from agent.conversation_loop import (
         _apply_active_turn_redirect, _review_input_budget_exhausted
     )
@@ -462,10 +462,13 @@ def begin_iteration(
     # Grace call: budget exhausted but the model gets one more call. Consume the
     # flag so the loop exits after this iteration regardless of outcome.
     if agent._budget_grace_call:
-        # Exhaustion retains one toolless grace call regardless of whether an opt-in
-        # checkpoint was emitted; the warning never extends the hard budget.
+        # Local exhaustion retains one toolless grace call, provided any optional
+        # aggregate budget still has capacity. A checkpoint never extends either cap.
         agent._budget_grace_call = False
-    elif not agent.iteration_budget.consume():
+        allowed = agent.iteration_budget.consume_grace()
+    else:
+        allowed = agent.iteration_budget.consume()
+    if not allowed:
         _turn_exit_reason = "budget_exhausted"
         if not agent.quiet_mode:
             agent._safe_print(f"\n⚠️  Iteration budget exhausted ({agent.iteration_budget.used}/{agent.iteration_budget.max_total} iterations used)", diagnostic=True)

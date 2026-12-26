@@ -1181,6 +1181,7 @@ class _TargetDelivery:
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
+    completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
 
     @property
     def is_relay(self) -> bool:
@@ -1566,16 +1567,12 @@ def _deliver_via_live_adapter(
         adapter_ok, timed_out, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
-            _note_target_error(
-                job, f"live adapter send skipped (empty text and no media) for {t.where}",
-                target_errors)
+            _note_target_error(job, f"live adapter send skipped (empty text and no media) for {t.where}", target_errors)
             adapter_ok = False
         elif text_to_send:
             adapter_ok, timed_out, delivered_message_id = _live_send_text(
-                t, text_to_send, route_thread_id, route_metadata,
-                target_errors=target_errors, delivery_errors=delivery_errors,
-                unverified_targets=unverified_targets,
-            )
+                t, text_to_send, route_thread_id, route_metadata, target_errors=target_errors,
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
 
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
@@ -1660,8 +1657,7 @@ def _deliver_standalone(
     # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,
-        user_id=t.origin_user_id,
-        enabled=t.mirror_this_target)
+        user_id=t.origin_user_id, enabled=t.mirror_this_target)
     return True
 
 
@@ -1967,6 +1963,9 @@ def _deliver_result(
             mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
         if t is None:
             continue
+        # A delivery-failure notice carries its run's id but is not the run's output.
+        t.completes_run = (len(targets) == 1 and not delivery_errors and not policy_drop_errors
+                           and not job.get("_delivery_failure_notice"))
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []

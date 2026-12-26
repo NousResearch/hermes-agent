@@ -167,6 +167,13 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         note += f" ({len(media_files)} attachment(s) not queued)"
     logger.warning("Job '%s': %s", t.job.get("id"), note)
     delivery_errors.append(note)
+    if t.completes_run and not media_files:
+        # Its arrival clears the run's delivery failure (cron.delivery_outcome.settle_redelivered).
+        try:
+            from cron.executions import book_owed_redelivery
+            book_owed_redelivery(str(t.job.get("execution_id") or ""), obligation_id)
+        except Exception:
+            logger.warning("Job '%s': could not link the run to its queued text", t.job.get("id"), exc_info=True)
     return True
 
 

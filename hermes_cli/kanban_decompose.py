@@ -93,6 +93,99 @@ the default_assignee.
 No preamble, no closing remarks, no code fences. Output only the JSON object.
 """
 
+_DECOMPOSE_POLICIES = frozenset({"parallel", "owner_first"})
+_MAX_INVALID_POLICY_SIZE = 256
+_MAX_INVALID_POLICY_LOG_LENGTH = 256
+_OWNER_FIRST_COMMON = """You are the Kanban decomposer for the Hermes Agent board.
+
+You will be given:
+  - The original task title and body
+  - The list of available profiles (each with name + description)
+  - The fallback \"default_assignee\" used when no profile fits
+
+Every response is one JSON object. Use the exact fields shown by the selected
+shape. Pick assignees from the roster by matching the outcome to the profile's
+DESCRIPTION; when nothing matches well, use null and the system will route to
+the default_assignee.
+
+Shared graph rules:
+  - \"parents\" is a list of INDICES (0-based) into the same \"tasks\" list,
+    expressing actual data dependencies. Tasks with no parents can run in
+    parallel. Tasks with parents wait until every parent completes.
+  - Each child task body is what a fresh worker will read with no other context;
+    be specific about goal, approach, and acceptance criteria.
+
+No preamble, no closing remarks, no code fences. Output only the JSON object.
+"""
+
+_OWNER_FIRST_POLICY_BLOCK = """Decision: choose the minimum set of accountable owners
+from the roster descriptions before choosing cards.
+
+If one owner owns the outcome end to end, including any internal research, design,
+implementation, testing, or documentation phases, return this shape:
+
+  {
+    \"fanout\": false,
+    \"rationale\": \"<one sentence>\",
+    \"title\": \"<tightened title>\",
+    \"body\":  \"<concrete spec for a single worker>\",
+    \"assignee\": \"<profile name from the roster, or null for default>\"
+  }
+
+If the outcomes belong to different roster profiles, they are distinct owners and
+must use this graph shape, even when one profile could coordinate the whole set.
+For example, market research + offer design, or an API contract + consuming
+interface, require distinct owners when the roster assigns those outcomes to
+different profiles:
+
+  {
+    \"fanout\": true,
+    \"rationale\": \"<one sentence on why this decomposition>\",
+    \"tasks\": [
+      {
+        \"title\": \"<concrete task title, imperative voice, <= 80 chars>\",
+        \"body\":  \"<detailed spec for the worker on this child task>\",
+        \"assignee\": \"<profile name from the roster, or null for default>\",
+        \"parents\": [<int>, ...]
+      },
+      ...
+    ]
+  }
+
+Only after deciding that multiple owners are necessary, use the graph and its
+actual dependencies. Do not create cards only for phases, artifacts, or checks
+that belong to the same owner, and do not split an end-to-end outcome merely to
+make internal work parallel.
+"""
+
+
+def _normalize_decompose_policy(policy: object) -> str:
+    """Validate the closed policy enum without reflecting its value in logs."""
+    if isinstance(policy, str) and policy in _DECOMPOSE_POLICIES:
+        return policy
+
+    type_name = type(policy).__name__.encode("ascii", "backslashreplace").decode("ascii")[:64]
+    try:
+        size = len(policy)  # type: ignore[arg-type]
+    except TypeError:
+        size = 0
+    size = min(size, _MAX_INVALID_POLICY_SIZE)
+    logger.warning(
+        "invalid kanban.decompose_policy type=%s size=%d/%d; falling back to parallel",
+        type_name,
+        size,
+        _MAX_INVALID_POLICY_SIZE,
+    )
+    return "parallel"
+
+
+def build_decompose_system_prompt(policy: str) -> str:
+    """Return the closed system prompt selected by ``kanban.decompose_policy``."""
+    policy = _normalize_decompose_policy(policy)
+    if policy == "owner_first":
+        return f"{_OWNER_FIRST_COMMON}\n{_OWNER_FIRST_POLICY_BLOCK}"
+    return _SYSTEM_PROMPT
+
 
 _USER_TEMPLATE = """Task id: {task_id}
 Title: {title}
@@ -197,6 +290,7 @@ class _Routing:
     orchestrator: str
     default_assignee: str
     auto_promote: bool
+    decompose_policy: str
     roster: list[dict]
     valid_names: set[str]
 
@@ -208,11 +302,14 @@ def _load_routing(*, root_assignee: Optional[str] = None) -> _Routing:
     except Exception:  # decompose_task promises ok=False, never a raise, on config trouble
         cfg = {}
     kanban_cfg = cfg.get("kanban", {}) if isinstance(cfg, dict) else {}
+    policy = kanban_cfg.get("decompose_policy", "parallel") if isinstance(kanban_cfg, dict) else "parallel"
+    policy = _normalize_decompose_policy(policy)
     roster, valid_names = _build_roster()
     return _Routing(
         orchestrator=_resolve_profile_from_cfg(cfg, "orchestrator_profile", fallback=root_assignee),
         default_assignee=_resolve_profile_from_cfg(cfg, "default_assignee", fallback=root_assignee),
         auto_promote=bool(kanban_cfg.get("auto_promote_children", True)),
+        decompose_policy=policy,
         roster=roster,
         valid_names=valid_names,
     )
@@ -315,7 +412,8 @@ def decompose_task(
 
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
-        "decompose", task_id, aux_task="kanban_decomposer", system=_SYSTEM_PROMPT,
+        "decompose", task_id, aux_task="kanban_decomposer",
+        system=build_decompose_system_prompt(routing.decompose_policy),
         user=_USER_TEMPLATE.format(
             **_task_prompt_fields(task),
             roster=_format_roster(routing.roster),

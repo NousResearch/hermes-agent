@@ -22,7 +22,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Literal, Optional
 
 from fastapi import (
     APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
@@ -1706,6 +1706,7 @@ class OrchestrationSettingsBody(BaseModel):
     default_assignee: Optional[str] = None
     auto_decompose: Optional[bool] = None
     auto_promote_children: Optional[bool] = None
+    decompose_policy: Optional[Literal["parallel", "owner_first"]] = None
 
 
 _PROFILE_SETTINGS = ("orchestrator_profile", "default_assignee")
@@ -1743,6 +1744,7 @@ def get_orchestration_settings():
         "default_assignee": explicit["default_assignee"],
         "auto_decompose": bool(kanban_cfg.get("auto_decompose", True)),
         "auto_promote_children": bool(kanban_cfg.get("auto_promote_children", True)),
+        "decompose_policy": kanban_cfg.get("decompose_policy", "parallel"),
         "resolved_orchestrator_profile": resolved["orchestrator_profile"],
         "resolved_default_assignee": resolved["default_assignee"],
         "active_profile": active_default}
@@ -1777,7 +1779,12 @@ def set_orchestration_settings(payload: OrchestrationSettingsBody):
         profiles_mod = None  # type: ignore
     # Field order == write order (profiles validated first, then the booleans).
     for key, value in payload.model_dump(exclude_none=True).items():
-        kanban_section[key] = _validated_profile_name(value, profiles_mod) if key in _PROFILE_SETTINGS else bool(value)
+        if key in _PROFILE_SETTINGS:
+            kanban_section[key] = _validated_profile_name(value, profiles_mod)
+        elif key == "decompose_policy":
+            kanban_section[key] = value
+        else:
+            kanban_section[key] = bool(value)
     with _errors_to_500("failed to save config"):
         save_config(cfg)
     return get_orchestration_settings()  # callers re-render from the resolved state

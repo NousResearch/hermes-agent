@@ -40,6 +40,7 @@ vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
       assistant: { thread: { readAloudFailed: '' } },
+      composer: { screenShareFailed: '' },
       notifications: { voice: { sayStopToEnd: () => '' } },
       settings: { config: { autosaveFailed: '' } }
     }

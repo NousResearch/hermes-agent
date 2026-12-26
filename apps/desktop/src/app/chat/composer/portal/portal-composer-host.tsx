@@ -8,6 +8,7 @@ import type { ConversationStatus } from '../hooks/use-voice-conversation'
 import type { ChatBarState, VoiceActivityState, VoiceStatus } from '../types'
 
 import { PortalComposer } from './portal-composer'
+import type { GeminiScreenShareControls } from './types'
 
 /** The ChatBar → Portal boundary. Keeping the two grouped objects (conversation / dictation) here
  *  stops the already-long ChatBar from growing with the redesign's prop plumbing. */
@@ -56,6 +57,7 @@ interface PortalComposerHostProps {
   onToggleAutoSpeak: () => void
   profile?: null | string
   queuedOverlapsDrawer: boolean
+  screenShare?: GeminiScreenShareControls | null
   region: ReactNode
   queuedPrompts: QueuedPromptEntry[]
   scopeKey: string
@@ -84,6 +86,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
         onStart: props.onStartConversation,
         onStopTurn: props.conversation.stopTurn,
         onToggleMute: props.conversation.toggleMute,
+        screenShare: props.screenShare ?? undefined,
         status: props.conversation.status,
         wordsStore: props.conversation.wordsStore
       }}

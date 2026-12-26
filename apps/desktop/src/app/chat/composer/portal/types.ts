@@ -51,12 +51,21 @@ export interface PortalComposerProps {
   hideModelPill?: boolean
 }
 
+export interface GeminiScreenShareControls {
+  active: boolean
+  available: boolean
+  onStart: () => void
+  onStop: () => void
+}
+
 export interface PortalConversation {
   active: boolean
   levelStore: ReadableAtom<number>
   /** The user's mic loudness 0..1 (the strip's waveform); `levelStore` can follow the reply instead. */
   micLevelStore: ReadableAtom<number>
   muted: boolean
+  /** Gemini Live screen sharing; absent unless a connected Gemini call can share. */
+  screenShare?: GeminiScreenShareControls
   onEnd: () => void
   onStart: () => void
   onStopTurn: () => void

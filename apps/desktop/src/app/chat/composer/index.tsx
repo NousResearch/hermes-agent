@@ -1459,6 +1459,7 @@ export const ChatBar = memo(function ChatBar({
     conversation,
     dictate,
     endConversation,
+    geminiScreenShare,
     handleToggleAutoSpeak,
     startConversation,
     stopAndSend,
@@ -1570,6 +1571,7 @@ export const ChatBar = memo(function ChatBar({
       compactModelPill={poppedOut || compactPill}
       conversation={{
         active: voiceConversationActive,
+        screenShare: geminiScreenShare ?? undefined,
         levelStore: conversation.levelStore,
         muted: conversation.muted,
         onEnd: endConversation,
@@ -1913,6 +1915,7 @@ export const ChatBar = memo(function ChatBar({
                       queuedPrompts={queuedPrompts}
                       region={composerLiveRegion}
                       scopeKey={portalScopeKey(activeQueueSessionKey, freshDraftKey)}
+                      screenShare={geminiScreenShare}
                       stopAndSend={stopAndSend}
                       voiceActivityState={voiceActivityState}
                       voiceStatus={voiceStatus}

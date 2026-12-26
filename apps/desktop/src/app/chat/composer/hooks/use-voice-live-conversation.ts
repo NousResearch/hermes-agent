@@ -216,6 +216,7 @@ export function useVoiceLiveConversation({
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
   const [status, setStatus] = useState<ConversationStatus>('idle')
+  const [geminiConnected, setGeminiConnected] = useState(false)
   const [muted, setMuted] = useState(false)
   // Level is a coarse speaking/quiet signal here, but it shares the composer's
   // level-store contract so the meter never lands in ChatBar's render path.
@@ -651,6 +652,7 @@ export function useVoiceLiveConversation({
     finishedNote.cancel()
     const session = sessionRef.current
     sessionRef.current = null
+    setGeminiConnected(false)
     queuedRef.current = []
     setDelegation(null)
     ledger.clear()
@@ -970,6 +972,7 @@ export function useVoiceLiveConversation({
         }
 
         sessionRef.current = null
+        setGeminiConnected(false)
         spokenLines.flush()
         micFeed.reset()
         queuedRef.current = []
@@ -1284,6 +1287,7 @@ export function useVoiceLiveConversation({
         return
       }
 
+      setGeminiConnected(sessionMode === 'gemini-live')
       refreshStatus()
     } catch (error) {
       if (sessionRef.current === session) {
@@ -1669,6 +1673,7 @@ export function useVoiceLiveConversation({
   return {
     cancelPending,
     end,
+    geminiConnected,
     levelStore,
     micLevelStore: micFeed.level,
     muted,

@@ -269,6 +269,70 @@ describe('simplified composer (HADESK-378)', () => {
 })
 
 describe('PortalVoiceStrip state and identity', () => {
+  it('offers opt-in Gemini screen sharing and stops it immediately while sharing', () => {
+    const onStart = vi.fn()
+    const onStop = vi.fn()
+    const screenShare = { active: false, available: true, onStart, onStop }
+    const base = {
+      active: true,
+      levelStore: atom(0),
+      micLevelStore: atom(0),
+      wordsStore: atom(''),
+      muted: false,
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      onStopTurn: vi.fn(),
+      onToggleMute: vi.fn(),
+      status: 'listening' as const
+    }
+    const view = wrap(<PortalVoiceStrip conversation={{ ...base, screenShare }} disabled={false} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Share screen with Gemini' }))
+    expect(onStart).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Sharing your screen with Gemini')).toBeNull()
+
+    view.rerender(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <PortalVoiceStrip
+            conversation={{ ...base, screenShare: { ...screenShare, active: true } }}
+            disabled={false}
+          />
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    expect(screen.getByText('Sharing your screen with Gemini')).toBeTruthy()
+    expect(screen.getByText('Google Gemini can see your shared screen.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Share screen with Gemini' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop sharing' }))
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('disables Gemini screen sharing where the surface cannot capture the screen', () => {
+    const onStart = vi.fn()
+    wrap(
+      <PortalVoiceStrip
+        conversation={{
+          active: true,
+          levelStore: atom(0),
+          micLevelStore: atom(0),
+          wordsStore: atom(''),
+          muted: false,
+          onEnd: vi.fn(),
+          onStart: vi.fn(),
+          onStopTurn: vi.fn(),
+          onToggleMute: vi.fn(),
+          screenShare: { active: false, available: false, onStart, onStop: vi.fn() },
+          status: 'listening'
+        }}
+        disabled={false}
+      />
+    )
+    const button = screen.getByRole('button', { name: 'Share screen with Gemini' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    fireEvent.click(button)
+    expect(onStart).not.toHaveBeenCalled()
+  })
+
   const conversation = (status: 'listening' | 'speaking' | 'thinking' | 'transcribing') => ({
     active: true,
     levelStore: atom(0),
@@ -328,8 +392,10 @@ describe('PortalComposerHost', () => {
     const startConversation = vi.fn()
     const rawEnd = vi.fn()
     const rawStart = vi.fn()
+    const screenShare = { active: false, available: true, onStart: vi.fn(), onStop: vi.fn() }
     const conversation = {
       active: false,
+      screenShare,
       end: rawEnd,
       levelStore: atom(0),
       micLevelStore: atom(0),
@@ -373,16 +439,22 @@ describe('PortalComposerHost', () => {
         queuedPrompts={[]}
         region={null}
         scopeKey="s"
+        screenShare={screenShare}
         stopAndSend={vi.fn()}
         voiceActivityState={{ elapsedSeconds: 0, levelStore: atom(0), status: 'idle' }}
         voiceStatus="idle"
       />
     )
 
-    const draft = captured.props?.conversation as { onEnd: () => void; onStart: () => void }
+    const draft = captured.props?.conversation as {
+      onEnd: () => void
+      onStart: () => void
+      screenShare?: typeof screenShare
+    }
 
     expect(draft.onEnd).toBe(endConversation)
     expect(draft.onStart).toBe(startConversation)
+    expect(draft.screenShare).toBe(screenShare)
     expect(rawEnd).not.toHaveBeenCalled()
     expect(rawStart).not.toHaveBeenCalled()
   })

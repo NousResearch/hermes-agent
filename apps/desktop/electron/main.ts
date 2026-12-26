@@ -26,6 +26,7 @@ import {
   BrowserWindow,
   clipboard,
   crashReporter,
+  desktopCapturer,
   dialog,
   net as electronNet,
   webContents as electronWebContents,
@@ -282,6 +283,7 @@ import {
   type UninstallSummaryDetails
 } from './desktop-uninstall'
 import { describeDevCdpDecision, resolveDevCdpPort } from './dev-cdp'
+import { installDisplayMediaScreenShare } from './display-media-screen-share'
 import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
@@ -16795,6 +16797,12 @@ app.whenReady().then(async () => {
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
   installCommandScreenshot({ rendererUrl: bootRendererUrl })
+  installDisplayMediaScreenShare({
+    getMainWindow: () => mainWindow,
+    getSources: options => desktopCapturer.getSources(options),
+    rendererUrl: bootRendererUrl,
+    session: session.defaultSession
+  })
   installHudModifierTap({
     rendererUrl: bootRendererUrl,
     summon: () => {

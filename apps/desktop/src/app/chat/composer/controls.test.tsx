@@ -141,6 +141,50 @@ describe('narrow tiles', () => {
   })
 })
 
+describe('ComposerControls Gemini screen sharing', () => {
+  it('offers sharing during a call and shows a visible status with immediate stop', () => {
+    const onStart = vi.fn()
+    const onStop = vi.fn()
+    const conversation = {
+      active: true,
+      levelStore: atom(0),
+      muted: false,
+      onEnd: vi.fn(),
+      onStart: vi.fn(),
+      onStopTurn: vi.fn(),
+      onToggleMute: vi.fn(),
+      status: 'listening' as const
+    }
+    const view = renderControls({
+      conversation: { ...conversation, screenShare: { active: false, available: true, onStart, onStop } }
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Share screen with Gemini' }))
+    expect(onStart).toHaveBeenCalledTimes(1)
+
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerControls
+          autoSpeak={false}
+          busy={false}
+          busyAction="stop"
+          canSubmit={true}
+          conversation={{ ...conversation, screenShare: { active: true, available: true, onStart, onStop } }}
+          disabled={false}
+          hasComposerPayload={true}
+          onDictate={vi.fn()}
+          onQueue={vi.fn()}
+          onToggleAutoSpeak={vi.fn()}
+          state={state}
+          voiceStatus="idle"
+        />
+      </I18nProvider>
+    )
+    expect(screen.getByText('Sharing your screen with Gemini')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Stop sharing' }))
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('ComposerControls shortcut tooltips', () => {
   it('labels busy Send with the effective configured action', async () => {
     renderControls({ busy: true, busyAction: 'steer' })

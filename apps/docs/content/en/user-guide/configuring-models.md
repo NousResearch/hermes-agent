@@ -219,6 +219,15 @@ providers:
     session_affinity_header: x-litellm-session-id
 ```
 
+**`subagent_cache_scope`** — set to `own` to give every subagent its own `prompt_cache_key` and `session_affinity_header` value on that provider. By default one parent's subagents share one, so a later subagent can read the prompt prefix an earlier one cached. On a proxy that pins a key to one account, deployment or slot (LiteLLM's `session_affinity`, a multi-account gateway), many subagents on one key queue behind each other or push each other out of the cache. The cost of `own` is that a proxy which only caches per key bills each subagent's first request in full.
+
+```yaml
+providers:
+  my-proxy:
+    api: http://127.0.0.1:4000/v1
+    subagent_cache_scope: own
+```
+
 **`discover_models`** — set to `false` (default `true`) to skip querying the endpoint's `/models` listing and use only the `models` you configured on the entry. Handy for gateways whose model listing is slow, unreliable, or noisy:
 
 ```yaml

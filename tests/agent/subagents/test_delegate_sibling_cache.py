@@ -174,6 +174,62 @@ def test_codex_siblings_share_the_session_header_the_backend_caches_under():
     assert isolated == children[0].session_id
 
 
+@pytest.mark.parametrize("scope", [None, "own"])
+def test_provider_entry_can_keep_subagents_on_separate_keys(scope):
+    """A proxy that pins one key to one account or deployment sees one key per subagent, in the body and in
+    the session-affinity header; without the setting siblings share both (#172946)."""
+    from agent import portal_tags, prompt_cache_scope
+    from agent.chat_completion_helpers import build_api_kwargs
+    from agent.subagents.spawn import _build_child_agent
+    from hermes_cli.config import get_hermes_home
+    from run_agent import AIAgent
+
+    header, url = "x-litellm-session-id", "http://127.0.0.1:4000/v1"
+    setting = f"    subagent_cache_scope: {scope}\n" if scope else ""
+    (get_hermes_home() / "config.yaml").write_text(
+        f"providers:\n  my-proxy:\n    api: {url}\n    session_affinity_header: {header}\n{setting}"
+        f"  other-account:\n    api: {url}\n", encoding="utf-8")
+    parent = AIAgent(provider="my-proxy", base_url=url, api_key="fake", api_mode="codex_responses", model="gpt-5.4",
+                     session_id="parent", quiet_mode=True, platform="cli", skip_memory=True)
+    children = [
+        _build_child_agent(task_index=i, goal="g", context=f"context {i}", toolsets=None, model=None,
+                           max_iterations=5, task_count=2, parent_agent=parent)
+        for i in range(2)
+    ]
+
+    def request(agent):
+        root = portal_tags.set_conversation_context(agent._conversation_root_id())
+        affinity = portal_tags.set_affinity_scope(prompt_cache_scope.turn_affinity_scope(agent))
+        try:
+            kwargs = build_api_kwargs(agent, [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}])
+        finally:
+            portal_tags.reset_affinity_scope(affinity)
+            portal_tags.reset_conversation_context(root)
+        return kwargs["prompt_cache_key"], kwargs["extra_headers"][header]
+
+    try:
+        own, one, again, two = (request(agent) for agent in (parent, children[0], children[0], children[1]))
+        # A turn that began elsewhere published no scope of its own; the request after the fallback still splits.
+        fallen_back = build_api_kwargs(children[0], [{"role": "user", "content": "go"}])["extra_headers"][header]
+        # Another account, or a provider with no entry, on the same URL keeps its own setting.
+        other = []
+        for name in ("other-account", "unlisted"):
+            for child in children:
+                child.provider = name
+            other.append([request(child)[0] for child in children])
+    finally:
+        for agent in (*children, parent):
+            agent.close()
+    assert one == again
+    assert own[1] == "parent"
+    assert all(first == second for first, second in other)
+    if scope:
+        assert len({own[0], one[0], two[0]}) == len({own[1], one[1], two[1]}) == 3
+        assert fallen_back == one[1]
+    else:
+        assert one == two and own[0] != one[0]
+
+
 @pytest.mark.parametrize("issuer", ["codex_backend", "other:https://api.openai.com/v1"])
 @pytest.mark.parametrize("prefill", [[], [{"role": "user", "content": "Count vowels"},
                                  {"role": "assistant", "content": "Two"}],

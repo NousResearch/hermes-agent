@@ -172,8 +172,11 @@ def commandcode_session_headers(
 def custom_provider_session_affinity_headers(
     base_url: Optional[str],
     session_id: Optional[str] = None,
+    own_scope: Optional[str] = None,
 ) -> dict[str, str]:
-    """Return ``{<session_affinity_header>: <key>}`` when the route's provider entry declares one, else ``{}``."""
+    """Return ``{<session_affinity_header>: <key>}`` when the route's provider entry declares one, else ``{}``.
+    *own_scope* outranks the ambient scope: a subagent its provider entry separates may have fallen back
+    onto that provider after its turn published one."""
     try:
         from hermes_cli.config import get_custom_provider_session_affinity_header
 
@@ -182,6 +185,10 @@ def custom_provider_session_affinity_headers(
         return {}
     if not header:
         return {}
+    if own_scope:
+        from agent.transports.codex import _cache_scope_from_session_id
+
+        return {header: _cache_scope_from_session_id(own_scope)}
     key = resolve_affinity_key(session_id)
     return {header: key} if key else {}
 
@@ -191,6 +198,7 @@ def merge_session_affinity_headers(
     provider: Optional[str],
     base_url: Optional[str],
     session_id: Optional[str] = None,
+    own_scope: Optional[str] = None,
 ) -> dict[str, Any]:
     """Merge the affinity header(s) into ``kwargs["extra_headers"]`` (in place).
 
@@ -199,7 +207,7 @@ def merge_session_affinity_headers(
     """
     headers = opencode_session_headers(provider, base_url, session_id)
     headers.update(commandcode_session_headers(provider, base_url, session_id))
-    headers.update(custom_provider_session_affinity_headers(base_url, session_id))
+    headers.update(custom_provider_session_affinity_headers(base_url, session_id, own_scope))
     if headers:
         existing = kwargs.get("extra_headers")
         merged = dict(existing) if isinstance(existing, dict) else {}
@@ -210,6 +218,15 @@ def merge_session_affinity_headers(
                 existing_lower.add(key.lower())
         kwargs["extra_headers"] = merged
     return kwargs
+
+
+def merge_agent_affinity_headers(agent: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """:func:`merge_session_affinity_headers` for one of *agent*'s own requests, on the route it is on now."""
+    from agent.prompt_cache_scope import separate_child_scope
+
+    return merge_session_affinity_headers(
+        kwargs, getattr(agent, "provider", None), getattr(agent, "base_url", None),
+        getattr(agent, "session_id", None), separate_child_scope(agent))
 
 
 def layer_caller_headers(kwargs: dict, extra_headers: Optional[dict]) -> None:

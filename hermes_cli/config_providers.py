@@ -124,7 +124,7 @@ _KNOWN_PROVIDER_KEYS = {
     "api_mode", "transport", "model", "default_model", "models", "models_discovered",
     "context_length", "rate_limit_delay", "request_timeout_seconds", "stale_timeout_seconds",
     "discover_models", "extra_body", "extra_headers", "capabilities", "ssl_ca_cert", "ssl_verify",
-    "catalog_provider", "session_affinity_header",
+    "catalog_provider", "session_affinity_header", "subagent_cache_scope",
     "gemini_api"}  # read by the gemini provider plugin (which Gemini API a model's calls use)
 
 
@@ -277,6 +277,7 @@ def _normalize_custom_provider_entry(
     # Per-provider extra HTTP headers may carry credentials — never log them downstream.
     _put("extra_headers", normalize_extra_headers(entry.get("extra_headers")))
     _put("session_affinity_header", _stripped("session_affinity_header"))
+    _put("subagent_cache_scope", _stripped("subagent_cache_scope").lower())
     _put("ssl_ca_cert", _stripped("ssl_ca_cert"))
 
     ssl_verify = entry.get("ssl_verify")
@@ -299,7 +300,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "subagent_cache_scope", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -559,6 +560,21 @@ def get_custom_provider_session_affinity_header(
         if isinstance(header, str) and header.strip():
             return header.strip()
     return ""
+
+
+def custom_provider_separates_subagents(base_url: str, provider_name: Optional[str] = None) -> bool:
+    """True when the route's entry sets ``subagent_cache_scope: own``: the entry *provider_name* names
+    when it serves *base_url*, else (a bare ``custom`` runtime) any entry on that URL.
+
+    For a proxy that pins one cache key to one account, deployment or slot: subagents sharing a key
+    there queue behind each other or evict each other's cache (#172946). Default: shared.
+    """
+    from hermes_cli.config import load_config_readonly  # asked on every request build, as above
+    entries = list(_entries_for_route(base_url, None, load_config_readonly()))
+    if str(provider_name or "custom").strip().lower() != "custom":
+        owner = _named_route_entry(entries, provider_name)
+        entries = [owner] if owner is not None else []  # a built-in or other provider on the same URL
+    return any(entry.get("subagent_cache_scope") == "own" for entry in entries)
 
 
 def get_custom_provider_context_length(

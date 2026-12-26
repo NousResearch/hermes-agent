@@ -211,6 +211,10 @@ model:
   #   my-proxy:
   #     base_url: "http://127.0.0.1:4000/v1"
   #     session_affinity_header: x-litellm-session-id
+  #
+  # subagent_cache_scope: "own" gives each subagent its own prompt_cache_key (and
+  # session_affinity_header value) on that provider. Default: one parent's
+  # subagents share one. For proxies that pin a key to one account or deployment.
 # providers:
 #   meta:
 #     base_url: https://api.meta.ai/v1

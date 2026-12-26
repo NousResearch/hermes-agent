@@ -783,6 +783,7 @@ gateway:
     expired: "⏳ 이 질문은 만료되었어요 — 새 요청을 보내 주세요."
     native_stream_placeholder: "💬 선택을 기다리고 있어요..."
     skip_hint: '이 질문을 건너뛰려면 "skip"이라고 답장하세요.'
+    recommended_label: "(추천)"
   errors:
     rate_limited: "⏱️ AI 모델 서비스가 요청을 제한하고 있어요. 잠시 기다린 뒤 /retry를 사용하세요."
     auth_failed: "⚠️ AI 모델 서비스 로그인에 실패했어요. /login으로 다시 로그인하거나, 이 봇 운영자에게 호스트에서 `hermes doctor`를 실행해 달라고 요청하세요."

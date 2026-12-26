@@ -793,6 +793,7 @@ gateway:
     expired: "⏳ Ez a kérdés lejárt — küldj új kérést."
     native_stream_placeholder: "💬 Várom a választásodat..."
     skip_hint: 'Válaszolj „skip” szóval a kérdés kihagyásához.'
+    recommended_label: "(Ajánlott)"
   errors:
     rate_limited: "⏱️ Az AI-modellszolgáltatás korlátozza a kérések számát. Várj egy kicsit, majd használd a /retry parancsot."
     auth_failed: "⚠️ Nem sikerült bejelentkezni az AI-modellszolgáltatásba. Jelentkezz be újra a /login paranccsal, vagy kérd meg a bot üzemeltetőjét, hogy futtassa a `hermes doctor` parancsot a gépen."

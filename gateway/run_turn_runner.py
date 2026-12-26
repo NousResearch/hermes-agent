@@ -825,11 +825,15 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # The typed-"skip" hint is for messaging adapters, where a chat reply answers the card. A local
         # viewer (TUI / Desktop / CLI) renders main's modal with its own skip control, unhinted.
         platform = getattr(getattr(self._ctx, "source", None), "platform", None)
-        hint = "" if platform == Platform.LOCAL else f"\n{t('gateway.clarify.skip_hint')}"
+        # The localized "(Recommended)" label is theirs too; a local viewer matches the wire label itself.
+        from tools.clarify_tool import localize_recommended
+        chat = platform != Platform.LOCAL
+        hint = f"\n{t('gateway.clarify.skip_hint')}" if chat else ""
         for index, entry in enumerate(questions):
             question = f"{entry['question']}{hint}"
+            choices = localize_recommended(entry["choices"]) if chat else entry["choices"]
             raw, answered = self._ask_clarify_question(
-                question, entry["choices"], bool(entry["multi_select"]), rearm=index == last)
+                question, choices, bool(entry["multi_select"]), rearm=index == last)
             if raw == CANCELLED:
                 reply["outcome"] = "cancelled"
                 break

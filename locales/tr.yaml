@@ -783,6 +783,7 @@ gateway:
     expired: "⏳ Bu sorunun süresi doldu — lütfen yeni bir istek gönderin."
     native_stream_placeholder: "💬 Seçiminiz bekleniyor..."
     skip_hint: 'Bu soruyu atlamak için "skip" yazın.'
+    recommended_label: "(Önerilen)"
   errors:
     rate_limited: "⏱️ Yapay zekâ model servisi istekleri hız sınırlamasına tabi tutuyor. Biraz bekleyin, ardından /retry kullanın."
     auth_failed: "⚠️ Yapay zekâ model servisine giriş başarısız oldu. Yeniden giriş yapmak için /login kullanın veya bu botu işleten kişiden ana makinede `hermes doctor` çalıştırmasını isteyin."

@@ -5,10 +5,12 @@ adopted as live PIDs. Each producer writes its own file so independent one-shot
 parents cannot overwrite each other's results in the running-PID checkpoint.
 """
 
+from collections import OrderedDict
 import json
 import logging
 import math
 import re
+import threading
 import time
 from hermes_dir_acl import make_user_dir
 
@@ -31,6 +33,36 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
+
+
+class CompletionReads:
+    """Recent reads by exact admission identity, independent of the lifetime of the output buffers.
+
+    A long-running process can be pruned on the very next spawn. Its queued turn can still be
+    waiting. Keep only the keys, and deliver normally after eviction or a gateway restart.
+    """
+
+    def __init__(self, limit: int = 4096):
+        self._keys: OrderedDict[str, None] = OrderedDict()
+        self._limit = limit
+        self._lock = threading.Lock()
+
+    def record(self, process_id: str, started_at: object) -> None:
+        if type(started_at) not in (int, float):
+            return
+        identity = process_completion_identity(process_id, started_at)
+        if identity is None:
+            return
+        key = encode_completion_identity(identity)
+        with self._lock:
+            self._keys[key] = None
+            self._keys.move_to_end(key)
+            if len(self._keys) > self._limit:
+                self._keys.popitem(last=False)
+
+    def covers(self, identities: list[str]) -> bool:
+        with self._lock:
+            return bool(identities) and all(isinstance(key, str) and key in self._keys for key in identities)
 
 
 def output_tail(session, n: int) -> str:

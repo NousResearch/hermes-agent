@@ -6,7 +6,48 @@ from __future__ import annotations
 
 from typing import Any
 
+from hermes_cli.config_model_flatten import (
+    apply_unset_lifted_model_keys,
+    flatten_dict_valued_model_ids,
+    unconsumed_nested_model_keys,
+)
 from hermes_cli.config_providers import _warn_once_per_provider, coerce_provider_id
+
+
+def _alias_api_base(config: dict[str, Any], model: dict[str, Any]) -> None:
+    """Move ``api_base`` to ``base_url`` when ``base_url`` is empty, then drop the alias."""
+    for alias_val in (config.get("api_base"), model.get("api_base")):
+        if alias_val and not model.get("base_url"):
+            model["base_url"] = alias_val
+    config.pop("api_base", None)
+    model.pop("api_base", None)
+
+
+def _lifted_keys_kept(
+    model: dict[str, Any], lifted: dict[str, Any], lifted_applied: set[str],
+) -> set[str]:
+    """Keys whose nested value is still represented after the api_base alias.
+
+    A lifted ``api_base`` that became ``base_url`` counts as kept. One that was
+    popped because ``base_url`` was already set does not.
+    """
+    kept = set(lifted_applied)
+    if "api_base" in kept and model.get("base_url") != lifted.get("api_base"):
+        kept.discard("api_base")
+    return kept
+
+
+def _warn_unlifted_nested_model_keys(
+    nested_extras: list[tuple[str, str]], lifted_applied: set[str],
+) -> None:
+    """Warn by path for nested keys that were not lifted. Values stay out of the log."""
+    for source_key, extra_key in nested_extras:
+        if extra_key in lifted_applied:
+            continue
+        _warn_once_per_provider(
+            "model-section", f"discarded:{source_key}.{extra_key}",
+            "config.yaml: unsupported model.%s.%s is discarded when normalizing "
+            "the model ID; move it to model.%s if intended", source_key, extra_key, extra_key)
 
 
 def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
@@ -15,7 +56,9 @@ def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
     ``model`` only when the corresponding ``model.*`` key is empty — never overriding. ``api_base``
     (the OpenAI-SDK/LiteLLM name users reach for) is an alias for ``base_url``; the runtime reads
     only ``model.base_url``. A dict-valued ``default``/``model``/``name`` is flattened so no reader
-    sees a nested dict, and the id is canonicalized to ``default``.
+    sees a nested dict, and the id is canonicalized to ``default``. Any other nested key is lifted
+    onto ``model`` when that key is not already set, so a save does not drop it. Nested ``name`` is
+    not lifted. A key that is not lifted is warned by path, without its value.
 
     Also aliases ``api_base`` → ``base_url`` (issue #8919). ``api_base`` is the intuitive name OpenAI-SDK /
     LiteLLM users reach for, and ``hermes config set`` blindly accepts any dotted key — so
@@ -49,27 +92,12 @@ def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
     model = dict(model) if isinstance(model, dict) else {"default": model} if model else {}
     config["model"] = model
 
-    # Flatten ``{provider: <p>, model: <m>}``. The nested provider wins over the merged default
-    # ``"auto"`` (which runtime resolution treats as authoritative) but never over a configured one.
-    # Extra nested keys were never runtime settings. Warn by path before dropping them (#153296),
-    # without promoting them into live routing or exposing potentially secret values.
-    for _key in ("default", "model", "name"):
-        _val = model.get(_key)
-        if isinstance(_val, dict):
-            _nested_model = _val.get("model") or _val.get("default")
-            _nested_provider = str(_val.get("provider") or "").strip()
-            model[_key] = str(_nested_model or "").strip()
-            if _nested_provider:
-                _outer_provider = str(model.get("provider") or "").strip()
-                if not _outer_provider or _outer_provider == "auto":
-                    model["provider"] = _nested_provider
-            for _extra in _val:
-                if _extra in ("model", "default", "provider"):
-                    continue
-                _warn_once_per_provider(
-                    "model-section", f"discarded:{_key}.{_extra}",
-                    "config.yaml: unsupported model.%s.%s is discarded when normalizing "
-                    "the model ID; move it to model.%s if intended", _key, _extra, _extra)
+    # Flatten ``{provider: <p>, model: <m>}``. Nested provider wins over the merged default
+    # ``"auto"`` but never over a configured one. Other nested keys are lifted after the
+    # root-key move and the api_base alias, so a value already on ``model`` is left alone
+    # (#153296). Snapshot the extras first: flatten replaces the dict.
+    nested_extras = unconsumed_nested_model_keys(model)
+    lifted_model_keys = flatten_dict_valued_model_ids(model)
 
     for key in ("provider", "base_url", "context_length"):
         root_val = config.get(key)
@@ -86,11 +114,13 @@ def _normalize_root_model_keys(config: dict[str, Any]) -> dict[str, Any]:
     if model.get("provider") is not None:
         model["provider"] = coerce_provider_id(model.get("provider"))
 
-    for alias_val in (config.get("api_base"), model.get("api_base")):
-        if alias_val and not model.get("base_url"):
-            model["base_url"] = alias_val
-    config.pop("api_base", None)
-    model.pop("api_base", None)
+    # Resolve an api_base already on the model before lifting, so a nested base_url
+    # cannot hide it. A nested api_base lifted below is folded in the second pass.
+    _alias_api_base(config, model)
+    lifted_applied = apply_unset_lifted_model_keys(model, lifted_model_keys)
+    _alias_api_base(config, model)
+    _warn_unlifted_nested_model_keys(
+        nested_extras, _lifted_keys_kept(model, lifted_model_keys, lifted_applied))
 
     # ``model``/``name`` are last-resort aliases (in that order), then dropped.
     alias = model.get("model") or model.get("name")

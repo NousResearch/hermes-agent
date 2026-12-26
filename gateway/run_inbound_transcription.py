@@ -91,54 +91,24 @@ def _take_gate_transcript(path: str) -> Optional[str]:
         return _GATE_TRANSCRIPTS.pop(key, None)
 
 
-# Clips a busy follow-up already transcribed before native admission, by the MESSAGE that carried
-# them (profile, platform, chat, message id) and clip content → (transcript, whether the chat was
-# shown its echo). The FIFO turn restores a fresh event (a re-captured clip, no
-# ``_gateway_pending_stt_*``) but keeps the chat and message id, so it reuses that transcript and
-# skips a shown echo (#152457). The same clip forwarded into another chat is another message: it is
-# transcribed and echoed there as usual and never consumes this one's record.
-_HANDED_OFF: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()
+_UNTRANSCRIBED_AUDIO_PREFIX = "[voice message could not be transcribed automatically; the audio is "
 
 
-def _echo_key(event, path: str) -> Optional[tuple]:
-    source = getattr(event, "source", None)
-    message_id = getattr(event, "message_id", None)
-    if source is None or not message_id or (key := _gate_key(path)) is None:
-        return None  # no message identity: never hand a transcript or an echo to another turn
-    platform = getattr(getattr(source, "platform", None), "value", None)
-    return (key[0], platform, str(source.chat_id), str(message_id), key[1])
-
-
-def hand_prepared_voice_to_turn(event) -> None:
-    """Hand a busy follow-up's per-clip transcripts (``_gateway_pending_stt_clips``) to the turn
-    native admission restores for the same message, noting whether the chat was shown each."""
+def snapshot_admitted_stt(event, paths: list[str]) -> list[tuple[int, str | None, str | None, bool]]:
     clip_memo = getattr(event, "_gateway_pending_stt_clips", None) or {}
-    done = [(path, transcript) for path, (transcript, _note) in clip_memo.items() if transcript is not None]
-    # Transcript indices whose busy echo the platform accepted (``done`` follows the transcripts' order).
+    if not clip_memo:
+        return []
     shown = getattr(event, "_gateway_pending_stt_shown", None) or ()
-    records = [(key, (transcript, index in shown)) for index, (path, transcript) in enumerate(done)
-               if (key := _echo_key(event, path)) is not None]
-    with _GATE_TRANSCRIPTS_LOCK:
-        for key, record in records:
-            _HANDED_OFF[key] = record
-            while len(_HANDED_OFF) > _GATE_TRANSCRIPTS_MAX:
-                _HANDED_OFF.popitem(last=False)
-
-
-def take_handed_off_clips(event, paths: list[str]) -> dict[str, tuple[str, bool]]:
-    """The *paths* of *event* its busy pass already transcribed → ``(transcript, echo shown)``
-    (consumed: one turn reuses them)."""
-    if not _HANDED_OFF:
-        return {}
-    keys = {path: _echo_key(event, path) for path in paths}
-    found = {}
-    with _GATE_TRANSCRIPTS_LOCK:
-        for path, key in keys.items():
-            if key is not None and key in _HANDED_OFF:
-                found[path] = _HANDED_OFF[key]
-        for path in found:
-            _HANDED_OFF.pop(keys[path], None)
-    return found
+    successful_paths = (path for path, (transcript, _) in clip_memo.items() if transcript is not None)
+    echoed = {path for index, path in enumerate(successful_paths) if index in shown}
+    records = []
+    for index, path in enumerate(paths):
+        if path not in clip_memo:
+            continue
+        transcript, note = clip_memo[path]
+        failure_note = note if transcript is None and not note.startswith(_UNTRANSCRIBED_AUDIO_PREFIX) else None
+        records.append((index, transcript, failure_note, path in echoed))
+    return records
 
 
 def transcript_note(transcript: str, path: str) -> str:
@@ -152,6 +122,23 @@ def transcript_note(transcript: str, path: str) -> str:
 
 class GatewayInboundTranscriptionMixin:
     """STT enrichment and the once-only echo of pending voice transcripts."""
+
+    def _admitted_stt_clips(self, event, paths: list[str]) -> tuple[dict, set[str]]:
+        clips, shown = {}, set()
+        if not stt_enabled_for_turn(self):
+            return clips, shown
+        for index, transcript, failure_note, echoed in getattr(event, "_gateway_admitted_stt", ()):
+            if not (0 <= index < len(event.media_urls)):
+                continue
+            path = event.media_urls[index]
+            if path not in paths:
+                continue
+            note = (transcript_note(transcript, path) if transcript is not None
+                    else failure_note or self._untranscribed_audio_note(path))
+            clips[path] = (transcript, note)
+            if echoed:
+                shown.add(path)
+        return clips, shown
 
     async def _enrich_message_with_transcription(
         self, user_text: str, audio_paths: list[str], clip_memo: Optional[dict] = None
@@ -202,7 +189,10 @@ class GatewayInboundTranscriptionMixin:
                 enriched_parts.append(note)
             except Exception as e:
                 logger.error("Transcription error: %s", e)
-                enriched_parts.append(self._untranscribed_audio_note(path))
+                note = self._untranscribed_audio_note(path)
+                if clip_memo is not None:
+                    clip_memo[path] = (None, note)
+                enriched_parts.append(note)
 
         if enriched_parts:
             user_text = self._prepend_media_prefix("\n\n".join(enriched_parts), user_text)
@@ -211,9 +201,7 @@ class GatewayInboundTranscriptionMixin:
     async def _enrich_inbound_voice(
         self, event, source, message_text: str, audio_paths: list[str]
     ) -> str:
-        handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)  # paid when it arrived busy
-        shown = {path for path, (_transcript, was_shown) in handed.items() if was_shown}
-        clips: dict = {path: (transcript, transcript_note(transcript, path)) for path, (transcript, _s) in handed.items()}
+        clips, shown = self._admitted_stt_clips(event, audio_paths)
         message_text, _ = await self._enrich_message_with_transcription(message_text, audio_paths, clips)
         # ``clips`` holds each clip once, in order (enrichment dedupes repeated paths and bytes).
         _successful_transcripts = [transcript for path, (transcript, _note) in clips.items()
@@ -266,9 +254,9 @@ class GatewayInboundTranscriptionMixin:
         # Per-clip results outlive the merged-event cache below (a merge drops only that), so every
         # re-run — this loop's or the drain path's — transcribes just the newly merged clips.
         clip_memo = getattr(event, "_gateway_pending_stt_clips", None)
-        if clip_memo is None:  # a restored turn that lands on a busy session again reuses its hand-off
-            handed = await asyncio.to_thread(take_handed_off_clips, event, audio_paths)
-            clip_memo = {path: (tx, transcript_note(tx, path)) for path, (tx, _shown) in handed.items()}
+        shown_paths = set()
+        if clip_memo is None:
+            clip_memo, shown_paths = self._admitted_stt_clips(event, audio_paths)
             event._gateway_pending_stt_clips = clip_memo
         enriched_text, successful_transcripts = await self._enrich_message_with_transcription(text, audio_paths, clip_memo)
         # A voice note merged in during the await dropped a cache that did not exist yet; re-run on
@@ -279,6 +267,10 @@ class GatewayInboundTranscriptionMixin:
             enriched_text, successful_transcripts = await self._enrich_message_with_transcription(
                 text, audio_paths, clip_memo,
             )
+        if shown_paths:
+            successful_paths = (path for path in dict.fromkeys(audio_paths)
+                                if path in clip_memo and clip_memo[path][0] is not None)
+            event._gateway_pending_stt_shown = {i for i, path in enumerate(successful_paths) if path in shown_paths}
         event._gateway_pending_stt_text = enriched_text
         event._gateway_pending_stt_transcripts = list(successful_transcripts)
         return enriched_text, successful_transcripts
@@ -301,7 +293,7 @@ class GatewayInboundTranscriptionMixin:
         # a steered message has no later turn to make up a skipped echo.
         shown = event._gateway_pending_stt_shown = set(getattr(event, "_gateway_pending_stt_shown", None) or ())
         for index, transcript in enumerate(tail, start=already_echoed):
-            if await self._echo_stt_transcripts(
+            if index not in shown and await self._echo_stt_transcripts(
                 adapter, source, [transcript], metadata=metadata, log_context=log_context,
             ):
                 shown.add(index)

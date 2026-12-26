@@ -4061,7 +4061,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """A final already sent once whose outcome is unknown: ledger it as a failed row so the timed
         redelivery sends it WITH the may-be-a-duplicate marker. True only when a row was saved."""
         text = (await self._extract_response_content(
-            response, event, session_key, is_ephemeral_response=False)).text_content
+            response, event, session_key)).text_content
         return bool(text) and await ledger_attempted(self, event, session_key, text, error)
 
     async def _release_turn_marker(self, event: MessageEvent) -> None:
@@ -4141,9 +4141,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return asyncio.create_task(self._keep_typing(event.source.chat_id, **kwargs))
 
     async def _extract_response_content(self, response: str, event: MessageEvent, session_key: str,
-                                        *, is_ephemeral_response: bool, cleanup=None) -> _ExtractedResponse:
-        """Split MEDIA tags, URLs, then bare paths (except ephemeral notices). Only bare paths
-        dedup against history; recover text if extraction leaves nothing to send."""
+                                        *, is_ephemeral_response: bool = False, cleanup=None) -> _ExtractedResponse:
+        """Split MEDIA tags and URLs; deliver files only from explicit ``MEDIA:`` tags — bare local
+        paths merely mentioned in prose are never attached. Recover text if extraction leaves nothing
+        to send. ``is_ephemeral_response`` is retained for caller compatibility; it no longer gates
+        anything in this method."""
         force_document = "[[as_document]]" in response
         pre_extract = response
         # Rebind the routed profile for Docker translation and bare-path validation (#109024).
@@ -4152,25 +4154,16 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             media_files = self.filter_media_delivery_paths(media_files, session_key=session_key)
             images, text_content = self.extract_images(response)
             # Strip any remaining internal directives from message body (fixes #1561). _strip_media_directives
-            # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left in
-            # the body for extract_local_files below to pick up rather than silently dropped (#34517).
+            # shares MEDIA_TAG_CLEANUP_RE, so a MEDIA: tag with an unknown extension is intentionally left
+            # visible in the body rather than silently dropped (#34517).
             text_content = _strip_media_directives(text_content).strip()
             if images:
                 logger.info("[%s] extract_images found %d image(s) in response (%d chars)", self.name, len(images), len(response))
+            # Bare local paths mentioned in prose are never delivered as attachments: a reply that
+            # cites a path as evidence or an example must not silently send that file to the chat.
+            # Delivery requires an explicit ``MEDIA:`` tag. (extract_local_files remains available for
+            # non-chat surfaces such as kanban artifact collection.)
             local_files = []
-            if not is_ephemeral_response:
-                local_files, text_content = self.extract_local_files(text_content)
-                local_files = self.filter_local_delivery_paths(local_files, session_key=session_key)
-        history = (await self._bounded_history_media_paths_for_session(session_key)
-                   if local_files else None)
-        if history:
-            suppressed = [p for p in local_files if p in history]
-            if suppressed:
-                logger.info("[%s] Suppressing %d bare local file path(s) already delivered in "
-                            "this session: %s", self.name, len(suppressed), suppressed)
-                local_files = [p for p in local_files if p not in history]
-        if local_files:
-            logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
         # Recover text only when extraction left no attachments (#29346).
         if not (text_content or images or local_files or media_files):
             _recovered = _strip_media_directives(response).strip()
@@ -4259,7 +4252,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
             else:
                 extracted = await self._extract_response_content(
-                    response, event, session_key, is_ephemeral_response=is_ephemeral_response, cleanup=cleanup)
+                    response, event, session_key, cleanup=cleanup)
                 text_content, media_files = extracted.text_content, extracted.media_files
                 # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
                 _final_thread_metadata = _mark_notify_metadata(_thread_metadata)

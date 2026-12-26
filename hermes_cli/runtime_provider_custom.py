@@ -453,19 +453,69 @@ def has_named_custom_provider(requested_provider: str) -> bool:
         return False
 
 
-def codex_model_provider_id(requested_provider: str) -> Optional[str]:
+def codex_model_provider_id(requested_provider: str, *, base_url: Optional[str] = None,
+                            require_configured: bool = False) -> Optional[str]:
     """Codex ``[model_providers.<id>]`` key for a configured named custom provider — its ``custom:``
     identity without the prefix (the ``providers:`` config key; legacy ``custom_providers:`` entries
     use their normalized display name). None for bare ``custom``, aliases that resolve to custom
-    (ollama, vllm, …) and unknown names: codex has no stable id to look up for those (#75186)."""
-    if _normalize_custom_provider_name(requested_provider or "") in {"", "custom"}:
+    (ollama, vllm, …) and unknown names: codex has no stable id to look up for those (#75186).
+    When an active endpoint is provided, reject a configured name that belongs to another route.
+    Callers starting or resuming a thread can require an explicit named provider to still exist."""
+    label = _normalize_custom_provider_name(requested_provider or "")
+    if label in {"", "auto", "custom"}:
         return None
+    rp = _rp()
     try:
-        entry = _rp()._get_named_custom_provider(requested_provider)
-    except Exception:
+        config = rp.load_config()
+        entry = _get_named_custom_provider(requested_provider, config=config, resolve_credentials=False)
+    except Exception as exc:
+        if require_configured:
+            raise ValueError("Could not resolve the Codex provider configuration") from exc
         return None
     if not entry:
+        if not require_configured:
+            return None
+        providers = config.get("providers")
+        shadowed = _shadowed_by_builtin(label)
+        declared = isinstance(providers, dict) and any(
+            isinstance(value, dict) and _entry_url(value)
+            and label in custom_provider_aliases(str(value.get("name") or key), str(key))
+            for key, value in providers.items()
+            if not shadowed or _normalize_custom_provider_name(str(key)) == label
+        )
+        if declared or label.startswith("custom:"):
+            raise ValueError("The named Codex provider is not enabled or configured")
+        # Direct API aliases expand outside resolve_provider. A relay URL left behind by a removed
+        # named entry must not be mistaken for the public API or a currently configured proxy.
+        if label in _DIRECT_API_BASE_URLS:
+            active_url = _route_key(base_url)
+            if not active_url or active_url == _route_key(_DIRECT_API_BASE_URLS[label]):
+                return None
+            model_cfg = config.get("model")
+            if (isinstance(model_cfg, dict) and _clean(model_cfg.get("provider")).lower() == label
+                    and active_url == _route_key(model_cfg.get("base_url"))):
+                return None
+            if active_url == _route_key(get_secret_str("OPENAI_BASE_URL", "")):
+                return None
+            raise ValueError("The direct Codex provider does not match the active route endpoint")
+        # Preserve Codex's configured default for existing built-in routes and local aliases.
+        # A deleted/unknown named route must not silently inherit that default.
+        try:
+            rp.auth_mod.resolve_provider(label)
+        except rp.AuthError as exc:
+            raise ValueError("The named Codex provider is not enabled or configured") from exc
         return None
+    configured_url = _clean(entry.get("base_url"))
+    if base_url and _route_key(base_url) != _route_key(configured_url):
+        from hermes_cli.models import normalize_opencode_base_url
+
+        family = _opencode_family_for_custom(requested_provider, configured_url)
+        # Match only the Responses version suffix, not normalization that changes the relay
+        # family (Zen vs Go). Explicitly pinned modes do not get this inference-time rewrite.
+        normalized = (normalize_opencode_base_url(f"{family}-custom", "codex_responses", configured_url)
+                      if family and not entry.get("api_mode") else None)
+        if not normalized or _route_key(base_url) != _route_key(normalized):
+            raise ValueError("The named Codex provider does not match the active route endpoint")
     return custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or "")).split(":", 1)[1] or None
 
 

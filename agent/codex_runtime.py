@@ -611,14 +611,32 @@ def _start_codex_thread(agent) -> str:
         return agent._codex_session.ensure_started()
 
 
+def _codex_requested_alias(agent) -> str:
+    requested = getattr(agent, "requested_provider", None)
+    return requested.strip().lower() if isinstance(requested, str) else ""
+
+
 def _codex_model_provider(agent) -> str | None:
     """codex's ``[model_providers.<id>]`` for a named custom provider (``providers.<name>``); None means codex's
     own provider. Only the stable id is sent and codex resolves base_url/env_key itself, so Hermes' credential
     never enters the JSON-RPC payload (#75186)."""
-    if str(getattr(agent, "provider", "") or "").strip().lower() != "custom":
+    provider = str(getattr(agent, "provider", "") or "").strip().lower()
+    if provider in {"", "openai", "openai-api", "openai-codex"}:
         return None
     from hermes_cli.runtime_provider_custom import codex_model_provider_id
-    return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or ""))
+    # Restored gateway routes can already carry the named provider as their runtime label.
+    # Omitting it on thread/resume lets Codex keep the old thread's provider.
+    label = _codex_requested_alias(agent) if provider == "custom" else provider
+    model_provider = codex_model_provider_id(label, base_url=getattr(agent, "base_url", None), require_configured=True)
+    # A deleted named entry can otherwise look like a valid direct OpenAI alias on the same route.
+    if model_provider is None and provider == "custom" and label == "openai":
+        recorded_provider = getattr(agent, "_codex_session_model_provider", None)
+        recorded_alias = getattr(agent, "_codex_session_requested_alias", None)
+        if not isinstance(recorded_alias, str):
+            recorded_alias = recorded_provider  # Older sessions recorded only the provider id.
+        if isinstance(recorded_provider, str) and recorded_provider and recorded_alias == label:
+            raise ValueError("The named Codex provider is not enabled or configured")
+    return model_provider
 
 
 def _codex_wire_model(agent, model_provider: str | None) -> str | None:
@@ -681,18 +699,23 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     Only the FIRST session of an AIAgent resumes the stored codex thread: a retired/recreated one keeps
     today's fresh-thread behaviour and overwrites the binding once its turn is committed. ``messages`` is the
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
+    attached = getattr(agent, "_codex_session", None) is not None
+    recorded = getattr(agent, "_codex_session_prompt", None)
+    if attached and recorded is None:
+        # An externally attached session has no composition to validate or rebuild.
+        return
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
-    if getattr(agent, "_codex_session", None) is not None:
-        # Only a session whose recorded composition differs is stale; one attached without a record is kept.
+    requested_alias = _codex_requested_alias(agent)
+    if attached:
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an
         # in-place switch to or from a named custom provider retires the thread too.
-        recorded = getattr(agent, "_codex_session_prompt", None)
-        if recorded is None or (recorded == developer_instructions
-                                and getattr(agent, "_codex_session_model_provider", None) == model_provider):
+        if (recorded == developer_instructions
+                and getattr(agent, "_codex_session_model_provider", None) == model_provider):
+            agent._codex_session_requested_alias = requested_alias
             return
         _close_codex_session(agent)
-    resume_thread_id = None if getattr(agent, "_codex_session_prompt", None) is not None else _stored_codex_thread_id(agent)
+    resume_thread_id = None if recorded is not None else _stored_codex_thread_id(agent)
     from agent.runtime_cwd import resolve_agent_cwd
     from agent.transports.codex_app_server_session import CodexAppServerSession, _ServerRequestRouting
     from hermes_cli.codex_runtime_switch import get_configured_codex_binary
@@ -726,6 +749,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # The recorded composition stays the bare prompt: the seed must not make the next turn retire the thread.
     agent._codex_session_prompt = developer_instructions
     agent._codex_session_model_provider = model_provider
+    agent._codex_session_requested_alias = requested_alias
     from agent.codex_runtime_history_seed import render_history_seed
     history_seed = render_history_seed(messages) or None
     # The model always rides along: codex's home is shared, while the Hermes model is per profile/session,
@@ -857,8 +881,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
-    _ensure_codex_session(agent, messages)
     try:
+        _ensure_codex_session(agent, messages)
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(

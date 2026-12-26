@@ -88,8 +88,8 @@ class _Board:
         started = NOW - dead_hours * 3600
         run_id = self.conn.execute(
             "INSERT INTO task_runs (task_id, profile, status, claim_lock, claim_expires, "
-            "worker_pid, started_at) VALUES (?, 'default', 'running', ?, ?, ?, ?)",
-            (tid, lock, expires, worker_pid if record_worker_pid else None, started),
+            "worker_pid, started_at, work_started_at) VALUES (?, 'default', 'running', ?, ?, ?, ?, ?)",
+            (tid, lock, expires, worker_pid if record_worker_pid else None, started, started),
         ).lastrowid
         assert run_id is not None
         run = int(run_id)

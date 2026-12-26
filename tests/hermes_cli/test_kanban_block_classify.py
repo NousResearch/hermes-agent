@@ -27,9 +27,9 @@ def _time_out_once(conn, tid: str) -> None:
     with kb.write_txn(conn):
         conn.execute("UPDATE tasks SET started_at = ? WHERE id = ?", (started, tid))
         conn.execute(
-            "UPDATE task_runs SET started_at = ? "
+            "UPDATE task_runs SET started_at = ?, work_started_at = ? "
             "WHERE id = (SELECT current_run_id FROM tasks WHERE id = ?)",
-            (started, tid),
+            (started, started, tid),
         )
     assert tid in kbd.enforce_max_runtime(conn, signal_fn=lambda pid, sig: None)
 

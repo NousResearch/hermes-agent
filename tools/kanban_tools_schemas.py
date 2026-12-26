@@ -297,6 +297,21 @@ KANBAN_REQUEST_CHANGES_SCHEMA = _schema(
     ["reason"],
 )
 
+KANBAN_START_WORK_SCHEMA = _schema(
+    "kanban_start_work",
+    (
+        "Mark that work on this card has begun: stamp (or re-stamp) "
+        "``work_started_at = now`` so ``max_runtime_seconds`` counts from "
+        "now. Repeated calls reset the clock (for example after waiting "
+        "behind another GPU job). A worker that never calls it is stamped "
+        "on its first heartbeat instead."
+    ),
+    {
+        "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+    },
+    [],
+)
+
 KANBAN_HEARTBEAT_SCHEMA = _schema(
     "kanban_heartbeat",
     (

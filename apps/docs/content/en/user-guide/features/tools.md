@@ -250,16 +250,16 @@ Docker can optionally receive an explicit env allowlist via `terminal.docker_for
 Start background processes and manage them:
 
 ```python
-terminal(command="pytest -v tests/", background=true)
+terminal(command="pytest -v tests/", background=True)
 # Returns: {"session_id": "proc_abc123", "pid": 12345}
 
-# Then manage with the process tool:
-process(action="list")       # Show all running processes
-process(action="poll", session_id="proc_abc123")   # Check status
-process(action="wait", session_id="proc_abc123")   # Block until done
-process(action="log", session_id="proc_abc123")    # Full output
-process(action="kill", session_id="proc_abc123")   # Terminate
-process(action="write", session_id="proc_abc123", data="y")  # Send input
+# Use the session ID to manage the process.
+process_manage(action="list")
+process_manage(action="poll", session_id="proc_abc123")
+process_manage(action="wait", session_id="proc_abc123")
+process_manage(action="log", session_id="proc_abc123")
+process_manage(action="kill", session_id="proc_abc123")
+process_manage(action="write", session_id="proc_abc123", data="y")
 ```
 
 PTY mode (`pty=true`) enables interactive CLI tools like Codex and Claude Code.
@@ -274,9 +274,21 @@ wrappers, command substitutions (`$(...)`, backticks, `<(...)`) and commands
 whose approval category would change without the `&` are still refused with
 guidance, because Hermes cannot safely tell which part should keep running.
 
+### One-off test runs on Windows
+
+Start your predefined test runner as one background command on the Windows host.
+If Hermes prompts for approval, approve that invocation. Keep the returned
+`session_id`. Use `process_manage` with `wait` to get the runner's exit status or
+`kill` to cancel it. A `wait` timeout leaves the run active.
+
+If the suite starts detached workers, use a test runner that manages their
+lifetime. The Hermes exit status describes the tracked runner. Start another run
+after your test runner confirms that its workers have exited, including after
+cancellation.
+
 ### Repeated waits on a quiet process
 
-When the agent calls `process(action="wait")` or `process(action="poll")` twice in a row on a
+When the agent calls `process_manage(action="wait")` or `process_manage(action="poll")` twice in a row on a
 process that is still running and has printed nothing new, Hermes turns on `notify_on_complete`
 for that process and the result tells the agent to stop checking: the exit (code and final output)
 arrives later as its own message, so the agent can do other work or end its turn instead of
@@ -307,9 +319,9 @@ terminal:
 Completed background commands retain their exit status and captured output in the
 active agent. Resume the conversation that launched the command (or its
 compressed continuation), then use the original `session_id` with
-`process(action="log")` for output and `process(action="poll")` for exit status.
+`process_manage(action="log")` for output and `process_manage(action="poll")` for exit status.
 Unrelated conversations and requests without a bound owning session cannot read
-retained receipts, even with an exact process handle. `process(action="list")`
+retained receipts, even with an exact process handle. `process_manage(action="list")`
 also includes retained results for the current task or conversation.
 
 Hermes keeps the newest **64 completed results**, for up to **7 days after

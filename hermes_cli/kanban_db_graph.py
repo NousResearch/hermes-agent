@@ -103,6 +103,7 @@ def decompose_triage_task(
         _canonical_assignee, _link, _append_event, _insert_comment,
         write_txn, recompute_ready,
     )
+    from hermes_cli.kanban_db_boards import board_meta_for_conn, check_create_policy
 
     if not children:
         return None
@@ -127,9 +128,16 @@ def decompose_triage_task(
             (task_id,),
         ).fetchone():
             return None
+        # Every child passes the board's create policy before the first insert, so a
+        # refused child aborts the whole fan-out with nothing written.
+        meta = board_meta_for_conn(conn, None)
+        revisions = [check_create_policy(meta, {
+            "title": child["title"], "assignee": _canonical_assignee(child.get("assignee")),
+            "body": child["body"].strip() if isinstance(child.get("body"), str) else "",
+            "tenant": root_row["tenant"]}) for child in children]
         child_ids = [
-            _insert_decomposed_child(conn, task_id, root_row, child, author, now)
-            for child in children
+            _insert_decomposed_child(conn, task_id, root_row, child, author, now, rev)
+            for child, rev in zip(children, revisions)
         ]
         # Sibling edges within the decomposed graph.
         for idx, child in enumerate(children):
@@ -168,7 +176,7 @@ def decompose_triage_task(
 
 def _insert_decomposed_child(
     conn: sqlite3.Connection, root_id: str, root_row: sqlite3.Row, child: dict,
-    author: Optional[str], now: int,
+    author: Optional[str], now: int, policy_rev: Optional[str] = None,
 ) -> str:
     """Insert one decomposed child as ``todo`` (linked under the root later so
     the dispatcher only ever sees a coherent graph); returns its id.
@@ -208,7 +216,8 @@ def _insert_decomposed_child(
         ),
     )
     _append_event(
-        conn, new_id, "created", {"by": author or "decomposer", "from_decompose_of": root_id},
+        conn, new_id, "created", {"by": author or "decomposer", "from_decompose_of": root_id}
+        | ({"create_policy": policy_rev} if policy_rev else {}),
     )
     inherit_creator_origin(conn, new_id, root_id, created_at=now)
     return new_id

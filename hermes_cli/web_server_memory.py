@@ -79,7 +79,7 @@ def _memory_provider_setup_info(name: str) -> dict[str, Any]:
         setup, inputs = _memory_provider_setup_manifest(name)
     except Exception:
         _log.debug("Invalid dependency declaration for %s", name, exc_info=True)
-        return {"pip_dependencies": [], "python_dependencies_declared": True,
+        return {"pip_dependencies": [], "python_dependencies_declared": True, "python_dependencies_installed": False,
                 "external_dependencies": [], "required_env": [], "dependencies_installed": False}
     try:
         python_ready = not inputs or pm.venv_is_current(**inputs)
@@ -87,6 +87,7 @@ def _memory_provider_setup_info(name: str) -> dict[str, Any]:
         _log.debug("Could not read dependency state for %s", name, exc_info=True)
         python_ready = False
     setup["dependencies_installed"] = python_ready and _memory_provider_external_dependencies_installed(setup)
+    setup["python_dependencies_installed"] = python_ready
     return setup
 
 
@@ -325,7 +326,11 @@ def _memory_provider_status(row: dict[str, Any], setup: dict[str, Any], configur
         return "missing"
     if parked_provider_notice(row["name"]):  # plugins.disabled parks it: it will not load
         return "unavailable"
-    if not setup.get("dependencies_installed", True):
+    if not setup.get("python_dependencies_installed", setup.get("dependencies_installed", True)):
+        return "unavailable"
+    # A failed external-tool check blocks only a provider that also reports itself unavailable: the
+    # provider's is_available() knows whether it can run without that tool (an optional CLI).
+    if not setup.get("dependencies_installed", True) and not row["available"]:
         return "unavailable"
     if not configured or (not row["available"] and schema_fields):
         return "needs_config"

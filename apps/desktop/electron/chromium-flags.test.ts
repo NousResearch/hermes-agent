@@ -100,12 +100,18 @@ test('the software-rendering restart turns the GPU off for that relaunch and for
   assert.deepEqual(launch(), { applied: [], software: false })
 
   recovery.softwareRendering?.()
-  assert.deepEqual(relaunches.pop(), ['--profile=work', '--disable-gpu', '--disable-gpu-compositing'])
+  assert.deepEqual(relaunches.pop(), ['--profile=work'], 'the file carries the switches, so deleting it undoes them')
   assert.deepEqual(launch(), {
     applied: ['disable-gpu', 'disable-gpu-compositing', 'hardware acceleration off'],
     software: true
   })
   assert.equal(crashPageRecovery({ ...options, gpuAlreadyOff: true }).softwareRendering, undefined)
+
+  // Nowhere to save: the switches still carry this one relaunch.
+  const blocked = path.join(userData, 'file')
+  fs.writeFileSync(blocked, '')
+  crashPageRecovery({ ...options, userData: blocked }).softwareRendering?.()
+  assert.deepEqual(relaunches.pop(), ['--profile=work', '--disable-gpu', '--disable-gpu-compositing'])
 
   fs.rmSync(userData, { recursive: true, force: true })
 })

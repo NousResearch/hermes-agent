@@ -892,7 +892,7 @@ if (REMOTE_DISPLAY_REASON) {
 }
 
 // Switches the crash page saved ("Restart with software rendering"), see chromium-flags.ts.
-const PERSISTED_SOFTWARE_RENDERING = applyChromiumFlags(app)
+const SOFTWARE_RENDERING_REASON = applyChromiumFlags(app) ? 'chromium-flags.json' : REMOTE_DISPLAY_REASON
 
 // #108047: a local Windows renderer crash loop with STATUS_STACK_BUFFER_OVERRUN
 // (0xC0000409) is recovered by disabling GPU — NOT by dropping the sandbox
@@ -999,7 +999,7 @@ const nvidiaEglRecovery = createNvidiaEglRecovery({
   env: process.env,
   platform: process.platform,
   isWsl: IS_WSL,
-  remoteDisplayReason: REMOTE_DISPLAY_REASON,
+  remoteDisplayReason: SOFTWARE_RENDERING_REASON,
   primary: isPrimaryInstance,
   log: message => {
     console.warn(`[hermes] ${message}`)
@@ -1034,7 +1034,7 @@ let linuxGpuFallbackSticky = false
 let linuxGpuRelaunchAttempted = false
 
 const LINUX_GPU_SOFTWARE_ACTIVE =
-  Boolean(REMOTE_DISPLAY_REASON) || PERSISTED_SOFTWARE_RENDERING || NVIDIA_EGL_FALLBACK.enable ||
+  Boolean(SOFTWARE_RENDERING_REASON) || NVIDIA_EGL_FALLBACK.enable ||
   alreadyHasDisableGpu(process.argv, process.env)
 
 if (process.platform === 'linux') {
@@ -1045,7 +1045,7 @@ if (process.platform === 'linux') {
     env: process.env,
     marker: readLinuxGpuMarker(linuxGpuUserData),
     appVersion: app.getVersion(),
-    remoteDisplayReason: REMOTE_DISPLAY_REASON,
+    remoteDisplayReason: SOFTWARE_RENDERING_REASON,
     nvidiaFallbackActive: NVIDIA_EGL_FALLBACK.enable
   })
 
@@ -12368,7 +12368,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           reason: details?.reason,
           exitCode: details?.exitCode,
           alreadyGpuDisabled:
-            Boolean(REMOTE_DISPLAY_REASON) ||
+            Boolean(SOFTWARE_RENDERING_REASON) ||
             windowsGpuStackCookieFallbackActive ||
             alreadyHasDisableGpu(process.argv, process.env),
           relaunchAttempted: windowsGpuStackCookieRelaunchAttempted,

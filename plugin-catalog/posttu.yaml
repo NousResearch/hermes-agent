@@ -1,0 +1,24 @@
+name: posttu
+title: Posttu
+repo: https://github.com/posttu/plugins
+sha: "40cc628cc063ecc1f155fd770817edd3f00880c9"
+subdir: plugins/posttu
+description: >-
+  Draft social posts, plan campaigns, manage your calendar and inbox, track mentions and automate replies with Posttu. Includes 12 skills and a hosted MCP connector.
+maintainer: Posttu
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://docs.posttu.com/mcp-simple
+version: "1.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "After enabling the plugin, run hermes mcp login posttu to select a workspace and grant OAuth permissions. Start with Channels Read and Calendar Read for a read-only test."
+  - "Tool calls go to https://posttu.com/api/v1/mcp/simple, count against your Posttu plan and return workspace data to your model provider. The commit pins the package. The hosted tool list can change."
+  - "With permission, tools can publish, edit or delete posts, send replies, moderate messages, change tags, create listening monitors and start automated replies. Hermes treats the server as untrusted and may prompt even for reads."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -833,12 +833,12 @@ class GatewayBusySessionMixin:
         session the text carries the same ``[Name]`` sender label a turn-opening message gets."""
         if not text.strip():
             return text
-        import json
-        from gateway.session import label_shared_sender
+        from gateway.inbound_reply_context import steer_text_with_reply_pointer
 
         source = event.source
-        text = label_shared_sender(
-            source, text, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
+        # Bypasses _prepare_inbound_message_text: keep which bubble a mid-turn reply answers.
+        text = steer_text_with_reply_pointer(
+            text, event, source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
             thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
         origin = {
             "platform": source.platform.value,

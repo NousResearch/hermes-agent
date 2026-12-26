@@ -14,14 +14,6 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 from tui_gateway import server
 
 
-class _ImmediateThread:
-    def __init__(self, *, target, **_kwargs):
-        self._target = target
-
-    def start(self):
-        self._target()
-
-
 def _master_repo(path):
     subprocess.run(["git", "init", "-q", "-b", "master", str(path)], check=True)
     return path
@@ -36,8 +28,16 @@ def _desktop_session(monkeypatch, tmp_path, cwd):
         "id": "1", "method": "session.create", "params": {"cols": 80, "source": "desktop", "cwd": str(cwd)},
     })
     sid = resp["result"]["session_id"]
-    # Patched only after create: session.create starts real Timers (Thread subclasses).
-    monkeypatch.setattr(server.threading, "Thread", _ImmediateThread)
+    # Only the Git probe should run inline. Replacing threading.Thread itself
+    # also ran the Darwin SQLite sidecar scanner's long-lived loop inline.
+    start = server.threading.Thread.start
+
+    def start_probe_inline(thread):
+        if thread.name == "git-meta":
+            return thread.run()
+        return start(thread)
+
+    monkeypatch.setattr(server.threading.Thread, "start", start_probe_inline)
     return db, sid, server._sessions[sid], resp["result"]["stored_session_id"]
 
 

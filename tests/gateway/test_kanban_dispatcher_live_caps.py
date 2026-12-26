@@ -10,12 +10,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import closing
 from unittest.mock import MagicMock
+
+import pytest
 
 from gateway import kanban_watchers as kw
 from gateway import kanban_watchers_dispatcher as kwd
+from gateway.restart_when_idle import cancel_update_pause
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
+from hermes_cli import kanban_db_connect as kbc
+from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli.config import load_config
 
 
@@ -160,3 +166,67 @@ def test_a_managed_null_override_does_not_block_a_later_pause(tmp_path, monkeypa
     _write(cfg_path, "kanban:\n  max_in_progress: 3\n  max_spawn: 0\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_spawn == 0
+
+
+@pytest.mark.parametrize("when", ["pending", "refresh", "decompose", "draining"])
+def test_restart_holds_ready_card_but_keeps_reaping(tmp_path, monkeypatch, caplog, when):
+    """A restart may arrive while the watcher is off the event loop (#176560)."""
+    _home(tmp_path, monkeypatch, "kanban:\n  auto_decompose: true\n")
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_HOME", raising=False)
+    kb.init_db()
+    with closing(kbc.connect()) as conn:
+        card = kb.create_task(conn, title="Next report", assignee="default")
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._running = True
+    runner._restart_requested = when == "pending"
+    runner._draining = when == "draining"
+    runner._kanban_dispatcher_boot = lambda: (load_config, kb, load_config()["kanban"])
+    runner._serving_state = lambda: "running"
+    runner._scale_to_zero_status = lambda *_: None
+    tick = 1
+    reaped, decomposed, spawned = set(), [], []
+    dispatch = kbd.dispatch_once
+
+    def spawn(task, _workspace, **kwargs):
+        spawned.append((tick, task.id))
+        return os.getpid()
+
+    class Dispatcher(kwd._KanbanDispatcher):
+        def refresh_caps(self, load):
+            if when == "refresh" and tick == 1:
+                runner._restart_requested = True
+
+        def auto_decompose_tick(self, limit):
+            decomposed.append(tick)
+            if when == "decompose" and tick == 1:
+                runner._restart_requested = True
+
+    monkeypatch.setattr(kw, "_KanbanDispatcher", Dispatcher)
+    monkeypatch.setattr(kw, "_kanban_dispatch_allowed", lambda: True)
+    monkeypatch.setattr(kbd, "reap_worker_zombies", lambda: reaped.add(tick) or [])
+    monkeypatch.setattr(kbd, "dispatch_once", lambda conn, **kw: dispatch(conn, spawn_fn=spawn, **kw))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(kw.asyncio, "sleep", lambda _: real_sleep(0))
+
+    async def advance(interval):
+        nonlocal tick
+        if tick == kw._HEALTH_WINDOW:
+            with closing(kbc.connect()) as conn:
+                assert kb.get_task(conn, card).status == "ready"
+            if runner._draining:
+                runner._running = False
+            else:
+                assert cancel_update_pause(runner)["cancelled"]
+        elif tick > kw._HEALTH_WINDOW:
+            runner._running = False
+        tick += 1
+
+    runner._sleep_between_ticks = advance
+    caplog.set_level(logging.WARNING, logger=kw.logger.name)
+    asyncio.run(runner._kanban_dispatcher_watcher())
+    resumed = [] if when == "draining" else [kw._HEALTH_WINDOW + 1]
+    assert reaped == set(range(1, kw._HEALTH_WINDOW + 1 + len(resumed)))
+    assert decomposed == ([1] if when == "decompose" else []) + resumed
+    assert spawned == [(tick, card) for tick in resumed]
+    assert "kanban dispatcher stuck" not in caplog.text

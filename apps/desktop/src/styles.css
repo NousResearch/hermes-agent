@@ -1210,7 +1210,8 @@
 
 /* Unset unless the scroller overflows, which leaves `mask-image` below at `none`: a mask that hides
    nothing still costs the compositor an offscreen pass on every frame a spinner inside it draws.
-   Any scroll timeline sets it, since the timeline is inactive while the content fits. */
+   Any scroll timeline sets it, since the timeline is inactive while the content fits. Its animation
+   takes no fill: that would hold the flag after a list scrolled to its end shrinks to fit. */
 @property --scroll-fade-on {
   syntax: '*';
   inherits: false;
@@ -1251,7 +1252,7 @@
   animation:
     scroll-fade-top linear both,
     scroll-fade-bottom linear both,
-    scroll-fade-on linear both;
+    scroll-fade-on linear;
   /* After the shorthand: it resets the timeline. */
   animation-timeline: scroll(self y), scroll(self y), scroll(self y);
   animation-range:

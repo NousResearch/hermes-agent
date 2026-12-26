@@ -176,3 +176,21 @@ def test_custom_openai_proxy_retains_astra63_variants(monkeypatch, provider):
     live = ["gpt-6.3-astra", "gpt-6.3-astra-900k", "gpt-6.3-astra-healthcare"]
     with mock_patch.object(models_mod, "fetch_api_models", return_value=live):
         assert models_mod.provider_model_ids(provider, force_refresh=True) == live
+
+
+def test_astra63_reaches_shared_model_options_payload(monkeypatch):
+    """Desktop, TUI and dashboard consume the same refreshed picker payload."""
+    from hermes_cli.inventory import build_model_options_payload, load_picker_context
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    model = "gpt-6.3-astra"
+    live = ["gpt-4o", model, "gpt-6.3-astra-900k", "gpt-6.3-astra-healthcare", "whisper-1"]
+    with mock_patch.object(models_mod, "fetch_api_models", return_value=live), \
+         mock_patch("agent.models_dev.fetch_models_dev", return_value={}), \
+         mock_patch("hermes_cli.inventory._apply_usage"), \
+         mock_patch("hermes_cli.inventory._apply_limits"):
+        payload = build_model_options_payload(load_picker_context(), refresh=True)
+
+    row = next(row for row in payload["providers"] if row["slug"] == "openai-api")
+    assert row["models"] == ["gpt-4o", model]

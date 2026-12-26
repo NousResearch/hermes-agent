@@ -36,6 +36,7 @@ import {
   endSessionMutation,
   tombstoneSessions
 } from '@/store/session-removal'
+import { $archivedSessions } from '@/store/sidebar-archive'
 
 import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
@@ -74,6 +75,7 @@ beforeEach(() => {
   $sessions.set([])
   $cronSessions.set([])
   $messagingSessions.set([])
+  $archivedSessions.set([])
   $pinnedSessionIds.set([])
   $portalProjectSessions.set({})
   $portalNonExplicitShelfSessions.set({})
@@ -95,6 +97,7 @@ afterEach(() => {
   $sessions.set([])
   $cronSessions.set([])
   $messagingSessions.set([])
+  $archivedSessions.set([])
   $pinnedSessionIds.set([])
   $portalProjectSessions.set({})
   $portalNonExplicitShelfSessions.set({})
@@ -553,6 +556,58 @@ describe('watchSessionPins', () => {
 })
 
 describe('watchSessionPins remote pull', () => {
+  it('unpins an archived-only chat on its own profile and keeps it unpinned', async () => {
+    vi.useFakeTimers()
+
+    try {
+      $archivedSessions.set([row('older', { archived: true, pinned: true, profile: 'research' })])
+      await flush()
+      expect($pinnedSessionIds.get()).toEqual(['older'])
+
+      unpinSession('older')
+      await flush()
+
+      expect(patch).toHaveBeenCalledWith('older', false, 'research')
+      expect($archivedSessions.get()[0]).toMatchObject({ archived: true, pinned: false })
+
+      vi.advanceTimersByTime(11_000)
+      $sessions.set([row('another')])
+      await flush()
+
+      expect($pinnedSessionIds.get()).toEqual([])
+      expect(patch).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an accepted server unpin after the live row rolls off the page', async () => {
+    $archivedSessions.set([row('older', { archived: true, pinned: true, profile: 'research' })])
+    await flush()
+    expect($pinnedSessionIds.get()).toEqual(['older'])
+
+    $sessions.set([row('older', { pinned: false, profile: 'research' })])
+    await flush()
+    $sessions.set([])
+    await flush()
+
+    expect($archivedSessions.get()[0].pinned).toBe(false)
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('ignores live back-fills, hidden rows and another gateway’s archive', async () => {
+    $archivedSessions.set([
+      row('live', { archived: false, pinned: true }),
+      row('hidden', { archived: true, hidden: true, pinned: true }),
+      row('remote', { archived: true, connection_id: 'another', pinned: true })
+    ])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
   it('adopts and durably unpins a backend-only messaging pin', async () => {
     $messagingSessions.set([row('photon-pin', { pinned: true, profile: 'messages', source: 'photon' })])
     await flush()
@@ -1002,7 +1057,11 @@ describe('Portal session caches', () => {
 
       expect($pinnedSessionIds.get()).toEqual([])
       expect(
-        simplifiedPins($portalNoProjectPreviewSessions.get().owner, $pinnedSessionIds.get(), $unconfirmedPinWrites.get())
+        simplifiedPins(
+          $portalNoProjectPreviewSessions.get().owner,
+          $pinnedSessionIds.get(),
+          $unconfirmedPinWrites.get()
+        )
       ).toEqual([])
     } finally {
       vi.useRealTimers()

@@ -1,0 +1,124 @@
+/**
+ * Persisted Chromium switches for the Desktop app: `chromium-flags.json` under
+ * userData, read BEFORE app `ready` (switches only apply pre-launch).
+ *
+ *   { "flags": ["--disable-gpu", "--disable-gpu-compositing"] }
+ *
+ * The crash page writes it when the user picks "Restart with software
+ * rendering", so the choice survives that relaunch and every launch after it,
+ * including launches from an icon that carry no command line. Switches set by
+ * hand belong in `desktop.electron_flags` (renderer-heap-flags.ts). The file is
+ * never written from a renderer.
+ *
+ * Pure + injectable (fs passed in) so it is testable without Electron.
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+export const CHROMIUM_FLAGS_FILENAME = 'chromium-flags.json'
+export const SOFTWARE_RENDERING_FLAGS = ['--disable-gpu', '--disable-gpu-compositing'] as const
+
+/** Hard cap: a runaway file cannot turn the command line into a novel. */
+const MAX_FLAGS = 32
+
+export interface ChromiumFlagsFsLike {
+  readFileSync: (file: string, encoding: BufferEncoding) => string
+  writeFileSync: (file: string, data: string) => void
+  renameSync: (from: string, to: string) => void
+  mkdirSync: (dir: string, options: { recursive: boolean }) => unknown
+}
+
+export function chromiumFlagsPath(userData: string): string {
+  return path.join(userData, CHROMIUM_FLAGS_FILENAME)
+}
+
+/**
+ * Keep only entries that look like a Chromium switch (`--name` or
+ * `--name=value`, no whitespace or control characters). Anything else is
+ * dropped rather than passed through: a typo must not become an argv entry
+ * that Chromium interprets as a URL or a file path.
+ */
+export function sanitizeChromiumFlags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+
+  const seen = new Set<string>()
+  const flags: string[] = []
+
+  for (const entry of raw) {
+    if (typeof entry !== 'string') {
+      continue
+    }
+
+    const flag = entry.trim()
+
+    if (!/^--[A-Za-z0-9][A-Za-z0-9_-]*(=\S*)?$/.test(flag) || seen.has(flag)) {
+      continue
+    }
+
+    seen.add(flag)
+    flags.push(flag)
+
+    if (flags.length >= MAX_FLAGS) {
+      break
+    }
+  }
+
+  return flags
+}
+
+/** Flags from `chromium-flags.json`; a missing or malformed file yields none. */
+export function readChromiumFlags(userData: string, fsLike: ChromiumFlagsFsLike = fs): string[] {
+  let text: string
+
+  try {
+    text = fsLike.readFileSync(chromiumFlagsPath(userData), 'utf8')
+  } catch {
+    return []
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(text)
+    const flags = parsed && typeof parsed === 'object' ? (parsed as { flags?: unknown }).flags : undefined
+
+    return sanitizeChromiumFlags(flags)
+  } catch {
+    return []
+  }
+}
+
+/** Persist `flags` (sanitized, deduped) for every future launch. */
+export function writeChromiumFlags(userData: string, flags: readonly string[], fsLike: ChromiumFlagsFsLike = fs): string[] {
+  const clean = sanitizeChromiumFlags([...flags])
+
+  fsLike.mkdirSync(userData, { recursive: true })
+
+  // Written during a crash loop: a torn file would read as "no flags", so the
+  // old or the new list must always be the one on disk.
+  const target = chromiumFlagsPath(userData)
+  const temp = `${target}.${process.pid}.tmp`
+  fsLike.writeFileSync(temp, `${JSON.stringify({ flags: clean }, null, 2)}\n`)
+  fsLike.renameSync(temp, target)
+
+  return clean
+}
+
+/** Split `--name=value` into the pair `app.commandLine.appendSwitch` wants. */
+export function splitChromiumFlag(flag: string): { name: string; value?: string } {
+  const body = flag.replace(/^--/, '')
+  const eq = body.indexOf('=')
+
+  return eq === -1 ? { name: body } : { name: body.slice(0, eq), value: body.slice(eq + 1) }
+}
+
+/** True when the persisted flags (or the live argv) already turn the GPU off. */
+export function hasSoftwareRenderingFlag(flags: readonly string[]): boolean {
+  return flags.some(flag => splitChromiumFlag(flag).name === 'disable-gpu')
+}
+
+/** Persisted flags plus the software-rendering pair, without duplicates. */
+export function withSoftwareRenderingFlags(flags: readonly string[]): string[] {
+  return sanitizeChromiumFlags([...flags, ...SOFTWARE_RENDERING_FLAGS])
+}

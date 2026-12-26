@@ -135,3 +135,37 @@ test('a terminated-UI page never recommends a rebuild; a broken-install page nam
     /hermes desktop --force-build/
   )
 })
+
+test('the crash page offers only the restarts it was given, and only the page itself can trigger them', async () => {
+  const fired: string[] = []
+  let url = ''
+  let onTitle = (_event: { preventDefault: () => void }, _title: string) => {}
+
+  const win = {
+    loadURL: async (next: string) => void (url = next),
+    webContents: { getURL: () => url, on: (_event: 'page-title-updated', listener: typeof onTitle) => (onTitle = listener) }
+  }
+
+  const ask = (title: string) => onTitle({ preventDefault: () => undefined }, title)
+  const recovery = { restart: () => void fired.push('restart') }
+
+  await loadRendererLoadErrorPage(win, { recovery })
+
+  const html = decodeURIComponent(url)
+  const titles = [...html.matchAll(/document\.title='([^']+)'\+Date\.now\(\)">([^<]+)</g)]
+  assert.deepEqual(titles.map(match => match[2]), ['Restart Hermes'])
+
+  // A button that was not offered does nothing; the offered one runs once.
+  ask('hermes-recovery:software-rendering1')
+  assert.deepEqual(fired, [])
+  await loadRendererLoadErrorPage(win, { recovery })
+  ask(`${titles[0][1]}1`)
+  ask(`${titles[0][1]}2`)
+  assert.deepEqual(fired, ['restart'])
+
+  // Back in the real UI, a chat whose name becomes the window title cannot restart the app.
+  await loadRendererLoadErrorPage(win, { recovery })
+  url = 'file:///dist/index.html'
+  ask(`${titles[0][1]}3`)
+  assert.deepEqual(fired, ['restart'])
+})

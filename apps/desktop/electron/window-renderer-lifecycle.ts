@@ -110,6 +110,8 @@ export interface WindowRendererLifecycleOptions {
   reloadMax?: number
   /** Shared per-process reload budget. Omitted → per-window budget (tests). */
   recentReloadTimesRef?: { current: number[] }
+  /** Timer injection for tests. Default: setImmediate for 0 ms, else setTimeout. */
+  schedule?: (fn: () => void, delayMs: number) => void
   /** Enable bounded auto-reload + visible-error surfacing for main-frame
    *  `did-fail-load` (primary content windows; off by default so OAuth/portal
    *  windows loading remote URLs never auto-reload into a loop). */
@@ -132,6 +134,22 @@ export interface LifecycleWindowLike {
 
 const DEFAULT_RELOAD_WINDOW_MS = 60_000
 const DEFAULT_RELOAD_MAX = 3
+
+/**
+ * Wait before each bounded reload (ms, indexed by reloads already spent in the
+ * window; the last entry repeats). Three immediate reloads used to burn the
+ * whole budget in well under a second, no time for a GPU driver reset or an
+ * antivirus file lock to clear.
+ */
+export const RENDERER_RELOAD_BACKOFF_MS: readonly number[] = [0, 2_000, 6_000]
+
+function defaultSchedule(fn: () => void, delayMs: number): void {
+  if (delayMs <= 0) {
+    setImmediate(fn)
+  } else {
+    setTimeout(fn, delayMs)
+  }
+}
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
 
@@ -283,9 +301,39 @@ export function installWindowRendererLifecycle(
   const { log, reload, onCrashLoopSuppressed, onRendererTerminated } = options.callbacks
   const reloadWindowMs = options.reloadWindowMs ?? DEFAULT_RELOAD_WINDOW_MS
   const reloadMax = options.reloadMax ?? DEFAULT_RELOAD_MAX
+  const schedule = options.schedule ?? defaultSchedule
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
   const contents = win.webContents
+
+  // Spend one reload from the budget. Never reloads from inside the event
+  // handler (Electron warns about re-entrant webContents calls).
+  const scheduleReload = (nowMs: number, failureLabel: string) => {
+    if (typeof reload !== 'function') {
+      return
+    }
+
+    const spent = budgetRef.current.length
+    const delayMs = RENDERER_RELOAD_BACKOFF_MS[Math.min(spent, RENDERER_RELOAD_BACKOFF_MS.length - 1)]
+
+    pushReloadTime(budgetRef.current, nowMs)
+
+    if (delayMs > 0) {
+      log(`[renderer:${kind}] reload ${spent + 1}/${reloadMax} in ${delayMs}ms (progressive back-off)`)
+    }
+
+    schedule(() => {
+      if (win.isDestroyed() || options.isIntentionalTeardown?.() === true) {
+        return
+      }
+
+      try {
+        reload()
+      } catch (error) {
+        log(`[renderer:${kind}] reload after ${failureLabel}: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }, delayMs)
+  }
 
   const onRendererGone = (_event: unknown, details?: RendererLifecycleDetails) => {
     const destroyed = win.isDestroyed() || options.isIntentionalTeardown?.() === true
@@ -341,24 +389,7 @@ export function installWindowRendererLifecycle(
       return
     }
 
-    if (typeof reload !== 'function') {
-      return
-    }
-
-    pushReloadTime(budgetRef.current, nowMs)
-
-    // Deferred: never reload from inside the event handler (see above).
-    setImmediate(() => {
-      if (win.isDestroyed() || options.isIntentionalTeardown?.() === true) {
-        return
-      }
-
-      try {
-        reload()
-      } catch (error) {
-        log(`[renderer:${kind}] reload after crash failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    })
+    scheduleReload(nowMs, 'crash failed')
   }
 
   const onUnresponsive = () => {
@@ -423,24 +454,7 @@ export function installWindowRendererLifecycle(
       return
     }
 
-    if (typeof reload !== 'function') {
-      return
-    }
-
-    pushReloadTime(budgetRef.current, nowMs)
-
-    // Deferred: never reload from inside the event handler (see above).
-    setImmediate(() => {
-      if (win.isDestroyed() || options.isIntentionalTeardown?.() === true) {
-        return
-      }
-
-      try {
-        reload()
-      } catch (error) {
-        log(`[renderer:${kind}] reload after failed load: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    })
+    scheduleReload(nowMs, 'failed load')
   }
 
   contents.on('render-process-gone', onRendererGone)

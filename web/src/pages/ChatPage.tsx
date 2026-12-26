@@ -320,8 +320,13 @@ export default function ChatPage({ isActive = true }: { isActive?: boolean }) {
   const terminalBg = theme.terminalBackground ?? DEFAULT_TERMINAL_BACKGROUND;
   const terminalFg = theme.terminalForeground ?? DEFAULT_TERMINAL_FOREGROUND;
   const terminalTheme = useMemo(
-    () => buildTerminalTheme(terminalBg, terminalFg),
-    [terminalBg, terminalFg],
+    () =>
+      buildTerminalTheme(
+        terminalBg,
+        terminalFg,
+        theme.syntax as Record<string, string> | undefined,
+      ),
+    [terminalBg, terminalFg, theme.syntax],
   );
   // The dashboard keeps ChatPage mounted persistently so the PTY survives tab
   // switches. That is great for ordinary /chat navigation, but it means query

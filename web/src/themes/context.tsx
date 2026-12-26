@@ -372,8 +372,16 @@ function applyTheme(theme: DashboardTheme) {
     ...Object.keys(componentMap),
   ]);
 
+  const mode = theme.mode ?? "auto";
+  const prefersDark =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const effectiveMode = mode === "auto" ? (prefersDark ? "dark" : "light") : mode;
+  const effectivePalette = theme.palettes?.[effectiveMode] ?? theme.palette;
+
   const vars = {
-    ...paletteVars(theme.palette),
+    ...paletteVars(effectivePalette),
     ...typographyVars(theme.typography),
     ...layoutVars(theme.layout),
     ...overrideVars(theme.colorOverrides),

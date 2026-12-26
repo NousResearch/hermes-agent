@@ -424,6 +424,31 @@ def _css_ident(key: Any) -> bool:
     return isinstance(key, str) and key.replace("-", "").replace("_", "").isalnum()
 
 
+def _normalise_palette_block(src: dict[str, Any]) -> dict[str, Any]:
+    """Normalise one light/dark palette block (loose hex or {hex, alpha} layers)."""
+
+    def _layer(key: str, default_hex: str, default_alpha: float = 1.0) -> dict[str, Any]:
+        return _parse_theme_layer(src.get(key), default_hex, default_alpha) or {
+            "hex": default_hex,
+            "alpha": default_alpha,
+        }
+
+    return {
+        "background": _layer("background", "#041c1c"),
+        "midground": _layer("midground", "#ffe6cb"),
+        "foreground": _layer("foreground", "#ffffff", 0.0),
+        "warmGlow": src.get("warmGlow") or "rgba(255, 189, 56, 0.35)",
+        "noiseOpacity": _noise_opacity(src.get("noiseOpacity")),
+    }
+
+
+def _noise_opacity(value: Any) -> float:
+    try:
+        return max(0.0, min(1.0, float(value)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
 def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Normalise a user theme YAML into the wire format ``ThemeProvider`` expects; ``None`` if
     unusable. Accepts the full schema and a loose form (top-level ``colors``, bare hex).
@@ -501,15 +526,33 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
     if not (isinstance(layout_variant, str) and layout_variant in _THEME_LAYOUT_VARIANTS):
         layout_variant = "standard"
 
+    raw_palettes = data.get("palettes")
+    palettes_out: Optional[dict[str, Any]] = None
+    if isinstance(raw_palettes, dict) and raw_palettes:
+        parsed_blocks: dict[str, Any] = {}
+        for mode_key in ("light", "dark"):
+            block = raw_palettes.get(mode_key)
+            if isinstance(block, dict):
+                parsed_blocks[mode_key] = _normalise_palette_block(block)
+        if parsed_blocks:
+            palettes_out = parsed_blocks
+
+    mode = data.get("mode")
+    if mode not in {"light", "dark", "auto"}:
+        mode = "auto"
+
     result: dict[str, Any] = {
         "name": name,
         "label": data.get("label") or name,
         "description": data.get("description", ""),
         "palette": palette,
+        "mode": mode,
         "typography": typography,
         "layout": layout,
         "layoutVariant": layout_variant,
     }
+    if palettes_out:
+        result["palettes"] = palettes_out
     if color_overrides:
         result["colorOverrides"] = color_overrides
     if assets_out:
@@ -518,6 +561,29 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
         result["customCSS"] = custom_css
     if component_styles:
         result["componentStyles"] = component_styles
+
+    syntax_src = data.get("syntax")
+    if isinstance(syntax_src, dict):
+        syntax_out = {
+            k: str(v) for k, v in syntax_src.items() if isinstance(v, str) and v.strip()
+        }
+        if syntax_out:
+            result["syntax"] = syntax_out
+
+    terminal_src = _dict_field(data, "terminal")
+    if terminal_src:
+        terminal_out = {
+            k: v
+            for k, v in terminal_src.items()
+            if isinstance(v, (str, int, float, bool))
+        }
+        if terminal_out:
+            result["terminal"] = terminal_out
+
+    for key in ("terminalBackground", "terminalForeground"):
+        if _nonempty_str(data.get(key)):
+            result[key] = data[key]
+
     return result
 
 

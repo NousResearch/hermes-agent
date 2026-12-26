@@ -175,12 +175,24 @@ def _exec_commands(ctx: CommandContext) -> CommandReply:
     return CommandReply("\n".join(lines), format="markdown")
 
 
+def _exec_theme(ctx: CommandContext) -> CommandReply:
+    """Core /theme — generate, list, apply, export, import or delete dashboard themes."""
+    from hermes_cli.themes import theme_command
+
+    try:
+        return CommandReply(theme_command(ctx.args))
+    except Exception as exc:  # pragma: no cover - defensive
+        return CommandReply(str(exc), data={"error": str(exc)})
+
+
 EXECUTORS: dict[str, Callable[[CommandContext], CommandReply]] = {
     "version": _exec_version,
     "profile": _exec_profile,
     "bundles": _exec_bundles,
     "autoprune": _exec_autoprune,
-    "gateway_help": _exec_help}
+    "gateway_help": _exec_help,
+    "theme": _exec_theme,
+}
 
 
 def resolve_executor(cmd_def: Any) -> Callable[[CommandContext], CommandReply] | None:

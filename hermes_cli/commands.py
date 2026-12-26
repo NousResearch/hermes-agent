@@ -181,6 +181,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
     # Configuration
     CommandDef("config", "Show current configuration", "Configuration",
                cli_only=True),
+    CommandDef("theme", "Generate or apply a dashboard theme from a prompt or screenshot",
+               "Configuration",
+               args_hint="[prompt | list | apply <name> | export <name> [file] | import <file> | delete <name>]",
+               execute="theme", desktop="terminal"),
     CommandDef("model", "Switch model (session-scoped; --global to persist)", "Configuration",
                args_hint="[model|reset] [--provider name] [--reasoning level] [--global|--session] [--refresh] | --runtime [auto|codex_app_server]",
                folded_hints=(("model-runtime", "--runtime [auto|codex_app_server]"),),

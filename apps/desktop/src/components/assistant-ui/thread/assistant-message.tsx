@@ -174,13 +174,17 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
       if (prev.role === 'user') {
         const match = AGENT_MESSAGE_RE.exec(messageContentText(prev.content as never).trim())
 
-        if (!match) {
+        // Only the 🤖 stamp comes from Hermes's own transport, which returns this
+        // reply to the sender. The legacy bracket form is kept for attribution:
+        // its producers route replies through an explicit tool call, so the
+        // reply after it addresses the human. Card yes, fold no.
+        if (!match || match[3]) {
           return null
         }
 
-        const sender = (match[1] || match[3] || 'agent').trim()
+        const sender = (match[1] || 'agent').trim()
 
-        return dispatchedTo(messages.slice(0, j), [match[1], match[2], match[3]]) ? null : sender
+        return dispatchedTo(messages.slice(0, j), [match[1], match[2]]) ? null : sender
       }
     }
 

@@ -188,6 +188,23 @@ describe('inter-agent collapse gate', () => {
     expect(container.querySelector('[data-message-streaming="true"]')).toBeTruthy()
   })
 
+  it('leaves the reply to a legacy bracket delivery expanded', async () => {
+    // The bracket form gets the agent card, but its producers reply through
+    // their own tool, so the next message is addressed to the human.
+    render(
+      <Harness
+        messages={[
+          user('u1', "[Message from agent 'Peer'] [relay from=s1 mode=reply]\n\nplease check the build"),
+          assistant('a1', 'the peer asked about the build; it is green', false)
+        ]}
+      />
+    )
+
+    await screen.findByText('the peer asked about the build; it is green')
+    expect(screen.getByText(/Message from Peer/)).toBeTruthy()
+    expect(screen.queryByText(/Replied to/)).toBeNull()
+  })
+
   it('leaves an ordinary reply expanded', async () => {
     render(<Harness messages={[user('u1', 'ordinary question'), assistant('a1', 'ordinary answer', false)]} />)
 

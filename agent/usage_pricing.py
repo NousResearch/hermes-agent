@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any, Dict, Literal, Optional
 
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
@@ -777,6 +778,32 @@ def prompt_size_reported(response_usage: Any, *, provider: Optional[str] = None,
     return shape is not _ANTHROPIC_USAGE_SHAPE or (
         cache_usage_reported(response_usage, provider=provider, api_mode=api_mode)
         and cache_usage_reported(response_usage, provider=provider, api_mode=api_mode, writes=True))
+
+
+def chat_usage_from_anthropic(native: Any) -> Optional[SimpleNamespace]:
+    """Usage for an Anthropic Messages response re-shaped for the chat-completions interface.
+
+    The same adapter serves Anthropic and other providers on its wire (MiniMax, Nous, custom
+    endpoints, OpenCode Zen), and :func:`normalize_usage` reads the result with whichever shape the
+    provider implies. So it carries both: ``prompt_tokens`` counts cached input the way chat
+    totals do (input + cache read + cache write, as ``bedrock_adapter`` does), and the native
+    fields plus the ``cache_creation`` tier breakdown ride along so the Anthropic shape and 1h
+    cache-write pricing read them unchanged.
+    """
+    if not native:
+        return None
+    input_tokens = _usage_field(native, "input_tokens")
+    output_tokens = _usage_field(native, "output_tokens")
+    cache_read = _usage_field(native, "cache_read_input_tokens")
+    cache_write = _usage_field(native, "cache_creation_input_tokens")
+    prompt_tokens = input_tokens + cache_read + cache_write
+    return SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=output_tokens,
+        total_tokens=prompt_tokens + output_tokens,
+        input_tokens=input_tokens, output_tokens=output_tokens,
+        cache_read_input_tokens=cache_read, cache_creation_input_tokens=cache_write,
+        cache_creation=getattr(native, "cache_creation", None),
+    )
 
 
 def normalize_usage(

@@ -53,3 +53,17 @@ class TestAtomicJsonWrite:
         result = json.loads(target.read_text())
         assert "writer" in result
         assert len(result["data"]) == 100
+
+
+def test_atomic_json_write_can_skip_fsync_for_regenerable_files(tmp_path, monkeypatch):
+    import os
+
+    calls = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: calls.append(fd) or real_fsync(fd))
+    target = tmp_path / "heartbeat.json"
+    atomic_json_write(target, {"ok": True}, fsync=False)
+    assert calls == []
+    assert json.loads(target.read_text()) == {"ok": True}
+    atomic_json_write(target, {"ok": True})
+    assert len(calls) == 1

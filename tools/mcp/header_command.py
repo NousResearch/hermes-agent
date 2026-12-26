@@ -17,7 +17,6 @@ import os
 import re
 from collections import deque
 
-from agent.redact import redact_sensitive_text
 from agent.redact_secret_sources import publish_secret_source_values
 from hermes_cli._subprocess_compat import bounded_probe_run, split_command_line
 from hermes_constants import get_hermes_home
@@ -98,6 +97,11 @@ def run_headers_command(server_name: str, command) -> dict[str, str]:
         raise HeadersCommandError(f"MCP server '{server_name}': headers_command cannot be parsed: {exc}")
     if not argv:
         raise HeadersCommandError(f"MCP server '{server_name}': headers_command is empty")
+    from tools.context import HostedToolRefused, require_host_feature  # health: allow PLC0415 -- avoid tools.context cycle
+    try:  # at every run, not only on connect: the profile may move to another host while the session is open
+        require_host_feature("mcp_stdio", f"MCP server '{server_name}' (headers_command)")
+    except HostedToolRefused as exc:
+        raise HeadersCommandError(str(exc))
     try:
         # It mints FOR the served profile: that profile's secrets, never the launch profile's.
         # Bounded: a plain run() can hang past its timeout on Windows when a grandchild holds the pipes.
@@ -110,9 +114,9 @@ def run_headers_command(server_name: str, command) -> dict[str, str]:
         raise HeadersCommandError(f"MCP server '{server_name}': headers_command timed out after "
                                   f"{HEADERS_COMMAND_TIMEOUT_SECONDS}s")
     if proc.returncode != 0:
-        tail = redact_sensitive_text(" ".join((proc.stderr or "").split())[-300:])
-        raise HeadersCommandError(f"MCP server '{server_name}': headers_command exited {proc.returncode}"
-                                  + (f": {tail}" if tail else ""))
+        # Its output stays out: it may hold a token that nothing has registered for masking yet.
+        raise HeadersCommandError(f"MCP server '{server_name}': headers_command exited {proc.returncode}; "
+                                  "run it in a terminal to see why")
     headers = parse_headers_output(server_name, proc.stdout or "")
     _register_for_redaction(server_name, headers)
     return headers

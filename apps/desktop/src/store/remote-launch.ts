@@ -105,10 +105,14 @@ function connMatches(rawConn: string | null | undefined, target: RemoteLaunchTar
   return target.connectionId ? conn === '' || conn === target.connectionId : conn === '' || conn === 'local'
 }
 
+/** A gateway stamps chats with its own profile name, which a mapped Desktop profile does not share. */
+const targetOwnsProfile = (profile: string | null | undefined, target: RemoteLaunchTarget): boolean =>
+  [target.profile, ...(target.remoteProfile ? [target.remoteProfile] : [])].some(own => normalizeProfileKey(own) === normalizeProfileKey(profile))
+
 function rowBelongsToTarget(row: SessionInfo, target: RemoteLaunchTarget): boolean {
   if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) { return false }
   if ((row.profile !== undefined && row.profile !== null && typeof row.profile !== 'string') || (row.connection_id !== undefined && row.connection_id !== null && typeof row.connection_id !== 'string')) { return false }
-  return normalizeProfileKey(row.profile) === normalizeProfileKey(target.profile) && connMatches(row.connection_id, target)
+  return targetOwnsProfile(row.profile, target) && connMatches(row.connection_id, target)
 }
 
 function connectionMatchesTarget(conn: HermesConnection | null | undefined, target: RemoteLaunchTarget): boolean {
@@ -144,17 +148,19 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   setMessages([]); setSelectedStoredSessionId(null)
 }
 
-function selectedBelongsUniquelyToTarget(selected: string | null, allRows: readonly SessionInfo[], target: RemoteLaunchTarget, profile: string): boolean {
+function selectedBelongsUniquelyToTarget(selected: string | null, allRows: readonly SessionInfo[], target: RemoteLaunchTarget): boolean {
   if (!selected) { return false }
   const matches = allRows.filter(row => sessionMatchesStoredId(row, selected))
   if (matches.length === 0 || matches.some(row => !rowBelongsToTarget(row, target))) { return false }
+  // The Desktop name and the mapped one can both be profiles over there, each with this chat id.
+  if (new Set(matches.map(row => normalizeProfileKey(row.profile))).size > 1) { return false }
   const ids = new Set([selected, ...matches.flatMap(row => [row.id, ...(row._lineage_root_id ? [row._lineage_root_id] : []), ...(row._lineage_ids ?? [])])])
   const ownerMatches = (rawConn: string | null | undefined) => {
     const c = (rawConn ?? '').trim()
     return target.connectionId ? c === target.connectionId : c === '' || c === 'local'
   }
   for (const id of ids) {
-    if (!getSessionOwnerHints(id).every(owner => ownerMatches(owner.connectionId) && normalizeProfileKey(owner.targetProfile ?? owner.profile) === profile)) {
+    if (!getSessionOwnerHints(id).every(owner => ownerMatches(owner.connectionId) && targetOwnsProfile(owner.targetProfile ?? owner.profile, target))) {
       return false
     }
   }
@@ -176,8 +182,8 @@ export function flushRemoteLaunchPicture(): void {
   const hasSelected = Boolean(
     selected &&
     savedResumeLastSession(profile, conn ?? undefined) !== false &&
-    sessions.some(row => row.id === selected) &&
-    selectedBelongsUniquelyToTarget(selected, allRows, target, profile)
+    sessions.some(row => sessionMatchesStoredId(row, selected)) &&
+    selectedBelongsUniquelyToTarget(selected, allRows, target)
   )
   const picture: RemoteLaunchPicture = {
     ...targetIdentity(target),
@@ -242,7 +248,8 @@ export function installRemoteLaunchBoot(bootAtom: { subscribe: (fn: (b: { error:
     const pic = target ? readPicture() : null
     const sessions = pic && target && matchesTarget(pic, target) ? pic.sessions.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS) : []
     if (!pic || sessions.length === 0) { removePictureKey(); return false }
-    const hasLast = typeof pic.lastSessionId === 'string' && sessions.some(row => row.id === pic.lastSessionId)
+    const last = pic.lastSessionId
+    const hasLast = typeof last === 'string' && sessions.some(row => sessionMatchesStoredId(row, last))
     provisionalIds.clear()
     for (const row of sessions) {
       provisionalIds.add(row.id)

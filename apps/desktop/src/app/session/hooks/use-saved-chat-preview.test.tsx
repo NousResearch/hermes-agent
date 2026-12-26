@@ -2,6 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import {
   $messages,
   $selectedStoredSessionId,
@@ -45,6 +46,8 @@ afterEach(() => {
   setMessages([])
   setSelectedStoredSessionId(null)
   setSessions([])
+  $remoteLaunchActive.set(false)
+  $remoteLaunchPicture.set(null)
   $sessionResumeRequest.set(null)
   _resetSessionOwnerHintsForTests({ storage: true })
   window.history.replaceState(null, '', '/')
@@ -106,4 +109,21 @@ it.each([
   showReopenedChat('twin')
 
   expect(shown()).toEqual(expected)
+})
+
+it('shows a compressed chat saved for a remote launch under any of its ids, and no other chat', () => {
+  $remoteLaunchActive.set(true)
+  $remoteLaunchPicture.set({
+    lastMessages: said('saved'),
+    lastSessionId: 'root',
+    sessions: [makeSessionInfo({ _lineage_root_id: 'root', id: 'tip' }), makeSessionInfo({ id: 'two' })]
+  } as never)
+
+  const messagesFor = (id: string) => {
+    showReopenedChat(id)
+
+    return shown()
+  }
+
+  expect(['root', 'tip', 'two'].map(messagesFor)).toEqual([['saved'], ['saved'], []])
 })

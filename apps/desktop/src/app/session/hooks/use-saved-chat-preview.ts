@@ -36,7 +36,11 @@ function resumeOwner(storedSessionId: string) {
 function savedMessages(storedSessionId: string) {
   if ($remoteLaunchActive.get()) {
     const pic = $remoteLaunchPicture.get()
-    return pic && pic.lastSessionId === storedSessionId ? pic.lastMessages : []
+    const last = pic?.lastSessionId
+    // A compressed chat keeps its older ids: the list can open it under another one than it was saved with.
+    const sameChat = pic?.sessions.some(row => [last, storedSessionId].every(id => id && sessionMatchesStoredId(row, id)))
+
+    return pic && sameChat ? pic.lastMessages : []
   }
 
   const owner = resumeOwner(storedSessionId)

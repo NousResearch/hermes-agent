@@ -301,6 +301,54 @@ describe('remote-launch single picture', () => {
     expect(localStorage.getItem(KEY)?.includes('"s2"') ?? false).toBe(keeps)
   })
 
+  it('saves and reopens a chat whose rows carry the profile the gateway maps this one to', () => {
+    const target = mkTarget({ profile: 'mara', remoteProfile: 'work' })
+    const chat = { id: 'c1', connection_id: 'conn-a', profile: 'work' }
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+
+    try {
+      requestSessionResume('c1', { connectionId: 'conn-a', profile: 'work' })
+      saveLive(target, [chat, { id: 'other', connection_id: 'conn-a', profile: 'dad' }], 'c1', [{ id: 'm1', role: 'user', parts: [] }])
+
+      _resetRemoteLaunchForTests()
+      $connection.set(null)
+      $gatewayState.set('connecting')
+      setSessions([])
+      setupDesktop(target)
+      expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+      expect($sessions.get().map(s => s.id)).toEqual(['c1'])
+      expect($activeGatewayProfile.get()).toBe('mara')
+      expect($remoteLaunchPicture.get()?.lastSessionId).toBe('c1')
+      expect($remoteLaunchPicture.get()?.lastMessages.map(m => m.id)).toEqual(['m1'])
+
+      // The gateway's own `mara` holds the same id: which one was open is not known, so neither is reopened.
+      _resetSessionOwnerHintsForTests({ storage: true })
+      saveLive(target, [chat, { ...chat, profile: 'mara' }], 'c1', [{ id: 'm2', role: 'user', parts: [] }])
+      expect(JSON.parse(localStorage.getItem(KEY)!)).toMatchObject({ lastMessages: [], lastSessionId: null })
+    } finally {
+      _resetSessionOwnerHintsForTests({ storage: true })
+    }
+  })
+
+  it('saves and reopens a compressed chat that was opened under an older id', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 'tip', _lineage_ids: ['root', 'tip'], _lineage_root_id: 'root', connection_id: 'conn-a' }], 'root', [
+      { id: 'm1', role: 'user', parts: [] }
+    ])
+
+    _resetRemoteLaunchForTests()
+    $connection.set(null)
+    $gatewayState.set('connecting')
+    setSessions([])
+    setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    expect($remoteLaunchPicture.get()?.lastSessionId).toBe('root')
+    expect($remoteLaunchPicture.get()?.lastMessages.map(m => m.id)).toEqual(['m1'])
+  })
+
   it('retry drops provisional UI and picture without latching invalidation so later connect saves fresh state', () => {
     const target = mkTarget()
     setupDesktop(target)

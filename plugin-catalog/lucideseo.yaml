@@ -1,0 +1,18 @@
+name: lucideseo
+title: LucideSEO
+repo: https://github.com/lucideseo/agent-plugin
+sha: "10329310df89fb2a0224c052bf4fe52957eb6ea0"
+version: "1.1.0"
+description: "SEO and AEO for your agent through LucideSEO's hosted MCP server (Streamable HTTP at https://mcp.lucideseo.com): the keywords and AI questions your buyers ask, sorted by buying intent; pages written in your voice to review, approve and export; site health issues; Google rankings; and how often ChatGPT, Claude and Gemini mention you compared with competitors. Bundles one skill that tells the agent how to use the tools. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code and no telemetry; every tool call goes to mcp.lucideseo.com and needs a LucideSEO account (sign in with OAuth: dynamic client registration and PKCE, through `hermes mcp login lucideseo`; or an API key header). Eleven tools only read. Four change data in the user's LucideSEO workspace: shortlist or dismiss a keyword opportunity, approve a page, record where a page went live, and ask LucideSEO to write a page (uses one page from the plan). The package marks the server untrusted, so Hermes asks before the tools run (every tool in Hermes 1.0 and later; those four in earlier versions, because the eleven read tools are annotated read-only). The skill also asks the user before every page request and before editing code from exported pages, site fixes or free tool build prompts, and never deploys, pushes or merges on its own. No tool can publish to, edit or delete anything on the user's website, and Google Search Console data is never sent to the agent. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: LucideSEO
+tier: community
+category: tools
+docs_url: https://github.com/lucideseo/agent-plugin/blob/10329310df89fb2a0224c052bf4fe52957eb6ea0/README.md
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

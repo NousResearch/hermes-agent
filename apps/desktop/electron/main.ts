@@ -372,6 +372,7 @@ import { createLaunchedProfileHost } from './launched-profile-host'
 import { purgeLegacyPortalCookiesOnce } from './legacy-portal-cookie-purge'
 import { fetchLinkTitle, resolveFaviconCached } from './link-metadata'
 import { CHROMIUM_LOG_FILENAME, enableLinuxCrashDiagnostics, linuxCrashDiagnostics } from './linux-crash-diagnostics'
+import { withoutOwnDesktopName } from './linux-desktop-name'
 import {
   clearLinuxGpuBootMarker,
   createLinuxGpuBootWindow,
@@ -2150,16 +2151,15 @@ function loadWindowUrl(win, url, label) {
 const EXTERNAL_OPEN_DEPS: ExternalOpenDeps = {
   isWsl: IS_WSL,
   spawn: (cmd, args, opts) => spawn(cmd, args, opts),
-  openExternal: url => shell.openExternal(url),
+  openExternal: url => withoutOwnDesktopName(() => shell.openExternal(url)),
   openFile: openExternalFile,
   openLocalPath: openLocalFilesystemPath,
   notifyFailure: broadcastOpenFailed,
   log: rememberLog
 }
 
-// Deps for the pre-open stat guard (see openExternalFile): a miss is
-// broadcast with the 'missing-file' code so the dialog shows file-not-found
-// copy; other stat failures only log.
+// Deps for the pre-open stat guard (see openExternalFile): a miss is broadcast with the
+// 'missing-file' code so the dialog shows file-not-found copy; other stat failures only log.
 const GUARD_REPORT_DEPS = {
   log: rememberLog,
   reportMissing: (rawUrl: string, message: string) => broadcastOpenFailed(rawUrl, message, 'missing-file')
@@ -2275,7 +2275,7 @@ async function openLocalFilesystemPath(rawPath: string): Promise<boolean> {
   }
 
   try {
-    const errorMessage = isLaunchableLocalPath(localPath) ? 'launchable file type' : await shell.openPath(localPath)
+    const errorMessage = isLaunchableLocalPath(localPath) ? 'launchable file type' : await withoutOwnDesktopName(() => shell.openPath(localPath))
 
     if (!errorMessage) {
       return true
@@ -7236,7 +7236,7 @@ const hermesCloud = createHermesCloudRuntime({
   },
   postJson: (url, body, opts) => postJsonNoAuth(url, body, opts),
   fetchJson: (url, token, options) => fetchJson(url, token, options),
-  openExternal: url => shell.openExternal(url),
+  openExternal: url => withoutOwnDesktopName(() => shell.openExternal(url)),
   localGateway: () =>
     isLightVariant() || shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), LOCAL_CONNECTION_ID) ? null : localGatewayCall,
   localGatewayDescriptor: isLightVariant() ? undefined : () => localGatewayDescriptor(true).catch(() => null),

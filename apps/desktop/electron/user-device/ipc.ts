@@ -55,7 +55,9 @@ const STRIPPED_ENV = [
   /^npm_config_/i,
   /^npm_package_/i,
   /^pnpm_config_/i,
-  /^ELECTRON_/i
+  /^ELECTRON_/i,
+  // Hermes's own desktop name: see linux-desktop-name.ts.
+  /^CHROME_DESKTOP$/
 ]
 
 export function deviceExecEnv(

@@ -61,6 +61,7 @@ describe('deviceExecEnv', () => {
       {
         AWS_ACCESS_KEY_ID: 'a',
         AWS_SECRET_ACCESS_KEY: 's',
+        CHROME_DESKTOP: 'com.nousresearch.hermes.desktop',
         DB_PASSWORD: 'p',
         GITHUB_TOKEN: 'g',
         GOOGLE_APPLICATION_CREDENTIALS: '/c.json',

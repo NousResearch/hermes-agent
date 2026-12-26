@@ -23,6 +23,7 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
+import { withoutOwnDesktopName } from './linux-desktop-name'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
 
 export interface FsIpcDeps {
@@ -119,7 +120,7 @@ export function registerFsIpc({
 
     try {
       await fs.promises.mkdir(dir, { recursive: true })
-      const error = await shell.openPath(path.normalize(dir))
+      const error = await withoutOwnDesktopName(() => shell.openPath(path.normalize(dir)))
 
       return error ? { ok: false, error } : { ok: true }
     } catch (error) {

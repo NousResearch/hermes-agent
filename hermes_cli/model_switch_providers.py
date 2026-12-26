@@ -357,6 +357,12 @@ def _skip(seen: set, excluded: set, *keys: str) -> bool:
     return any(k in seen for k in lowered) or any(k in excluded for k in lowered)
 
 
+def _picker_label(slug: str, fallback: str) -> str:
+    """Canonical picker labels outrank aliases shared through a models.dev entry."""
+    from hermes_cli.models import _PROVIDER_LABELS
+    return _PROVIDER_LABELS.get(slug, fallback)
+
+
 def _iter_builtin_candidates(models_dev_data: dict, excluded: set, seen: set):
     """Yield ``(hermes_id, mdev_id, pconfig, env_vars)`` for section-1 rows.
 
@@ -864,7 +870,7 @@ class _PickerBuild:
             return False
         self.seen_slugs.update(key.lower() for key in (slug, *aliases))
         if self.for_picker:
-            name = get_label(slug)
+            name = _picker_label(slug, get_label(slug))
             self.results.append({
                 "slug": slug, "name": name, "is_current": self.current_provider in (slug, *aliases),
                 "is_user_defined": False, "models": [], "total_models": 0, "source": "hermes",
@@ -888,6 +894,7 @@ class _PickerBuild:
     def add_builtin_row(
         self, slug: str, name: str, is_current: bool, model_ids: list, source: str, *, uncapped_ok: bool = True,
     ) -> None:
+        name = _picker_label(slug, name)
         row = {
             "slug": slug, "name": name, "is_current": is_current, "is_user_defined": False,
             "models": _cap_models(model_ids, self.max_models, slug if uncapped_ok else ""),

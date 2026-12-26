@@ -158,6 +158,34 @@ def test_distinct_kimi_china_credential_still_listed(monkeypatch):
     assert "kimi-coding-cn" in slugs    # distinct China endpoint preserved
 
 
+def test_kimi_rows_keep_distinct_canonical_labels_with_shared_overlay(monkeypatch):
+    """A models.dev-keyed overlay must not rename the regional Kimi row."""
+    from hermes_cli import models_catalog_static
+    from hermes_cli.providers import HermesOverlay
+
+    _stub_kimi_discovery(
+        monkeypatch,
+        canonical=[
+            models_catalog_static.ProviderEntry("kimi-coding", "Kimi / Kimi Coding Plan", "desc"),
+            models_catalog_static.ProviderEntry("kimi-coding-cn", "Kimi / Moonshot (China)", "desc"),
+        ],
+    )
+    monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **k: {})
+    monkeypatch.setattr("agent.models_dev.get_provider_info", lambda _pid: None)
+    monkeypatch.setattr(
+        "hermes_cli.providers.HERMES_OVERLAYS",
+        {"kimi-for-coding": HermesOverlay(base_url_env_var="KIMI_BASE_URL")},
+    )
+    monkeypatch.setenv("KIMI_API_KEY", "sk-test-kimi")
+    monkeypatch.setenv("KIMI_CN_API_KEY", "sk-test-kimi-cn")
+
+    rows = model_switch.list_authenticated_providers(max_models=10)
+    labels = {row["slug"]: row["name"] for row in rows}
+
+    assert labels["kimi-coding"] == "Kimi / Kimi Coding Plan"
+    assert labels["kimi-coding-cn"] == "Kimi / Moonshot (China)"
+
+
 def test_non_blocking_listing_opens_no_socket(monkeypatch, tmp_path):
     """#74003: ``non_blocking_catalogs=True`` must not run a single live catalog probe in the calling
     thread — not the per-provider ``/models`` prefetch and not OpenRouter's curated-catalog GET —

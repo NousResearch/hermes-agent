@@ -34,6 +34,38 @@ def test_every_profile_subcommand_has_a_dispatch_entry():
     assert set(groups[0].choices) == set(profile_cmd.PROFILE_ACTIONS) - {None}
 
 
+def test_delete_settles_identity_when_the_profile_owns_a_state_db(profile_env, capsys):
+    """A profile that ran sessions has its own state.db; deleting it must settle identity cleanly.
+
+    The delete tombstones the home before the purge, and the resurrection guard refuses to reopen
+    a tombstoned home's store, so the purge used to report ``Named profile home does not exist``
+    and leave a pending settlement whose retry could never succeed either.
+    """
+    import json
+    from unittest.mock import patch
+
+    from hermes_cli.profiles import create_profile, delete_profile, get_profile_dir
+    from persistence_assembly import open_persistence, profile_scope
+
+    create_profile("gone", no_alias=True)
+    create_profile("keepme", no_alias=True)
+    root = profile_env / ".hermes"
+    scope = str(root / "sessions")
+    with open_persistence(profile_scope(home=root)) as store:
+        for key in ("agent:gone:feishu:dm:chatA", "agent:keepme:feishu:dm:chatB"):
+            store.routing.upsert_routing_entry(key, json.dumps({"session_key": key}), routing_scope=scope)
+    with open_persistence(profile_scope(home=get_profile_dir("gone")), eager=True):
+        pass  # the profile's own state.db, as any session run on it leaves behind
+    assert (get_profile_dir("gone") / "state.db").exists()
+
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), \
+         patch("hermes_cli.profiles._live_default_multiplexer", return_value=False):
+        delete_profile("gone", yes=True)  # raises ProfileIdentitySettlementPending on failure
+
+    assert "identity purge failed" not in capsys.readouterr().err
+    assert not get_profile_dir("gone").exists()
+    with open_persistence(profile_scope(home=root)) as check:
+        assert set(check.routing.load_routing_entries(routing_scope=scope)) == {"agent:keepme:feishu:dm:chatB"}
 
 
 def test_purge_identity_exits_nonzero_when_settlement_stays_pending(

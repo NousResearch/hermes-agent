@@ -90,6 +90,26 @@ class TestFireOverdueJobs:
         assert fire_overdue_jobs(provider) == 0
         assert provider.fired == []
 
+    def test_job_catch_up_off_skips_and_rearms(self, tmp_cron_dir):
+        """A job that opted out of catch-up must not fire hours late via the backstop."""
+        job = create_job(prompt="p", schedule="every 1h", catch_up=False)
+        _park_in_past(job["id"], minutes=30)
+        provider = RecordingProvider()
+        assert fire_overdue_jobs(provider) == 0
+        assert provider.fired == []
+        rearmed = get_job(job["id"])
+        assert rearmed is not None and rearmed["next_run_at"] > _hermes_now().isoformat()
+
+    def test_per_job_grace_minutes_caps_catch_up(self, tmp_cron_dir):
+        """grace_minutes is the catch-up window: past it the miss is skipped, not fired late."""
+        job = create_job(prompt="p", schedule="0 5 * * *", grace_minutes=15)
+        _park_in_past(job["id"], minutes=120)
+        provider = RecordingProvider()
+        assert fire_overdue_jobs(provider) == 0
+        assert provider.fired == []
+        rearmed = get_job(job["id"])
+        assert rearmed is not None and rearmed["next_run_at"] > _hermes_now().isoformat()
+
     def test_grace_zero_disables(self, tmp_cron_dir, monkeypatch):
         monkeypatch.setattr(
             "cron.scheduler_provider._misfire_grace_minutes", lambda: 0.0

@@ -22,6 +22,7 @@ from .admissions import AdmissionGate
 from .vocabulary import CRON_REQUEST_PREFIX, OwnerRule
 
 __all__ = [
+    "IDLE_ATTEMPT_PREFIX",
     "ApiBinding",
     "BindingMarks",
     "LegacyAdoptionScan",
@@ -38,6 +39,7 @@ __all__ = [
     "legacy_cron_run_job",
     "local_session_id",
     "room_session_id",
+    "unattempted_user",
 ]
 
 _LEGACY_CRON_RUN_ID = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
@@ -254,6 +256,19 @@ class ApiBinding:
     room_generation: int = 0
 
 
+IDLE_ATTEMPT_PREFIX = 'gateway.idle.v1.'
+
+
+def unattempted_user(stored: str | None, user_at: float) -> bool:
+    """A malformed latch cannot prove it is safe to retry paid work."""
+    if stored is None:
+        return True
+    try:
+        return 0 < float(stored) < user_at
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 @runtime_checkable
 class SessionBindingRepository(Protocol):
     """Local creation receipts, API bindings and the lineage reads (module docstring); the runtime check is an assembly diagnostic only, never contract coverage."""
@@ -271,6 +286,18 @@ class SessionBindingRepository(Protocol):
 
     def reset_target(self, *, epoch: int, parent_session_id: SessionId, entry: Mapping[str, JsonValue]) -> None:
         """A local ``/new``: one write. A missing parent or one ended by compression is ``admission_conflict``; no receipt for its owner is ``storage_unavailable``; a receipt whose tip is not the parent is ``admission_conflict``; running or unknown work on the owner or parent refuses (``session_busy``, ``unknown_execution``). Then the child row ``entry['session_id']`` (``_reset_from`` the parent, the policy's source, model and cwd), the parent ended ``session_reset`` with the conversation generation advanced, the receipt advanced to the child and the owner's runtime generation bumped."""
+        ...
+
+    def claim_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId,
+                   last_active: float, user_at: float, require_visible: bool = False) -> bool:
+        """Record one background attempt per human turn in the current epoch's write transaction.
+
+        A stale epoch or busy ledger refuses. A missing receipt, closing owner, changed or ended
+        target, a turn carried over by compaction, or an unreadable or non-older attempt returns False. The
+        timestamp belongs to the physical target and is removed when that segment is deleted.
+        Restart recovery sets ``require_visible`` to refuse archived or hidden targets in the same
+        write. Cached agents keep their existing idle policy.
+        """
         ...
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:

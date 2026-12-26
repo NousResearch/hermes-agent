@@ -15,6 +15,7 @@ from persistence import (
     SessionWriteGuarded,
     UnknownExecution,
 )
+from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
 from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.conversation.sessions import (
     END_REASON_COMPRESSION,
@@ -133,6 +134,7 @@ class SessionDeleteMixin:
             del workers[execution_id]
         for sid in doomed:
             sessions.pop(sid, None)
+            staged_scope.get("state_meta", {}).pop(IDLE_ATTEMPT_PREFIX + sid, None)
         # A deleted conversation's messages and usage rows leave with its row, in the same transition.
         messages = staged_scope.get("messages", {})
         usage = staged_scope.get("usage", {})

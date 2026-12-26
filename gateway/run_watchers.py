@@ -17,7 +17,8 @@ from typing import Any, Callable, Dict, Optional
 from gateway.run_auto_resume import GatewayAutoResumeMixin
 from gateway.run_common import interruptible_sleep as _interruptible_sleep
 from gateway.run_watchers_idle import (
-    IDLE_ACTION, forget_stretches, has_buffered_input, idle_admitted, idle_due, idle_policy_seconds,
+    IDLE_ACTION, RecoveredIdle, add_recovered, forget_stretches, has_buffered_input,
+    idle_admitted, idle_due, idle_policy_seconds,
 )
 from gateway.session_stall import (
     format_session_stall_notification,
@@ -151,7 +152,9 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         handoff = self.__dict__.setdefault("_cache_expiry_handoff", {})
         settled = self.__dict__["_cache_expiry_scan_settled"] = asyncio.Event()
         try:
-            for key, live_agent, action in await asyncio.to_thread(self._cache_expiry_due_keys, set(jobs)):
+            due = await asyncio.to_thread(self._cache_expiry_due_keys, set(jobs))
+            add_recovered(self, jobs, due, slots, _CACHE_EXPIRY_CONCURRENCY)
+            for key, live_agent, action in due:
                 if key in jobs:  # a release job registered while the scan ran: it runs the action claimed here
                     handoff[key] = action
                     continue
@@ -176,7 +179,14 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 if entry is None or entry.origin is None or entry.session_id != claimed_session:
                     return
                 with self._profile_scope_for_source(entry.origin):
+                    if isinstance(live_agent, RecoveredIdle):
+                        if (authority is not live_agent.authority or entry.origin is not live_agent.source
+                                or not live_agent.available()):
+                            return
+                        owner = live_agent.item.owner_id  # /new keeps the creating session's claim gate.
                     live = authority.sessions.get(owner) if authority is not None else None
+                    if isinstance(live_agent, RecoveredIdle) and (live is None or live.claim_gate.locked()):
+                        return
                     # The FIFO claim waits on ``claim_gate`` (as behind ``/compress``): a message
                     # arriving mid-summary starts its turn on the compacted history, not the old one.
                     async with live.claim_gate if live is not None else contextlib.nullcontext():
@@ -214,6 +224,8 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             return
         if action == IDLE_ACTION:
             await self._compact_idle_session(key, entry, live_agent, history)
+            if isinstance(live_agent, RecoveredIdle):
+                live_agent.requeue_if_deferred()
             return
         await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER,
                                            session_agent=live_agent)
@@ -224,7 +236,10 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         stored transcript, then the cache-edge pipeline with the ``idle`` trigger. Silent on the chat; the
         outcome (a refusal or failure included) goes to the log."""
         from agent.compaction.conversation_compression_manual import CompressRequest
-        if not await asyncio.to_thread(idle_admitted, live_agent, history):
+        recovered = live_agent if isinstance(live_agent, RecoveredIdle) else None
+        admitted = (await recovered.admits(history) if recovered else
+                    await asyncio.to_thread(idle_admitted, live_agent, history))
+        if not admitted:
             logger.debug("Background idle compaction skipped (idle gates refuse): session=%s", key)
             return
         # Re-checked here, not only at the claim: the job may have waited for a slot behind other summaries.
@@ -232,8 +247,12 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             return
         reply = await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=IDLE_ACTION,
                                                    session_agent=live_agent)
+        if recovered and not recovered.dispatched:
+            logger.debug("Background idle compaction skipped (recovery refused): session=%s", key)
+            return
+        seconds = recovered.ready_at - recovered.item.last_active if recovered else idle_policy_seconds(live_agent)
         logger.info("Background idle compaction: session=%s idle_after=%ss result=%s",
-                    key, idle_policy_seconds(live_agent), " | ".join(str(reply or "").splitlines()[:2]))
+                    key, int(seconds), " | ".join(str(reply or "").splitlines()[:2]))
 
     def _compact_then_release(self, key: str, agent) -> bool:
         """An agent-cache eviction (idle TTL, LRU cap): a budget ends at its keep-alives or at the release,

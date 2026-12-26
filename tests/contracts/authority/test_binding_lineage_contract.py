@@ -156,6 +156,80 @@ def test_compression_steps_of_another_identity_are_not_adoptable(backend, scope_
     assert store_a.bindings.compression_adoptable(store_a.bindings.receipt(sid)) is False
 
 
+def test_claim_idle_fences_the_target_and_retires_the_attempt(backend, scope_a):
+    # CONTRACT: claim_idle refuses a changed or closing conversation, then records one attempt per user.
+    from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
+    from tests.contracts._scopes import MEDIA_ROOT
+
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    store.messages.append(sid, NewMessage(role="user", content="hello"))
+    last = store.sessions.last_active(sid)
+    assert last is not None
+    key = IDLE_ATTEMPT_PREFIX + sid
+
+    def claim(stamp):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid, last_active=stamp, user_at=last)
+
+    assert not claim(last - 1)
+    store.runtime.store_viewer_close(epoch, session_id=sid, record="closing")
+    assert not claim(last)
+    assert store.runtime.forget_viewer_close(epoch, session_id=sid, record="closing")
+    assert store.state_meta.get(key) is None
+    assert claim(last)
+    assert not claim(last)
+    assert store.state_meta.get(key) == str(last)
+    assert sid in store.sessions.delete(sid, media_root=MEDIA_ROOT)
+    assert store.state_meta.get(key) is None
+
+
+def test_claim_idle_checks_visibility_only_for_recovery(backend, scope_a):
+    # CONTRACT: a visibility change before the write must not consume the recovered turn.
+    from persistence.authority.bindings import IDLE_ATTEMPT_PREFIX
+
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    store.messages.append(sid, NewMessage(role="user", content="hello"))
+    user_at = store.sessions.last_active(sid)
+
+    def claim(require_visible):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid,
+                                         last_active=store.sessions.last_active(sid), user_at=user_at,
+                                         require_visible=require_visible)
+
+    store.sessions.set_archived(sid, True)
+    assert not claim(True)
+    store.sessions.set_archived(sid, False)
+    store.sessions.set_hidden(sid, True)
+    assert not claim(True)
+    assert store.state_meta.get(IDLE_ATTEMPT_PREFIX + sid) is None
+    assert claim(False)
+
+
+def test_claim_idle_distinguishes_carried_turn_from_undo(backend, scope_a):
+    # CONTRACT: claim_idle rejects a carried user turn, but an undo after new input is unrelated.
+    store = backend.open(scope_a)
+    epoch, sid, _ = _local(store)
+    carried = NewMessage(role="user", content="kept", timestamp=200.0)
+    store.messages.append(sid, NewMessage(role="user", content="old", timestamp=100.0))
+    store.messages.append(sid, carried)
+    summary = NewMessage(role="user", content="summary", compressed_summary=True, timestamp=150.0)
+    store.messages.compact(sid, [summary, carried], carried_tail_count=1)
+
+    def claim(user_at):
+        return store.bindings.claim_idle(epoch=epoch, session_id=sid, target_id=sid,
+                                         last_active=store.sessions.last_active(sid), user_at=user_at)
+
+    assert not claim(200.0)
+    store.messages.append(sid, NewMessage(role="user", content="new", timestamp=300.0))
+    store.messages.append(sid, NewMessage(role="assistant", content="ok", timestamp=301.0))
+    store.messages.append(sid, NewMessage(role="user", content="undo", timestamp=400.0))
+    rewind = store.messages.rewind_user_turn(sid, -1)
+    assert rewind.prefix[-1]["content"] == "ok"
+    assert claim(300.0)
+    assert not claim(300.0)
+
+
 def test_end_idle_stamps_only_an_idle_open_target(backend, scope_a):
     # CONTRACT: ``end_idle``: 0 for an ended row; 1 for the idle open target, stamped with the reason.
     store_a = backend.open(scope_a)

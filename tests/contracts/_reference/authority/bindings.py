@@ -18,6 +18,8 @@ from typing import Any, Optional
 from persistence import AuthorityRefusal, PermanentStoreError, ProfileScope, ProofRejected, SessionId
 from persistence.authority.bindings import (
     BindingMarks,
+    IDLE_ATTEMPT_PREFIX,
+    unattempted_user,
     LegacyAdoptionScan,
     LocalLineage,
     NewSessionBinding,
@@ -299,6 +301,40 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             state.failpoints.hit(BETWEEN_ROUTE_AND_RECEIPT)
             meta[RECEIPT_PREFIX + sid] = receipt
         return ReservedBinding(binding=_to_binding(receipt), created=True)
+
+    def claim_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId,
+                   last_active: float, user_at: float, require_visible: bool = False) -> bool:
+        from persistence import RowVisibility
+        from ..conversation.sessions import InMemorySessionRepository
+        from ..conversation.transcript_store import transcripts_of
+        from .mutation_commands import VIEWER_CLOSE_PREFIX
+
+        state, scope = self._state(), self._backend.scope
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            meta, sessions = staged.authority["meta"], staged.scope.get("sessions", {})
+            if RECEIPT_PREFIX + session_id not in meta or VIEWER_CLOSE_PREFIX + session_id in meta:
+                return False
+            if local_physical_target(self._backend, scope, meta, sessions, session_id) != target_id:
+                return False
+            _require_idle(self._backend, scope, staged.authority, sessions, [session_id, target_id])
+            row = sessions.get(target_id)
+            if row is None or row["ended_at"] is not None or (require_visible and (row["archived"] or row["hidden"])):
+                return False
+            if InMemorySessionRepository(self._backend).last_active(target_id) != last_active:
+                return False
+            transcript = transcripts_of(self._backend, scope).get(target_id)
+            rows = transcript.rows if transcript else ()
+            if (any(r.visibility is RowVisibility.ACTIVE and r.message.compressed_summary for r in rows)
+                    and any(r.visibility is not RowVisibility.ACTIVE and r.message.role == "user"
+                            and r.epoch == user_at for r in rows)):
+                return False
+            markers = staged.scope.setdefault("state_meta", {})
+            key = IDLE_ATTEMPT_PREFIX + target_id
+            if not unattempted_user(markers.get(key), user_at):
+                return False
+            markers[key] = str(user_at)
+            return True
 
     def end_idle(self, *, epoch: int, session_id: SessionId, target_id: SessionId, reason: str) -> int:
         from ..conversation.transcript_store import advance_conversation_generation

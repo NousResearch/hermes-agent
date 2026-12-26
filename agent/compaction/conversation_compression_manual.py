@@ -77,6 +77,16 @@ def estimate_request_tokens(agent: Any, messages: Sequence[dict[str, Any]]) -> i
         tools=getattr(agent, "tools", None) or None)
 
 
+def _context_compressor(agent: Any) -> Any:
+    return getattr(agent, "context_compressor", None)
+
+
+def has_compression_window(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """Accept engines without a window check. An explicit refusal skips the attempt."""
+    check = getattr(_context_compressor(agent), "has_content_to_compress", None)
+    return not callable(check) or check(messages) is not False
+
+
 def compress_now(
     agent: Any, history: Sequence[dict[str, Any]], request: CompressRequest, *,
     system_message: Any = None, task_id: str = "default", skip_without_window: bool = False,
@@ -119,9 +129,8 @@ def compress_now(
         report = summarize_compress_preview(before, request.partial, request.keep_last, request.focus_topic, before_tokens)
         return CompressResult("preview", before, before, before_tokens, before_tokens, request, lines=report["lines"])
 
-    compressor = getattr(agent, "context_compressor", None)
-    has_content = getattr(compressor, "has_content_to_compress", None)
-    if skip_without_window and callable(has_content) and has_content(head) is False:
+    compressor = _context_compressor(agent)
+    if skip_without_window and not has_compression_window(agent, head):
         return CompressResult("nothing_to_do", before, before, before_tokens, before_tokens, request)
     # An in-place commit archives every durable row under the lease watermark, the kept tail's included, so
     # it must store the tail again itself. It gets copies because the insert writes row ids onto them. A copy

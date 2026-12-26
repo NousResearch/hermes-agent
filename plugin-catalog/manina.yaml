@@ -1,0 +1,18 @@
+name: manina
+title: Manina AI
+repo: https://github.com/Manina-AI/manina
+sha: 5cde04d19ee1700e971ec0707927befb34f8b1c4
+subdir: integrations/hermes
+description: "Use a real iPhone or Android phone from Hermes with the manina command line, no extra hardware: an iPhone mirrors its screen to a Mac or Windows PC over AirPlay and takes taps over Bluetooth; an Android phone connects over adb. Agent Plugins v1 package (plugin.json + mcp.json + skills/phone), configuration only; the manina MCP server runs over stdio with npx (devices, screen, tap, press, drag, swipe, type, back, home, wait, find, push, and run/runs/stop to hand a whole goal to Manina's own phone model), and the phone skill teaches the look-act loop and when to stop and ask; it asks the user to sign in to a Manina account first and, once signed in, hands planned steps to `run`. Disclosure — `npx -y manina@0.2.15` installs the manina npm package (a launcher published with npm provenance by the repository's release workflow), which on first start downloads the matching manina program from the repository's GitHub Release (built by that workflow at the v0.2.15 tag, with build provenance attestations) and checks its SHA-256 against the SHA256SUMS inside the npm package, written by the same workflow before publishing and frozen per npm version, so a replaced release asset fails. The plugin starts it with usage stats and the update check off (MANINA_TELEMETRY=0, MANINA_NO_UPDATE_CHECK=1) and never updates it. The program runs a local server on 127.0.0.1 (token in a 0600 file in its config dir; exits when unused) that holds the phones and keeps a local record of runs. The direct tools (screen, tap, type, swipe and the rest) send nothing to Manina's servers. `find` (the skill's way to tap) sends a screen picture and the target's description to Manina's service, and `run` sends the goal and screen pictures; both need `manina login` (session kept by the CLI in its own config dir, mode 0600) and are billed to the user's Manina account. `push` reads a file the agent names on this computer and copies it to the phone (adb on Android; on iPhone served once on the local Wi-Fi at an unguessable address). Tools act on a real phone at full trust, so Hermes does not ask before each tap; the skill asks before sending, posting, paying, deleting or signing out, and a config.yaml manina entry with trust: untrusted makes Hermes ask before every call."
+maintainer: onehumanbeing
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/Manina-AI/manina/blob/main/docs/mcp.md
+version: "0.2.15"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

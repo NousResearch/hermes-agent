@@ -25,7 +25,8 @@ def _show_managed_banner() -> None:
         return
     print()
     print(color(
-        f"  ⚷ Some settings are managed by your administrator ({managed_scope.get_managed_dir()}) "
+        f"  ⚷ Some settings are managed by your administrator "
+        f"({' + '.join(managed_scope.managed_policy_sources()) or managed_scope.get_managed_dir()}) "
         f"and cannot be changed", Colors.YELLOW, Colors.BOLD))
     for label, keys in (("config", managed_keys), ("env", managed_env)):
         if keys:

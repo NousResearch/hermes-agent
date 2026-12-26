@@ -45,14 +45,17 @@ import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
+  isLocalFilesystemImageTarget,
   isMarkdownDocumentPath,
+  isRelativeFileLinkTarget,
   mediaImagePathFromMarkdownHref,
   mediaKind,
+  mediaMarkdownHref,
   mediaName,
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { previewMarkdownHref, previewTargetFromMarkdownHref } from '@/lib/preview-targets'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
@@ -89,12 +92,56 @@ const mathPlugin = createMemoizedMathPlugin({ singleDollarTextMath: true })
 // highlighter (shiki-highlighter.tsx) and a plugin would be dead weight.
 const PLUGINS = { math: mathPlugin }
 
+interface MarkdownNode {
+  children?: MarkdownNode[]
+  properties?: Record<string, unknown>
+  type: string
+  url?: string
+  value?: string
+}
+
+// File links whose text `preprocessMarkdown` cannot match whole: relative targets (`docs/guide.md`,
+// `main.py:42`), inline-code labels, titles, parentheses. Runs before the URL hardener, which refuses them.
+function remarkFileLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (node.type === 'link' && node.url) {
+      const relative = isRelativeFileLinkTarget(node.url)
+
+      if (relative) {
+        // The preview resolves against the session's cwd; the inline player needs a rooted path. A section
+        // anchor or query (`guide.md#install`) is not part of the file name; a line reference is kept.
+        node.url = previewMarkdownHref(node.url.replace(/(?:\?|#(?!L\d+(?:-L?\d+)?$)).*$/i, ''))
+      } else if (isLocalFilesystemImageTarget(node.url)) {
+        node.url = mediaKind(node.url) === 'file' ? previewMarkdownHref(node.url) : mediaMarkdownHref(node.url)
+      }
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
+  remarkFileLinks,
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
 ]
+
+// Streamdown's URL hardener turns a refused link into inert text reading "label [blocked]". Most are
+// ordinary links the model wrote, so keep the inert text and drop the suffix (#166225).
+function rehypePlainRefusedLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (String(node.properties?.title ?? '').startsWith('Blocked URL:') && node.children?.at(-1)?.value === ' [blocked]') {
+      node.children.pop()
+      delete node.properties?.title
+    }
+
+    node.children?.forEach(visit)
+  }
+}
+
+const REHYPE_PLUGINS = [rehypePlainRefusedLinks]
 
 // Replaces Streamdown's `parseIncompleteMarkdown` (full-text remend per
 // flush) with a tail-bounded repair. Must stay module-scope so the prop
@@ -281,6 +328,14 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   const sessionRef = sessionRefFromMarkdownHref(href)
 
   return sessionRef ? <SessionRefLink value={sessionRef} /> : null
+}
+
+/** Rooms and scheduled reports were not written in the viewing chat's working directory, so a relative
+ *  file link there could open another project's file. It stays plain text. */
+function RootedMarkdownLink(props: ComponentProps<'a'>) {
+  const target = previewTargetFromMarkdownHref(props.href)
+
+  return target && isRelativeFileLinkTarget(target) ? <span>{props.children}</span> : <MarkdownLink {...props} />
 }
 
 function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
@@ -509,6 +564,8 @@ interface MarkdownTextSurfaceProps {
   disableArtifacts?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
+  /** The text was written in this session's working directory, so relative file links resolve there. */
+  relativeFileLinks?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
    *  td) — a transcript surface styles its own inline tokens (a Bot Mode room's
    *  routed @mentions) without owning the Markdown pipeline. Nested inline
@@ -693,6 +750,7 @@ function MarkdownTextSurface({
   decorateText,
   disableArtifacts,
   previewOnly,
+  relativeFileLinks,
   scratchpad,
   textDirection
 }: MarkdownTextSurfaceProps) {
@@ -737,7 +795,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
+        a: previewOnly ? PreviewOnlyMarkdownLink : relativeFileLinks ? MarkdownLink : RootedMarkdownLink,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
         // mirroring the CSS isolate that already keeps it out of the
@@ -815,7 +873,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [boxDir, decorateText, disableArtifacts, previewOnly, relativeFileLinks, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -863,6 +921,7 @@ function MarkdownTextSurface({
             }
             plugins={PLUGINS}
             preprocess={preprocessWithTailRepair}
+            rehypePlugins={REHYPE_PLUGINS}
             remarkPlugins={REMARK_PLUGINS}
           />
         </TextMessagePartProvider>
@@ -925,7 +984,7 @@ const MarkdownTextImpl = ({
 }: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface containerProps={containerProps} textDirection={textDirection} />
+  return <MarkdownTextSurface containerProps={containerProps} relativeFileLinks textDirection={textDirection} />
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

@@ -1,4 +1,4 @@
-import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { fileUrlToNativePath, LOCAL_CONNECTION_ID, withoutLineReference } from '@hermes/shared'
 
 import {
   ambientOwnerConnectionId,
@@ -12,6 +12,7 @@ import { translateNow } from '@/i18n'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
+import { LANGUAGE_BY_EXT } from '@/lib/preview-file-target'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -89,10 +90,77 @@ export function mediaKind(path: string): MediaKind {
 // MEDIA delivery path routes these to a preview instead of a download link.
 const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd'])
 
+// Documents and data files the preview rail and media pipeline both know how to
+// open, so a link to one needs no inline player — only a view-time door.
+const FILE_LINK_EXTENSIONS = new Set([
+  ...MARKDOWN_EXTENSIONS,
+  ...Object.keys(MEDIA_BY_EXT),
+  ...Object.keys(LANGUAGE_BY_EXT).map(ext => ext.slice(1)),
+  '7z',
+  'bz2',
+  'cfg',
+  'conf',
+  'csv',
+  'doc',
+  'docx',
+  'gz',
+  'htm',
+  'html',
+  'ini',
+  'json',
+  'log',
+  'odt',
+  'pdf',
+  'ppt',
+  'pptx',
+  'rtf',
+  'tar',
+  'toml',
+  'tsv',
+  'txt',
+  'xls',
+  'xlsx',
+  'xml',
+  'yaml',
+  'yml',
+  'zip'
+])
+
 export function isMarkdownDocumentPath(path: string): boolean {
   const ext = pathExtension(path, value => MARKDOWN_EXTENSIONS.has(value))
 
   return ext ? MARKDOWN_EXTENSIONS.has(ext) : false
+}
+
+// Any `scheme:` prefix — `https:`, `mailto:`, `file:`, `data:`. A target that
+// carries one is a URI, never a workspace-relative file path.
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
+
+// `github.com/org/repo/README.md`: a web address written without its scheme.
+const HOST_FIRST_RE = /^[\w-]+(?:\.[\w-]+)+[\\/]/
+
+/**
+ * True when `path` is a workspace-relative destination to a file the agent
+ * could have written: `docs/report.md`, `./notes.txt`, `../src/app.ts:42`.
+ *
+ * Such a link names a file on the AGENT's machine, so it goes through the
+ * preview pipeline like an absolute path (#131842). It is resolved at VIEW time
+ * against the session's cwd, so one transcript opens from any machine.
+ *
+ * The known-extension requirement separates a file from a web-style relative
+ * link: `[plans](pricing)` and `[release](release.v2)` name routes and labels.
+ */
+export function isRelativeFileLinkTarget(path: string): boolean {
+  const target = path.trim()
+  const file = withoutLineReference(target) ?? target
+
+  if (/^(?:[#~\\/]|$)/.test(file) || URI_SCHEME_RE.test(file) || HOST_FIRST_RE.test(file)) {
+    return false
+  }
+
+  const ext = file.split(/[?#]/, 1)[0]?.split('.').pop()?.toLowerCase()
+
+  return ext ? FILE_LINK_EXTENSIONS.has(ext) : false
 }
 
 export function mediaMime(path: string): string {

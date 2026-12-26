@@ -156,7 +156,7 @@ class LiveSession:
     background_wait: threading.Event | None = None
     # This owner's view of the request ids a person's Stop held (``session_queue_hold``, stored with the
     # admissions): no head among them is claimed until a Resume or new input; ``hold_version`` counts lifts and reads,
-    # ``hold_stops`` the Stops (a release begun before one never lifts it), ``hold_successors`` in-flight replacements.
+    # ``hold_stops`` the Stops (a release begun before one never lifts it), ``hold_successors`` in-flight admissions.
     held_requests: set = field(default_factory=set)
     hold_version: int = 0
     hold_stops: int = 0
@@ -1042,7 +1042,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False):
+                     resumes_hold=False, stops=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -1052,8 +1052,8 @@ class SessionAuthority:
         only): committed as ``kanban_card_v1``, it lets a card attempt lost across an owner restart
         settle interrupted (#134889 KB-8). Never a payload field: a client cannot supply it.
 
-        See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
-        person's new input: only a fresh commit resumes the queue or interrupts its target."""
+        See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a person's new input: only
+        a fresh commit resumes the queue or interrupts its target. ``stops``: ``hold_stops`` when a caller got it."""
         cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
@@ -1061,16 +1061,18 @@ class SessionAuthority:
             self.authorize(actor, request.ref, 'session:control')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
-        async with self.sessions[request.ref.session_id].mutation_lock:
-            # Deletion can retire this session while the caller waits on its writer.
-            self.authorize(actor, request.ref, 'session:submit')
-            from gateway.session_ingress_media import capture_lease
-            with capture_lease():  # captured bytes are held from capture until commit or refusal
+        live = self.sessions[request.ref.session_id]
+        stops = live.hold_stops if stops is None else stops  # a Stop since it arrived outranks this input
+        with session_queue_hold.in_flight(live, request.request_id, actor.subject):
+            async with live.mutation_lock:
+                # Deletion can retire this session while the caller waits on its writer.
+                self.authorize(actor, request.ref, 'session:submit')
                 return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
-                    actor, request, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card, replaces=replaces,
-                    supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received)
+                    actor, request, stops=stops, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card,
+                    replaces=replaces, supersedes=supersedes, api_target=api_target, hosted=hosted,
+                    resumes_hold=resumes_hold, _trace=received)
 
-    async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
+    async def _submit(self, actor, request, *, stops, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, _trace=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
@@ -1079,24 +1081,24 @@ class SessionAuthority:
                 'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
-        from gateway.session_ingress_media import admit_attachments
+        from gateway.session_ingress_media import admit_attachments, capture_lease
         from gateway.session_finite import admit_finite
         from gateway.session_surface import admit_surface
         from gateway.session_display import admit_display
         from gateway.session_cli_turn import admit_cli_turn
         finite = admit_finite(request.payload)
         store = authority_persistence(self)
-        def admitted():
+        def replayed():
             # The exact durable identity (authenticated principal + target + request id); the
             # attachment fields it yields still pass the full payload-digest comparison below.
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
         payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
-                   **admit_display(request.payload), **admit_cli_turn(request.payload),
-                   **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
+                   **admit_display(request.payload), **admit_cli_turn(request.payload)}
+        live = self.sessions[request.ref.session_id]
+        source, attachments = live.source, request.payload.get('attachments')
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
-        source = self.sessions[request.ref.session_id].source
         from gateway.owner_identity import same_owner
         if source is not None and not same_owner(source.user_id, actor.subject):
             # Durable server authorization, not a client payload field. The original
@@ -1106,23 +1108,31 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+        lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
+        session_queue_hold.start_write(live, request.request_id, stops)
+
         def admit():
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
-            try:
-                row, created = store.admissions.admit(
-                    epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
-                    request_id=request.request_id, payload=payload,
-                    intent='redirect' if request.interrupt_admission_id else request.intent,
-                    gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted, resumes_hold=bool(resumes_hold), hold_result=decision)
-                return admission_row(row), created, decision.kept
-            except Exception:
-                self._release_refused_capture(request, payload)
-                raise
+            # Captured in its ordered write: later input over any path stays behind it, a cancelled caller drops no lease.
+            with capture_lease():
+                payload.update(admit_attachments(attachments, admitted=replayed))
+                try:
+                    row, created = store.admissions.admit(
+                        epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
+                        request_id=request.request_id, payload=payload,
+                        intent='redirect' if request.interrupt_admission_id else request.intent,
+                        gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
+                        api_target=api_target, hosted=hosted, resumes_hold=lifts, hold_result=decision)
+                except Exception:
+                    self._release_refused_capture(request, payload)
+                    raise
+            if created:
+                session_queue_hold.store_overtaken(self, live, request.ref, request.request_id)
+            return admission_row(row), created, decision.kept
 
         async def admitted(result):
             row, created, kept = result
-            session_queue_hold.retire(self, request.ref, request.request_id, committed=created)  # an edit's successor
+            session_queue_hold.retire(self, request.ref, request.request_id, committed=created, stops=stops)
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if created:  # a person's new input lifts a held queue and dismisses a job suggestion
@@ -1130,11 +1140,10 @@ class SessionAuthority:
             return self._admitted(request.ref, None, row)
 
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it
-            session_queue_hold.retire(self, request.ref, request.request_id)
+            session_queue_hold.retire(self, request.ref, request.request_id, stops=stops)
             return self._wake_full_fifo(request.ref, exc)
-        stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
-        # A refused media capture can run filesystem collection; keep that path off the store pool.
-        hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
+        # A media capture copies and fsyncs files, a refused one collects them: keep both off the store pool.
+        hop = None if attachments is not None else store.aio.call
         return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,
                                    after=partial(self._schedule_admitted, request.ref), refused=refused)
 

@@ -447,7 +447,7 @@ def strip_think_blocks(agent, content: str) -> str:
     stray orphan tags (all case-insensitive variants), and standalone tool-call XML blocks some
     open models emit; ``<function>`` is boundary- and ``name=``-gated so prose mentions survive."""
     content = _flatten_content_text(content) if content else ""
-    for pattern in _THINK_STRIP_PATTERNS if content else ():
+    for pattern in _THINK_STRIP_PATTERNS if "<" in content else ():  # each needs a literal "<"
         content = pattern.sub('', content)
     return content
 

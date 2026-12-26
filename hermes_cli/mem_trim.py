@@ -212,6 +212,8 @@ IDLE_COLLECT_AFTER_SECONDS = 300.0
 _idle_collect_lock = threading.Lock()
 _idle_collected_for: float | None = None  # quiet-period stamp the last idle collection covered
 _agent_closed_since_idle_collect = False
+_late_freeze_lock = threading.Lock()
+_agent_building_began = False
 
 
 def freeze_boot_heap(*, reason: str) -> int:
@@ -231,6 +233,24 @@ def freeze_boot_heap(*, reason: str) -> int:
     logger.info("boot heap frozen: reason=%s objects=%d duration_ms=%.1f", reason, frozen,
                 (time.perf_counter() - started) * 1000)
     return frozen
+
+
+def freeze_late_boot_heap(*, reason: str) -> int:
+    """:func:`freeze_boot_heap` again for what a gateway loads after it: the dashboard's routes and models are
+    ~270,000 objects, so a full collection still stopped every thread for 100-190 ms, often between a user's
+    message and the model request. Skipped once an agent or its turn began building (``note_agent_building``):
+    a closed agent's cycles must stay collectable."""
+    with _late_freeze_lock:
+        return 0 if _agent_building_began else freeze_boot_heap(reason=reason)
+
+
+def note_agent_building() -> None:
+    """An agent, or the turn that will wire itself to one, is about to exist: its reference cycles must never be
+    frozen, so the late boot freeze is over for this process. Waits out one that is already running."""
+    global _agent_building_began
+    if not _agent_building_began:
+        with _late_freeze_lock:
+            _agent_building_began = True
 
 
 def note_agent_closed() -> None:

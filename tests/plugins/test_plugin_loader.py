@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import importlib
 import logging
+import shutil
 import sys
 import threading
 from types import SimpleNamespace
+
+import pytest
 
 from plugins.plugin_loader import load_plugin_module
 
@@ -181,4 +184,123 @@ def test_parent_shells_run_from_their_own_package_folders(tmp_path, monkeypatch)
     finally:
         for name in tuple(sys.modules):
             if name.partition(".")[0] == "test_loader_root":
+                sys.modules.pop(name, None)
+
+
+@pytest.mark.require_symlinks
+def test_stale_cached_module_from_deleted_symlink_reloads(tmp_path):
+    """Profile A symlinks the shared plugin and loads it; A is deleted; the shared path (same
+    resolved digest, so same module name) must reload instead of returning None forever."""
+    shared = tmp_path / "shared" / "demo"
+    shared.mkdir(parents=True)
+    (shared / "helper.py").write_text("TAG = 'helper'\n", encoding="utf-8")
+    (shared / "__init__.py").write_text(
+        "from .helper import TAG\nLOADED = True\n", encoding="utf-8")
+    profile_a = tmp_path / "profile_a" / "plugins"
+    profile_a.mkdir(parents=True)
+    (profile_a / "demo").symlink_to(shared, target_is_directory=True)
+    module_name = "test_plugin_loader_package.stale_symlink"
+    log = logging.getLogger(__name__)
+    try:
+        first = load_plugin_module(module_name, profile_a / "demo", parents=(), logger=log)
+        assert first is not None and first.TAG == "helper"
+        # Control: while A exists the shared path reuses the cached module.
+        assert load_plugin_module(module_name, shared, parents=(), logger=log) is first
+
+        shutil.rmtree(tmp_path / "profile_a")
+        reloaded = load_plugin_module(module_name, shared, parents=(), logger=log)
+        assert reloaded is not None and reloaded is not first
+        assert reloaded.TAG == "helper"
+        assert reloaded.helper is not first.helper  # stale sibling evicted, not rebound
+        assert load_plugin_module(module_name, shared, parents=(), logger=log) is reloaded
+    finally:
+        for name in tuple(sys.modules):
+            if name == module_name or name.startswith(f"{module_name}."):
+                sys.modules.pop(name, None)
+
+
+def test_cached_module_from_existing_other_dir_is_still_refused(tmp_path):
+    """Stale eviction must not weaken the guard: a cached module whose file still exists in a
+    different directory is another plugin's code and is never evicted or reused."""
+    dirs = []
+    for label in ("one", "two"):
+        d = tmp_path / label / "dup"
+        d.mkdir(parents=True)
+        (d / "__init__.py").write_text(f"TAG = {label!r}\n", encoding="utf-8")
+        dirs.append(d)
+    module_name = "test_plugin_loader_package.existing_other_dir"
+    log = logging.getLogger(__name__)
+    try:
+        first = load_plugin_module(module_name, dirs[0], parents=(), logger=log)
+        assert first is not None and first.TAG == "one"
+        assert load_plugin_module(module_name, dirs[1], parents=(), logger=log) is None
+        assert sys.modules[module_name] is first
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+def test_cached_module_with_unusable_file_is_refused_not_evicted(tmp_path):
+    """A cached __file__ of an unusable type must refuse like
+    _same_file does, not raise out of the loader or trigger a stale eviction."""
+    import types
+
+    plugin_dir = tmp_path / "demo"
+    plugin_dir.mkdir()
+    (plugin_dir / "__init__.py").write_text("LOADED = True\n", encoding="utf-8")
+    module_name = "test_plugin_loader_package.unusable_file"
+    log = logging.getLogger(__name__)
+    try:
+        for bad_file in (12345, object()):
+            fake = types.ModuleType(module_name)
+            fake.__file__ = bad_file
+            sys.modules[module_name] = fake
+            assert load_plugin_module(module_name, plugin_dir, parents=(), logger=log) is None
+            assert sys.modules[module_name] is fake
+    finally:
+        sys.modules.pop(module_name, None)
+
+
+def test_failed_package_exec_drops_siblings_for_a_clean_retry(tmp_path, monkeypatch):
+    """If __init__ raises after siblings loaded, the retry must reload and bind them instead
+    of skipping the orphans the failed attempt left in sys.modules."""
+    plugin_dir = tmp_path / "demo"
+    plugin_dir.mkdir()
+    (plugin_dir / "helper.py").write_text("TAG = 'helper'\n", encoding="utf-8")
+    subpkg = plugin_dir / "subpkg"
+    subpkg.mkdir()
+    (subpkg / "__init__.py").write_text("TAG = 'subpkg'\n", encoding="utf-8")
+    flag = tmp_path / "fail.flag"
+    flag.write_text("1", encoding="utf-8")
+    (plugin_dir / "__init__.py").write_text(
+        "from pathlib import Path\n"
+        "from . import subpkg\n"
+        f"if Path({str(flag)!r}).exists():\n"
+        "    raise RuntimeError('boom')\n"
+        "from .helper import TAG\n",
+        encoding="utf-8")
+    module_name = "test_plugin_loader_package.failed_exec_retry"
+    # Parent package must exist for the nested relative import below.
+    import types
+    parent = types.ModuleType("test_plugin_loader_package")
+    parent.__path__ = []
+    monkeypatch.setitem(sys.modules, "test_plugin_loader_package", parent)
+    log = logging.getLogger(__name__)
+    try:
+        try:
+            load_plugin_module(module_name, plugin_dir, parents=(), logger=log)
+            raise AssertionError("expected RuntimeError")
+        except RuntimeError:
+            pass
+        assert module_name not in sys.modules
+        assert f"{module_name}.helper" not in sys.modules
+        assert f"{module_name}.subpkg" not in sys.modules
+
+        flag.unlink()
+        module = load_plugin_module(module_name, plugin_dir, parents=(), logger=log)
+        assert module is not None and module.TAG == "helper"
+        assert module.helper.TAG == "helper"
+        assert module.subpkg.TAG == "subpkg"
+    finally:
+        for name in tuple(sys.modules):
+            if name == module_name or name.startswith(f"{module_name}."):
                 sys.modules.pop(name, None)

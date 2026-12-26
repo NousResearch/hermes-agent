@@ -68,6 +68,8 @@ def test_the_paused_routine_list_gets_the_owner_and_mode_a_plain_restore_gives_i
     if live_mode is not None:
         _write(dst, "cron/jobs.json", json.dumps({"jobs": []}))
         os.chmod(dst / "cron/jobs.json", live_mode)
+        # On macOS the fixture can inherit its directory's group instead of the process GID.
+        original = (dst / "cron/jobs.json").stat()
     plain = tmp / "plain"
     shutil.copytree(dst, plain)
     chowns = []
@@ -90,8 +92,8 @@ def test_the_paused_routine_list_gets_the_owner_and_mode_a_plain_restore_gives_i
 
     assert _jobs(dst)["Weekly report"]["state"] == "paused"
     assert mode(dst) == mode(plain) == (live_mode or mode(plain))
-    live = (os.getuid(), os.getgid())
-    assert owner_calls(dst) == owner_calls(plain) == ([live] if live_mode is not None else [])
+    expected = [(original.st_uid, original.st_gid)] if live_mode is not None else []
+    assert owner_calls(dst) == owner_calls(plain) == expected
 
 
 def _due_watch(monkeypatch, home: Path, witness: Path) -> None:
@@ -215,3 +217,29 @@ def test_moving_a_transferred_routine_over_runs_each_occurrence_once(homes, monk
 
     assert _fired(witness) == 1
     assert datetime.fromisoformat(resumed["next_run_at"]) > datetime.now(UTC)
+
+
+def test_paused_backup_is_self_contained_and_preserves_run_counts(homes, monkeypatch):
+    import zipfile
+    from argparse import Namespace
+
+    from cron import jobs as cron_jobs
+    from hermes_cli.backup import run_backup
+
+    src, _, tmp = homes
+    (src / "cron/jobs.json").unlink()
+    monkeypatch.setenv("HERMES_HOME", str(src))
+    with cron_jobs.use_cron_store(src):
+        cron_jobs.create_job("Count.", "every 1h", name="Count", repeat=4)
+        rows = cron_jobs.load_jobs()
+        rows[0]["repeat"]["completed"] = 2
+        cron_jobs.save_jobs(rows)
+    archive = tmp / "paused.zip"
+    run_backup(Namespace(output=str(archive), routines_paused=True))
+    with zipfile.ZipFile(archive) as zf:
+        assert zf.namelist().count("cron/jobs.json") == 1
+        assert "cron/runtime.db" not in zf.namelist()
+        job, = json.loads(zf.read("cron/jobs.json"))["jobs"]
+        assert not cron_jobs.is_job_runnable(job)
+        assert job["repeat"]["completed"] == 2
+    assert cron_jobs.is_job_runnable(_jobs(src)["Count"])

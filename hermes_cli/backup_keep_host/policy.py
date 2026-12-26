@@ -132,7 +132,6 @@ from utils import (
     atomic_replace,
     atomic_write_bytes,
     atomic_write_text,
-    restore_file_mode,
 )
 
 # Top-level config.yaml sections the hosting platform provisions. Hermes Cloud seeds the model and
@@ -308,6 +307,7 @@ class KeepHostImport:
         self.routines_paused = routines_paused
         self.paused: dict[str, list[str]] = {}
         self.rels: set[str] = set()
+        self.cron_runtime_members: dict[Path, str] = {}
         self.profiles: set[str] = set()
         self.published_identities: set[str] = set()
         self.external = dict(external)  # undo name -> where an ``_external/`` member is written
@@ -322,7 +322,13 @@ class KeepHostImport:
                 parts = normalize_archive_parts(member[len(prefix):] if prefix and member.startswith(prefix) else member)
             except ValueError:
                 continue  # reported by the import as a blocked traversal
-            self.rels.add("/".join(parts))
+            rel = "/".join(parts)
+            if routines_paused and _home_parts(tuple(parts)) in (("cron", "runtime.db"), ("cron", "jobs.json")):
+                if rel in self.rels:
+                    raise KeepHostRefused(f"Duplicate cron store member: {rel}")
+                if parts[-1] == "runtime.db":
+                    self.cron_runtime_members[root.joinpath(*parts).parent] = member
+            self.rels.add(rel)
             if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
             if messaging_off and _home_parts(tuple(parts)) == (".env",):
@@ -331,6 +337,9 @@ class KeepHostImport:
                 label = f"profile {parts[1]}" if parts[0] == "profiles" else "root"
                 self.legacy_members.add(member)
                 self.legacy_flags[label] = _legacy_flags(zf.read(member))
+        for directory in self.cron_runtime_members:
+            if (directory / "jobs.json").relative_to(root).as_posix() not in self.rels:
+                raise KeepHostRefused("A cron runtime has no corresponding job definitions")
         self.new_dirs = {root / "profiles" / n for n in self.profiles if not (root / "profiles" / n).exists()}
         before, introduced, pending = _undo_profiles(zf, prefix)
         # Absence from the snapshot alone says nothing about who added a profile later.
@@ -440,6 +449,10 @@ class KeepHostImport:
     def skips(self, parts: tuple[str, ...]) -> bool:
         """Members the destination keeps its own copy of."""
         home = _home_parts(parts)
+        # A paused transfer folds the runtime row into the staged job before publication.
+        # Restoring the original DB separately would overwrite that pause in archive order.
+        if self.routines_paused and home == ("cron", "runtime.db"):
+            return True
         return (parts[-2:] == _SHARED_NOUS_STORE or (len(parts) == 1 and parts[0] in _HOST_ROOT_FILES)
                 or parts == (_PROFILES_MANIFEST,)
                 or (len(parts) > 1 and parts[0] in _HOST_ROOT_DIRS)
@@ -749,9 +762,9 @@ def _pausable(cron_jobs: Any, job: dict[str, Any]) -> bool:
         cron_jobs.is_terminal_job(job) and not cron_jobs._is_recoverable_error_job(job))
 
 
-def _pause_store(stage: Path) -> list[str]:
+def _pause_store(stage: Path) -> tuple[list[str], list[dict[str, Any]]]:
     """Pause every job that could fire in the cron store under *stage* (a home with
-    ``cron/jobs.json``) the way ``hermes cron pause`` writes it; the names it paused."""
+    ``cron/jobs.json``) returning the names it paused and the complete records."""
     names = []
     with cron_jobs.use_cron_store(stage):
         # The repairs the receiver's due scan would make (an ``id`` older writers left out):
@@ -764,7 +777,10 @@ def _pause_store(stage: Path) -> list[str]:
                 cron_jobs.pause_job(job["id"], reason="Paused by the transfer: resume it to run it here",
                                     skip_missed=True)
                 names.append(str(job.get("name") or job["id"]))
-    return names
+        rows = cron_jobs.load_jobs()
+        if any(_pausable(cron_jobs, job) for job in rows):
+            raise ValueError("A staged job is still runnable")
+        return names, rows
 
 
 @contextmanager
@@ -777,8 +793,17 @@ def paused_jobs_copy(jobs_file: Path, stage_parent: Path):
     staged = stage / "cron" / "jobs.json"
     try:
         staged.parent.mkdir(parents=True)
-        shutil.copyfile(jobs_file, staged)
-        yield staged, _pause_store(stage)
+        from hermes_cli.backup_cron_store import _cron_store_lock
+        from hermes_cli.backup_sqlite import _safe_copy_db
+        with _cron_store_lock(jobs_file.parent.parent):
+            shutil.copyfile(jobs_file, staged)
+            runtime = jobs_file.with_name("runtime.db")
+            if runtime.is_file() and not _safe_copy_db(runtime, staged.with_name(runtime.name)):
+                raise OSError("Cannot snapshot the cron runtime for a paused transfer")
+        names, rows = _pause_store(stage)
+        # Older receivers need a self-contained jobs.json with the pause and run counters.
+        cron_jobs._write_definitions_file(staged, rows)
+        yield staged, names
     finally:
         shutil.rmtree(stage, ignore_errors=True)
 
@@ -806,7 +831,7 @@ def write_paused_routines(zf: zipfile.ZipFile, jobs_files: list[tuple[Path, Path
 def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional[int], *,
                   policy: KeepHostImport, label: str) -> None:
     """A home's ``cron/jobs.json`` with every job that could fire paused (``--routines-paused``),
-    the way ``hermes cron pause`` writes it, in a staged store renamed into place afterwards: the
+    the way ``hermes cron pause`` writes it, in a staged store before the journaled save: the
     home never holds a runnable copy, even for a tick from outside the gateway."""
     stage = target.parent.parent / f".keep-host-jobs-{secrets.token_hex(4)}"
     staged = stage / "cron" / "jobs.json"
@@ -816,9 +841,13 @@ def _publish_jobs(zf: zipfile.ZipFile, member: str, target: Path, mode: Optional
     try:
         staged.parent.mkdir(parents=True)
         _extract_member_atomically(zf, member, staged, mode)
-        names = _pause_store(stage)
-        restore_file_mode(staged, file_mode)
-        _apply_restored_file_metadata(Path(atomic_replace(staged, target)), owner, file_mode)
+        if runtime := policy.cron_runtime_members.get(target.parent):
+            _extract_member_atomically(zf, runtime, staged.with_name("runtime.db"), 0o600)
+        names, rows = _pause_store(stage)
+        # Publish through the store journal so a crash cannot separate the pause from its definition.
+        with cron_jobs.use_cron_store(target.parent.parent), cron_jobs._jobs_lock():
+            cron_jobs.save_jobs(rows, replace=True)
+            _apply_restored_file_metadata(target, owner, file_mode)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     if names:

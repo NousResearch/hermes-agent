@@ -933,11 +933,14 @@ def _new_scope_moved_since_publish(scope, sig) -> bool:
 
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
 # keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
-# moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
+# moves on edits and runtime.db on scheduler ticks; gateway_state.json is where the messaging gateway
 # persists platform connect/disconnect/health (the Messaging page's status signal).
 _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]] = {
     "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
-    "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
+    # Definitions live in jobs.json, run state in runtime.db (committed through its WAL).
+    "cron.changed": (1.0, lambda: _newest_mtime_ns(
+        _watcher_home() / "cron" / name for name in ("jobs.json", "runtime.db", "runtime.db-wal")),
+        dict),
     "sessions.changed": (0.5, _sessions_sig, dict, _sessions_changed_payload),
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects

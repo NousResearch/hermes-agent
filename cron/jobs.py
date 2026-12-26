@@ -33,6 +33,7 @@ from pathlib import Path
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
+from cron import job_store
 from cron.env_settings import cron_env_setting
 from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
@@ -317,6 +318,8 @@ def _jobs_lock():
         # stamps from unlocked loads or prior sections can never suppress a needed merge.
         # See #80703.
         _jobs_lock_state.load_stamp = None
+        _jobs_lock_state.loaded_runtime = None
+        _jobs_lock_state.loaded_definitions_digest = None
         lock_fd = None
         try:
             try:
@@ -345,6 +348,8 @@ def _jobs_lock():
         finally:
             _jobs_lock_state.depth = 0
             _jobs_lock_state.load_stamp = None
+            _jobs_lock_state.loaded_runtime = None
+            _jobs_lock_state.loaded_definitions_digest = None
 
 
 @contextlib.contextmanager
@@ -1386,94 +1391,27 @@ def _parse_jobs_file(jobs_file: Path) -> tuple[Any, bool]:
         return json.loads(raw, strict=False), True
 
 
-def load_jobs() -> list[dict[str, Any]]:
-    """Load all jobs from storage."""
-    jobs_file = _current_cron_store().jobs_file
-    ensure_dirs()
-    # Stamp BEFORE reading (fail-safe, see _record_load_stamp): a racing write then forces the
-    # merge.
-    pre_read_stamp = _jobs_file_stamp(jobs_file)
-    if not jobs_file.exists():
-        _record_load_stamp(None)
-        return []
-
+def _write_definitions_file(jobs_file: Path, definitions: list[dict[str, Any]]) -> None:
+    """Replace jobs.json with ``definitions`` (fsynced temp + atomic rename, owner preserved)."""
+    stat_before = None
+    for probe in (jobs_file, jobs_file.parent):
+        with contextlib.suppress(OSError):
+            stat_before = os.stat(probe)
+            break
+    tmp_path = _stage_jobs_payload(jobs_file, definitions)
     try:
-        data, _strict_retry = _parse_jobs_file(jobs_file)
-    except OSError as e:
-        logger.error("IOError reading jobs.json: %s", e)
-        raise RuntimeError(f"Failed to read cron database: {e}") from e
-    except Exception as e:
-        logger.error("Failed to auto-repair jobs.json: %s", e)
-        raise RuntimeError(f"Cron database corrupted and unrepairable: {e}") from e
+        replaced = Path(atomic_replace(tmp_path, jobs_file))
+    except BaseException:
+        _unlink_quiet(tmp_path)
+        raise
+    fsync_directory(replaced.parent)
+    _secure_file(jobs_file)
+    _preserve_file_ownership(jobs_file, stat_before)
 
-    # Accept the canonical dict, or a bare list (auto-repair); any other top-level shape is
-    # corruption. Repair details are logged only by the locked pass (an unlocked pass re-runs
-    # under the lock below), so each warning is emitted once per repair.
-    repair = "had invalid control characters" if _strict_retry else None
-    notes: list[str] = []
-    unmergeable = False  # disk shape _peek_jobs_unlocked cannot read: only a replace save fixes it
-    if isinstance(data, dict):
-        jobs = data.get("jobs", [])
-        if isinstance(jobs, dict):
-            # ID-keyed map from external tools: flatten (inline "id" wins, else the key), skip junk.
-            # _peek_jobs_unlocked deliberately does NOT flatten, so a merging save refuses this
-            # shape; the repair below rewrites it with replace=True.
-            skipped = [k for k, v in jobs.items() if not isinstance(v, dict)]
-            if skipped:
-                notes.append(f"Skipping {len(skipped):d} non-dict entr{('y' if len(skipped) == 1 else 'ies')} in id-keyed jobs map: {', '.join(map(repr, skipped))}")
-            jobs = [{**v, "id": v.get("id") or k} for k, v in jobs.items() if isinstance(v, dict)]
-            repair = "id-keyed jobs map flattened to list"
-            unmergeable = True
-        elif not isinstance(jobs, list):
-            notes.append(f"Replacing invalid jobs.json 'jobs' field ({type(jobs).__name__}) with an empty list")
-            jobs = []
-            repair = "invalid jobs field replaced with list"
-            unmergeable = True
-    elif isinstance(data, list):
-        jobs = data
-        repair = "bare list wrapped as dict"
-    else:
-        raise RuntimeError(
-            f"Cron database corrupted: expected {{'jobs': [...]}}, got {type(data).__name__}")
-    junk = [j for j in jobs if not isinstance(j, dict)]
-    if junk:
-        # Every reader and the due scan index records as dicts: one junk entry would crash the
-        # whole tick and freeze every healthy sibling job, so skip it like the id-keyed map does.
-        # Types only: the raw values are arbitrary file content and must not reach the logs.
-        notes.append(f"Skipping {len(junk)} non-object entr{'y' if len(junk) == 1 else 'ies'} in jobs.json (types: {', '.join(sorted({type(j).__name__ for j in junk}))})")
-        jobs = [j for j in jobs if isinstance(j, dict)]
-        repair = repair or "non-object entries dropped"
-    for job in jobs:
-        # A hand-edited "completed" that is not a non-negative int (null, "2", 1.0, -5, Infinity)
-        # would crash every counter reader (None += 1, "2" + 1), render as "None/3" / "2.0/3", or
-        # grant extra runs; normalize it once here so readers can trust a non-negative int.
-        # OverflowError: json.loads turns Infinity / 1e999 into float inf, and int(inf) raises.
-        rep = job.get("repeat")
-        if isinstance(rep, dict) and "completed" in rep and (
-                type(rep["completed"]) is not int or rep["completed"] < 0):
-            try:
-                rep["completed"] = max(int(rep["completed"]), 0)
-            except (TypeError, ValueError, OverflowError):
-                rep["completed"] = 0
-            repair = repair or "invalid repeat.completed normalized"
-    # Persist even an empty result, or an all-junk store repeats the repair on every tick.
-    if repair:
-        if not getattr(_jobs_lock_state, "depth", 0):
-            # An unlocked snapshot may predate a locked writer's update to a job it already holds
-            # (the shrink-merge only restores missing ids), so re-read and repair under the lock.
-            with _jobs_lock():
-                return load_jobs()
-        for note in notes:
-            logger.warning("%s", note)
-        # Keep the shrink-merge (a degraded-lock sibling's create may have landed since the read)
-        # unless disk is STILL a shape the merge would refuse: a sibling may have rewritten it.
-        try:
-            save_jobs(jobs, replace=unmergeable and _peek_jobs_unlocked() is None)
-            logger.warning("Auto-repaired jobs.json (%s)", repair)
-        except OSError as exc:  # repaired in memory; the next load retries the persist
-            store_health.note_unwritable(exc, f"jobs.json repair ({repair}) not persisted", "load")
-    _record_load_stamp(pre_read_stamp)
-    return jobs
+
+def load_jobs() -> list[dict[str, Any]]:
+    """Load all jobs: jobs.json definitions merged with their runtime.db state."""
+    return job_store._load_jobs(recover=True)
 
 
 def _peek_jobs_unlocked() -> Optional[list[dict[str, Any]]]:
@@ -1492,30 +1430,6 @@ def _peek_jobs_unlocked() -> Optional[list[dict[str, Any]]]:
     return data if isinstance(data, list) else None
 
 
-def _jobs_file_stamp(jobs_file: Path) -> Optional[tuple[int, int, int]]:
-    """Shrink-merge fast-path stamp ``(mtime_ns, size, ino)``; ``None`` if unstatable. ``st_ino`` is
-    included because every writer uses mkstemp+rename, so a same-size write in one mtime quantum
-    can't false-match."""
-    try:
-        st = jobs_file.stat()
-        return (st.st_mtime_ns, st.st_size, st.st_ino)
-    except OSError:
-        return None
-
-
-def _record_load_stamp(stamp: Optional[tuple[int, int, int]]) -> None:
-    """Remember jobs.json's stamp for the enclosing _jobs_lock() section (no-op outside one) so the
-    save path can skip the shrink-merge when disk provably hasn't changed. Capture it BEFORE
-    reading: a mid-read sibling then mismatches (fail-safe); stamping after would certify an
-    unseen write.
-
-    Stamping after the read would let that sibling's write be certified as "seen" without being in the
-    loaded payload, wrongly suppressing the recovery. See #80703.
-    """
-    if getattr(_jobs_lock_state, "depth", 0):
-        _jobs_lock_state.load_stamp = stamp
-
-
 def _unmerged_disk_jobs(
     jobs: list[dict[str, Any]], removed_ids: Optional[Collection[str]]
 ) -> list[dict[str, Any]]:
@@ -1523,7 +1437,7 @@ def _unmerged_disk_jobs(
     landed, return without parsing; unreadable store => raise RuntimeError (fail closed: writing
     over an unknown baseline would silently drop every job in it)."""
     stamp = getattr(_jobs_lock_state, "load_stamp", None)
-    if stamp is not None and _jobs_file_stamp(_current_cron_store().jobs_file) == stamp:
+    if stamp is not None and job_store._jobs_file_stamp(_current_cron_store().jobs_file) == stamp:
         return []
     disk_jobs = _peek_jobs_unlocked()
     if disk_jobs is None:
@@ -1590,46 +1504,104 @@ def _save_jobs_unlocked(
 ):
     """Save all jobs; caller must hold _jobs_lock(). ``removed_ids`` = intentional deletes;
     ``replace=True`` skips the shrink-merge guard and the corrupt-store refusal (wholesale
-    rewrite for tests, disaster recovery and load_jobs' auto-repair of unmergeable shapes)."""
-    jobs_file = _current_cron_store().jobs_file
-    ensure_dirs()
-    # Owner snapshot BEFORE replace so a root writer can hand the file back to the gateway user.
-    _stat_before = None
-    for probe in (jobs_file, jobs_file.parent):
-        with contextlib.suppress(OSError):
-            _stat_before = os.stat(probe)
-            break
+    rewrite for tests, disaster recovery and load_jobs' auto-repair of unmergeable shapes).
 
-    # Shrink-merge loop: merge, stage, re-peek, repeat; the last attempt writes without a re-peek.
-    tmp_path = None
+    Scheduler state goes to runtime.db and jobs.json is rewritten only when a definition changed.
+    When both change, runtime rows and the new definitions commit together as a journal BEFORE the
+    rename, so a crash in between is finished by the next load (job_store._recover_pending_definitions)."""
+    from cron.runtime_state import (
+        acknowledge_pending_definitions, serialize_state, stage_runtime_and_definitions,
+        write_runtime_states)
+
+    store = _current_cron_store()
+    jobs_file = store.jobs_file
+    ensure_dirs()
+    removed = {str(i) for i in (removed_ids or ()) if i}
+    definitions: list[Any] = []
+    runtime: dict[str, dict[str, Any]] = {}
+    for job in jobs:
+        if not isinstance(job, dict) or not job.get("id"):
+            # Junk, or a record with no id to key a runtime row by: kept whole, repaired on load.
+            definitions.append(job)
+            continue
+        definition, row = job_store._split_job(job)
+        definitions.append(definition)
+        runtime[str(job["id"])] = row
+    loaded = None if replace else getattr(_jobs_lock_state, "loaded_runtime", None)
+    if loaded is not None:
+        # Rows this section never changed are not rewritten, so a stale writer under the degraded
+        # lock cannot roll a sibling's newer state back for jobs it did not touch.
+        runtime = {k: v for k, v in runtime.items()
+                   if k not in loaded or loaded[k] != serialize_state(v)}
+
     try:
-        for attempt in range(_SAVE_JOBS_MERGE_ATTEMPTS + 1):
-            if not replace:
-                jobs = _merge_unexpected_disk_jobs(jobs, removed_ids=removed_ids)
-            tmp_path = _stage_jobs_payload(jobs_file, jobs)
-            # Verify-after-stage: a sibling landing during serialization forces another merge round.
-            if (
-                not replace
-                and attempt < _SAVE_JOBS_MERGE_ATTEMPTS
-                and _unmerged_disk_jobs(jobs, removed_ids)
-            ):
-                _unlink_quiet(tmp_path)
-                tmp_path = None
-                continue
-            # fsync the directory the rename actually landed in (atomic_replace resolves symlinks).
-            replaced = Path(atomic_replace(tmp_path, jobs_file))
-            tmp_path = None
-            fsync_directory(replaced.parent)
-            _secure_file(jobs_file)
-            _preserve_file_ownership(jobs_file, _stat_before)
-            # Invalidate (never refresh) the stamp: a refresh would let a nested save certify disk
-            # against an OUTER caller's stale payload. Later saves take the full merge (fail-safe).
-            _record_load_stamp(None)
-            store_health.note_writable(jobs_file.parent)
+        # While the store is degraded only a save that lands jobs.json ends the outage
+        # (store_health.note_writable), and a runtime-only save may write nothing at all (unchanged
+        # rows are skipped), so a degraded store always takes the full path below.
+        if (not replace and store_health.degraded_record(store.cron_dir) is None
+                and not job_store._definitions_changed(jobs_file, definitions)):
+            write_runtime_states(store.cron_dir, runtime, removed_ids=removed)
             return
-    except BaseException:
-        _unlink_quiet(tmp_path)
-        raise
+
+        # Owner snapshot BEFORE replace so a root writer can hand the file back to the gateway user.
+        _stat_before = None
+        for probe in (jobs_file, jobs_file.parent):
+            with contextlib.suppress(OSError):
+                _stat_before = os.stat(probe)
+                break
+
+        # Shrink-merge loop: merge, stage, re-peek, repeat; the last attempt writes without a
+        # re-peek.
+        payload = jobs
+        tmp_path = None
+        try:
+            for attempt in range(_SAVE_JOBS_MERGE_ATTEMPTS + 1):
+                if not replace:
+                    payload = _merge_unexpected_disk_jobs(jobs, removed_ids=removed_ids)
+                recovered = [j for j in payload[len(jobs):] if isinstance(j, dict)]
+                file_definitions = definitions + [job_store._split_job(j)[0] for j in recovered]
+                rows = {**runtime, **job_store._recovered_rows(store.cron_dir, recovered)}
+                tmp_path = _stage_jobs_payload(jobs_file, file_definitions)
+                # Verify-after-stage: a sibling landing during serialization forces another merge
+                # round.
+                if (
+                    not replace
+                    and attempt < _SAVE_JOBS_MERGE_ATTEMPTS
+                    and _unmerged_disk_jobs(payload, removed_ids)
+                ):
+                    _unlink_quiet(tmp_path)
+                    tmp_path = None
+                    continue
+                generation_id = stage_runtime_and_definitions(
+                    store.cron_dir, rows, file_definitions,
+                    base_definitions_digest=job_store._raw_disk_digest(jobs_file),
+                    removed_ids=removed, replace=replace)
+                # fsync the directory the rename actually landed in (atomic_replace resolves
+                # symlinks).
+                replaced = Path(atomic_replace(tmp_path, jobs_file))
+                tmp_path = None
+                fsync_directory(replaced.parent)
+                _secure_file(jobs_file)
+                _preserve_file_ownership(jobs_file, _stat_before)
+                try:
+                    acknowledge_pending_definitions(store.cron_dir, generation_id)
+                except Exception:
+                    # Both files are durable; the next load sees journal == jobs.json and just
+                    # acknowledges it, so a failed ack must not fail a save that succeeded.
+                    logger.warning(
+                        "Cron save succeeded but its recovery journal could not be cleared yet",
+                        exc_info=True)
+                store_health.note_writable(jobs_file.parent)
+                return
+        except BaseException:
+            _unlink_quiet(tmp_path)
+            raise
+    finally:
+        # Invalidate (never refresh) the stamp and the runtime snapshot: a refresh would let a nested
+        # save certify disk against an OUTER caller's stale payload. Later saves take the full merge
+        # and rewrite every row (fail-safe).
+        job_store._record_load_stamp(None)
+        job_store._record_loaded_runtime(None)
 
 
 def save_jobs(
@@ -1658,11 +1630,6 @@ def _with_job(
             if job.get("id") == job_id:
                 return fn(jobs, i, job)
     return missing
-
-
-def _complete_job_record(job: dict[str, Any]) -> None:
-    """Retire *job* in place as a terminal completion (record kept for `cronjob list`)."""
-    job.update(enabled=False, state="completed", next_run_at=None)
 
 
 def _activate_job_record(job: dict[str, Any]) -> None:
@@ -2476,7 +2443,7 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
         if finite and completed >= times:
             # Limit reached: retain a terminal record instead of popping it, so the status just
             # written stays inspectable in `cronjob list`; the retention sweep prunes it later.
-            _complete_job_record(job)
+            job_store._complete_job_record(job)
             return
 
     job["next_run_at"] = compute_next_run(
@@ -2497,7 +2464,7 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
             "leaving enabled and marking state=error so the job is not silently disabled.",
             job.get("name", job.get("id", "?")), kind)
     else:
-        _complete_job_record(job)  # one-shot: terminal completion
+        job_store._complete_job_record(job)  # one-shot: terminal completion
 
 
 def mark_job_run(
@@ -2614,7 +2581,7 @@ def claim_dispatch(job_id: str) -> bool:
                 # A prior run completed normally (mark_job_run raced this tick). Retain the terminal
                 # record, as mark_job_run's repeat-limit branch does, instead of deleting the
                 # status.
-                _complete_job_record(job)
+                job_store._complete_job_record(job)
                 save_jobs(jobs)
                 logger.info(
                     "Job '%s': dispatch limit reached (%d/%d) — marking completed",

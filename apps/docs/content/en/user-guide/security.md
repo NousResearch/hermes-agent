@@ -135,11 +135,22 @@ launchd plist, s6 run script and the Windows Scheduled Task — via the
 `HERMES_SUPERVISED_CHILD` marker they export.
 
 On macOS, executed `launchctl submit` and `launchctl bootstrap` commands are
-restricted **regardless of the job label**. This is a conservative registration
-restriction intended to catch indirect restart helpers with neutral labels, not
-an inspection of the target plist. It also rejects independent scheduled jobs
-with `RunAtLoad=false` and no `KeepAlive` key; rejection does **not** establish that
-the job uses KeepAlive or controls Hermes.
+restricted **regardless of the job label** by default. This is a conservative
+registration restriction intended to catch indirect restart helpers with neutral
+labels, not an inspection of the target plist. It also rejects independent scheduled
+jobs with `RunAtLoad=false` and no `KeepAlive` key; rejection does **not** establish
+that the job uses KeepAlive or controls Hermes.
+
+Operators can exempt specific independent LaunchAgents with
+`terminal.launchctl_allowlist` in `config.yaml`: a list of labels for plist files
+under `~/Library/LaunchAgents` (for example `["com.example.model-server"]`). A
+direct command of the exact shape
+`launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist` on the local
+backend is then allowed when `<label>` is listed and is not a hermes-gateway label.
+The resolved plist must be exactly `<label>.plist` in that directory: symlinked
+plist files are refused, while symlinked home and LaunchAgents directories work.
+`launchctl submit`, other plists or paths, shell-expanded tokens, and scripts that
+call `launchctl` remain blocked; the allowlist is empty by default.
 
 For authorized LaunchAgent maintenance, use a separate shell outside the running
 gateway. Some independent `load`/`unload` commands currently pass the label-based

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from hermes_cli.config import load_config_readonly
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -558,6 +559,24 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     return None
 
 
+def _launchctl_bootstrap_allowlist(command: str, env_type: str) -> frozenset[str]:
+    """Operator allowlist of LaunchAgent labels for direct ``launchctl bootstrap`` (config
+    ``terminal.launchctl_allowlist``). Local backend only, and only read when the command names
+    launchctl so ordinary terminal calls pay nothing."""
+    if env_type != "local" or "launchctl" not in command.lower():
+        return frozenset()
+    try:
+        terminal_cfg = load_config_readonly().get("terminal")
+    except Exception:
+        logger.warning("could not read terminal.launchctl_allowlist; denying launchctl bootstrap",
+                       exc_info=True)
+        return frozenset()
+    raw = terminal_cfg.get("launchctl_allowlist") if isinstance(terminal_cfg, dict) else None
+    if not isinstance(raw, (list, tuple)):
+        return frozenset()
+    return frozenset(label.strip() for label in raw if isinstance(label, str) and label.strip())
+
+
 def gateway_lifecycle_block(
     *,
     command: str,
@@ -599,14 +618,19 @@ def gateway_lifecycle_block(
     # Keep the specific launchctl diagnostic when this optional pre-scan fits the
     # budget. The full fail-closed guard below still runs when it does not, so
     # oversized roots never reach shlex here.
-    if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(command):
+    launchctl_allowlist = _launchctl_bootstrap_allowlist(command, env_type)
+    if lifecycle_scan_root_within_budget(command) and contains_launchctl_submit_command(
+        command, allowed_bootstrap_labels=launchctl_allowlist,
+    ):
         return _blocked_json(
             "Blocked: launchctl submit/bootstrap is restricted inside a supervised "
             "gateway regardless of the job label, to prevent indirect gateway "
             "restart loops. This guard does not inspect the job's KeepAlive settings "
-            "or determine whether it is independent of Hermes. Perform authorized "
-            "LaunchAgent maintenance from a separate shell outside the gateway, "
-            "not by switching launchctl verbs to bypass this rejection.",
+            "or determine whether it is independent of Hermes. A direct "
+            "`launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist` is "
+            "exempt only when <label> is listed in terminal.launchctl_allowlist and "
+            "is not a hermes-gateway label; perform other LaunchAgent maintenance "
+            "from a separate shell outside the gateway.",
             "error",
         )
     guard_cwd_base = get_session_cwd(session_key)
@@ -624,6 +648,7 @@ def gateway_lifecycle_block(
         # proved this process IS the supervised gateway (#149944).
         gateway_pid=os.getpid() if env_type == "local" else None,
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
+        allowed_launchctl_labels=launchctl_allowlist,
     )
     if unsafe and refusal:
         # Not a lifecycle command: a script the command EXECUTES could not be scanned (budget,

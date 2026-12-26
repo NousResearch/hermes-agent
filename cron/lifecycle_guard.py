@@ -730,19 +730,60 @@ def _executed_command_index(segment: list[str]) -> Optional[int]:
     return index if index < len(segment) else None
 
 
-def contains_launchctl_submit_command(command: str) -> bool:
+_LAUNCHCTL_DOMAIN_RE = re.compile(r"^(?:gui|user)/\d+$")
+_LAUNCHCTL_GATEWAY_LABEL_RE = re.compile(r"(?i)hermes[.\-]?gateway")
+
+
+def _allowed_launchctl_bootstrap(
+    segment: list[str], index: int, allowed_labels: frozenset[str],
+) -> bool:
+    """True for a direct ``launchctl bootstrap gui/<uid> ~/Library/LaunchAgents/<label>.plist``
+    whose label the operator allowlisted. Everything else (``submit``, other domains, other
+    paths, shell-expanded tokens, hermes-gateway labels) stays blocked."""
+    arguments = segment[index + 1 :]
+    if len(arguments) != 3 or arguments[0].lower() != "bootstrap" or not allowed_labels:
+        return False
+    _, domain, plist_token = arguments
+    if not _LAUNCHCTL_DOMAIN_RE.fullmatch(domain):
+        return False
+    if any(ch in plist_token for ch in "$`*?[]{}"):
+        return False
+    if not (plist_token.startswith("~/") or os.path.isabs(plist_token)):
+        return False
+    plist_path = Path(os.path.expanduser(plist_token))
+    if plist_path.suffix != ".plist":
+        return False
+    agents_dir = Path(os.path.expanduser("~/Library/LaunchAgents"))
+    label = plist_path.stem
+    resolved_agents_dir = _resolve_lenient(agents_dir)
+    if _resolve_lenient(plist_path) != resolved_agents_dir / f"{label}.plist":
+        return False
+    return label in allowed_labels and not _LAUNCHCTL_GATEWAY_LABEL_RE.search(label)
+
+
+def contains_launchctl_submit_command(
+    command: str, *, allowed_bootstrap_labels: Optional[frozenset[str]] = None,
+) -> bool:
     """Detect an executed ``launchctl submit``/``bootstrap``, not quoted text.
 
     Label-independent by design: a NEW job's label is attacker-chosen, so a neutral name defeats any
-    label-anchored regex. Both verbs register a persistent launchd job — never safe in the gateway.
+    label-anchored regex. Both verbs register a persistent launchd job — never safe in the gateway
+    unless the operator explicitly allowlisted that LaunchAgent label via
+    ``terminal.launchctl_allowlist``; only a direct ``bootstrap`` of that plist in
+    ``~/Library/LaunchAgents`` is exempt (``submit`` and script payloads are not).
 
     See #62891.
     """
+    allowed = allowed_bootstrap_labels or frozenset()
     for segment in _iter_command_segments(command):
         index = _executed_command_index(segment)
         if index is not None and _executable_name(segment[index]) == "launchctl":
             arguments = segment[index + 1 :]
             if arguments and arguments[0].lower() in {"submit", "bootstrap"}:
+                if arguments[0].lower() == "bootstrap" and _allowed_launchctl_bootstrap(
+                    segment, index, allowed,
+                ):
+                    continue
                 return True
     return False
 
@@ -1030,11 +1071,13 @@ def _targets_gateway_pid(
     return False
 
 
-def _direct_lifecycle_scan(command: str) -> bool:
+def _direct_lifecycle_scan(
+    command: str, *, allowed_launchctl_labels: Optional[frozenset[str]] = None,
+) -> bool:
     """Pure-string direct scans: lifecycle regex (data-exempted) + submit."""
     return (
         _lifecycle_command_scan_with_data_exemption(command)
-        or contains_launchctl_submit_command(command)
+        or contains_launchctl_submit_command(command, allowed_bootstrap_labels=allowed_launchctl_labels)
     )
 
 
@@ -1562,6 +1605,7 @@ def _contains_unsafe_gateway_action(
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
     gateway_pid: Optional[int] = None, soft_refs: bool = False, rescan: bool = False,
+    allowed_launchctl_labels: Optional[frozenset[str]] = None,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1591,7 +1635,9 @@ def _contains_unsafe_gateway_action(
             charge=charge, gateway_pid=gateway_pid, soft_refs=soft_refs, rescan=rescan,
         )
 
-    if _direct_lifecycle_scan(command) or (
+    if _direct_lifecycle_scan(
+        command, allowed_launchctl_labels=allowed_launchctl_labels,
+    ) or (
         executed and gateway_pid is not None
         and _targets_gateway_pid(command, gateway_pid, depth=depth, rescan=lambda text: recurse(text, cwd, True))
     ):
@@ -1678,6 +1724,7 @@ def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
     gateway_pid: Optional[int] = None,
+    allowed_launchctl_labels: Optional[frozenset[str]] = None,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud, read time limit) so callers can tell the model; ``None`` when the verdict is a
@@ -1698,6 +1745,7 @@ def scan_gateway_lifecycle(
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited={}, budget=budget,
             read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            allowed_launchctl_labels=allowed_launchctl_labels,
         )
         return unsafe, budget.refusal if unsafe else None
     except Exception:

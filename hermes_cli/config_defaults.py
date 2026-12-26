@@ -274,8 +274,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "local",
         "modal_mode": "auto",
         # Remote-backend connection-class failures (SSH host unreachable, Docker daemon down):
-        # "warn" = structured degraded tool result with reason + retry hint; "fail" = raise error +
-        # traceback.
+        # "warn" = structured degraded result with retry hint; "fail" = raise error + traceback.
         "degraded_mode": "warn",
         "cwd": ".",  # Use current directory
         # Root for terminal session temp files (background logs/pid/exit files, code-exec
@@ -288,6 +287,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
+        "launchctl_allowlist": [],  # Labels allowed for direct in-gateway `launchctl bootstrap`.
         # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
         # = SIGTERM only.
         "daemon_term_grace_seconds": 2.0,

@@ -467,7 +467,12 @@ def _complete_selected(request: dict) -> bool:
     if request.get("no_gateway_restart", False):
         record_skip("gateway_restart", "--no-gateway-restart: deferred, marker kept")
         record_stage("restart", "skipped")
-        print("→ Gateway restart deferred (--no-gateway-restart); restart gateways separately.")
+        print("→ Fleet restart deferred (--no-gateway-restart).")
+        if (request.get("windows_resume") or {}).get("resume_needed"):
+            print("  Windows gateway recovery can still resume paused gateways or start ones that were already stopped.")
+            print("  Restart any remaining gateways separately.")
+        else:
+            print("  Restart gateways separately.")
         return complete
     skip = update_cmd._fleet_restart_skip_reason(plan)
     if skip and update_cmd._pending_fleet_restart_needed():

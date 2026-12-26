@@ -887,6 +887,35 @@ class TestTeamsMessageHandling:
             "owner", "owner", "owner", "other",
         ]
 
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("conversation_type, pairs", [("personal", True), (None, False), ("meeting", False)])
+    async def test_only_a_personal_chat_gets_a_pairing_code(self, monkeypatch, conversation_type, pairs):
+        """A conversation whose type is missing or unknown may be shared: a stranger's message there
+        gets no pairing code, while an allowed user is still served."""
+        from gateway.config import GatewayConfig, Platform
+        from tests.gateway.test_unauthorized_dm_behavior import _clear_auth_env, _make_runner
+
+        _clear_auth_env(monkeypatch)
+        monkeypatch.delenv("TEAMS_ALLOW_ALL_USERS", raising=False)
+        monkeypatch.delenv("TEAMS_ALLOWED_USERS", raising=False)
+        teams = Platform("teams")
+        config = _make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant")
+        adapter = TeamsAdapter(config)
+        adapter._app = MagicMock()
+        adapter._app.id = "bot-id"
+        runner, outbound = _make_runner(teams, GatewayConfig(platforms={teams: config}))
+        runner.pairing_store.generate_code.return_value = "ABC12DEF"
+        adapter.handle_message = AsyncMock(side_effect=runner._handle_message)
+
+        await adapter._on_message(self._make_ctx(self._make_activity(conversation_type=conversation_type)))
+
+        assert outbound.send.await_count == (1 if pairs else 0)
+        assert runner.pairing_store.generate_code.called is pairs
+
+        monkeypatch.setenv("TEAMS_ALLOWED_USERS", "aad-456")
+        source = adapter.handle_message.await_args.args[0].source
+        assert runner._is_user_authorized(source) is True
+
 
 class TestTeamsAttachmentClassification:
     """Document attachments must set MessageType.DOCUMENT so run.py's

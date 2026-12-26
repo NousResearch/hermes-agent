@@ -1608,7 +1608,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",
-        # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
+        # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy

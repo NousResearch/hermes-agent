@@ -51,6 +51,7 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
+from approval.policy_breaker import policy_denial_addendum
 from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
@@ -82,8 +83,7 @@ _permanent_approved_by_home: dict[str, set] = {}
 # Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
 # consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
 # instruction; any approval resets the tally. Only TOOL RESULT text changes — no history surgery, no interrupts — so
-# it is prompt-cache-invariant. Capped so short-lived session keys cannot grow it without bound; oldest (least
-# recently denied) entries are evicted.
+# it is prompt-cache-invariant. Capped so short-lived keys cannot grow it without bound: least recent evicted.
 _denial_tally: dict[str, int] = {}
 _DENIAL_TALLY_MAX_SESSIONS = 256
 
@@ -121,8 +121,7 @@ def _denial_breaker_addendum(session_key: str) -> str:
     threshold = _get_denial_breaker_threshold()
     if threshold <= 0 or count < threshold:
         return ""
-    # WARNING (was DEBUG): a failed/blocked guardian call is a real event the operator needs to see — the
-    # whole point of #82846 is that the hang was invisible. Log the elapsed time and error class too.
+    # WARNING: a blocked guardian call is a real event the operator needs to see (#82846).
     logger.warning(
         "Smart-approval circuit breaker tripped for session %s: %d consecutive denials (threshold %d)",
         session_key, count, threshold,
@@ -1129,7 +1128,8 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
 
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
-        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
+        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)
+                + policy_denial_addendum()}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
@@ -1658,7 +1658,7 @@ def _run_approval_gate(
                     advice="Find an alternative approach that avoids this action.")
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
-            return _blocked(message, pattern_key=pattern_key, description=description)
+            return _blocked(message + policy_denial_addendum(), pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1954,7 +1954,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if denial is not None:
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
-            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
+            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail + policy_denial_addendum(),
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:

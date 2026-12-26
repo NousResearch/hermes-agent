@@ -92,7 +92,7 @@ and you can still choose any model that fits.
 ## How memory management works
 
 Local models live or die by memory placement, so Hermes manages it
-end-to-end and exposes no knobs:
+end-to-end; the optional `vram_gb` / `ram_gb` ceilings below are the only knobs:
 
 - **Models start at a context window that fully fits your GPU** and grow
   toward their native maximum as your conversation needs more room. You
@@ -102,7 +102,8 @@ end-to-end and exposes no knobs:
   model is larger than your GPU's memory, Hermes deliberately places the
   overflow in system RAM in the order that hurts least (expert weights
   first, never the attention cache), trading some speed to protect the
-  context guarantee.
+  context guarantee. Under an explicit `vram_gb` ceiling, llama.cpp's own
+  fit picks the layer split instead (see Configuration).
 - **Memory fit includes the launch configuration**, not just the model file:
   context state, runtime buffers, the vision projector, and MTP buffers all
   count. For multi-token prediction (MTP), Hermes uses smaller batches when
@@ -180,7 +181,16 @@ local_runtime:
   backend: auto      # auto | cuda | metal | vulkan | hip | cpu
   detect_ports: [8081]  # extra ports to probe for a llama-server you run
                         # yourself (the default probe is :8080 only)
+  vram_gb: 0         # hard GPU-memory ceiling in GiB; 0 = automatic
+  ram_gb: 0          # hard host-RAM ceiling in GiB; 0 = automatic
 ```
+
+`vram_gb` caps GPU memory: the planner budgets against it, and when a model
+still spills, the preset passes llama.cpp's own `--fit-target` so fit places
+layers under the ceiling. `ram_gb` caps host RAM on Linux: the managed router
+and its llama-server children run in a transient `systemd-run` scope with
+`MemoryMax` set to that value. Both default to `0` (Hermes's automatic
+budget).
 
 Running `llama-server` yourself on a fixed port works with the same
 `model.provider: llamacpp` selection — either list the port in

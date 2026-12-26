@@ -1193,9 +1193,20 @@ class GatewayTurnProgressMixin:
 
     def _local_notice_clear_callback_sync(self, key, scope=None) -> None:
         """Recovery -> ``notification.clear`` for local viewers (main's TUI payload); ``scope`` per
-        ``NotificationClearPayload``."""
-        if key and self._status_live():
-            self._publish_execution("notification.clear", {"key": str(key), **({"scope": scope} if scope else {})})
+        ``NotificationClearPayload``. The agent forgets the notice before it emits this and never retries,
+        so a clear raised after the run ended (a background credits check) goes out on the session's own
+        stream, unless the session has replaced that agent."""
+        if not key:
+            return
+        payload = {"key": str(key), **({"scope": scope} if scope else {})}
+        if self._status_live() and self._publish_execution("notification.clear", payload):
+            return
+        from gateway.session_contract import SessionRef
+        authority, session_id, _generation = self._approval_owner  # ty: ignore[missing-attribute]
+        agent = self._ctx.agent_holder[0]  # ty: ignore[missing-attribute]
+        live = authority.sessions.get(session_id)
+        if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
+            live.event_stream.publish(session_id, payload, event_type="notification.clear")
 
     def _status_live(self) -> bool:
         """Status adapter present and this run is still the current generation."""

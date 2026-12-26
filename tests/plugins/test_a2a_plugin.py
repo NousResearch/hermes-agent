@@ -455,6 +455,14 @@ class TestPersistence:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         assert protocol.load_conversation("nope") == []
 
+    @pytest.mark.parametrize("sep", ["\u2028", "\u2029", "\u0085"])
+    def test_message_with_a_unicode_line_separator_is_kept(self, monkeypatch, tmp_path, sep):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        protocol.persist_message("ctx-sep", "user", f"pasted{sep}text", "t1", input_id="in-1")
+        protocol.persist_message("ctx-sep", "agent", "ok", "t1")
+        assert [e["text"] for e in protocol.load_conversation("ctx-sep")] == [f"pasted{sep}text", "ok"]
+        assert protocol.logged_input("ctx-sep", "in-1")
+
     @pytest.mark.parametrize("move", ("delete", "rename"))
     def test_persist_skips_a_deleted_or_renamed_profile_home(self, monkeypatch, tmp_path, move):
         """Every security.audit() call is followed by persist_message(): both must skip a dead home."""

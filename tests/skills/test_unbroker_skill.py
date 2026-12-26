@@ -192,6 +192,13 @@ def test_batch_plan_groups_by_ledger_state():
 
 # --- ledger / state machine ---------------------------------------------------
 
+def test_jsonl_row_with_a_unicode_line_separator_reads_back():
+    with temp_env():
+        log = paths.audit_path("subj")
+        storage.append_jsonl(log, {"note": "a\u2028b"})
+        assert storage.read_jsonl(log) == [{"note": "a\u2028b"}]
+
+
 def test_ledger_valid_transition_and_audit():
     with temp_env():
         sid = "sub_test01"

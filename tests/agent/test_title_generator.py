@@ -1009,3 +1009,39 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+    @pytest.mark.parametrize("manual_rename", [False, True])
+    def test_subagent_loses_a_numbered_title_to_a_sibling(self, handle, manual_rename):
+        """A sibling can commit the next title between the lineage read and our write (#171795)."""
+        from agent.title_generator import apply_subagent_title
+        from persistence.conversation.sessions import NewSession, TitleSource
+
+        sessions = handle.sessions
+        self._create(handle, "parent")
+        for child in ("first", "second", "last"):
+            sessions.create(NewSession(session_id=child, source="subagent", parent_session_id="parent"))
+        goal = "Audit the billing module"
+        base = f"Subagent: {goal}"
+        sessions.set_auto_title("first", base, source=TitleSource.DERIVED)
+        next_title = sessions.next_title_in_lineage
+
+        def racing_read(title):
+            candidate = next_title(title)
+            if sessions.get_title("second") is None:
+                sessions.set_auto_title("second", candidate, source=TitleSource.DERIVED)
+                if manual_rename:
+                    sessions.set_title("last", "My investigation")
+            return candidate
+
+        with patch.object(sessions, "next_title_in_lineage", racing_read):
+            result = apply_subagent_title(None, "last", goal, persistence=handle)
+
+        assert sessions.get_title("first") == base
+        assert sessions.get_title("second") == f"{base} #2"
+        if manual_rename:
+            assert result is None
+            assert sessions.get_title("last") == "My investigation"
+            assert sessions.get_title_source("last") is TitleSource.USER
+        else:
+            assert result == sessions.get_title("last") == f"{base} #3"
+            assert sessions.get_title_source("last") is TitleSource.DERIVED

@@ -9,6 +9,27 @@ import { curatedFeaturedRank, curationOwnsArtwork, officialCatalogArtwork } from
 
 export type CatalogKind = 'skills' | 'plugins'
 
+/** A listed instruction file (skill or rule): readable before install, never imported. */
+export interface CatalogComponentFile {
+  name: string
+  summary: string
+  path: string
+  /** Raw file at the commit the inventory was listed for; '' when it cannot be fetched from a known host. */
+  previewUrl: string
+}
+
+/** The catalog listing's declared inventory. A kind left `null` was not listed: unknown, not empty. */
+export interface CatalogComponents {
+  /** The commit the inventory describes. */
+  sha: string
+  /** The entry's pin is still that commit; false once the pin moved without a new inventory. */
+  current: boolean
+  skills: CatalogComponentFile[] | null
+  rules: CatalogComponentFile[] | null
+  hooks: string[] | null
+  mcpServers: string[] | null
+}
+
 export interface CatalogEntry {
   id: string
   name: string
@@ -33,6 +54,8 @@ export interface CatalogEntry {
   tools: string[]
   hooks: string[]
   middleware?: string[]
+  /** Plugins: the listing's component inventory; `null` when the listing declares none. */
+  components?: CatalogComponents | null
   commands?: string[]
   license?: string
   sourceUrl: string | null
@@ -86,6 +109,52 @@ function webUrl(value: unknown): string | null {
   const url = parseUrl(value)
 
   return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.href : null
+}
+
+const SHA = /^[0-9a-f]{40}$/
+
+/** Only raw files on the catalog's GitHub/GitLab hosts are ever fetched for a preview. */
+function previewUrl(value: unknown): string {
+  const url = parseUrl(value)
+  const host = url?.hostname.toLowerCase()
+
+  return url?.protocol === 'https:' && (host === 'raw.githubusercontent.com' || host === 'gitlab.com') ? url.href : ''
+}
+
+function componentFiles(value: unknown): CatalogComponentFile[] | null {
+  if (!Array.isArray(value)) {
+    return null
+  }
+
+  return value
+    .filter(item => item && typeof item === 'object' && text(item.name))
+    .map(item => ({ name: text(item.name), summary: text(item.summary), path: text(item.path), previewUrl: previewUrl(item.previewUrl) }))
+}
+
+const listedNames = (value: unknown): string[] | null => (Array.isArray(value) ? strings(value) : null)
+
+/** The feed's `components` block; anything malformed reads as "no inventory listed". */
+export function catalogComponents(value: unknown, pin: string): CatalogComponents | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const raw = value as Record<string, unknown>
+  const sha = text(raw.sha).toLowerCase()
+
+  if (!SHA.test(sha)) {
+    return null
+  }
+
+  return {
+    sha,
+    // Recomputed here, not trusted from the feed: the inventory is current only for the pin the entry installs.
+    current: sha === pin.toLowerCase(),
+    skills: componentFiles(raw.skills),
+    rules: componentFiles(raw.rules),
+    hooks: listedNames(raw.hooks),
+    mcpServers: listedNames(raw.mcpServers)
+  }
 }
 
 /** Display form of a source or category id: domains stay verbatim (`browse.sh`),
@@ -194,6 +263,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     tools,
     hooks,
     middleware,
+    components: kind === 'plugins' ? catalogComponents(row.components, text(row.sha)) : null,
     commands,
     license: text(row.license) || undefined,
     platforms,

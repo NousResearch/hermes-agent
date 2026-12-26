@@ -53,6 +53,47 @@ def _write_entry(catalog_dir: Path, name: str, **overrides) -> Path:
     return path
 
 
+
+PIN = "38fe0fb53eff98d477f807432e965429e665ca33"
+OLD_PIN = "1111111111111111111111111111111111111111"
+
+
+def test_component_manifest_is_revision_bound_and_unlisted_kinds_stay_unknown(mod, tmp_path):
+    """Two skills and a hook read offline from the listing; kinds the listing omits are null, not []."""
+    _write_entry(tmp_path, "bundle", subdir="plugin", components={
+        "sha": PIN,
+        "skills": [
+            {"name": "triage", "path": "skills/triage/SKILL.md", "summary": "Sort incoming issues."},
+            {"name": "release-notes", "path": "skills/release-notes/SKILL.md"},
+        ],
+        "hooks": ["pre_tool_call"],
+    })
+    _write_entry(tmp_path, "plain")
+
+    rows = {row["name"]: row for row in mod.load_catalog_entries(tmp_path)}
+    components = rows["bundle"]["components"]
+
+    assert components["sha"] == PIN and components["current"] is True
+    assert [s["name"] for s in components["skills"]] == ["triage", "release-notes"]
+    assert components["skills"][0]["summary"] == "Sort incoming issues."
+    assert components["skills"][0]["previewUrl"] == (
+        f"https://raw.githubusercontent.com/example/bundle/{PIN}/plugin/skills/triage/SKILL.md"
+    )
+    assert components["hooks"] == ["pre_tool_call"]
+    assert components["mcpServers"] is None and components["rules"] is None
+    assert rows["plain"]["components"] is None
+
+
+def test_component_manifest_for_an_older_pin_is_marked_outdated(mod, tmp_path):
+    _write_entry(tmp_path, "moved", components={"sha": OLD_PIN, "rules": [{"name": "style", "path": "RULES.md"}]})
+
+    components = mod.load_catalog_entries(tmp_path)[0]["components"]
+
+    assert components["current"] is False and components["sha"] == OLD_PIN
+    # The preview shows the file the listing described, at the commit it was listed for.
+    assert components["rules"][0]["previewUrl"].endswith(f"/{OLD_PIN}/RULES.md")
+
+
 # --------------------------------------------------------------------------
 # Entry loading + validation
 # --------------------------------------------------------------------------

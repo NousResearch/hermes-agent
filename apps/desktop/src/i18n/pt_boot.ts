@@ -4,7 +4,7 @@ import type { Translations } from './types'
 export const ptBoot = {
   boot: {
     ready: 'O Hermes Desktop está pronto',
-    loadingDesktopHeadline: 'Carregando o app desktop...',
+    loadingDesktopHeadline: 'Carregando o app desktop…',
     loadingSubtitle: 'Ele abre aqui assim que o seu agente estiver pronto. Isso pode levar um instante.',
     desktopBootFailedWithMessage: message => `Falha na inicialização do desktop: ${message}`,
     steps: {
@@ -18,7 +18,7 @@ export const ptBoot = {
     // The Webapp's boot copy: a browser tab does not name the Desktop app (lib/boot-copy).
     webapp: {
       ready: 'O Hermes está pronto',
-      loadingHeadline: 'Carregando o app web...',
+      loadingHeadline: 'Carregando o app web…',
       steps: {
         startingConnection: 'Iniciando a conexão',
         startingHermes: 'Iniciando o Hermes…'

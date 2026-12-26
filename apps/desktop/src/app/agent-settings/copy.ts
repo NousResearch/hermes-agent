@@ -151,7 +151,7 @@ const copy = {
     approvalMode: 'Modo de aprovação',
     recent: 'Atividade recente',
     openAgent: 'Abrir agente',
-    openAgentDescription: 'Abra este agente para ver sua visão geral e alterar suas configurações.',
+    openAgentDescription: 'Abra este agente para conferir o resumo dele e alterar as configurações.',
     unavailable: 'Indisponível',
     retry: 'Tentar novamente',
     configured: 'Configurado',

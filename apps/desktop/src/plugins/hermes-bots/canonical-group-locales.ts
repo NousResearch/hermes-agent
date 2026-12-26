@@ -1779,8 +1779,8 @@ export const CANONICAL_GROUP_LOCALES = {
     memberUnavailable: 'Membro indisponível',
     members: 'Membros',
     openGroup: 'Abrir o chat de grupo',
-    loadingGroup: 'Carregando o grupo...',
-    loadingGroups: 'Carregando os chats de grupo...',
+    loadingGroup: 'Carregando o grupo…',
+    loadingGroups: 'Carregando os chats de grupo…',
     emptyGroups: 'Nenhum chat de grupo encontrado.',
     driverUnavailable:
       'Este chat de grupo não está disponível. Atualize ou reconecte o gateway que o hospeda.',
@@ -1808,7 +1808,7 @@ export const CANONICAL_GROUP_LOCALES = {
     uploadFailed: 'Falha no envio',
     memberWorking: 'Trabalhando',
     memberQueued: 'na fila',
-    groupWorking: 'O grupo está trabalhando...',
+    groupWorking: 'O grupo está trabalhando…',
     statusWorking: 'trabalhando',
     statusStalled: 'sem progresso há {time}',
     statusReplied: 'respondeu',
@@ -1825,7 +1825,7 @@ export const CANONICAL_GROUP_LOCALES = {
     cycleBounded: 'Atingiu o limite de rodadas',
     cycleMessageCap: 'Atingiu o limite de mensagens',
     cycleStopped: 'Parado',
-    typing: '{name} está trabalhando...',
+    typing: '{name} está trabalhando…',
     typingTool: '{name} está rodando {tool}...',
     handoff: '{from} passou para {to}',
     replyTo: 'Responder a {name}',
@@ -1889,7 +1889,7 @@ export const CANONICAL_GROUP_LOCALES = {
     approvalCommand: 'Comando',
     approvalDetailsMissing:
       'Os detalhes da ação estão indisponíveis. Confira de novo antes de permitir isto.',
-    checkingDriver: 'Verificando os chats de grupo nesta conexão...',
+    checkingDriver: 'Verificando os chats de grupo nesta conexão…',
     legacyRoom:
       'O Desktop rodava este chat de grupo por conta própria, então ele não pode continuar neste gateway. Comece um grupo novo com os mesmos bots: ele continua funcionando quando o Desktop está fechado. As mensagens anteriores não são copiadas para ele.',
     startGatewayGroup: 'Começar um grupo novo',
@@ -1978,7 +1978,7 @@ export const CANONICAL_GROUP_LOCALES = {
     peerStartWithout: 'Começar um chat de grupo novo sem {name}',
     peerStartWithoutConfirm:
       'Um chat de grupo novo começa com os outros bots. O original só termina quando todos entram e cada membro original confirma a Parada e a revogação de acesso. Se algum passo falhar, os dois chats de grupo ficam. As mensagens anteriores não são copiadas. Usar esta ação de novo depois da criação faz outro chat de grupo.',
-    deleteGroupChat: 'Excluir o chat de grupo...',
+    deleteGroupChat: 'Excluir o chat de grupo…',
     moreActions: 'Mais ações',
     noPurpose: 'Adicionar um propósito ou notas compartilhadas'
   }

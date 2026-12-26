@@ -8,7 +8,7 @@ export const ptOnboarding: Translations['onboarding'] = {
   setupSlowTitle: 'A configuração está demorando mais que o normal.',
   setupSlowBody: 'O Hermes ainda está iniciando em segundo plano.',
   continueWithoutSetup: 'Continuar sem configurar',
-  lookingUpProviders: 'Buscando provedores...',
+  lookingUpProviders: 'Buscando provedores…',
   collapse: 'Recolher',
   otherProviders: 'Outros provedores',
   haveApiKey: 'Tenho uma chave de API',
@@ -54,7 +54,7 @@ export const ptOnboarding: Translations['onboarding'] = {
   startingSignIn: provider => `Iniciando login no ${provider}...`,
   verifyingCode: provider => `Verificando seu código com o ${provider}...`,
   connectedProvider: provider => `${provider} conectado`,
-  connectedPicking: provider => `${provider} conectado. Escolhendo um modelo padrão...`,
+  connectedPicking: provider => `${provider} conectado. Escolhendo um modelo padrão…`,
   signInFailed: 'O login falhou. Tente novamente.',
   signInExpired:
     'A página de login expirou antes de você terminar. Tente novamente e conclua a etapa do navegador em alguns minutos, ou use uma chave de API.',
@@ -70,7 +70,7 @@ export const ptOnboarding: Translations['onboarding'] = {
   copyAuthCode: 'Se o navegador não voltar aqui automaticamente, copie o código de autorização ou a URL de callback completa da barra de endereço do navegador e cole abaixo.',
   pasteAuthCode: 'Cole o código de autorização ou a URL de callback',
   reopenAuthPage: 'Reabrir a página de autorização',
-  waitingAuthorize: 'Aguardando sua autorização...',
+  waitingAuthorize: 'Aguardando sua autorização…',
   externalPending: provider =>
     `${provider} faz login pelo próprio CLI. Execute este comando em um terminal, depois volte e escolha "Já fiz login":`,
   qwenOAuthDiscontinued:

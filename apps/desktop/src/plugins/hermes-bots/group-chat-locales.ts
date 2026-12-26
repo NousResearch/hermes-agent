@@ -505,7 +505,7 @@ export const GROUP_CHAT_LOCALES = {
     startInComposer: () => 'Chats de grupo novos começam no composer do grupo.',
     memberAdded: (bot, group) => `${bot} adicionado a “${group}”`,
     memberRemoved: (bot, group) => `${bot} removido de “${group}”`,
-    newGroup: 'Novo grupo...',
+    newGroup: 'Novo grupo…',
     namePlaceholder: 'Nome do grupo (ex. Pesquisa)',
     created: (group, count) => `“${group}” criado com ${count} bot${count === 1 ? '' : 's'}`,
     memberGroups: groups => `em ${groups}`,

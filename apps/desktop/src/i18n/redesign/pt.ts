@@ -252,8 +252,8 @@ export const ptRedesign: RedesignOverlay = {
       }
     },
     searchPlaceholder: {
-      gateway: 'Conexão da máquina...',
-      sessions: 'Buscar conversas arquivadas...'
+      gateway: 'Conexão da máquina…',
+      sessions: 'Buscar conversas arquivadas…'
     },
     appearance: {
       reactionsDesc: 'Tapbacks de emoji estilo iMessage — reaja às mensagens, e o agente pode reagir às suas.',
@@ -318,7 +318,7 @@ export const ptRedesign: RedesignOverlay = {
       scopeNotRestored: (profile: string, error: string) => `Agente “${profile}” não restaurado: ${error}`
     },
     gateway: {
-      loading: 'Carregando as configurações da máquina...',
+      loading: 'Carregando as configurações da máquina…',
       unavailableTitle: 'Configurações da máquina indisponíveis',
       webappHostDesc:
         'A Webapp sempre roda na máquina que a serve. As conexões salvas abaixo são a lista desta máquina, compartilhada com o app Hermes Desktop; as outras máquinas são alcançadas por meio desta.',
@@ -571,18 +571,18 @@ export const ptRedesign: RedesignOverlay = {
   webhooks: {
     disabledBody:
       'Os webhooks funcionam de forma independente dos canais de conversa. Ative-os aqui para aceitar eventos HTTP entrantes; os canais de conversa só são necessários quando uma assinatura entrega para Telegram, Discord, Slack ou outro canal.',
-    restarting: 'Reiniciando o Hermes...',
+    restarting: 'Reiniciando o Hermes…',
     restartNeeded: 'Os webhooks estão ativados. Reinicie o Hermes para começar a receber eventos.',
     restartGateway: 'Reiniciar o Hermes',
     restartFailed: (detail: string) => `O Hermes não conseguiu reiniciar${detail}`,
-    enabledRestarting: 'Webhooks ativados; reiniciando o Hermes...'
+    enabledRestarting: 'Webhooks ativados; reiniciando o Hermes…'
   },
   profiles: {
     close: 'Fechar agentes',
     title: 'Agentes',
     count: count => `${count} ${count === 1 ? 'agente' : 'agentes'}`,
-    search: 'Buscar agentes...',
-    loading: 'Carregando agentes...',
+    search: 'Buscar agentes…',
+    loading: 'Carregando agentes…',
     newProfile: 'Novo agente',
     importProfile: 'Importar agente…',
     exportProfile: 'Exportar agente…',
@@ -651,8 +651,8 @@ export const ptRedesign: RedesignOverlay = {
     close: 'Fechar rotinas',
     title: 'Rotinas',
     count: count => `${count} ${count === 1 ? 'rotina' : 'rotinas'}`,
-    search: 'Buscar rotinas...',
-    loading: 'Carregando rotinas...',
+    search: 'Buscar rotinas…',
+    loading: 'Carregando rotinas…',
     editJob: 'Editar rotina',
     newCron: 'Nova rotina',
     emptyDescNew:
@@ -807,7 +807,7 @@ export const ptRedesign: RedesignOverlay = {
     remoteSetupDesc: 'Informe a URL da sua máquina. O Hermes Desktop vai detectar se precisa de um token ou de login pelo navegador.',
     remoteUrlTitle: 'URL da máquina',
     remoteUrlDesc: 'Use a URL base do Hermes na máquina, incluindo https:// quando remota.',
-    probing: 'Detectando a autenticação da máquina...',
+    probing: 'Detectando a autenticação da máquina…',
     authNeedsOauth: provider => `Faça login com ${provider} antes de testar esta máquina.`,
     enterUrlFirst: 'Informe primeiro a URL de uma máquina.',
     tokenDesc: 'Cole o token de sessão do arquivo .env do Hermes na máquina remota.',
@@ -853,7 +853,7 @@ export const ptRedesign: RedesignOverlay = {
   preview: {
     saveScopeChanged: 'Volte para a conexão e o agente originais para salvar este rascunho.',
     web: {
-      restarting: 'O agente está reiniciando o servidor...',
+      restarting: 'O agente está reiniciando o servidor…',
       askRestart: 'Pedir ao agente para reiniciar o servidor',
       lookingRestart: taskId => `O agente está procurando um servidor de prévia para reiniciar (${taskId})`,
       restartingMessage: 'O agente está trabalhando em segundo plano. Acompanhe o console de prévia para ver o progresso.',
@@ -1031,7 +1031,7 @@ export const ptRedesign: RedesignOverlay = {
     installDescription: 'Esta skill estará disponível em conversas novas. Instale apenas fontes em que você confia.'
   },
   artifacts: {
-    search: 'Buscar na biblioteca...',
+    search: 'Buscar na biblioteca…',
     refresh: 'Atualizar a biblioteca',
     refreshing: 'Atualizando a biblioteca',
     indexing: 'Indexando as saídas recentes das conversas',

@@ -33,7 +33,6 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
-from agent.compaction.compression_marker import elide
 from agent.compaction.context_compressor_budget import (
     _bullets,
     _collect_path_mentions,
@@ -53,7 +52,6 @@ from agent.compaction.context_compressor_handoff import (
     _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_prune import fallback_tool_action, unfinished_outcome
 from agent.compaction.skills import (
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
@@ -66,11 +64,14 @@ from agent.compaction.skills import (
     _reinject_pruned_skill_markers,
 )
 from agent.compaction.context_compressor_tail import demote_stale_tail_tools, elide_keeping_skill_safety_rule
-from agent.compaction.context_compressor_tool_summaries import (
+from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
     _PRUNE_MIN_CHARS,
     _PRUNED_TOOL_PLACEHOLDER,
     _extract_pruned_skill_names,
+    elide,
+    fallback_tool_action,
+    unfinished_outcome,
 )
 from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages

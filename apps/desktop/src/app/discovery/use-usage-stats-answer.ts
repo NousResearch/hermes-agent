@@ -6,7 +6,11 @@ import { useI18n } from '@/i18n'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
-import { answerSharedMetricsOffer, type SharedMetricsChoice, sharedMetricsProfileRequester } from '@/store/shared-metrics'
+import {
+  answerSharedMetricsOffer,
+  type SharedMetricsChoice,
+  sharedMetricsProfileRequester
+} from '@/store/shared-metrics'
 
 /** Answer the shared-metrics offer for the focused agent the way classic's strip does: the same
  *  owner-pinned, profile-scoped RPC, the same captured metrics gate, and a failure toast that

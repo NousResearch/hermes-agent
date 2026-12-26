@@ -463,9 +463,7 @@ describe('a free-tier notice in the notifications tray (Figma 666:1406)', () => 
     renderShell()
 
     act(() =>
-      setFreeTierNotices([
-        { id: 'no-link', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }
-      ])
+      setFreeTierNotices([{ id: 'no-link', placement: 'tray', title: 'Cloud Agent paused', ctaLabel: 'Upgrade plan' }])
     )
 
     fireEvent.click(bell())

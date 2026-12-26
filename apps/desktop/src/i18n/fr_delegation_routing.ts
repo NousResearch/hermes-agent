@@ -88,7 +88,8 @@ export const frDelegationRouting: DelegationRoutingTranslations = {
   contextLabel: 'Contexte',
   contextStandard: 'Standard',
   contextExtended: (size: string) => `Étendu (${size})`,
-  contextHint: 'Une fenêtre de contexte plus grande pour cette route uniquement ; consomme davantage votre forfait à chaque tour.',
+  contextHint:
+    'Une fenêtre de contexte plus grande pour cette route uniquement ; consomme davantage votre forfait à chaque tour.',
   optional: 'facultatif',
   errors: { required: 'Obligatoire', spaces: "Pas d'espaces", duplicate: 'Une autre route utilise déjà ce nom' },
   saveRoute: 'Enregistrer la route',

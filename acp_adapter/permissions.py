@@ -1,4 +1,4 @@
-"""ACP permission bridging for Hermes dangerous-command approvals."""
+"""ACP permission cards for Hermes dangerous-command approvals."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from itertools import count
 from typing import Callable
 
-from acp.schema import AllowedOutcome, PermissionOption
+from acp.schema import PermissionOption
 
 logger = logging.getLogger(__name__)
 
@@ -31,22 +31,20 @@ def _permission_option_supports_kind(kind: str) -> bool:
 
 
 def _build_permission_options(
-    *, allow_permanent: bool, allow_session: bool = True, smart_denied: bool = False,
+    *, allow_permanent: bool, allow_session: bool = True,
 ) -> list[PermissionOption]:
     """Return ACP options that match Hermes approval semantics."""
     # A gate that re-asks every time (allow_session=False, e.g. protected
-    # agent-instruction writes) collapses to the same two options as a Smart
-    # DENY override — offering a scope Hermes discards would re-prompt every write.
-    # See #81887.
-    once_only = smart_denied or not allow_session
+    # agent-instruction writes) collapses to once/deny: offering a scope Hermes
+    # discards would re-prompt every write. See #81887.
     options = [PermissionOption(option_id="allow_once", kind="allow_once", name="Allow once")]
-    if not once_only:
+    if allow_session:
         # ACP has no session-scoped kind: closest persistent hint, Hermes semantics in the id.
         options.append(PermissionOption(option_id="allow_session", kind="allow_always", name="Allow for session"))
         if allow_permanent:
             options.append(PermissionOption(option_id="allow_always", kind="allow_always", name="Allow always"))
     options.append(PermissionOption(option_id="deny", kind="reject_once", name="Deny"))
-    if not once_only and _permission_option_supports_kind("reject_always"):
+    if allow_session and _permission_option_supports_kind("reject_always"):
         options.append(PermissionOption(option_id="deny_always", kind="reject_always", name="Deny always"))
     return options
 
@@ -64,16 +62,7 @@ def _build_permission_tool_call(command: str, description: str):
     )
 
 
-def _map_outcome_to_hermes(outcome: object, *, allowed_option_ids: set[str]) -> str:
-    """Map an ACP permission outcome into Hermes approval strings."""
-    if not isinstance(outcome, AllowedOutcome):
-        return "deny"
-    if outcome.option_id not in allowed_option_ids:
-        logger.warning("Permission request returned unknown option_id: %s", outcome.option_id)
-        return "deny"
-    return _OPTION_ID_TO_HERMES.get(outcome.option_id, "deny")
-
-
+# The two below serve ``edit_approval.make_acp_edit_approval_requester`` only; they go when it goes.
 def await_permission(
     request_permission_fn: Callable, loop: asyncio.AbstractEventLoop, session_id: str, *,
     tool_call, options: list[PermissionOption], timeout: float, what: str,
@@ -123,31 +112,3 @@ def resolve_permission_timeout(timeout: float | None) -> float:
     from approval.context import _get_approval_timeout
 
     return float(_get_approval_timeout())
-
-
-def make_approval_callback(request_permission_fn: Callable, loop: asyncio.AbstractEventLoop,
-                           session_id: str, timeout: float | None = None,
-                           send_update: Callable[[object], None] | None = None) -> Callable[..., str]:
-    """Return a Hermes approval callback (``command, description, **kw`` as used by
-    ``approval.gate.prompt_dangerous_approval()``) that bridges to the ACP
-    connection's ``request_permission`` coroutine on ``loop``; auto-denies after ``timeout`` s
-    (``None`` → ``approvals.timeout``, read per request)."""
-
-    def _callback(command: str, description: str, *, allow_permanent: bool = True,
-                  allow_session: bool = True, smart_denied: bool = False, **_: object) -> str:
-        options = _build_permission_options(allow_permanent=allow_permanent, allow_session=allow_session,
-                                            smart_denied=smart_denied)
-        response, timed_out = await_permission(
-            request_permission_fn, loop, session_id, tool_call=_build_permission_tool_call(command, description),
-            options=options, timeout=resolve_permission_timeout(timeout), what="Permission request",
-            send_update=send_update,
-        )
-        if timed_out:
-            # Distinct from an explicit deny: approval.gate reports "timed out
-            # without user response" instead of a user denial.
-            return "timeout"
-        if response is None:
-            return "deny"
-        return _map_outcome_to_hermes(response.outcome, allowed_option_ids={option.option_id for option in options})
-
-    return _callback

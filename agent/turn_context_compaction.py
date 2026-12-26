@@ -19,6 +19,7 @@ from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     compression_skipped_due_to_lock, conversation_history_after_compression,
 )
+from agent.prepared_compaction import defer_for_running_prepared
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.turn_context")
@@ -132,9 +133,10 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
 def run_turn_start_compaction(
     agent: Any, *, messages: list[dict[str, Any]], system_message: Optional[str],
     active_system_prompt: Optional[str], conversation_history: Optional[list[dict[str, Any]]],
-    current_turn_user_idx: int, user_message: Any, effective_task_id: str,
+    current_turn_user_idx: int, user_message: Any, effective_task_id: str, plugin_user_context: str = "",
 ) -> CompactionOutcome:
-    """Idle compaction, preflight compression (or the uncompressed guard), then the cold-cache prune."""
+    """Idle compaction, preflight compression (or the uncompressed guard), then the cold-cache prune.
+    ``plugin_user_context``: this turn's ``pre_llm_call`` context, which the next request adds."""
     out = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
@@ -142,7 +144,7 @@ def run_turn_start_compaction(
     # A Stop during the idle pass skips preflight; the loop's first iteration ends the turn interrupted.
     if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
         return out
-    _preflight_compression(agent, out, system_message, user_message, effective_task_id)
+    _preflight_compression(agent, out, system_message, user_message, effective_task_id, plugin_user_context)
     from agent.turn_proactive_prune import turn_start_cold_prune
 
     turn_start_cold_prune(agent, out, effective_task_id)
@@ -238,6 +240,9 @@ def _idle_compaction(
     admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
     if admitted is None:
         return False
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, messages, out.conversation_history):
+        return False
     _compressor = agent.context_compressor
     _idle_tokens = admitted.tokens
     logger.info(
@@ -286,7 +291,7 @@ def _codex_native_auto_compaction(agent: Any) -> bool:
 
 def _preflight_compression(
     agent: Any, out: CompactionOutcome, system_message: Optional[str], user_message: Any,
-    effective_task_id: str,
+    effective_task_id: str, plugin_user_context: str = "",
 ) -> None:
     """Preflight context compression; the cheap pre-check gates the full estimate
     (see ``_should_run_preflight_estimate`` for the OR semantics)."""
@@ -382,7 +387,8 @@ def _preflight_compression(
             _should_compress_now = _compressor.should_compress(_preflight_tokens)
     if _should_compress_now:
         _run_preflight_passes(
-            agent, out, _compressor, _preflight_tokens, system_message, effective_task_id
+            agent, out, _compressor, _preflight_tokens, system_message, effective_task_id,
+            plugin_user_context=plugin_user_context,
         )
     elif _compress_block_reason:
         # Over threshold but compression blocked: surface a deduped warning so the
@@ -408,12 +414,26 @@ def _preflight_compression(
 
 def _run_preflight_passes(
     agent: Any, out: CompactionOutcome, _compressor: Any, _preflight_tokens: int,
-    system_message: Optional[str], effective_task_id: str,
+    system_message: Optional[str], effective_task_id: str, *, plugin_user_context: str = "",
 ) -> None:
     """Threshold-triggered preflight passes (honor ``compression.max_attempts`` like
-    the loop's sites, default 3)."""
+    the loop's sites, default 3), after the recoverable projection when it alone fits."""
     from agent import turn_context as _tc
 
+    if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
+        logger.info(
+            "Preflight compression deferred: matching prepared pass still running and request fits "
+            "(~%s tokens, ctx %s, session %s)",
+            f"{_preflight_tokens:,}", f"{_compressor.context_length:,}", agent.session_id or "none",
+        )
+        return
+    agent._deferred_prepared_pass = None
+
+    if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
+        return  # a deferral, like a held compression lock: later passes this turn stay available
+    if _project_before_summary(agent, out, _compressor, _preflight_tokens, effective_task_id, plugin_user_context):
+        _clear_overflow_warn(agent)
+        return
     out.compressed = True
     # Compression is actually running — reset the dedup so a future blocked turn can
     # warn again.
@@ -496,6 +516,30 @@ def _run_preflight_passes(
             break
 
 
+def _project_before_summary(
+    agent: Any, out: CompactionOutcome, compressor: Any, preflight_tokens: int, effective_task_id: str,
+    plugin_user_context: str,
+) -> bool:
+    """The pre-API/post-tool projection owner at turn start, after the input is saved: True when it committed
+    (no summary this turn start; the loop's pre-API gate re-measures the assembled request). The turn-start
+    reading predates this turn's ``pre_llm_call`` context (stamped after compaction), so it is added to the
+    pressure handed over; an anchored reading already carries the provider gap and prefill/ephemeral. External
+    memory prefetch also lands after compaction, at an unknown size: with a memory manager, summarize as before."""
+    from agent.model_metadata import estimate_tokens_rough
+    from agent.turn_preflight import _project_instead_of_summary, _prune_hook
+
+    if _prune_hook(compressor, explicit_accept=True) is None or agent._memory_manager:
+        return False
+    projected = _project_instead_of_summary(
+        agent, compressor, out.messages, out.active_system_prompt, out.current_turn_user_idx, effective_task_id,
+        current_pressure_tokens=preflight_tokens + estimate_tokens_rough(plugin_user_context),
+        request_context=plugin_user_context)
+    if projected is out.messages:
+        return False
+    out.messages = projected
+    return True
+
+
 def _engine_preflight_maintenance(
     agent: Any, out: CompactionOutcome, _compressor: Any, _preflight_tokens: int,
     system_message: Optional[str], effective_task_id: str,
@@ -525,6 +569,9 @@ def _engine_preflight_maintenance(
         f"{_preflight_tokens:,}", f"{getattr(_compressor, 'threshold_tokens', 0):,}",
     )
     _engine_input = out.messages
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, _engine_input, out.conversation_history):
+        return
     out.messages, out.active_system_prompt = agent._compress_context(
         _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id,
         trigger="engine_preflight",

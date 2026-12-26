@@ -12,6 +12,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { openReviewForPath, revealReview } from '@/store/review'
 
 // ~5 rows. A turn that rewrites twenty files should still read as one card in
@@ -36,11 +37,14 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
   // An interim message can settle while this session is still working.
   // Match the activity indicator, including in a background tile.
   const busy = useStore(view.$busy)
+  // A reply paused for an automatic continuation is idle but not done: it reads
+  // "Continuing…" (StoppedNotice), and the continuation may edit more files.
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
   const viewCwd = useStore(view.$cwd)
   const scopeCwd = view.kind === 'primary' ? null : viewCwd || null
   const composerScope = useComposerScope()
 
-  if (busy || files.length === 0) {
+  if (busy || paused || files.length === 0) {
     return null
   }
 

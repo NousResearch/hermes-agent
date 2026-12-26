@@ -10,6 +10,7 @@ import {
   neededFrom,
   pruneTurnStarts,
   type TurnStart,
+  voiceReplyReaders,
   watchTurnStarts
 } from './live-voice-admissions'
 
@@ -87,5 +88,22 @@ describe('watchTurnStarts', () => {
     pruneTurnStarts(starts, [])
 
     expect(starts).toEqual([d])
+  })
+})
+
+// A closed window (a later admission's turn began) is judged by its own admission's completion,
+// never the chat's busy flag: A's one-sentence answer is read whole while queued B runs.
+describe('voiceReplyReaders', () => {
+  it("reads a closed window's answer whole while the next turn runs", () => {
+    const row = (id: string, role: 'assistant' | 'user', text: string) =>
+      ({ id, parts: [{ text, type: 'text' }], role }) as unknown as ChatMessage
+    const messages = [
+      row('u-a', 'user', 'Run the slow build'),
+      row('a-1', 'assistant', 'The build passed.'),
+      row('u-b', 'user', 'And also run the linter')
+    ]
+    const { pendingLiveAnswer } = voiceReplyReaders(() => messages, null, () => true)
+
+    expect(pendingLiveAnswer({ after: { id: 'u-a' }, through: { id: 'u-b' } })?.text).toBe('The build passed.')
   })
 })

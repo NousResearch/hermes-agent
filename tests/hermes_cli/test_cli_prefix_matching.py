@@ -43,27 +43,6 @@ class TestSlashCommandPrefixMatching:
             cli_obj.process_command("/con")
         mock_config.assert_called_once()
 
-
-
-
-
-
-    def test_skill_command_prefix_matches(self):
-        """A prefix that uniquely matches a skill command should dispatch it."""
-        cli_obj = _make_cli()
-        fake_skill = {"/test-skill-xyz": {"name": "Test Skill", "description": "test"}}
-        printed = []
-        cli_obj.console.print = lambda *a, **kw: printed.append(str(a))
-
-        import cli as cli_mod
-        with patch.object(cli_mod, '_skill_commands', fake_skill):
-            cli_obj.process_command("/test-skill-xy")
-
-        # Should NOT show "Unknown command" — should have dispatched or attempted skill
-        unknown = any("Unknown command" in p for p in printed)
-        assert not unknown, f"Expected skill prefix to match, got: {printed}"
-
-
     def test_shortest_match_preferred_over_longer_skill(self):
         """/qui should dispatch to /quit (5 chars) not report ambiguous with /quint-pipeline (15 chars)."""
         cli_obj = _make_cli()

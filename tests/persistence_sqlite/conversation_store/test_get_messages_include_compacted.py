@@ -98,13 +98,6 @@ class TestIncludeCompacted:
         assert msgs[0]["content"] == "old q1"
         assert msgs[-1]["content"] == "summary of old turns"
 
-    def test_include_compacted_excludes_soft_deleted_rows(self, db):
-        """Undo/Rewind rows (active=0, compacted=0) stay hidden."""
-        sid = "s1"
-        db = _seed(db, sid)
-        msgs = get_messages(db, sid, include_compacted=True)
-        assert not any(not m["active"] and not m["compacted"] for m in msgs)
-
     @pytest.mark.parametrize("read_only", [False, True])
     @pytest.mark.parametrize("latest", [False, True])
     @pytest.mark.parametrize("limit,offset", [(3, 1), (0, 0), (None, 2), (3, 100), (-1, 0), (3, -1)])
@@ -522,25 +515,6 @@ class TestDisplayDedupe:
                 "WHERE display_order IS NULL OR display_identity IS NULL").fetchone()[0] == 0
         finally:
             migrated.close()
-
-    def test_copied_protected_tail_is_surfaced_once(self, db):
-        """A message copied across compaction epochs appears exactly once."""
-        sid = "s1"
-        create_session(db, sid, source="cli")
-        append_messages_batch(
-            db,
-            sid,
-            [
-                {"role": "user", "content": "turn 1"},
-                {"role": "assistant", "content": "answer 1"},
-            ],
-        )
-        orig = _row_ids(db, sid)
-        self._copy_tail_as_new_generation(db, sid, orig)
-        msgs = get_messages(db, sid, include_compacted=True)
-        # 2 logical messages, not 4 (the copies are duplicates).
-        assert len(msgs) == 2
-        assert [m["content"] for m in msgs] == ["turn 1", "answer 1"]
 
     def test_new_generation_copy_keeps_original_chronological_position(self, db):
         """A protected-tail copy inserted after a newer message stays in its

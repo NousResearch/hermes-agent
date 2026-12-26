@@ -2,7 +2,9 @@
 explicit resets and the dynamic "Current Session Context" system prompt section."""
 
 import asyncio
+import functools
 import hashlib
+import inspect
 import logging
 import os
 import json
@@ -886,6 +888,8 @@ class _RouteDecision:
     # Healthy-path saves take the single-row UPSERT fast path; structural
     # transitions (recover/create) keep the full rewrite.
     metadata_only_save: bool = False
+    # The save would only advance updated_at (no origin / receiving-bot repair, no heal).
+    touch_only: bool = False
     needs_recover: bool = False
     # Auto-reset bookkeeping: reason (None = no auto-reset), whether the ended
     # session had activity, and its id (predecessor to end + continuity hint).
@@ -904,6 +908,28 @@ class _RouteDecision:
         self.prev_session_id = ended.session_id
 
 
+def _offload_store_call(sync):
+    @functools.wraps(sync, updated=())  # no __dict__ copy: a Mock's internals must not leak in
+    async def offloaded(*args, **kwargs):
+        return await asyncio.to_thread(sync, *args, **kwargs)
+
+    return offloaded
+
+
+_OFFLOADED_STORE_CALL_CODE = _offload_store_call(lambda: None).__code__
+
+
+def session_store_sync_target(operation):
+    """The sync store method behind an unmodified AsyncSessionStore call, else None.
+
+    Setup callers run the target on their own pool; anything else (a monkeypatched async override,
+    or a decorator around the call) must be awaited as-is.
+    """
+    if getattr(operation, "__code__", None) is not _OFFLOADED_STORE_CALL_CODE:
+        return None
+    return getattr(operation, "__wrapped__", None)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -912,13 +938,10 @@ class AsyncSessionStore:
 
     def __getattr__(self, name: str):
         attr = getattr(self._store, name)
-        if not callable(attr):
+        if not callable(attr) or inspect.iscoroutinefunction(attr):
+            # An async override patched onto the sync store is already non-blocking: await it as-is.
             return attr
-
-        async def _offloaded(*args, **kwargs) -> Any:
-            return await asyncio.to_thread(attr, *args, **kwargs)
-
-        return _offloaded
+        return _offload_store_call(attr)
 
 
 class SessionStore(
@@ -1014,10 +1037,14 @@ class SessionStore(
 
     def get_or_create_session(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """Single-flight session lookup/create per routing key: overlapping calls for one key (even
         concurrent ``force_new``) share the owner's result so only one transition and SQLite row is
-        created. ``touch_activity=False`` (internal events) preserves the user-activity clock."""
+        created. ``touch_activity=False`` (internal events) preserves the user-activity clock.
+        ``persist_touch=False`` keeps a plain activity touch (updated_at only) in memory: the
+        caller's next write of this route (a turn's crash marker) carries it, or the caller saves
+        it. A touch that also repairs a missing origin or receiving bot is saved at once."""
         if detached_route_of(source):
             from gateway.session_detached import detached_entry
             return detached_entry(self, source)
@@ -1036,13 +1063,17 @@ class SessionStore(
             if slot.error is not None:
                 raise slot.error
             assert slot.result is not None
-            if touch_activity:
+            if touch_activity and persist_touch:
                 self.update_session(slot.result.session_key)
+            elif touch_activity:  # the owner's flight saved any repair; the plain touch waits too
+                with self._lock:
+                    if (live := self._entries.get(slot.result.session_key)) is not None:
+                        live.updated_at = _now()
             return slot.result
 
         try:
             slot.result = self._get_or_create_session_impl(
-                source, force_new=force_new, touch_activity=touch_activity,
+                source, force_new=force_new, touch_activity=touch_activity, persist_touch=persist_touch,
             )
             return slot.result
         except BaseException as exc:
@@ -1055,6 +1086,7 @@ class SessionStore(
 
     def _get_or_create_session_impl(
         self, source: SessionSource, force_new: bool = False, touch_activity: bool = True,
+        persist_touch: bool = True,
     ) -> SessionEntry:
         """One routing transition for the single-flight owner. All blocking I/O (SQLite SELECTs,
         index rewrite + fsync, recovery queries) runs *outside* ``self._lock``, which protects
@@ -1093,6 +1125,8 @@ class SessionStore(
             )
         # Phase 2 (lock): apply the decisions to _entries.
         decision = self._apply_route_checks(session_key, checks, force_new, touch_activity, now, source)
+        if decision.touch_only and not persist_touch:
+            decision.needs_save = decision.metadata_only_save = False
 
         # Phase 3 (no lock): recovery + create + save + DB ops.
         if decision.restore_owner is not None:
@@ -1175,6 +1209,7 @@ class SessionStore(
                 decision.needs_recover = True
             else:
                 # Internal/system events preserve the user-activity clock.
+                before = (entry.origin, entry.transport_profile)
                 if touch_activity:
                     entry.updated_at = now
                 # Creation is the only other writer of origin, so an entry persisted without one
@@ -1190,6 +1225,7 @@ class SessionStore(
                 # after a restart. Its next inbound turn records the bot that verifiably received it.
                 if touch_activity and entry.transport_profile is None:
                     entry.transport_profile = transport_profile_of(source)
+                decision.touch_only = decision.metadata_only_save and before == (entry.origin, entry.transport_profile)
         return decision
 
     def _route_recover(

@@ -63,7 +63,7 @@ import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../foc
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
-import { type LiveAdmission, sendForAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
+import { type LiveAdmission, useLiveVoiceAdmissions, voiceReplyReaders } from './live-voice-admissions'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
@@ -247,8 +247,9 @@ export function useComposerVoice({
     }
   }, [capturing, surfaceId])
 
-  // The chat's reply readers: auto-speak's newest reply, and a voice turn's unspoken speech.
-  const { consumePendingResponse, pendingResponse, pendingTurnResponse } = voiceReplyReaders(
+  // The chat's reply readers: auto-speak's newest reply, a voice turn's unspoken speech, and
+  // a live voice's answer (the turn's text after its last tool call).
+  const { consumePendingResponse, pendingLiveAnswer, pendingResponse, pendingTurnResponse } = voiceReplyReaders(
     () => $messages.get(),
     sessionId,
     () => busyRef.current
@@ -275,6 +276,15 @@ export function useComposerVoice({
     await submitFromVoice(() => onSubmit(text, { voiceTurn: true, ...(voiceAside && { voiceAside }) }))
   }
 
+  // Each live request's owner admission: its send, the call's turn starts, receipt reads and
+  // cancels (on the route the send went out on).
+  const {
+    admissionStatus,
+    cancelAdmission,
+    send: sendAdmitted,
+    turnStarts
+  } = useLiveVoiceAdmissions(sessionId, requestGateway, voiceConversationActive)
+
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
   const submitLiveDelegation = async (text: string, voiceContext: string): Promise<LiveAdmission> => {
@@ -282,17 +292,10 @@ export function useComposerVoice({
     resetBrowseState(sessionId)
     clearDraftForVoice()
 
-    return sendForAdmission(submissionId =>
+    return sendAdmitted(submissionId =>
       submitFromVoice(() => onSubmit(text, { submission_id: submissionId, surface: 'voice-live', voiceContext }))
     )
   }
-
-  // Each live request's owner admission: the call's turn starts, receipt reads and cancels.
-  const { admissionStatus, cancelAdmission, turnStarts } = useLiveVoiceAdmissions(
-    sessionId,
-    requestGateway,
-    voiceConversationActive
-  )
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())
@@ -642,7 +645,7 @@ export function useComposerVoice({
     onSubmit: onCall(submitLiveDelegation, DROPPED_SUBMIT),
     admissionStatus,
     cancelAdmission,
-    pendingResponse: pendingTurnResponse,
+    pendingResponse: pendingLiveAnswer,
     seedHistory: seedLiveHistory,
     // Admission tracking only where the owner admits prompts (a legacy gateway's ack names none).
     turnStarts: serverOwnsComposerQueue(sessionId ?? sessionKey) ? turnStarts : undefined

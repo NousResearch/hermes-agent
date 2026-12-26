@@ -27,13 +27,13 @@ export const canonicalProfile = (profile: unknown): string =>
 export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string =>
   JSON.stringify([canonicalProfile(profile), sessionId])
 
-type AdmissionObserver = (admissionId: string, status: string, submissionId?: string) => void
+type AdmissionObserver = (admissionId: string, status: string, submissionId?: string, sessionId?: string) => void
 
 const admissionObservers = new Set<AdmissionObserver>()
 
 /** Every `prompt.submit` this Desktop's canonical clients send (composer, edit and regenerate,
  *  Quick Entry, bots) reports its accepted admission here, whichever surface sent it, with the
- *  `submission_id` the send chose (how a sender finds its own admission). */
+ *  `submission_id` the send chose (how a sender finds its own admission) and the session it went to. */
 export function observeCanonicalAdmissions(observer: AdmissionObserver): () => void {
   admissionObservers.add(observer)
 
@@ -48,7 +48,8 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
+        allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
+        why: prompt.why, effect: prompt.effect,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -483,8 +484,11 @@ export class CanonicalDesktopProtocol {
     if (method === 'session.resume' && 'lazy' in params) {
       const { lazy: _lazy, ...resume } = params
 
-      return { ...resume, omit_messages: false }
+      return { ...resume, source: 'desktop', omit_messages: false }
     }
+
+    // The owner adds the REST history's display fields to the transcript of a resume that names Desktop.
+    if (method === 'session.resume' && !params.omit_messages) { return { ...params, source: 'desktop' } }
 
     if (method === 'session.interrupt' || method === 'session.redirect' || method === 'session.steer') {
       const generation = params.execution_generation ?? this.generations.get(canonicalSessionKey(params.session_id, params.profile))
@@ -634,8 +638,11 @@ export class CanonicalDesktopProtocol {
     }
 
     const field = method === 'approval.respond' ? 'choice' : 'answer'
+    // Only a prompt that lists its jobs takes `include`: the gateway refuses any other extra field.
+    const include = method === 'approval.respond' && Array.isArray(prompt.jobs) && Array.isArray(params.include)
+      ? { include: params.include } : {}
 
-    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field] }
+    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field], ...include }
   }
 
   private prepareUnknownTurn(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -782,7 +789,12 @@ export class CanonicalDesktopProtocol {
       const submission = params.submission_id ?? params.input_id
 
       for (const observe of admissionObservers) {
-        observe(value.admission_id, String(value.status ?? ''), typeof submission === 'string' ? submission : undefined)
+        observe(
+          value.admission_id,
+          String(value.status ?? ''),
+          typeof submission === 'string' ? submission : undefined,
+          value.ref.session_id
+        )
       }
 
       return { ...value, session_id: value.ref.session_id, submission_id: params.submission_id ?? params.input_id }

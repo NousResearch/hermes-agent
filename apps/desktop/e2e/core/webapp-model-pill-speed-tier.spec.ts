@@ -1,7 +1,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 
 import {
   composer,
@@ -9,6 +9,7 @@ import {
   currentSessionId,
   DESKTOP_ROOT,
   freePort,
+  launchCoreChromium,
   recordWebSockets,
   sandboxProcesses,
   send,
@@ -38,7 +39,7 @@ test('Webapp model pill omits Ultrafast on an unsupported model with agent.servi
 
   try {
     const link = webappLaunchLink(sandbox)
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 860 } })).newPage()
     const ws = recordWebSockets(page)
 

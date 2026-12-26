@@ -6,6 +6,7 @@ connection only when the file already exists.
 
 from __future__ import annotations
 
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -17,6 +18,21 @@ from ._backend import register_repository
 
 __all__ = ["SQLiteStorageHealth", "probe_state_db"]
 
+_PROBE_OK_CACHE: dict[Path, tuple[tuple, float, StorageProbe]] = {}
+_PROBE_OK_TTL = 60.0
+
+
+def _probe_signature(path: Path) -> tuple:
+    sig = []
+    for suffix in ("", "-wal"):
+        try:
+            st = Path(str(path) + suffix).stat()
+        except OSError:
+            sig.append(None)
+        else:
+            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
 
 def probe_state_db(path: Path) -> StorageProbe:
     """Read-only schema probe plus the process-wide corruption latch (``persistence.sqlite._state.health``).
@@ -27,6 +43,11 @@ def probe_state_db(path: Path) -> StorageProbe:
         return StorageProbe(status="ok", detail="not initialized")
     if storage_state(path) == STORAGE_CORRUPT:
         return StorageProbe(status="degraded", detail=STORAGE_CORRUPT)
+    signature = _probe_signature(path)
+    now = time.monotonic()
+    cached = _PROBE_OK_CACHE.get(path)
+    if cached is not None and cached[0] == signature and now - cached[1] < _PROBE_OK_TTL:
+        return cached[2]
     try:
         # ``closing`` is required: sqlite3's context manager only commits or rolls back, never closes.
         from hermes_cli.sqlite_safe_read import connect_tracked  # tracked: raw byte probes must see this reader
@@ -36,8 +57,11 @@ def probe_state_db(path: Path) -> StorageProbe:
             # A readiness probe must never compete with normal state writers.
             conn.execute("PRAGMA query_only = ON")
             conn.execute("SELECT name FROM sqlite_master LIMIT 1").fetchone()
-        return StorageProbe(status="ok", detail=None)
+        result = StorageProbe(status="ok", detail=None)
+        _PROBE_OK_CACHE[path] = (signature, now, result)
+        return result
     except Exception as exc:  # health: allow BLE001 -- any probe failure is reported, never raised, as the readiness probe does
+        _PROBE_OK_CACHE.pop(path, None)
         if note_storage_error(path, exc):
             return StorageProbe(status="degraded", detail=STORAGE_CORRUPT)
         return StorageProbe(status="degraded", detail=type(exc).__name__)

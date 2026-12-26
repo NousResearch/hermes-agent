@@ -272,7 +272,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
 # _collect_profile_gateway_topology per case, and a swapped collector is a miss (no reset hook).
 _TOPOLOGY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "fn": None}
 _TOPOLOGY_CACHE_LOCK = threading.Lock()
-_TOPOLOGY_CACHE_TTL = 10.0
+_TOPOLOGY_CACHE_TTL = 60.0
 
 
 def _topology_cache_get(fn: Any) -> Optional[dict[str, Any]]:
@@ -295,12 +295,44 @@ def _collect_profile_gateway_topology_cached() -> dict[str, Any]:
         return data
 
 
+# Connected platforms are polled with /api/status; the same 10s cache as topology avoids
+# re-reading gateway/platform config on every liveness probe. Local config file edits and a
+# swapped/monkeypatched loader change the key immediately.
+_GATEWAY_PLATFORMS_CACHE: dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
+_GATEWAY_PLATFORMS_CACHE_LOCK = threading.Lock()
+_GATEWAY_PLATFORMS_CACHE_TTL = 60.0
+
+
+def _configured_platforms_cache_key(load_fn: Any) -> tuple:
+    home = get_hermes_home()
+    files = []
+    for name in ("config.yaml", ".env", "gateway.json"):
+        try:
+            stat = (home / name).stat()
+        except OSError:
+            files.append(None)
+        else:
+            files.append((stat.st_ino, stat.st_mtime_ns, stat.st_size))
+    return (str(home), load_fn, tuple(files))
+
+
 def _load_configured_gateway_platforms() -> set[str]:
     """Connected platform names; synchronous by design — the first ``load_gateway_config()`` does
     platform discovery and can outlast Desktop's WS connect timeout on Windows, so ``get_status``
     runs this in Starlette's worker pool."""
     from gateway.config import load_gateway_config
-    return {platform.value for platform in load_gateway_config().get_connected_platforms()}
+    key = _configured_platforms_cache_key(load_gateway_config)
+    cache = _GATEWAY_PLATFORMS_CACHE
+    if (cache["key"] == key and cache["data"] is not None
+            and time.monotonic() - cache["ts"] < _GATEWAY_PLATFORMS_CACHE_TTL):
+        return set(cache["data"])
+    with _GATEWAY_PLATFORMS_CACHE_LOCK:
+        if (cache["key"] == key and cache["data"] is not None
+                and time.monotonic() - cache["ts"] < _GATEWAY_PLATFORMS_CACHE_TTL):
+            return set(cache["data"])
+        data = {platform.value for platform in load_gateway_config().get_connected_platforms()}
+        cache.update(key=key, ts=time.monotonic(), data=data)
+        return set(data)
 
 
 _WINDOWS_11_MIN_BUILD = 22000

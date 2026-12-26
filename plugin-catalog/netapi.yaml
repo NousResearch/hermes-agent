@@ -1,0 +1,31 @@
+name: netapi
+repo: https://github.com/coderockers/hermes-plugin-netapi
+sha: 3ed425f1618ca5cf18b5882cf6dc8d5e0fed0c9f
+description: >-
+  Domain and IP data from NetAPI: compromised-list and adult-list checks for a domain or IP, a search of domains
+  registered in the last 1-7 days, Top 1M rank and list, popular websites by country, TLD, registrar and DNS
+  provider figures, and (with a free NetAPI token) domain and reverse IP lookups.
+maintainer: coderockers
+tier: community
+category: tools
+docs_url: https://github.com/coderockers/hermes-plugin-netapi#readme
+version: "1.0.0"
+requires_hermes: ">=1.0.0"
+capabilities:
+  provides_tools:
+  - netapi_check_compromised
+  - netapi_check_adult
+  - netapi_search_new_domains
+  - netapi_domain_rank
+  - netapi_top_1m
+  - netapi_top_websites
+  - netapi_tld_stats
+  - netapi_list_zones
+  - netapi_registrar_info
+  - netapi_dns_provider_info
+  - netapi_lookup_domain
+  - netapi_lookup_ip
+  - netapi_account_info
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

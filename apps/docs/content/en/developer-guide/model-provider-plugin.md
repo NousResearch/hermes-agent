@@ -359,7 +359,8 @@ meaning says otherwise.
 | `ambient_credentials` | Credentials are ambient: never auto-detected; aux fallback skips unless configured | `False` |
 | `resolve_api_key_secret()` | Provider-owned `(runtime_api_key, source)` | `None` (env/pool ladder) |
 | `runtime_base_url()` | Base URL derived from the credential | `None` (bundled profile, then env or default) |
-| `prepare_pool_entry()` | Turns the selected pool row's secret into the runtime key | the secret as-is |
+| `prepare_pool_entry()` | Turns the selected pool row's secret into the runtime key. Put a short-lived bearer derived from it in `entry.derived_api_key` (memory only), not in `access_token` | the secret as-is |
+| `renew_pool_key(entry)` | A 401 on an API-key pool row: returns a freshly derived bearer so the row is renewed, not benched | `None` |
 | `seed_pool_credentials(suppressed_sources, explicitly_configured)` | Pool rows `{source, access_token, base_url, label}` the provider seeds itself, skipping sources in `suppressed_sources` (plain values, so it works under `plugins.isolation: host`); overriding it replaces generic env seeding (return `[]` for none) | not overridden = generic env seeding |
 | `remove_credential_source()` | `hermes auth remove`: `(sources_to_suppress, hints)` | `None` (generic removal) |
 | `refresh_runtime_credentials()` | Re-mints `(api_key, base_url)` on `unauthorized` \| `stale` \| `auxiliary_unauthorized`; error path only | `None` |

@@ -353,6 +353,11 @@ def plugin_refresh_hook(provider: str) -> Optional[Callable[[Any], Any]]:
     return _profile_hook(provider, "refresh_credential")
 
 
+def plugin_key_renewal_hook(provider: str) -> Optional[Callable[[Any], Optional[str]]]:
+    """The profile's ``renew_pool_key(entry) -> str | None``: a fresh derived bearer for an API-key row."""
+    return _profile_hook(provider, "renew_pool_key")
+
+
 def is_refreshable_oauth_provider(provider: str) -> bool:
     """Built-in refreshable set OR a plugin profile shipping ``refresh_credential``."""
     from agent.credential_pool import REFRESHABLE_OAUTH_PROVIDERS

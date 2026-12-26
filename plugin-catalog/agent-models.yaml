@@ -1,0 +1,18 @@
+name: agent-models
+title: Agent Models
+repo: https://github.com/wendell21-z/hermes-agent-models
+sha: "cf59f7175015f5761099deb236ddd0d2a2c9c672"
+version: "1.0.0"
+description: "Copy the default agent's saved provider, model and reasoning effort to all members in one click, or edit selected profiles in Hermes Desktop. Reads profile settings and writes selected defaults via the connected gateway. No background sync or automatic rollback."
+maintainer: wendell21-z
+tier: community
+category: models
+requires_hermes: ">=1.1.1"
+screenshots:
+  - https://raw.githubusercontent.com/wendell21-z/hermes-agent-models/cf59f7175015f5761099deb236ddd0d2a2c9c672/panel.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

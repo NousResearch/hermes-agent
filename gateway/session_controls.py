@@ -1325,7 +1325,7 @@ class AuthorityConnection:
         def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
-            if queued:
+            if queued is not None:
                 # Start the ordered hold write as a tracked mutation in the same loop step as hold()
                 # so caller cancellation or wait_for_hold_stop errors never drop the durable hold.
                 from gateway.session_runtime_workers import track_mutation

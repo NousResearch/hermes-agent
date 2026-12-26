@@ -156,7 +156,7 @@ class LiveSession:
     background_wait: threading.Event | None = None
     # This owner's view of the request ids a person's Stop held (``session_queue_hold``, stored with the
     # admissions): no head among them is claimed until a Resume or new input; ``hold_version`` counts lifts and reads,
-    # ``hold_stops`` the Stops (a release begun before one never lifts it), ``hold_successors`` in-flight replacements.
+    # ``hold_stops`` the Stops (a release begun before one never lifts it), ``hold_successors`` in-flight admissions.
     held_requests: set = field(default_factory=set)
     hold_version: int = 0
     hold_stops: int = 0
@@ -1061,14 +1061,18 @@ class SessionAuthority:
             self.authorize(actor, request.ref, 'session:control')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
-        async with self.sessions[request.ref.session_id].mutation_lock:
-            # Deletion can retire this session while the caller waits on its writer.
-            self.authorize(actor, request.ref, 'session:submit')
-            return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
-                actor, request, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card, replaces=replaces,
-                supersedes=supersedes, api_target=api_target, hosted=hosted, resumes_hold=resumes_hold, _trace=received)
+        live = self.sessions[request.ref.session_id]
+        stops = live.hold_stops  # as it arrives, before any wait: a Stop from here on outranks this input
+        with session_queue_hold.in_flight(live, request.request_id, actor.subject):
+            async with live.mutation_lock:
+                # Deletion can retire this session while the caller waits on its writer.
+                self.authorize(actor, request.ref, 'session:submit')
+                return session_input_cancel.cancelled_input_receipt(self, actor, request) or await self._submit(
+                    actor, request, stops=stops, queue_only=queue_while_restarting is True, _kanban_card=_kanban_card,
+                    replaces=replaces, supersedes=supersedes, api_target=api_target, hosted=hosted,
+                    resumes_hold=resumes_hold, _trace=received)
 
-    async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
+    async def _submit(self, actor, request, *, stops, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, _trace=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
@@ -1104,7 +1108,8 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
-        stops = live.hold_stops  # a Stop after this enqueue outranks this input
+        lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
+        session_queue_hold.start_write(live, request.request_id)
 
         def admit():
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
@@ -1117,10 +1122,12 @@ class SessionAuthority:
                         request_id=request.request_id, payload=payload,
                         intent='redirect' if request.interrupt_admission_id else request.intent,
                         gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                        api_target=api_target, hosted=hosted, resumes_hold=bool(resumes_hold), hold_result=decision)
+                        api_target=api_target, hosted=hosted, resumes_hold=lifts, hold_result=decision)
                 except Exception:
                     self._release_refused_capture(request, payload)
                     raise
+            if created:
+                session_queue_hold.store_overtaken(self, live, request.ref, request.request_id)
             return admission_row(row), created, decision.kept
 
         async def admitted(result):

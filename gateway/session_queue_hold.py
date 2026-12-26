@@ -37,9 +37,25 @@ supersede or fold) is reserved in ``hold_successors`` (with the request id it re
 is enqueued: a Stop holds it through the row it replaces, and the Stop's write stores it once it
 committed; a replacement whose write runs after the Stop's inherits the stored hold in its own
 admission write. A refused replacement was never held: its id stays out of the view and the store.
+
+New input is reserved there too, from its arrival (``in_flight``): a Stop outranks every message sent
+before it, also one still waiting for the session's lock or copying its attachments, with no row yet.
 """
-from dataclasses import asdict
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass
 from functools import partial
+
+
+@dataclass(eq=False)
+class Reservation:
+    """An admission whose row does not exist yet (``LiveSession.hold_successors``, by request id)."""
+    principal_id: str
+    replaces: str | None = None  # the request id of the queued row it replaces; None for new input
+    stopped: bool = False  # new input a Stop overtook
+    writing: bool = False  # its write is enqueued: that write's own task ends the reservation (``retire``)
+
+    def held(self, live):
+        return self.stopped or self.replaces in live.held_requests
 
 
 def next_queued(pending):
@@ -55,12 +71,12 @@ def queue_order(row):
 
 
 def is_held(live, request_id):
-    """Whether the view holds *request_id*: a held row, or a reserved replacement (``reserve``) of a
-    held row, still tentative until its write commits (``retire``)."""
+    """Whether the view holds *request_id*: a held row, a reserved replacement (``reserve``) of a held
+    row or new input a Stop overtook, both still tentative until their write commits (``retire``)."""
     if request_id in live.held_requests:
         return True
     reserved = live.hold_successors.get(request_id)
-    return reserved is not None and reserved[0] in live.held_requests
+    return reserved is not None and reserved.held(live)
 
 
 def holds_head(live, first):
@@ -77,9 +93,9 @@ def hold(authority, ref, generation):
     """Hold every row queued now (the Stop's caller already stopped *generation*, in this same loop
     step); a reserved replacement of one of them is held through it (``is_held``). A row a claim
     committed after that generation is held too: its stamp has not run yet (it runs on this loop), and
-    returns it to the queue. Returns the held rows, admission id -> request id (empty when nothing was
-    queued: an empty hold would only gate unrelated input admitted later). The caller stores them
-    (``store_hold``)."""
+    returns it to the queue. So is new input still on its way (``in_flight``). Returns the held rows,
+    admission id -> request id, for the caller to store (``store_hold``), or None when there was nothing
+    to hold: an empty hold would only gate unrelated input admitted later."""
     live = authority.sessions[ref.session_id]
     queued = {row['admission_id']: row['request_id'] for row in authority._pending_rows(ref)
               if row['status'] == 'queued' or (row['status'] == 'started' and (row['generation'] or 0) > generation)}
@@ -93,8 +109,11 @@ def hold(authority, ref, generation):
             row = admissions.get(admission_id=admission_id)
             if row is not None:
                 queued[admission_id] = row.request_id
-    if not queued:
-        return queued
+    arriving = [reserved for reserved in live.hold_successors.values() if reserved.replaces is None]
+    if not queued and not arriving:
+        return None
+    for reserved in arriving:
+        reserved.stopped = True
     live.held_requests.update(queued.values())
     live.hold_stops += 1
     authority._publish_pending(ref)
@@ -103,29 +122,31 @@ def hold(authority, ref, generation):
 
 async def store_hold(authority, ref, queued=None):
     """Store this owner's hold, in admission order with the writes around it (a Resume after it). A
-    reserved replacement the view holds is stored only once its write committed (an earlier write in
-    that order); one still behind this write inherits the stored hold in its own. A row of *queued*
-    (``hold``'s snapshot) that an earlier write in that order moved to another session (a reset's
-    ``rehome_queued``) keeps its admission id: its hold is stored where it is now, or a restart there
-    claims it. False when a write failed: the view still holds the queue for this owner's life, but a
+    reservation the view holds is stored only once its write committed (an earlier write in that order);
+    one still behind this write stores the hold in its own. A row of *queued* (``hold``'s snapshot) that
+    an earlier write in that order moved to another session (a reset's ``rehome_queued``) keeps its
+    admission id: its hold is stored where it is now, or a restart there claims it. False when a write failed: the view still holds the queue for this owner's life, but a
     restart releases it."""
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
     from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
     live = authority.sessions.get(ref.session_id)
-    if live is None or not live.held_requests:
+    if live is None:
         return True
     admissions = authority_persistence(authority).admissions
-    pending = {new: principal for new, (old, principal) in live.hold_successors.items() if old in live.held_requests}
+    pending = {new: reserved.principal_id for new, reserved in live.hold_successors.items() if reserved.held(live)}
     held = frozenset(live.held_requests)
+    if not held and not pending:
+        return True
 
     def write():
         # Skip only if a concurrent Resume/lift cleared the view; restore() only adds to held_requests.
         if not (held <= live.held_requests):
             return
-        committed = {new for new, principal in pending.items() if admissions.find(
+        committed = {new for new, principal in pending.items() if is_held(live, new) and admissions.find(
             principal_id=principal, session_id=ref.session_id, request_id=new) is not None}
-        admissions.hold_queue(epoch=authority.epoch, session_id=ref.session_id, request_ids=held | committed)
+        if held | committed:
+            admissions.hold_queue(epoch=authority.epoch, session_id=ref.session_id, request_ids=held | committed)
         moved = {}
         for admission_id, request_id in (queued or {}).items():
             row = admissions.get(admission_id=admission_id)
@@ -141,6 +162,24 @@ async def store_hold(authority, ref, queued=None):
                                             ref.session_id, exc_info=True)
         return False
     return True
+
+
+def store_overtaken(authority, live, ref, request_id):
+    """The last step of an input's ordered write, once its row committed: store the hold of one a Stop
+    overtook, whose own write may have run first and found no row. The view is read here, not when the
+    write was enqueued: a Resume ordered between the two has already lifted it. On a failure the view
+    still holds the row, as when a Stop's own store fails."""
+    if not is_held(live, request_id):
+        return
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+    try:
+        authority_persistence(authority).admissions.hold_queue(
+            epoch=authority.epoch, session_id=ref.session_id, request_ids={request_id})
+    except (AuthorityRefusal, *STORE_FAILURES):
+        import logging
+        logging.getLogger(__name__).warning('Session %s: the Stop\'s hold of new input was not stored; '
+                                            'a restart releases it', ref.session_id, exc_info=True)
 
 
 async def restore(authority, ref, live):
@@ -179,18 +218,39 @@ def reserve(authority, ref, old_admission_id, new_request_id, principal_id, old_
     if old_request_id is None:
         old_request_id = next((row['request_id'] for row in authority._pending_rows(ref)
                                if row['admission_id'] == old_admission_id), None)
-    live.hold_successors[new_request_id] = (old_request_id, principal_id)
+    live.hold_successors[new_request_id] = Reservation(principal_id, replaces=old_request_id)
+
+
+@contextmanager
+def in_flight(live, request_id, principal_id):
+    """Reserve new input from its arrival, before it waits for anything. An edit already reserved keeps
+    its own reservation. Once the write is enqueued its own task ends the reservation (``retire``), also
+    for a cancelled caller; input that never got there ends it here."""
+    mine = None
+    if request_id not in live.hold_successors:
+        mine = live.hold_successors[request_id] = Reservation(principal_id)
+    try:
+        yield
+    finally:
+        if mine is not None and not mine.writing and live.hold_successors.get(request_id) is mine:
+            del live.hold_successors[request_id]
+
+
+def start_write(live, request_id):
+    """The reserved admission's write is enqueued in this same step: its own task ends the reservation."""
+    if (reserved := live.hold_successors.get(request_id)) is not None:
+        reserved.writing = True
 
 
 def retire(authority, ref, new_request_id, *, committed=False):
-    """End ``reserve``'s reservation once its write committed or was refused: a committed replacement
-    of a row still held stays held under its own id (a later Stop holds it as a queued row), and a
-    refused one is never held for it (the same id admitted alone later, a fold's fallback, is new
-    input). A held id is never dropped here: a committed row can already own a real hold."""
+    """End a reservation once its write committed or was refused: committed new input a Stop overtook, or
+    a committed replacement of a row still held, stays held under its own id (a later Stop holds it as a
+    queued row), and a refused one is never held for it (the same id admitted alone later, a fold's
+    fallback, is new input). A held id is never dropped here: a committed row can already own a real hold."""
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         reserved = live.hold_successors.pop(new_request_id, None)
-        if committed and reserved is not None and reserved[0] in live.held_requests:
+        if committed and reserved is not None and reserved.held(live):
             live.held_requests.add(new_request_id)
 
 
@@ -210,6 +270,8 @@ def lift(live):
     between that admission write and the caller's read of the rows: the store kept its hold, so its
     claim refuses ``queue_held`` and the drain reads the hold back."""
     live.held_requests.clear()
+    for reserved in live.hold_successors.values():
+        reserved.stopped = False
     live.hold_version += 1
 
 
@@ -220,7 +282,8 @@ def release(authority, ref, *, stops, stored=False):
     drain still running (one returning a claim the hold caught) re-checks the hold before it exits, so
     the ``rescan`` this schedule leaves it claims the head (``SessionAuthority._claim_with_retry``)."""
     live = authority.sessions.get(ref.session_id)
-    if live is None or not (live.held_requests or stored) or live.hold_stops != stops:
+    held = live is not None and (live.held_requests or any(r.stopped for r in live.hold_successors.values()))
+    if live is None or not (held or stored) or live.hold_stops != stops:
         return False
     lift(live)
     authority._publish_pending(ref)

@@ -1203,3 +1203,83 @@ async def test_restore_during_store_hold_does_not_skip_durable_hold(monkeypatch,
         turn.release.set()
         await _settled(authority)
         assert turn.ran == ['running']
+
+
+def _paused_capture(monkeypatch):
+    """The attachment copy of the next submission, parked in its worker: (entered, release)."""
+    import threading
+
+    import gateway.session_ingress_media as media
+    entered, release, original = threading.Event(), threading.Event(), media.capture_native_media
+
+    def paused(paths):
+        entered.set()
+        assert release.wait(30)
+        return original(paths)
+    monkeypatch.setattr(media, 'capture_native_media', paused)
+    return entered, release
+
+
+def _image():
+    from gateway.platforms.base import cache_image_from_bytes
+    from tests.gateway.test_prompt_attachments import _ONE_PX_PNG
+    return [{'path': cache_image_from_bytes(_ONE_PX_PNG, '.png'), 'mime': 'image/png'}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('resumed_during_the_copy', [False, True])
+async def test_a_stop_holds_messages_sent_before_it_that_have_no_row_yet(tmp_path, monkeypatch, resumed_during_the_copy):
+    """An image still being copied and the text waiting behind it were sent before the Stop: both stay
+    queued, across a restart too, until the person resumes. A Resume during the copy already did that."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    entered, release = _paused_capture(monkeypatch)
+    with db:
+        sends = [asyncio.create_task(_call(conn, 'prompt.submit', submission_id='image', text='image', attachments=_image()))]
+        assert await asyncio.to_thread(entered.wait, 30)
+        sends.append(asyncio.create_task(_call(conn, 'prompt.submit', submission_id='text', text='text')))
+        await asyncio.sleep(0.05)  # it waits for the image's place in the queue
+        calls = [asyncio.create_task(_call(_connection(authority), 'session.interrupt', hold_queue=True,
+                                           execution_generation=authority._handle(REF).execution_generation))]
+        await asyncio.wait_for(turn.release.wait(), 30)
+        if resumed_during_the_copy:
+            await asyncio.sleep(0.05)
+            calls.append(asyncio.create_task(_call(conn, 'prompt.resume_queue')))
+            await asyncio.sleep(0.05)
+        release.set()
+        replies = await asyncio.wait_for(asyncio.gather(*sends, *calls), 30)
+        assert all('error' not in reply for reply in replies), replies
+        await _settled(authority)
+        if not resumed_during_the_copy:
+            assert turn.ran == ['running'], 'a message sent before the Stop ran right after it'
+            assert db.admissions.queue_hold(session_id='s') == {'image', 'text'}
+            authority, _frames = await _restarted_drain(tmp_path, 'restart-1')
+            assert turn.ran == ['running'], 'a restart ran a message the Stop held'
+            resumed = await _call(_connection(authority), 'prompt.resume_queue')
+            assert 'error' not in resumed, resumed
+            await _settled(authority)
+        assert db.admissions.queue_hold(session_id='s') == frozenset()
+        assert not authority.sessions['s'].hold_successors
+    assert turn.ran == ['running', 'image', 'text']
+
+
+@pytest.mark.asyncio
+async def test_input_refused_or_abandoned_before_its_write_leaves_nothing_to_hold(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    live, conn = authority.sessions['s'], _connection(authority)
+    with db:
+        async with live.mutation_lock:
+            waiting = asyncio.create_task(_submit(authority, 'abandoned'))
+            await asyncio.sleep(0)
+            assert set(live.hold_successors) == {'abandoned'}
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        refused = await _call(conn, 'prompt.submit', submission_id='refused', text='x',
+                              attachments=[{'path': '/nowhere/a.png', 'mime': 'image/png'}])
+        assert 'error' in refused
+        assert not live.hold_successors and not live.held_requests

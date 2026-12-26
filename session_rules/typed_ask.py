@@ -5,10 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from session_rules.turns import TYPED_ASK, _IMAGE_PART_TYPES, _display_metadata_str, flatten_message_text
+from session_rules.turns import TYPED_ASK, _ALL_MEDIA_PART_TYPES, _display_metadata_str, flatten_message_text
 
-# The placeholder turns._image_marker writes in place of each image in a flattened row.
-_IMAGE_MARKER_LINE_RE = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
+# Placeholders turns._durable_content writes in place of media parts in a flattened row.
+_MEDIA_MARKER_LINE_RE = re.compile(
+    r"\[(?:screenshot(?: detail=(?:low|high|auto))?|video|document(?:: [^\n]+)?|audio omitted: not kept in saved history)\]"
+)
 
 
 def typed_ask_view(message: Any) -> dict[str, Any] | None:
@@ -33,31 +35,31 @@ def typed_ask_view(message: Any) -> dict[str, Any] | None:
 
 
 def _parts_through_ask(parts: list[Any], ask: str) -> list[Any] | None:
-    """Keep the original image parts when the leading text matches the stamp.
+    """Keep the original media parts when the leading text matches the stamp.
 
     A turn has few parts, so each prefix can use the same text projection that produced the stamp.
     """
     for end in range(len(parts) + 1):
         if flatten_message_text(parts[:end]) == ask:
-            while end < len(parts) and isinstance(parts[end], dict) and parts[end].get("type") in _IMAGE_PART_TYPES:
+            while end < len(parts) and isinstance(parts[end], dict) and parts[end].get("type") in _ALL_MEDIA_PART_TYPES:
                 end += 1
             return parts[:end]
     return None
 
 
 def _lines_through_ask(text: str, ask: str) -> str | None:
-    """Match the stamped lines in a flattened row, keeping image markers between or after them."""
+    """Match the stamped lines in a flattened row, keeping media markers between or after them."""
     lines = text.split("\n")
     wanted_lines = ask.split("\n") if ask else []
     end = 0
     for wanted in wanted_lines:
         while end < len(lines) and lines[end] != wanted:
-            if not _IMAGE_MARKER_LINE_RE.fullmatch(lines[end]):
+            if not _MEDIA_MARKER_LINE_RE.fullmatch(lines[end]):
                 return None
             end += 1
         if end == len(lines):
             return None
         end += 1
-    while end < len(lines) and _IMAGE_MARKER_LINE_RE.fullmatch(lines[end]):
+    while end < len(lines) and _MEDIA_MARKER_LINE_RE.fullmatch(lines[end]):
         end += 1
     return "\n".join(lines[:end])

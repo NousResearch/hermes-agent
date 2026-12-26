@@ -103,6 +103,16 @@ Gemini 3.6+ (Gemini 4 Argon included) ignores `temperature`/`top_p`/`top_k` and 
 gemini_sampling_deprecated(model: str) -> bool
 ```
 
+## gemini_supports_multimodal_tool_responses [#gemini_supports_multimodal_tool_responses]
+
+True for Gemini 3+/4.x and `gemini-*-latest` aliases that accept multimodal tool-result parts.
+
+`from hermes_sdk.gemini import gemini_supports_multimodal_tool_responses`
+
+```python
+gemini_supports_multimodal_tool_responses(model: str) -> bool
+```
+
 ## gemini_thinking_config [#gemini_thinking_config]
 
 Native Gemini `thinkingConfig` (camelCase) for a Hermes reasoning config, or `None` when the model takes no such field or no reasoning config is set. Published for provider plugins on the native Gemini wire: the shared effort mapping plus the `xhigh` lift, keyed on `bare_gemini_model_id` (the id the native client sends); the caller picks the request format.
@@ -201,6 +211,16 @@ Normalize a camelCase or snake_case Gemini thinking config dict to native camelC
 
 ```python
 normalize_gemini_thinking_config(config: Any) -> Optional[dict[str, Any]]
+```
+
+## normalize_youtube_url [#normalize_youtube_url]
+
+Canonical `https://www.youtube.com/watch?v=<id>` for a YouTube video URL; None otherwise.
+
+`from hermes_sdk.gemini import normalize_youtube_url`
+
+```python
+normalize_youtube_url(url: str) -> Optional[str]
 ```
 
 ## output_budget_hops [#output_budget_hops]

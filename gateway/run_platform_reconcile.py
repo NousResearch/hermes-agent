@@ -37,10 +37,13 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+
+if TYPE_CHECKING:
+    from gateway.run import GatewayRunner
 
 logger = logging.getLogger(__name__)
 
@@ -271,6 +274,9 @@ def _turn_platform(session_key: str) -> str:
     """The platform of a ``build_session_key`` key (``agent:<ns>:<platform>:...``)."""
     parts = str(session_key).split(":")
     return parts[2] if len(parts) > 2 else ""
+
+
+_PLUGIN_RELOAD_REASONS = frozenset({"plugin-reloaded", "reload-plugins"})
 
 
 def _receipt(profile: str, started, restarted, stopped, states: dict, reasons: dict, installed=()) -> dict:
@@ -852,11 +858,18 @@ class GatewayPlatformReconcileMixin:
             self._primary_dotenv = previous
         return _undo
 
+    def _restart_pending_or_draining(self) -> bool:
+        """True once a graceful restart has been requested or cutover drain has begun."""
+        return bool(getattr(self, "_restart_requested", False) or getattr(self, "_draining", False))
+
     async def _refresh_explicit_plugins(self, reason: str) -> PlatformPlan:
         """Only plugin code is reloadable for --config and caller-supplied settings.
         Never apply home config or dotenv edits, or adopt unmanaged adapters."""
         config = getattr(self, "config", None)
-        if config is None or reason not in ("plugin-reloaded", "reload-plugins"):
+        if config is None or reason not in _PLUGIN_RELOAD_REASONS:
+            return PlatformPlan((), (), ())
+        if self._restart_pending_or_draining():
+            logger.info("Skipping %s plugin hot-reload while gateway restart is pending or draining", reason)
             return PlatformPlan((), (), ())
         items = []
         built = getattr(self, "_primary_build_prints", None) or {}
@@ -865,20 +878,28 @@ class GatewayPlatformReconcileMixin:
             if not previous.plugin or settings is None:
                 continue
             current = await asyncio.to_thread(self._primary_build_print, platform, settings)
+            if self._restart_pending_or_draining():
+                return PlatformPlan((), (), ())
             if current.plugin and previous.plugin != current.plugin:
                 items.append((platform, settings, current))
         plan = PlatformPlan((), tuple(p for p, _, _ in items), ())
         if plan:
             self._primary_platform_plan = plan
-            for platform in plan.restart:
-                await self._retire_primary_platform(platform)
-            await self._hot_start_primary_platforms(items)
+            plan = await self._retire_primary_plan(plan, reason)
+            if plan.restart:
+                await self._hot_start_primary_platforms([item for item in items if item[0] in plan.restart])
         return plan
 
     async def _apply_primary_platform_plan(self, reason: str) -> tuple:
         """``(plan applied, plugins installed first, config signature after their install marker or None)``."""
-        fresh, wanted, self._primary_blocked_platforms, installed, own_write = (
+        if reason in _PLUGIN_RELOAD_REASONS and self._restart_pending_or_draining():
+            logger.info("Skipping %s platform reconcile while gateway restart is pending or draining", reason)
+            return PlatformPlan((), (), ()), [], None
+        fresh, wanted, blocked, installed, own_write = (
             await self._run_housekeeping_in_executor(self._load_primary_platforms_now))
+        if reason in _PLUGIN_RELOAD_REASONS and self._restart_pending_or_draining():
+            return PlatformPlan((), (), ()), installed, own_write
+        self._primary_blocked_platforms = blocked
         built = getattr(self, "_primary_build_prints", None)
         if built is None:
             built = self._primary_build_prints = {}
@@ -888,24 +909,25 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
         # Runner-read settings (the home channel) are live at once, whatever the adapter plan says.
         publish_runner_owned_settings(self.config.platforms, fresh.platforms)
-        await self._execute_primary_plan(plan, fresh, wanted, built, reason)
+        plan = await self._execute_primary_plan(plan, fresh, wanted, built, reason)
         return plan, installed, own_write
 
-    async def _execute_primary_plan(self, plan: PlatformPlan, fresh, wanted: dict, built: dict, reason: str) -> None:
+    async def _execute_primary_plan(self, plan: PlatformPlan, fresh, wanted: dict, built: dict, reason: str) -> PlatformPlan:
         if not plan:
-            return
+            return plan
         self._primary_platform_plan = plan  # what a ``pending`` verb answer reports while this runs
         logger.info("Platform reconcile (%s): start=%s restart=%s stop=%s", reason,
                     [p.value for p in plan.start], [p.value for p in plan.restart], [p.value for p in plan.stop])
-        for platform in (*plan.stop, *plan.restart):
-            await self._retire_primary_platform(platform)
+        plan = await self._retire_primary_plan(plan, reason)
         for platform in plan.stop:
             built.pop(platform, None)
             if platform in fresh.platforms:
                 self.config.platforms[platform] = fresh.platforms[platform]  # ty: ignore[missing-attribute]
             else:
                 self.config.platforms.pop(platform, None)  # ty: ignore[missing-attribute]
-        await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
+        if plan.restart or plan.start:
+            await self._hot_start_primary_platforms([(p, *wanted[p]) for p in (*plan.restart, *plan.start)])
+        return plan
 
     async def _hot_start_primary_platforms(self, items: list, deps_verdicts: Optional[dict] = None) -> None:
         """Boot's prepare -> connect -> publish-or-queue path for platforms started mid-run. Under multiplex
@@ -936,14 +958,55 @@ class GatewayPlatformReconcileMixin:
                     self._hold_secondary_claims(  # ty: ignore[missing-attribute]
                         primary, platform, holder, self._adapter_claims(platform, adapter))  # ty: ignore[missing-attribute]
                     pending.append((platform, platform_config, adapter))
-                raw = await self._start_connect_pending(pending)
+                if self._restart_pending_or_draining():
+                    # Boot's abort path calls stop(). A running gateway may still be
+                    # waiting for idle. Hand only already-prepared replacements to recovery.
+                    for _, _, adapter in pending:
+                        await _dispose_unused_adapter(adapter)
+                    raw = None
+                else:
+                    raw = await self._start_connect_pending(pending)
                 await self._start_aggregate_connect_results(raw or [], [], [])
+                self._queue_aborted_hot_starts(pending, raw)
             finally:
                 for platform, _config, _adapter in pending:
                     self._release_secondary_claims(primary, platform, holder)  # ty: ignore[missing-attribute]
         self.delivery_router.adapters = self.adapters
         if getattr(self, "_failed_platforms", None):
             self._ensure_reconnect_watcher_running()
+
+    def _queue_aborted_hot_starts(self, pending: list, raw: Optional[list]) -> None:
+        """Recover cancelled starts without overriding the aggregate's terminal failure decisions."""
+        runner = cast("GatewayRunner", self)
+        if not getattr(self, "_running", False):
+            return
+        if (getattr(self, "_stop_task", None) is not None
+                or getattr(self, "_stop_requested_by_signal", False)
+                or getattr(self, "_planned_takeover_shutdown", False)):
+            return  # real shutdown in progress — never resurrect adapters being stopped
+        failed = self._failed_platforms
+        if failed is None:
+            failed = self._failed_platforms = {}
+        # None means the whole batch was torn down. Otherwise only explicit aborts
+        # need recovery. A non-retryable failure deliberately has no reconnect slot.
+        aborted = None if raw is None else {
+            row[0] for row in raw if not isinstance(row, Exception) and row[3] == "aborted"
+        }
+        for platform, platform_config, adapter in pending:
+            if aborted is not None and platform not in aborted:
+                continue
+            if platform in runner.adapters or platform in failed:
+                continue
+            if not self._primary_platform_wanted(platform, platform_config):
+                continue
+            failed[platform] = runner._reconnect_queue_entry(
+                platform, adapter, platform_config, attempts=0, delay=0.0, queued=True)
+            runner._update_platform_runtime_status(
+                platform.value, platform_state="retrying", error_code=None,
+                error_message="hot start did not connect replacement; queued for reconnect",
+            )
+            logger.warning("Platform reconcile: %s hot start did not land an adapter; queued for reconnect",
+                           platform.value)
 
     def _deferred_install_serial(self) -> asyncio.Lock:
         """Boot's installs run one at a time, as boot ran them: a background one and a secondary profile's
@@ -1037,20 +1100,46 @@ class GatewayPlatformReconcileMixin:
                 return True
         return False
 
-    async def _retire_primary_platform(self, platform) -> None:
-        """Take one primary platform down: drop its reconnect slot (an attempt already in flight finds
-        its slot gone and discards what it built), let the turns this adapter answers finish, then tear
-        the adapter down. Nothing else is touched."""
-        (getattr(self, "_failed_platforms", None) or {}).pop(platform, None)
+    async def _retire_primary_plan(self, plan: PlatformPlan, reason: str) -> PlatformPlan:
+        """Limit the receipt and replacement builds to platforms we actually retired."""
+        reloading = reason in _PLUGIN_RELOAD_REASONS
+        retired = set()
+        for platform in (*plan.stop, *plan.restart):
+            if not reloading:
+                await self._retire_primary_platform(platform)
+                continue
+            if self._restart_pending_or_draining():
+                break
+            if not await self._retire_primary_platform(platform, defer_on_restart=True):
+                break
+            retired.add(platform)
+        if not reloading or not self._restart_pending_or_draining():
+            return plan
+        applied = replace(plan, start=(), stop=tuple(p for p in plan.stop if p in retired),
+                          restart=tuple(p for p in plan.restart if p in retired))
+        self._primary_platform_plan = applied
+        return applied
+
+    async def _retire_primary_platform(self, platform, *, defer_on_restart: bool = False) -> bool:
+        """Return False if a plugin reload yielded to restart before taking the adapter down."""
         adapter = self.adapters.get(platform)
+        if defer_on_restart and adapter is not None:
+            # Keep serving until the last await before removal. A restart can be
+            # requested while we wait for a long-running turn to finish.
+            await self._await_adapter_turns(platform, adapter)
+            if self._restart_pending_or_draining():
+                return False
+        (getattr(self, "_failed_platforms", None) or {}).pop(platform, None)
         if adapter is None:
-            return
-        await self._await_adapter_turns(platform, adapter)
+            return True
+        if not defer_on_restart:
+            await self._await_adapter_turns(platform, adapter)
         if self.adapters.get(platform) is adapter:
             self.adapters.pop(platform, None)
         await self._bounded_adapter_teardown(adapter, platform)
         self._update_platform_runtime_status(platform.value, platform_state="disabled",
                                              error_code=None, error_message=None)
+        return True
 
     def _note_secondary_build(self, profile_name: str, platform, build_print: BuildPrint) -> None:
         prints = getattr(self, "_profile_build_prints", None)

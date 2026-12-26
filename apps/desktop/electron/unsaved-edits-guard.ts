@@ -29,7 +29,7 @@ interface PromptHost {
 }
 
 /** A QuitPrompt as message-box options: button 0 is always the safe choice. */
-export function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warning' = 'warning'): MessageBoxSyncOptions {
+function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warning' = 'warning'): MessageBoxSyncOptions {
   return {
     buttons: [...prompt.buttons],
     cancelId: 0,
@@ -37,6 +37,15 @@ export function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warn
     detail: prompt.detail,
     message: prompt.message,
     type
+  }
+}
+
+/** Ask the quit prompt. A dialog we can't show must not become a quit we can't perform. */
+export async function confirmQuit(prompt: QuitPrompt, parent: BrowserWindow, host: PromptHost): Promise<boolean> {
+  try {
+    return (await host.showMessageBox(parent, promptDialogOptions(prompt, 'question'))).response === 1
+  } catch {
+    return true
   }
 }
 

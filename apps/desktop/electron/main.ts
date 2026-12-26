@@ -670,7 +670,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
-import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, promptDialogOptions } from './unsaved-edits-guard'
+import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -16973,22 +16973,14 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
   event.preventDefault()
   quitPromptOpen = true
 
-  void dialog
-    .showMessageBox(parent, promptDialogOptions(prompt, 'question'))
-    .then(({ response }) => {
-      quitPromptOpen = false
+  void confirmQuit(prompt, parent, dialog).then(confirmed => {
+    quitPromptOpen = false
 
-      if (response === 1) {
-        quitConfirmedWithActiveWork = true
-        app.quit()
-      }
-    })
-    .catch(() => {
-      // A dialog we can't show must not become a quit we can't perform.
-      quitPromptOpen = false
+    if (confirmed) {
       quitConfirmedWithActiveWork = true
       app.quit()
-    })
+    }
+  })
 
   return true
 }

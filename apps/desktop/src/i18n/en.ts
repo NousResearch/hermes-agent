@@ -4673,6 +4673,9 @@ export const en: Translations = {
           confirm: 'Compact',
           hint: 'Summarize older context to make room. Continue in this same conversation.',
           question: 'Compress this chat into a summary?',
+          memberHint: 'Summarize earlier context for this member in this group only. Private chats, other members and the group transcript stay unchanged.',
+          memberDone: 'Group context compacted',
+          memberUnchanged: 'No context to compact',
           questionNamed: title => `Compress “${title}” into a summary?`,
           working: 'Compacting…'
         },

@@ -1,7 +1,26 @@
 import { atom, computed } from 'nanostores'
 import type { ReactNode } from 'react'
 
+import type { ContextUsageCategory } from '@/types/hermes'
+
 import { $lastApprovalContentPane } from './session-focus'
+
+export interface MemberContextUsage {
+  cache_hit_pct?: number | null
+  context_used: number
+  context_max: number
+  context_estimated: boolean
+  categories?: ContextUsageCategory[]
+  version: string
+}
+
+export interface MemberContext {
+  id: string
+  profile: string
+  name: string
+  read?: () => Promise<MemberContextUsage | null>
+  compress?: (version: string) => Promise<boolean>
+}
 
 /** Plugin-agnostic Overview side-panel contribution: lets any main-area plugin workspace (such as
  *  a group chat) render its Overview inside the shared Overview pane without core importing any
@@ -11,6 +30,14 @@ export interface OverviewContribution {
   key: string
   /** Main-tab workspace pane id when mounted in a main tab; omitted for in-panel fallback. */
   paneId?: string
+  /** Usage and actions bound by the workspace, independent of the selected chat. */
+  memberContext?: {
+    name: string
+    epoch?: number
+    sequence?: number
+    busy: boolean
+    members: MemberContext[]
+  }
   /** Renders the contribution inside the Overview pane slot. */
   render: () => ReactNode
 }

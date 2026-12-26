@@ -5187,6 +5187,9 @@ export const deOverrides = {
           confirm: 'Verdichten',
           hint: 'Älteren Kontext zusammenfassen, um Platz zu schaffen. Dieses Gespräch wird fortgesetzt.',
           question: 'Diese Unterhaltung zu einer Zusammenfassung verdichten?',
+          memberHint: 'Nur der frühere Kontext dieses Mitglieds in dieser Gruppe wird zusammengefasst. Private Chats, andere Mitglieder und der Gruppenverlauf bleiben unverändert.',
+          memberDone: 'Gruppenkontext verdichtet',
+          memberUnchanged: 'Kein Kontext zum Verdichten',
           questionNamed: title => `„${title}“ zu einer Zusammenfassung verdichten?`,
           working: 'Verdichte …'
         },

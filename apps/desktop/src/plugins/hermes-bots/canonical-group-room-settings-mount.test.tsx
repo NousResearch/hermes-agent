@@ -150,3 +150,58 @@ it('omits onOpenSettings when a runtime reports context: null', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+it('waits for current membership on return before publishing meters and actions', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'fresh-room' }
+  const paneId = 'plugin-workspace:hermes-bots:group:fresh'
+  const context = () => Object.values($groupOverviews.get())[0]?.memberContext
+  const snapshot = (id: string) => ({
+    room: { room_id: binding.roomId, name: 'Room', members: [{ member_id: id, profile: id, handle: id }] },
+    driver_status: {}
+  })
+  const next = Promise.withResolvers<ReturnType<typeof snapshot>>()
+  let returning = false
+  request.mockImplementation(async (_route, method) => {
+    if (method === 'groups.state') {return returning ? next.promise : snapshot('before')}
+    if (method === 'groups.log') {return { events: [] }}
+    return { methods: ['groups.member.context', 'groups.member.compress'] }
+  })
+  const view = render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+  await waitFor(() => expect(context()?.members[0].id).toBe('before'))
+  view.rerender(<CanonicalGroupWorkspace binding={binding} paneId={paneId} visible={false} />)
+  returning = true
+  view.rerender(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+  expect(context()).toBeUndefined()
+  await act(async () => next.resolve(snapshot('after')))
+  await waitFor(() => expect(context()?.members[0].id).toBe('after'))
+})
+
+it('pins member usage and compression to the room owner without giving the caller a session id', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'bound-room' }
+  const paneId = 'plugin-workspace:hermes-bots:group:bound'
+  const context = () => Object.values($groupOverviews.get())[0]?.memberContext
+  const members = [
+    { member_id: 'a', profile: 'writer', handle: 'writer', display_name: 'Aria' },
+    { member_id: 'b', profile: 'guest', handle: 'guest', target: { kind: 'peer' } }
+  ]
+  request.mockImplementation(async (_route, method) => {
+    if (method === 'groups.capabilities') {return { methods: ['groups.member.context', 'groups.member.compress'] }}
+    if (method === 'groups.state') {return { room: { room_id: binding.roomId, name: 'Release', members }, driver_status: {} }}
+    if (method === 'groups.log') {return { events: [] }}
+    if (method === 'groups.member.context') {return { usage: { context_used: 4321, version: 'v1' } }}
+    if (method === 'groups.member.compress') {return { changed: true }}
+  })
+  render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+  await waitFor(() => expect(context()?.members[0].compress).toBeDefined())
+  const [local, peer] = context()!.members
+  expect(peer.read).toBeUndefined()
+  expect(peer.compress).toBeUndefined()
+  expect(local.name).toBe('Aria')
+  expect(await local.read!()).toMatchObject({ context_used: 4321 })
+  expect(await local.compress!('v1')).toBe(true)
+  const route = expect.objectContaining({ connectionId: 'local', profile: 'team', targetProfile: 'team' })
+  const params = { profile: 'team', room_id: 'bound-room', member_id: 'a', member_profile: 'writer' }
+  expect(request).toHaveBeenCalledWith(route, 'groups.member.context', params)
+  expect(request).toHaveBeenCalledWith(route, 'groups.member.compress', { ...params, version: 'v1' }, 660_000)
+  expect(request.mock.calls.some(([, method]) => method.startsWith('session.'))).toBe(false)
+})

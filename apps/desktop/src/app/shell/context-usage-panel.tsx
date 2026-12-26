@@ -22,7 +22,7 @@ import type { CompactConversationAction } from './hooks/use-compact-conversation
 import { StatusbarMenuCloseContext } from './statusbar-controls'
 
 interface ContextUsagePanelProps {
-  breakdown: ContextBreakdown | null
+  breakdown: Pick<ContextBreakdown, 'categories'> | null
   /** Omitted by surfaces that cannot act on the session: numbers only. */
   compact?: CompactConversationAction
   loading: boolean

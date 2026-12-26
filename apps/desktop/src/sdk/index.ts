@@ -57,6 +57,7 @@ import {
   retainGatewayForRelay,
   retireLocalProfileGateways
 } from '@/store/gateway'
+import { $groupChatInFront } from '@/store/group-focus'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -175,9 +176,13 @@ const $busyBySession = computed($sessionStates, states => {
   return (busyBySession = stableRecord(busyBySession, map))
 })
 
-/** Live usage of the FOCUSED session, projected out of the streamed session
- *  state — the same readout the core statusbar's context chip paints. */
-const $focusedUsage = computed($focusedSessionState, state => state?.usage ?? null)
+// A room has a session per member. Keep the primary and tile bindings intact
+// for navigation, but never describe a background chat as the focused session.
+function focusedChatValue<T>(source: ReadableAtom<T>) {
+  return computed([$groupChatInFront, source], (inRoom, value) => inRoom ? null : value)
+}
+
+const $focusedUsage = focusedChatValue(computed($focusedSessionState, state => state?.usage ?? null))
 
 const $activeConnectionId = computed($connection, connection => {
   if (!connection) {
@@ -520,7 +525,7 @@ export const host = {
     /** Runtime id of the FOCUSED chat session — the interacted tile, else the
      *  primary. Prefer this over `activeSessionId` for any readout that
      *  should follow the user between tiles (context, tokens, cost). */
-    focusedSessionId: readonlyAtom<null | string>($focusedRuntimeId),
+    focusedSessionId: focusedChatValue($focusedRuntimeId),
     /** Connection-qualified owner of the focused chat. Prefer this for any
      *  readout or mutation where separate sources can share a profile name. */
     focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedAgentOwner),
@@ -530,7 +535,7 @@ export const host = {
     focusedSessionProfile: readonlyAtom<string>($focusedAgentProfile),
     /** Stored (durable) id of the focused session — for navigation and
      *  session-list matching, where runtime ids don't survive reloads. */
-    focusedStoredSessionId: readonlyAtom<null | string>($focusedStoredSessionId),
+    focusedStoredSessionId: focusedChatValue($focusedStoredSessionId),
     /** Live usage snapshot of the focused session (`context_used` /
      *  `context_max` / `context_percent`, token counts, `cost_usd`) —
      *  streamed by the backend, no RPC needed. Null while unresolved.
@@ -1852,6 +1857,7 @@ export { cn } from '@/lib/utils'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
+  type MemberContextUsage,
   type OverviewContribution,
   publishOverviewContribution,
   unpublishOverviewContribution

@@ -111,6 +111,8 @@ function useGroupOverviewBridge({
   binding,
   busy,
   events,
+  fresh,
+  memberBusy,
   methods,
   openMembers,
   openSettings,
@@ -127,6 +129,8 @@ function useGroupOverviewBridge({
   binding: CanonicalGroupBinding
   busy: boolean
   events: RoomEvent[]
+  fresh: boolean
+  memberBusy: boolean
   methods: GroupMethods
   openMembers?: (trigger: HTMLElement) => void
   openSettings: () => void
@@ -182,6 +186,33 @@ function useGroupOverviewBridge({
       driver: state.driver_status,
       events,
       key: roomKey,
+      memberContext: fresh && paneId && state.room.room_id === binding.roomId ? {
+        name: state.room.name,
+        epoch: state.room.authority_epoch,
+        sequence: state.room.latest_seq,
+        busy: memberBusy || !state.driver_status,
+        members: state.room.members.map(member => {
+          const { member_id, profile } = member
+          const params = { room_id: binding.roomId, member_id, member_profile: profile }
+          const local = (member.target?.kind ?? 'local') === 'local'
+
+          return {
+            id: member_id,
+            name: canonicalMemberName(member),
+            profile,
+            read: local && methods?.has('groups.member.context')
+              ? async () => (await canonicalGroupRequest<{ usage: sdk.MemberContextUsage | null }>(binding, 'groups.member.context', params)).usage
+              : undefined,
+            compress: local && methods?.has('groups.member.compress')
+              ? async (version: string) => {
+                  const reply = await canonicalGroupRequest<{ changed: boolean }>(binding, 'groups.member.compress', { ...params, version })
+                  if (typeof reply?.changed !== 'boolean') {throw new Error('Unconfirmed group compaction')}
+                  return reply.changed
+                }
+              : undefined
+          }
+        })
+      } : undefined,
       methods,
       onManageMembers: canManageMembers ? trigger => actions.current.onManageMembers?.(trigger) : undefined,
       onOpenSettings: state.context != null ? () => actions.current.onOpenSettings() : undefined,
@@ -192,7 +223,7 @@ function useGroupOverviewBridge({
       statuses,
       working: roomWorking
     })
-  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+  }, [binding, busy, canManageMembers, events, fresh, memberBusy, methods, paneId, roomKey, roomWorking, state, statuses, visible])
 
   useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
 
@@ -862,15 +893,18 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     onStop: () => void stop()
   })
 
+  const roomBusy = [busy, roomWorking, driver?.pending_actions?.length].some(Boolean)
   const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
     binding, methods, onSaved: refreshAfterChange, room: state?.room,
-    roomBusy: [busy, roomWorking, driver?.pending_actions?.length].some(Boolean), visible
+    roomBusy, visible
   })
 
   const { detailsOpen, toggleOverview } = useGroupOverviewBridge({
     binding,
     busy,
     events,
+    fresh,
+    memberBusy: [roomBusy, driver?.blocked, !restored, journalError, pending, readError].some(Boolean),
     methods,
     openMembers,
     openSettings: () => setSettingsOpen(true),

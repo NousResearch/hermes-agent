@@ -5303,6 +5303,33 @@ export interface ListedProfileRoom {
   event?: RoomEvent | null
   profile: string
 }
+export interface RoomMemberContextParams {
+  profile?: string | null
+  room_id: string
+  member_id: string
+  member_profile: string
+}
+export interface RoomMemberContextResult {
+  usage: RoomMemberUsage | null
+}
+export interface RoomMemberUsage {
+  context_used: number
+  context_max: number
+  context_estimated: boolean
+  cache_hit_pct?: number | null
+  categories: ContextCategory[]
+  version: string
+}
+export interface RoomMemberCompressParams {
+  profile?: string | null
+  room_id: string
+  member_id: string
+  member_profile: string
+  version: string
+}
+export interface RoomMemberCompressResult {
+  changed: boolean
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -7338,6 +7365,10 @@ export interface RpcMethods {
   'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
   /** A monotonic room-log delta after since_seq, bounded by count and page bytes. */
   'groups.log': { params: GroupsLogParams; result: GroupsLogResult }
+  /** Compact the selected member’s versioned group context on the owning gateway. */
+  'groups.member.compress': { params: RoomMemberCompressParams; result: RoomMemberCompressResult }
+  /** Read one group member’s context gauge on the owning gateway. */
+  'groups.member.context': { params: RoomMemberContextParams; result: RoomMemberContextResult }
   /** Replace the local roster of an idle hosted room while preserving the room and its history. */
   'groups.members.update': { params: GroupsMembersUpdateParams; result: GroupsRenameResult }
   /** Mint one target-issued room/profile grant for a prospective room home. */
@@ -7816,6 +7847,8 @@ export const RPC_METHODS = [
   'groups.list',
   'groups.list_all',
   'groups.log',
+  'groups.member.compress',
+  'groups.member.context',
   'groups.members.update',
   'groups.peer.invite',
   'groups.peer.register',
@@ -8054,6 +8087,8 @@ export interface CanonicalRpcMethods {
   'groups.discard': { params: GroupsDiscardParams; result: GroupsDiscardResult }
   /** Host scoped: list visible rooms across served local profiles, most recently changed first. */
   'groups.list_all': { params: GroupsListParams; result: GroupsListAllResult }
+  'groups.member.compress': { params: RoomMemberCompressParams; result: RoomMemberCompressResult }
+  'groups.member.context': { params: RoomMemberContextParams; result: RoomMemberContextResult }
   /** Operator only: mint one room grant for a member of another gateway's room. */
   'groups.peer.invite': { params: CanonicalGroupsPeerInviteParams; result: GroupsPeerInviteResult }
   /** Bind a target grant to the room's pinned peer member after a live scoped probe. */
@@ -8151,6 +8186,8 @@ export const CANONICAL_RPC_METHODS = [
   'groups.create',
   'groups.discard',
   'groups.list_all',
+  'groups.member.compress',
+  'groups.member.context',
   'groups.peer.invite',
   'groups.peer.register',
   'groups.peer.revoke',

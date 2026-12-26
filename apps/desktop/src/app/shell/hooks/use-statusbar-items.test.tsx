@@ -1,12 +1,12 @@
 import type { ModelOptionsResult, PlanUsage } from '@hermes/shared'
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
-import { StatusbarControls } from '@/app/shell/statusbar-controls'
+import { STATUSBAR_WAITING, StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
@@ -19,6 +19,7 @@ import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-upda
 import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
+import { publishOverviewContribution, unpublishOverviewContribution } from '@/store/overview-contributions'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import {
@@ -563,17 +564,18 @@ describe('context meter beside an agentless breakdown', () => {
     total: 110
   }
 
-  async function contextItem(sessionUsage: UsageStats) {
-    setStatusbarItemVisible('context-usage', true)
+  async function contextItem(sessionUsage: UsageStats, itemId = 'context-usage', expectedLabel?: string) {
+    setStatusbarItemVisible('context-usage', itemId === 'context-usage')
+    setStatusbarItemVisible('cache-hit-rate', itemId === 'cache-hit-rate')
     setActiveSessionId('s1')
-    $currentUsage.set(measured)
+    $currentUsage.set({ ...measured, cache_hit_pct: 93 })
     $sessionStates.set({ s1: { ...createClientSessionState(), usage: sessionUsage } as never })
 
     const requestGateway = vi.fn(async (method: string) =>
       method === 'session.context_breakdown' ? agentless : undefined
     ) as never
 
-    const { result } = renderHook(
+    const { result, unmount } = renderHook(
       () =>
         useStatusbarItems({
           agentsOpen: false,
@@ -600,13 +602,66 @@ describe('context meter beside an agentless breakdown', () => {
       }
     })
 
-    return result.current.statusbarItems.find(entry => entry.id === 'context-usage')
+    const current = () => result.current.statusbarItems.find(entry => entry.id === itemId)
+    if (expectedLabel) {
+      await waitFor(() => expect(current()?.label).toBe(expectedLabel))
+    }
+    const item = current()
+    unmount()
+    return item
   }
 
   afterEach(() => {
     setActiveSessionId(null)
     $currentUsage.set({ calls: 0, input: 0, output: 0, total: 0 })
     $sessionStates.set({})
+  })
+
+  it('does not reuse the focused private meter while the foreground room is loading or unavailable', async () => {
+    const paneId = 'plugin-workspace:hermes-bots:group:meter'
+    const other = 'plugin-workspace:hermes-bots:group:other'
+    $layoutTree.set(group(['workspace', paneId, other], { active: paneId, id: MAIN_GROUP_ID }))
+    noteActiveTreeGroup(MAIN_GROUP_ID)
+    $focusedTreePaneId.set(paneId)
+    const read = vi.fn(async () => null)
+    publishOverviewContribution({
+      key: 'other', paneId: other, render: () => null,
+      memberContext: { name: 'Another room', busy: false, members: [{ id: 'a', profile: 'a', name: 'Another', read }] }
+    })
+    try {
+      const item = await contextItem(measured)
+      expect(item?.label).toBe(STATUSBAR_WAITING)
+      expect(item?.detail).toBeUndefined()
+      expect(typeof item?.menuContent).toBe('function')
+      const content = item?.menuContent
+      const view = render(typeof content === 'function' ? content(vi.fn()) : content)
+      expect(view.queryByText(en.shell.statusbar.contextUsagePanel.compact.action)).toBeNull()
+      const cache = await contextItem(measured, 'cache-hit-rate')
+      expect(cache?.label).toBe(STATUSBAR_WAITING)
+      expect(read).not.toHaveBeenCalled()
+    } finally {
+      act(() => unpublishOverviewContribution('other'))
+    }
+  })
+
+  it('reads the foreground member even when only the cache hit rate is visible', async () => {
+    const paneId = 'plugin-workspace:hermes-bots:group:cache'
+    $layoutTree.set(group(['workspace', paneId], { active: paneId, id: MAIN_GROUP_ID }))
+    noteActiveTreeGroup(MAIN_GROUP_ID)
+    $focusedTreePaneId.set(paneId)
+    const read = vi.fn(async () => ({
+      context_used: 150, context_max: 1000, context_estimated: false, cache_hit_pct: 67, version: 'member'
+    }))
+    publishOverviewContribution({
+      key: 'cache', paneId, render: () => null,
+      memberContext: { name: 'Room', busy: false, members: [{ id: 'a', profile: 'a', name: 'Alpha', read }] }
+    })
+    try {
+      await contextItem(measured, 'cache-hit-rate', 'Alpha 67%')
+      expect(read).toHaveBeenCalledOnce()
+    } finally {
+      act(() => unpublishOverviewContribution('cache'))
+    }
   })
 
   it("keeps the session's measured reading and still hands the popover the categories", async () => {

@@ -1,8 +1,11 @@
 """Profile-owned room controls over the canonical hosted service."""
 import asyncio
+from contextlib import contextmanager, nullcontext
+from functools import partial
 import logging
 import os
 from pathlib import Path
+import threading
 from typing import Any
 import uuid
 import weakref
@@ -23,6 +26,8 @@ GROUP_METHODS = {
     'groups.rename': 'session:control',
     'groups.members.update': 'session:control',
     'groups.context': 'session:control',
+    'groups.member.context': 'session:read',
+    'groups.member.compress': 'session:control',
     'groups.disband': 'session:control',
     'groups.send': 'session:submit',
     'groups.attachment.upload': 'session:submit',
@@ -46,6 +51,8 @@ _FIELDS = {
     'groups.rename': {'room_id', 'event_id', 'name'},
     'groups.members.update': {'room_id', 'event_id', 'expected_revision', 'members'},
     'groups.context': {'room_id', 'event_id', 'purpose', 'notes', 'routing', 'lead_member_id'},
+    'groups.member.context': {'room_id', 'member_id', 'member_profile'},
+    'groups.member.compress': {'room_id', 'member_id', 'member_profile', 'version'},
     'groups.disband': {'room_id', 'cancel_id'},
     'groups.send': {'room_id', 'event_id', 'payload'},
     'groups.attachment.upload': {'room_id', 'upload_id', 'kind', 'name', 'mime', 'data_base64'},
@@ -62,6 +69,43 @@ _FIELDS = {
     'groups.peer.revoke': {'grant'},
     'profiles.list': {'include_sessions'},
 }
+
+
+# A compaction must not overlap a new discussion or a membership change.
+# Count ordinary controls concurrently. The mutex only guards counters and
+# is never held over service calls, database work or the summary model.
+_room_lock = threading.Lock()
+_room_writers: dict[tuple[str, str], int] = {}
+_compacting: set[tuple[str, str]] = set()
+_ROOM_WRITES = frozenset({'groups.send', 'groups.members.update', 'groups.disband', 'groups.continue',
+                          'groups.retry', 'groups.discard', 'groups.approve',
+                          'groups.context', 'groups.peer.register'})
+
+
+@contextmanager
+def _room_operation(authority, method, params):
+    room_id = params.get('room_id')
+    if not isinstance(room_id, str) or not room_id.strip():
+        raise AuthorityRefusal('invalid_params')
+    key = authority.profile_id, room_id.strip()
+    compact = method == 'groups.member.compress'
+    with _room_lock:
+        if key in _compacting or (compact and key in _room_writers):
+            raise _refusal('session_busy', admitted=False if method == 'groups.send' else None)
+        if compact:
+            _compacting.add(key)
+        else:
+            _room_writers[key] = _room_writers.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _room_lock:
+            if compact:
+                _compacting.remove(key)
+            else:
+                _room_writers[key] -= 1
+                if not _room_writers[key]:
+                    del _room_writers[key]
 
 
 async def dispatch_group_control(connection, method, params):
@@ -86,7 +130,7 @@ async def dispatch_group_control(connection, method, params):
     supplied = {key: value for key, value in params.items() if key != 'profile'}
     siblings = _roster_siblings(connection, supplied) if method == 'profiles.list' else ()
 
-    def invoke():
+    def invoke(prepare_member=None):
         from gateway.run import _profile_runtime_scope
         from persistence.gateway.hosted_rooms import HostedRoomError
         from gateway import session_group_peers as peers
@@ -94,6 +138,8 @@ async def dispatch_group_control(connection, method, params):
             if method == 'profiles.list':
                 return _profiles(authority, actor, home, supplied, siblings)
             try:
+                if prepare_member is not None:
+                    return prepare_member()
                 if method in peers.TARGET_METHODS:
                     return peers.dispatch_target(authority, method, supplied)
                 if method == 'groups.list_all':
@@ -109,7 +155,26 @@ async def dispatch_group_control(connection, method, params):
                 raise refusal from exc
             except (ValueError, TypeError) as exc:
                 raise _refusal('invalid_params', admitted=getattr(exc, 'admitted', None)) from exc
-    return await asyncio.to_thread(invoke)
+    if method == 'groups.member.compress':
+        from gateway.session_group_usage import run_member_control
+        from gateway.session_runtime_workers import track_mutation
+
+        async def compact():
+            # Authorize the room before touching its busy state. Check the current
+            # seat and idle status only after excluding competing room writes.
+            prepare_member = await asyncio.to_thread(invoke)
+            with _room_operation(authority, method, supplied):
+                target = await asyncio.to_thread(invoke, prepare_member)
+                return await run_member_control(target, supplied['version'])
+
+        # The member mutation is shielded through its publication. Keep the
+        # room owner's reservation alive for that same lifetime on disconnect.
+        return await asyncio.shield(track_mutation(authority, compact()))
+    result = await asyncio.to_thread(invoke)
+    if method == 'groups.member.context':
+        from gateway.session_group_usage import run_member_control
+        return await run_member_control(result, None)
+    return result
 
 
 def _refusal(reason, *, admitted=None):
@@ -190,22 +255,17 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
 
 def _group(authority, actor, method, params, *, host_scope=False):
     from gateway import hosted_rooms as rooms
-    from gateway.hosted_room_context import groups_state_result, set_room_context
     if method == 'groups.disband':
         params = {**params, 'room_id': rooms._room_id(params.get('room_id'))}
-    store = _store(authority)
-    gateway_id = rooms.local_authority_gateway_id()
     service = getattr(authority, 'hosted_room_service', None)
     room_authorizer = getattr(service, 'authorize_room', None)
     if service is not None:
-        if service.placement != 'profile' or service.store.scope != store.scope:
+        if service.placement != 'profile' or service.store.scope != _store(authority).scope:
             raise AuthorityRefusal('profile_mismatch')
         status = service.runtime.status()
         if not status.get('running') or status.get('stopping'):
             service = None
 
-    execution_methods = {'groups.send', 'groups.stop', 'groups.continue', 'groups.retry', 'groups.discard',
-                         'groups.approve'}
     owner = None
     if getattr(authority, 'hosted_room_service', None) is not None and 'room_id' in params:
         if room_authorizer is None:
@@ -216,6 +276,25 @@ def _group(authority, actor, method, params, *, host_scope=False):
             owner = actor.subject
         else:
             room_authorizer(actor.subject, params['room_id'])
+    if method in {'groups.member.context', 'groups.member.compress'}:
+        from gateway.session_group_usage import member_target
+        if service is None:
+            raise AuthorityRefusal('runtime_coordination_required')
+        if method == 'groups.member.compress':
+            return partial(member_target, service, method, params)
+        return member_target(service, method, params)
+    # The worker owns the reservation even if the socket closes mid-write.
+    with _room_operation(authority, method, params) if method in _ROOM_WRITES else nullcontext():
+        return _room_control(authority, actor, method, params, service, owner, host_scope)
+
+
+def _room_control(authority, actor, method, params, service, owner, host_scope):
+    from gateway import hosted_rooms as rooms
+    from gateway.hosted_room_context import groups_state_result, set_room_context
+    store = _store(authority)
+    gateway_id = rooms.local_authority_gateway_id()
+    execution_methods = {'groups.send', 'groups.stop', 'groups.continue', 'groups.retry', 'groups.discard',
+                         'groups.approve'}
     if method in {'groups.attachment.upload', 'groups.attachment.download'}:
         if service is None:
             raise AuthorityRefusal('runtime_coordination_required')
@@ -265,7 +344,7 @@ def _group(authority, actor, method, params, *, host_scope=False):
         if getattr(authority, 'hosted_room_service', None) is None:
             result = rooms.list_rooms(store, placement='profile', **params)
             return {'rooms': result, 'next_offset': offset + limit if len(result) == limit else None}
-        authorize = room_authorizer
+        authorize = getattr(authority.hosted_room_service, 'authorize_room', None)
         if authorize is None:
             raise AuthorityRefusal('permission_denied')
 

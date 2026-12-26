@@ -5195,6 +5195,9 @@ export const frOverrides = {
           confirm: 'Compacter',
           hint: 'Résumez le contexte ancien pour libérer de la place. Continuez dans cette même conversation.',
           question: 'Compacter cette conversation en un résumé ?',
+          memberHint: 'Seul le contexte antérieur de ce membre dans ce groupe sera résumé. Les conversations privées, les autres membres et l’historique du groupe restent inchangés.',
+          memberDone: 'Contexte de groupe compacté',
+          memberUnchanged: 'Aucun contexte à compacter',
           questionNamed: title => `Compacter « ${title} » en un résumé ?`,
           working: 'Compaction…'
         },

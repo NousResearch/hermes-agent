@@ -208,10 +208,12 @@ class PdfAttachResult(Result):
     pages: list[PdfPage]
     count: int
     text: str
+    native_document: bool | None = None
+    path: str | None = None
 
 
 method("pdf.attach", params=PdfAttachParams, result=PdfAttachResult,
-       doc="Render a PDF's pages to PNG and queue them as images for the next turn.")
+       doc="Attach a PDF natively when supported by the active model, or render its pages to PNG.")
 
 
 class StagedFileUpload(Params):
@@ -255,7 +257,7 @@ class ImageDetachResult(Result):
 
 
 method("image.detach", params=ImageDetachParams, result=ImageDetachResult,
-       doc="Drop a queued image or audio/video clip before the turn is sent.")
+       doc="Drop a queued image, audio/video clip, or native PDF before the turn is sent.")
 
 
 class InputDetectDropParams(SessionParams):

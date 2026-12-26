@@ -159,6 +159,7 @@ def _has_reply_target(display_metadata: object) -> bool:
 
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
+                    attached_documents: list[dict] | None = None,
                     display_metadata: dict | None = None, automatic: bool = False,
                     goal_resume: str | None = None) -> dict | None:
     """Queue a message for the next turn. Text-only arrivals share a slot and merge losslessly (like the
@@ -168,17 +169,19 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     merged head on a merge) so the caller can attach durable state to it; None when the text was dropped as
     a duplicate."""
     image_paths = list(image_paths or [])
+    attached_documents = list(attached_documents or [])
     # Scrub live-turn self-duplicates first so the text merge below can't glue "{original}\n\n{later}" and re-fire the
     # original after a correction settles.
     # See #84417.
     _drop_queued_duplicates_of_inflight_user(session)
-    text_only = not image_paths and isinstance(text, str)
+    text_only = not image_paths and not attached_documents and isinstance(text, str)
     # A text-only self-copy of the live prompt would restart it on drain; an authored copy is another sender's message.
     if (text_only and not turn_author and not goal_resume and not _has_reply_target(display_metadata)
             and text.strip() == _ac_inflight_original(session) != ""):
         return None
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
               **({"_automatic": True} if automatic else {}),
+              **({"attached_documents": attached_documents} if attached_documents else {}),
               **({"goal_resume": goal_resume} if goal_resume else {}),
               **({"turn_author": turn_author} if turn_author else {}),
               **({"_queued_display_metadata": dict(display_metadata)} if display_metadata else {})}
@@ -188,7 +191,8 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
             and bool(existing.get("_automatic")) == automatic
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
-            and not existing.get("image_paths") and not existing.get("turn_author")
+            and not existing.get("image_paths") and not existing.get("attached_documents")
+            and not existing.get("turn_author")
             and not session.get("queued_prompts")):
         prev = existing["text"]
         existing["text"] = f"{prev}\n\n{text}" if prev and text else (prev or text)
@@ -213,7 +217,8 @@ def _sanitize_queued_entry_vs_inflight_user(entry: Any, original: str) -> dict |
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
-    if (not original or entry.get("image_paths") or entry.get("turn_author") or entry.get("goal_resume")
+    if (not original or entry.get("image_paths") or entry.get("attached_documents")
+            or entry.get("turn_author") or entry.get("goal_resume")
             or _has_reply_target(entry.get("_queued_display_metadata")) or not isinstance(text, str)):
         return entry
     # A lossless text-merge may have glued the live original onto a later follow-up: keep the remainder.
@@ -473,7 +478,7 @@ def _ac_resolve_batch(session, batch):
     kept, texts = [], []
     for envelope in batch:
         text = _resolved_resume_text(session, envelope.get("text"), envelope.get("goal_resume"),
-                                     media=bool(envelope.get("image_paths")))
+                                     media=bool(envelope.get("image_paths") or envelope.get("attached_documents")))
         if text is None and envelope.get("goal_resume"):
             early = envelope.get("_submit_user_row")
             if isinstance(early, dict) and isinstance(early.get("_row_id"), int):
@@ -550,16 +555,23 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
             return None  # turn ended since prompt.submit's busy check; caller retries on the idle session
         # Typed while the turn ran, in any busy mode: the running turn no longer counts as unattended.
         session["_turn_user_input"] = True
-        # Claim images AND staged audio/video together so a later paste isn't consumed when the turn yields
-        # and a clip never stays pending for the next, unrelated prompt.
+        # Claim images AND staged audio/video/documents together so a later paste isn't consumed when the turn
+        # yields and a clip/doc never stays pending for the next, unrelated prompt.
         claimed_images = list(session.get("attached_images") or [])
         claimed_media = list(session.get("attached_media") or [])
         image_paths = claimed_images + claimed_media
+        doc_items = list(session.get("attached_documents") or [])
         if claimed_images:
             session["attached_images"] = []
         if claimed_media:
             session["attached_media"] = []
-    plain_text = _coerce_message_text(text).strip() if not image_paths and _is_text_only_busy_payload(text) else ""
+        if doc_items:
+            session["attached_documents"] = []
+    plain_text = (
+        _coerce_message_text(text).strip()
+        if not image_paths and not doc_items and _is_text_only_busy_payload(text)
+        else ""
+    )
     # Text-only corrections steer/redirect in place when supported; media payloads and older agents fall through to
     # the proven interrupt + queue path.
     if plain_text and agent is not None:
@@ -578,9 +590,13 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
                 session["attached_images"] = claimed_images + list(session.get("attached_images") or [])
             if claimed_media:
                 session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
+            if doc_items:
+                session["attached_documents"] = doc_items + list(session.get("attached_documents") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author,
-                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume)
+                                   attached_documents=doc_items,
+                                   display_metadata=display_metadata, automatic=bool(display_kind),
+                                   goal_resume=goal_resume)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
@@ -596,7 +612,7 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
     # ``AIAgent._pending_steer``) and fall-through queue envelopes (payload not steerable, ``steer()``
     # rejected/raised). A hard interrupt here kills the live turn AND ``AIAgent.interrupt()`` drops the
     # pending steer buffer — silently destroying the earlier messages of the burst. See #86134.
-    if mode == "interrupt" and not image_paths:
+    if mode == "interrupt" and not image_paths and not doc_items:
         _interrupt_busy_session(sid, session, agent)
     return _ok(rid, {"status": "queued"})
 
@@ -652,6 +668,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
+    if attached_documents := [d for e in batch for d in (e.get("attached_documents") or [])]:
+        kwargs["attached_documents"] = attached_documents
     from session_rules.voice_transcripts import merged_batch_display_metadata
     if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
         kwargs["display_metadata"] = metadata

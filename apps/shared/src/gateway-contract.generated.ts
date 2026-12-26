@@ -3300,6 +3300,8 @@ export interface PdfAttachResult {
   pages: PdfPage[]
   count: number
   text: string
+  native_document?: boolean | null
+  path?: string | null
 }
 export interface PdfPage {
   name?: string | null
@@ -7366,7 +7368,7 @@ export interface RpcMethods {
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
   'image.attach_bytes': { params: ImageAttachBytesParams; result: AttachedImageResult }
-  /** Drop a queued image or audio/video clip before the turn is sent. */
+  /** Drop a queued image, audio/video clip, or native PDF before the turn is sent. */
   'image.detach': { params: ImageDetachParams; result: ImageDetachResult }
   /** Generate an image through the tool's provider dispatcher and hand the renderer a data URL. */
   'image.generate': { params: ImageGenerateParams; result: ImageGenerateResult }
@@ -7432,7 +7434,7 @@ export interface RpcMethods {
   'onboarding.state': { params: OnboardingStateParams; result: OnboardingRunStateResult }
   /** Spill a large paste to a file and hand back the inline placeholder. */
   'paste.collapse': { params: PasteCollapseParams; result: PasteCollapseResult }
-  /** Render a PDF's pages to PNG and queue them as images for the next turn. */
+  /** Attach a PDF natively when supported by the active model, or render its pages to PNG. */
   'pdf.attach': { params: PdfAttachParams; result: PdfAttachResult }
   /** Stop an in-flight pet generate/hatch by token (idempotent). */
   'pet.cancel': { params: PetCancelParams; result: PetCancelResult }

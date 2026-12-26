@@ -59,13 +59,18 @@ def _get_compute_host_supervisor(cfg: dict | None = None):
 def _compute_host_turn_frame(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None) -> dict:
+    display_metadata: dict | None = None, attached_documents: list[dict] | None = None) -> dict:
     with session["history_lock"]:
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
-        attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
+        consume_live = (
+            image_paths is None and attached_documents is None and queued_prompt_generation is None
+        )
+        attached_images = list(session.get("attached_images", []) if consume_live else (image_paths or []))
         # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
-        attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
+        attached_media = list(session.get("attached_media") or []) if consume_live else []
+        attached_docs = list(session.get("attached_documents", []) if consume_live else (attached_documents or []))
+        staged_native_media = dict(session.get("staged_native_media") or {})
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -88,7 +93,9 @@ def _compute_host_turn_frame(
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
+        "attached_documents": attached_docs,
         "attached_media": attached_media,
+        "staged_native_media": staged_native_media,
         "auth_user_id": _session_auth_user_id(session),
         "queued_prompt_generation": queued_prompt_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
@@ -331,11 +338,13 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None, goal_reply=None) -> dict:
+    display_metadata: dict | None = None, goal_reply=None,
+    attached_documents: list[dict] | None = None) -> dict:
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
-                                     display_kind=display_kind, display_metadata=display_metadata)
+                                     display_kind=display_kind, display_metadata=display_metadata,
+                                     attached_documents=attached_documents)
     if goal_reply is not None:
         frame["goal_reply"] = goal_reply
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
@@ -365,11 +374,29 @@ def _submit_prompt_to_compute_host(
         return _err(rid, 5019, f"compute-host dispatch failed: {exc}")
     with session["history_lock"]:
         session["_compute_host_active"] = True
-        if image_paths is None:
+        if image_paths is None and attached_documents is None and queued_prompt_generation is None:
             # Only what this frame carried: a paste staged while it dispatched waits for the next turn.
             for key in ("attached_images", "attached_media"):
                 sent = set(frame.get(key) or ())
                 session[key] = [p for p in session.get(key) or () if p not in sent]
+            live_docs = list(session.get("attached_documents", []))
+            for sent_doc in frame.get("attached_documents") or ():
+                if sent_doc in live_docs:
+                    live_docs.remove(sent_doc)
+            session["attached_documents"] = live_docs
+        sent_staged = frame.get("staged_native_media")
+        if isinstance(sent_staged, dict) and sent_staged and isinstance(text, str) and "@file:" in text:
+            from agent.context_references import parse_context_references
+            referenced = {
+                ref.target
+                for ref in parse_context_references(text, plugins=False)
+                if ref.kind == "file" and ref.line_start is None
+            }
+            live_staged = session.get("staged_native_media")
+            if isinstance(live_staged, dict) and referenced:
+                for ref_key in referenced:
+                    if ref_key in sent_staged and live_staged.get(ref_key) == sent_staged[ref_key]:
+                        live_staged.pop(ref_key, None)
     return _ok(rid, {"status": "streaming", "turn_isolation": True})
 
 

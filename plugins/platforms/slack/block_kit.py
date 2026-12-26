@@ -98,7 +98,7 @@ _STRIKE_RE = re.compile(r"~~(.+?)~~")
 # URLs and code spans match first so a ``:id:`` inside them stays literal.
 _EMOJI_SHORTCODE_RE = re.compile(
     r"https?://\S+|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
-    r"|(?<![\w:]):(?P<name>(?:[a-z0-9_+-]*[a-z][a-z0-9_+-]*|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
+    r"|(?<![\w:]):(?P<name>(?:(?=[a-z0-9_+-]*[a-z])[a-z0-9_+-]+|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
 _EMOJI_PLACEHOLDER_RE = re.compile(r"\x00E(\d+)\x00")
 
 

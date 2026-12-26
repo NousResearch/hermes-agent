@@ -84,6 +84,11 @@ class TestInlineFormatting:
         section = _inline_elements(f"{text} :tada:")
         assert [e["name"] for e in section if e["type"] == "emoji"] == ["tada"]
 
+    def test_long_unfinished_shortcode_is_linear(self):
+        """A quadratic name match needs minutes on this input and trips the per-file timeout."""
+        text = ":" + "a" * 200_000
+        assert _inline_elements(text) == [{"type": "text", "text": text}]
+
     def test_slack_mentions_in_bullet_are_not_links(self):
         """Mentions must become mention elements, never link elements.
 

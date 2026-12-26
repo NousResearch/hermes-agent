@@ -20,12 +20,15 @@ conversations hold anyway, so the overshoot costs only fingerprint structure.
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import threading
 import time
 import weakref
 from collections import OrderedDict
 from typing import Any
+
+from session_rules.turns import _AUDIO_PART_TYPES, _DOCUMENT_PART_TYPES, _VIDEO_PART_TYPES
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
 # OrderedDict evicts from the front in O(1) where a plain dict rescans its deleted slots on every eviction.
@@ -61,11 +64,26 @@ class MemoPins(list):
 # Floats use repr; containers preserve order because str(shadow) depends on it.
 
 
+# Huge strings (e.g. inline base64 media payloads) are fingerprinted by (len, blake2b)
+# instead of being pinned raw in MemoPins, so >12 MiB media turns still hit the memo.
+_HUGE_STRING_THRESHOLD = 1_048_576
+_HASH_CHUNK_CHARS = 1_048_576
+
+
+def _huge_string_fingerprint(value: str) -> tuple[str, int, bytes]:
+    hasher = hashlib.blake2b(digest_size=32)
+    for offset in range(0, len(value), _HASH_CHUNK_CHARS):
+        hasher.update(value[offset:offset + _HASH_CHUNK_CHARS].encode("utf-8", "surrogatepass"))
+    return ("sh", len(value), hasher.digest())
+
+
 def message_fingerprint(value: Any, pins: list) -> Any:
     if value is None or value is True or value is False:
         return value
     t = type(value)
     if t is str:
+        if len(value) > _HUGE_STRING_THRESHOLD:
+            return _huge_string_fingerprint(value)
         pins.append(value)
         return ("s", value)
     if t is int or t is float:  # floats by repr: 0.0 == -0.0 (same hash) yet they render apart
@@ -178,3 +196,74 @@ def forget_message_token_memo(messages: Any, *, keep: Any = None, owner: Any = N
         for key in stale:
             _retained_bytes -= _entry_bytes(_MSG_TOKENS_CACHE.pop(key))
     return len(stale)
+
+
+def _b64_payload_len(part: dict[str, Any]) -> int:
+    """Character length of the base64 payload inside a non-image media part, minus any data: prefix."""
+    candidates = [part.get("data"), part.get("file_data")]
+    for key, inner in (
+        ("input_audio", "data"), ("file", "file_data"), ("audio_url", "url"),
+        ("document_url", "url"), ("source", "data"), ("video_url", "url"),
+        ("input_video", "url"), ("video", "url"),
+    ):
+        obj = part.get(key)
+        candidates.append(obj.get(inner) if isinstance(obj, dict) else (obj if isinstance(obj, str) else None))
+    for val in candidates:
+        if isinstance(val, str) and val:
+            if val.startswith("data:"):
+                comma = val.find(",")
+                if comma >= 0:
+                    return len(val) - comma - 1
+            if val.startswith(("http://", "https://")):
+                return 0
+            return len(val)
+    return 0
+
+
+def estimate_non_image_media_tokens(msg: Any, *, include_audio: bool = True) -> int:
+    """Conservative non-EMA token estimate for native video, audio, and document parts.
+
+    Kept separate from ``_count_image_tokens`` so video/audio/PDF token deltas never poison
+    ``image_token_costs.json`` EMA calibration. Pass ``include_audio=False`` when
+    ``audio_context_tokens(msg)`` already priced the clip(s) by duration.
+    """
+    if not isinstance(msg, dict):
+        return 0
+    # Mirror ``_wire_message_shadow``: a non-empty string ``api_content`` sidecar on a user/assistant
+    # row without list parts replaces ``content`` on the wire, so media in ``content`` never reaches the provider.
+    sidecar = msg.get("api_content")
+    if (
+        isinstance(sidecar, str)
+        and bool(sidecar)
+        and msg.get("role") in ("user", "assistant")
+        and not isinstance(msg.get("content"), list)
+    ):
+        return 0
+    part_lists: list[list[Any]] = []
+    content = msg.get("content")
+    if isinstance(content, list):
+        part_lists.append(content)
+    elif isinstance(content, dict) and content.get("_multimodal") and isinstance(content.get("content"), list):
+        part_lists.append(content["content"])
+    if isinstance(msg.get("output"), list):
+        part_lists.append(msg["output"])
+    total = 0
+    for parts in part_lists:
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            ptype = p.get("type")
+            if ptype in _VIDEO_PART_TYPES:
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
+                total += min(32_000, max(1_500, raw_bytes // 512))
+            elif ptype in _AUDIO_PART_TYPES and (
+                include_audio
+                or ptype == "audio_url"
+                or (ptype == "audio" and not p.get("input_audio") and not p.get("audio_url"))
+            ):
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
+                total += min(32_000, max(1_000, raw_bytes // 1024))
+            elif ptype in _DOCUMENT_PART_TYPES:
+                raw_bytes = (_b64_payload_len(p) * 3) // 4
+                total += min(64_000, max(1_500, raw_bytes // 512))
+    return total

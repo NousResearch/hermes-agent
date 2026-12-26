@@ -608,6 +608,7 @@ export interface Usage {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -616,6 +617,37 @@ export interface PlanGauge {
   label: string
   used_bp: number
   resets_at_ms?: number | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger. ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported writing on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens`` Hermes' estimate of what they did not read. */
+export interface PromptCacheMiss {
+  scope: string
+  observed: string
+  requests: number
+  expected: number
+  surprises: number
+  recached_tokens: number
+  written_tokens?: number
+  writes_unknown?: number
+  last?: PromptCacheMissReport | null
+  children?: PromptCacheMissChildren | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free. ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` | ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed. */
+export interface PromptCacheMissReport {
+  at: number
+  kind: string
+  cause: string
+  confidence: string
+  read_tokens: number
+  write_tokens?: number | null
+  prompt_tokens: number
+  diverged_at: string
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat. */
+export interface PromptCacheMissChildren {
+  expected: number
+  surprises: number
+  written_tokens: number
+  last?: PromptCacheMissReport | null
 }
 export interface McpServerStatus {
   name?: string
@@ -2720,10 +2752,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
-/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
+/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
+  outcomes?: DelegationOutcome[]
 }
 /** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
 export interface SubagentSnapshot {
@@ -2732,6 +2765,7 @@ export interface SubagentSnapshot {
   depth?: number | null
   goal?: string | null
   delegation_id?: string | null
+  task_index?: number | null
   model?: string | null
   started_at?: number | null
   status?: SubagentStatus | null
@@ -2752,6 +2786,12 @@ export interface FailedDelegation {
   dispatched_at?: number | null
   completed_at?: number | null
 }
+/** ``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation. */
+export interface DelegationOutcome {
+  delegation_id: string
+  task_index: number
+  status: string
+}
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
 }
@@ -2766,7 +2806,7 @@ export interface SubagentRosterTask {
   subagent_id: string
   goal: string
   status: SubagentStatus
-  started_at: number
+  started_at: number | null
 }
 export interface SubagentIdParams {
   session_id: string
@@ -4022,6 +4062,7 @@ export interface SessionUsageResult {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4043,6 +4084,7 @@ export interface SessionContextBreakdownResult {
   model: string
   context_files?: ContextFileSource[]
   prompt_cache?: PromptCacheWindow | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface ContextCategory {
   color: string
@@ -4096,7 +4138,7 @@ export interface SessionCompressResult {
   host_ack?: Record<string, unknown> | null
   [key: string]: unknown
 }
-/** ``agent.manual_compression_feedback.summarize_manual_compression``. */
+/** ``agent.compaction.manual_compression_feedback.summarize_manual_compression``. */
 export interface CompressionSummary {
   noop?: boolean
   aborted?: boolean
@@ -5438,6 +5480,7 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5814,6 +5857,7 @@ export interface CanonicalPendingPrompt {
   command?: string | null
   description?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
+  optional?: boolean | null
   edit?: Record<string, unknown> | null
   jobs?: ApprovalJob[] | null
   question?: string | null
@@ -6808,6 +6852,7 @@ export interface SessionUsagePayload {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {

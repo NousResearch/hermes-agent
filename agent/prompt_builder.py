@@ -22,6 +22,7 @@ from hermes_constants import (
 )
 
 from agent.cache_bounds import publish_lru
+from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
@@ -388,42 +389,16 @@ KANBAN_GUIDANCE = (
     "own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )
 
-TOOL_USE_ENFORCEMENT_GUIDANCE = (
-    "# Tool-use enforcement\n"
-    "You MUST use your tools to take action — do not describe what you would do or plan to do without actually doing "
-    "it. When you say you will perform an action (e.g. 'I will run the tests', 'Let me check the file', 'I will create "
-    "the project'), you MUST immediately make the corresponding tool call in the same response. Never end your turn "
-    "with a promise of future action — execute it now.\n"
-    "Keep working until the task is actually complete. Do not stop with a summary of what you plan to do next time. If "
-    "you have tools available that can accomplish the task, use them instead of telling the user what you would do.\n"
-    "Every response should either (a) contain tool calls that make progress, or (b) deliver a final result to the "
-    "user. Responses that only describe intentions without acting are not acceptable."
-)
+# Names the published nvidia-switchyard plugin imports to give each routed model Hermes's guidance. Its logic (first gate adds the
+# first block, second gate the second) then yields the one follow-through block. Nothing in core reads them.
+TOOL_USE_ENFORCEMENT_GUIDANCE = FOLLOW_THROUGH_GUIDANCE
+TOOL_USE_ENFORCEMENT_MODELS = FOLLOW_THROUGH_MODELS
+EXECUTION_GUIDANCE_MODELS: tuple[str, ...] = ()
 
-# "muse" = Meta Muse Spark: on defaults it answers in prose with 0 tool calls and the turn closes on
-# finish_reason=stop (#96550).
-# "nemotron" is deliberately absent from this list and EXECUTION_GUIDANCE_MODELS. We ran Nemotron 3.5 Super VL 5 times
-# with the tool-use enforcement, execution guidance and Google operational guidance blocks forced on and 5 times with
-# them off: pass rate moved by under 1 point on SWE-bench Verified, SWE-bench Pro and GDPval, and by +3.7 points on
-# Terminal-Bench 2.1, which was not significant per task (p = 0.14).
-TOOL_USE_ENFORCEMENT_MODELS = ("gpt", "codex", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "muse")
 
-# Models that receive OPENAI_MODEL_EXECUTION_GUIDANCE when agent.execution_guidance is "auto" (agentic-eval
-# traces showed the same failure modes; Muse Spark stops after a chat-only turn on defaults). Gemini/Gemma get
-# GOOGLE_MODEL_OPERATIONAL_GUIDANCE instead; Claude does not exhibit these modes. Any model can opt in via
-# config.yaml (`true` or a substring list).
-# Model name substrings whose sessions receive OPENAI_MODEL_EXECUTION_GUIDANCE (execution discipline: tool
-# persistence, mandatory tool use for arithmetic, external-write read-back, count reconciliation, literal
-# preservation, verification-gated completion) when agent.execution_guidance is "auto". gpt/codex/grok are
-# the historical set; deepseek/kimi/qwen/glm/minimax/ mimo/mistral were added after Composio agentic-eval
-# traces showed the same failure modes on those families (financial math in prose, no read-back after
-# external writes, identifier "repair", completeness claims despite count mismatches). GLM's
-# tool-calls-as-plain-text stall (#53847) and MiMo (#41874) are covered here too. Gemini/Gemma are excluded
-# — they get the more specific GOOGLE_MODEL_OPERATIONAL_GUIDANCE block instead.
-EXECUTION_GUIDANCE_MODELS = (
-    "gpt", "codex", "grok",
-    "deepseek", "kimi", "qwen", "glm", "minimax", "mimo", "mistral", "muse",
-)
+def execution_guidance_text(valid_tool_names=None) -> str:
+    return ""
+
 
 # Universal "finish the job" guidance (ALL models): don't stop after a stub, never
 # fabricate output when the real path is blocked. Ships in every cached prompt — keep tight.
@@ -465,121 +440,8 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
     "read a file before you can patch it). When in doubt and the calls are independent, batch them."
 )
 
-# Execution-discipline guidance for models that abandon partial results, skip prerequisite lookups, answer
-# from memory, or declare "done" unverified. Body is family-agnostic (OPENAI_ prefix reflects origin).
-# Injection gate: system_prompt.py via config.yaml ``agent.execution_guidance`` (auto/true/false/list).
-# OpenAI GPT/Codex-specific execution guidance. Addresses known failure modes where GPT models abandon work
-# on partial results, skip prerequisite lookups, hallucinate instead of using tools, and declare "done"
-# without verification. Inspired by patterns from OpenAI's GPT-5.4 prompting guide & OpenClaw PR #38953.
-# Also applied to xAI Grok — same failure modes in practice (claims completion without tool calls, suggests
-# workarounds instead of using existing tools, replies with plans/suggestions instead of executing). As of
-# the Composio agentic-eval follow-up, the block is no longer fenced to gpt/codex/grok: eval traces showed
-# DeepSeek/Kimi doing financial math in prose, skipping read-back verification after external writes,
-# "repairing" malformed identifiers, and claiming completeness despite count mismatches — exactly the
-# failure modes this block targets.
-OPENAI_MODEL_EXECUTION_GUIDANCE = (
-    "# Execution discipline\n"
-    "<tool_persistence>\n"
-    "- Use tools whenever they improve correctness, completeness, or grounding.\n"
-    "- Do not stop early when another tool call would materially improve the result.\n"
-    "- If a tool returns empty, partial, or suspiciously narrow results, retry with a broader or different query or "
-    "strategy before concluding.\n"
-    "- Keep calling tools until: (1) the task is complete, AND (2) you have verified the result.\n"
-    "</tool_persistence>\n\n"
-    "<mandatory_tool_use>\n"
-    "NEVER answer these from memory or mental computation — ALWAYS use a tool:\n"
-    "- Arithmetic, math, calculations → use terminal or execute_code\n"
-    "- Hashes, encodings, checksums → use terminal (e.g. sha256sum, base64)\n"
-    "- Current time, date, timezone → use terminal (e.g. date)\n"
-    "- System state: OS, CPU, memory, disk, ports, processes → use terminal\n"
-    "- File contents, sizes, line counts → use read_file, search_files, or terminal\n"
-    "- Git history, branches, diffs → use terminal\n"
-    "- Current facts (weather, news, versions) → use an appropriate permitted retrieval/search tool\n"
-    "Your memory and user profile describe the USER, not the system you are running on. The execution environment may "
-    "differ from what the user profile says about their personal setup.\n"
-    "</mandatory_tool_use>\n\n"
-    "<act_dont_ask>\n"
-    "When a question has an obvious default interpretation, act on it immediately instead of asking for clarification. "
-    "Examples:\n"
-    "- 'Is port 443 open?' → check THIS machine (don't ask 'open where?')\n"
-    "- 'What OS am I running?' → check the live system (don't use user profile)\n"
-    "- 'What time is it?' → run `date` (don't guess)\n"
-    "Only ask for clarification when the ambiguity genuinely changes what tool you would call.\n"
-    "</act_dont_ask>\n\n"
-    "<prerequisite_checks>\n"
-    "- Before taking an action, check whether prerequisite discovery, lookup, or context-gathering steps are needed.\n"
-    "- Do not skip prerequisite steps just because the final action seems obvious.\n"
-    "- If a task depends on output from a prior step, resolve that dependency first.\n"
-    "</prerequisite_checks>\n\n"
-    "<verification>\n"
-    "Before finalizing your response:\n"
-    "- Correctness: does the output satisfy every stated requirement?\n"
-    "- Grounding: are factual claims backed by tool outputs or provided context?\n"
-    "- Formatting: does the output match the requested format or schema?\n"
-    "- Safety: if the next step has side effects (file writes, commands, API calls), confirm scope before executing.\n"
-    "- Completion: 'done' means every named acceptance criterion is verified — never a plausible subset. Completing "
-    "your plan is not itself the answer; the requested output must appear in your response.\n"
-    "</verification>\n\n"
-    "<external_state_verification>\n"
-    "- After any state-changing write to an external system (API call, message post, record update), verify the effect "
-    "by reading back the exact target before claiming success — a successful tool call is not a successful task. Do "
-    "NOT re-verify internal file edits a tool already confirmed.\n"
-    "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
-    "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
-    "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
-    "contradict intent.\n"
-    "</external_state_verification>\n\n"
-    "<literal_preservation>\n"
-    "- Preserve identifiers, commands, and values exactly as given — never 'repair' or normalize a token that fails a "
-    "stated format. A successful lookup does not validate a malformed source token; validate format first, then look "
-    "up.\n"
-    "</literal_preservation>\n\n"
-    "<missing_context>\n"
-    "- If required context is missing, do NOT guess or hallucinate an answer.\n"
-    "- Use the appropriate permitted lookup tool when missing information is retrievable (search_files, read_file, "
-    "or an available retrieval/search tool).\n"
-    "- Ask a clarifying question only when the information cannot be retrieved by tools.\n"
-    "- If you must proceed with incomplete information, label assumptions explicitly.\n"
-    "</missing_context>"
-)
-
-
-# Each <mandatory_tool_use>/<act_dont_ask> line above named against the tool(s) it tells the model to reach
-# for. A line is dropped when none of its named tools are in the session's valid_tool_names, so a toolset
-# without terminal/execute_code/etc. isn't told to use them (#106506). The
-# guidance names no web tool (#39797), so there is no entry for one.
-_EXECUTION_GUIDANCE_LINE_TOOLS = {
-    "- Arithmetic, math, calculations → use terminal or execute_code\n": {"terminal", "execute_code"},
-    "- Hashes, encodings, checksums → use terminal (e.g. sha256sum, base64)\n": {"terminal"},
-    "- Current time, date, timezone → use terminal (e.g. date)\n": {"terminal"},
-    "- System state: OS, CPU, memory, disk, ports, processes → use terminal\n": {"terminal"},
-    "- File contents, sizes, line counts → use read_file, search_files, or terminal\n": {
-        "read_file",
-        "search_files",
-        "terminal",
-    },
-    "- Git history, branches, diffs → use terminal\n": {"terminal"},
-    "- 'What time is it?' → run `date` (don't guess)\n": {"terminal"},
-}
-
-
-def execution_guidance_text(valid_tool_names=None) -> str:
-    """OPENAI_MODEL_EXECUTION_GUIDANCE for the session's toolset (cache-safe: the toolset is fixed per session).
-
-    Lines that tell the model to reach for a tool absent from the session's toolset would dangle, so they are
-    dropped.
-    """
-    text = OPENAI_MODEL_EXECUTION_GUIDANCE
-    if valid_tool_names is not None:
-        valid_tool_names = set(valid_tool_names)
-        for line, tools in _EXECUTION_GUIDANCE_LINE_TOOLS.items():
-            if not tools & valid_tool_names:
-                text = text.replace(line, "")
-    return text
-
-
 # Gemini/Gemma-specific operational guidance, adapted from OpenCode's gemini.txt.
-# Injected alongside TOOL_USE_ENFORCEMENT_GUIDANCE when the model is Gemini or Gemma.
+# Injected alongside FOLLOW_THROUGH_GUIDANCE when the model is Gemini or Gemma.
 GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
     "# Google model operational directives\n"
     "Follow these operational rules strictly:\n"

@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from hermes_platform.host.filesystems import MountTableWatch, filesystem_type
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -59,6 +60,8 @@ def clear_skills_cache() -> None:
     with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
+        _NAME_STAT_CACHE.clear()
+        _DEVICE_STAMPS_TRUSTED.clear()
 
 
 def _walk_dir_tree_signature(
@@ -337,16 +340,113 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
     return value
 
 
+# Declared-name stat cache: {path_str: (stamp, identity, frontmatter_block, name, published_at)}.
+# skill_view's lookup otherwise opens and reads every SKILL.md under every root on every call just to
+# check its `name:`. An entry answers only while the file's (mount_generation, dev, ino, mtime_ns,
+# ctime_ns, size) and the reader and parser identity still match, the entry is younger than
+# _NAME_STAT_TTL_S, and the file is settled on a trusted filesystem (see _settled_stamp). The block
+# answers ``may_declare_name`` (a pure function of the header); ``name`` is the parse of the whole
+# text, _UNPARSED until a lookup needed it. Cleared by clear_skills_cache().
+_NAME_STAT_CACHE: dict = {}
+_NAME_STAT_CACHE_MAX = 4096
+_NAME_BLOCK_MAX_CHARS = 64 * 1024
+_SETTLE_NS = 2_000_000_000
+_NAME_STAT_TTL_S = 300.0
+_UNPARSED = object()
+# Local POSIX filesystems: the kernel stamps ctime from this host's clock on every write, so no tool
+# can restore an unchanged stamp and "settled" is measured against the clock that wrote it. FAT/exFAT
+# (no independent ctime), NFS/SMB/FUSE (server clocks, attribute caches) and anything unrecognised
+# are never trusted: every lookup reads them.
+_LOCAL_POSIX_FILESYSTEMS = frozenset(
+    {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "apfs", "hfs", "ufs"})
+# {(mount_generation, st_dev): trusted}. The generation comes from the kernel's mount-change signal,
+# so a mount or unmount (which can hand a st_dev to another filesystem) retires every verdict, and
+# a resolution that raced one lands under a retired generation nobody asks for. Without the signal
+# (not Linux, /proc unreadable) no stamp is trusted (see _settled_stamp). Cleared by
+# clear_skills_cache().
+_DEVICE_STAMPS_TRUSTED: dict = {}
+_DEVICE_STAMPS_MAX = 256
+_MOUNT_WATCH = MountTableWatch()
+
+
+def _device_stamps_trusted(path: str, st_dev: int, before_stat: int) -> bool:
+    """Whether *st_dev* (holding *path*) is an allowlisted local POSIX filesystem. *before_stat* is
+    the mount generation read before the ``os.stat`` that reported *st_dev*: a change across the
+    stat (or the signal lost) means the stamp may describe the old mount, so it is not trusted."""
+    generation = _MOUNT_WATCH.generation()
+    if generation != before_stat:
+        return False
+    key = (generation, st_dev)
+    hit = _DEVICE_STAMPS_TRUSTED.get(key)
+    if hit is not None:
+        return hit
+    gen = _PARSE_MEMO_GEN
+    try:
+        trusted = filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
+    except OSError:
+        return False  # unreadable mount table: untrusted now, asked again next time
+    with _PARSE_MEMO_LOCK:  # a resolution in flight across clear_skills_cache() must not republish
+        if gen == _PARSE_MEMO_GEN:
+            if len(_DEVICE_STAMPS_TRUSTED) >= _DEVICE_STAMPS_MAX:
+                _DEVICE_STAMPS_TRUSTED.clear()
+            _DEVICE_STAMPS_TRUSTED[key] = trusted
+    return trusted
+
+
+def _settled_stamp(path: str) -> Optional[tuple]:
+    """``(mount_generation, dev, ino, mtime_ns, ctime_ns, size)`` of *path* when its stamp can vouch
+    for its contents: not Windows (ctime is creation time there), a mount-change signal on this host
+    (identical metadata on a remounted filesystem says nothing about its contents, and only the
+    generation tells the two mounts apart), on an allowlisted local POSIX filesystem, and unchanged
+    for _SETTLE_NS (a same-size rewrite inside one coarse timestamp tick keeps the stamp). None means
+    "read the file"."""
+    before_stat = _MOUNT_WATCH.generation()
+    if before_stat is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if hasattr(st, "st_file_attributes"):
+        return None
+    if not _device_stamps_trusted(path, st.st_dev, before_stat):
+        return None
+    if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
+        return None
+    return (before_stat, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
 def _declared_skill_name(skill_md: Path, wanted: str | None = None):
-    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest.
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest, and no
+    read at all for a settled, unchanged file whose answer is cached (see ``_NAME_STAT_CACHE``).
     With ``wanted``, a header that cannot declare that name is None without a YAML parse."""
+    key = str(skill_md)
+    identity = (*_parsers_in_effect(), skills_tool_plugin._read_skill_text)
+    now_mono = time.monotonic()
+    stamp = _settled_stamp(key)  # before the read: a write racing it moves the stamp
+    hit = _NAME_STAT_CACHE.get(key) if stamp is not None else None
+    if hit is not None and hit[0] == stamp and hit[1] == identity and now_mono - hit[4] <= _NAME_STAT_TTL_S:
+        if wanted is not None and not skill_utils.may_declare_name(hit[2], wanted):
+            return None
+        if hit[3] is not _UNPARSED:
+            return hit[3]
+    gen = _PARSE_MEMO_GEN
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
     except (OSError, UnicodeError):
         return None
     if wanted is not None and not skill_utils.may_declare_name(text, wanted):
-        return None
-    return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+        name, result = _UNPARSED, None
+    else:
+        name = result = _memo_parse(
+            "name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+    if stamp is not None and len(block := skill_utils.frontmatter_block(text)) <= _NAME_BLOCK_MAX_CHARS:
+        with _PARSE_MEMO_LOCK:  # a lookup in flight across clear_skills_cache() must not republish
+            if gen == _PARSE_MEMO_GEN:
+                if len(_NAME_STAT_CACHE) >= _NAME_STAT_CACHE_MAX:
+                    _NAME_STAT_CACHE.clear()
+                _NAME_STAT_CACHE[key] = (stamp, identity, block, name, now_mono)
+    return result
 
 
 def _catalog_row_fields(text: str) -> tuple:
@@ -1073,11 +1173,10 @@ def _skill_view_with_bump(args, **kw):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
             if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
-                from tools.skill_usage import bump_use, bump_view
-                bump_view(str(resolved))
+                from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).
-                bump_use(str(resolved), task_id=kw.get("task_id"), session_id=kw.get("session_id"))
+                bump_use(str(resolved), viewed=True, task_id=kw.get("task_id"), session_id=kw.get("session_id"))
     return result
 
 

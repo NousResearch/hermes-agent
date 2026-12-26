@@ -112,16 +112,36 @@ async def ready_batch(authority, ref, live, pending):
     return batch if len(batch) > 1 else []
 
 
+def _attachment_notes(rows):
+    """Keep captions tied to the original image positions when pooling multiple human prompts."""
+    prompts = [i for i, row in enumerate(rows) if not automation_descriptor(row['payload'])]
+    if len(prompts) < 2:
+        return {}
+    notes = {}
+    first = 1
+    for i in prompts:
+        media = rows[i]['payload'].get('attachments_v1', {}).get('media_types', [])
+        # Non-image fallback notes can arrive in reverse order. Never number those batches.
+        if any(not mime.startswith('image/') for mime in media):
+            return {}
+        if media:
+            names = ', '.join(f'image {n}' for n in range(first, first + len(media)))
+            notes[i] = f'[Attached to this message: {names}]'
+            first += len(media)
+    return notes
+
+
 def _join(rows, *, api=False):
     mixed = len({bool(automation_descriptor(r['payload'])) for r in rows}) > 1
+    notes = _attachment_notes(rows)
     parts = []
-    for row in rows:
+    for i, row in enumerate(rows):
         payload = row['payload']
         text = payload.get('cli_turn_v1', {}).get('api_text', payload['text']) if api else payload['text']
         if mixed:
             label = 'Internal notification, not user input' if automation_descriptor(payload) else 'User message'
             text = f'[{label}]\n{text}'
-        parts.append(text)
+        parts.append(f'{text}\n{notes[i]}' if i in notes else text)
     return '\n\n'.join(parts)
 
 

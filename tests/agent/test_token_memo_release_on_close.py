@@ -90,7 +90,7 @@ def test_close_evicts_the_system_prompt_the_history_never_holds():
 
 
 def test_compression_telemetry_does_not_pin_the_one_shot_summary_prompt():
-    from agent.context_compressor_telemetry import CompressionTelemetryMixin
+    from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 
     recorder = CompressionTelemetryMixin()
     recorder._active_compression_telemetry = {"effective_aux_context": None}

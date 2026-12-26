@@ -13,6 +13,8 @@ import pytest
 from approval import gate as mod
 from approval import floors as approval_floors
 from approval import context as approval_context
+from tests.approval.broken_config_shapes import MAY_DECLARE, STOCK, assert_valid_prefix
+from tests.approval.broken_config_shapes import TYPO as SHAPES_TYPO
 
 @pytest.fixture
 def deny_config(monkeypatch):
@@ -413,6 +415,75 @@ class TestDenyRulesSurviveUnreadableConfig:
 
     def test_unparseable_config_without_deny_stays_usable(self, config_file):
         config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    @pytest.mark.parametrize("text", (
+        "tools:\n  tool_search:\n    enabled: auto\n",                                  # Tool Search
+        "mcp_servers:\n  gh:\n    command: gh-mcp\n    tools:\n      include: [list_issues]\n",  # an MCP filter
+        "approvals:\n  mode: manual\ntools:\n  tool_search: {}\n",
+    ))
+    def test_unparseable_config_with_only_stock_tools_keys_stays_usable(self, config_file, text):
+        """#173731: a ``tools`` key outside ``approvals`` declares no rule, so it never blocks every command."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    def test_unparseable_config_declaring_tool_rules_still_blocks(self, config_file):
+        config_file.write_text("approvals:\n  tools:\n    terminal: deny\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("text", (
+        "approvals:\n  ? tools\n  :\n    terminal: deny\n",        # explicit key, colon on its own line
+        '"appr\\x6fvals":\n  tools:\n    terminal: deny\n',        # escaped parent key
+        '"appr\\u006fvals":\n  tools:\n    terminal: deny\n',
+        "{approvals: {\ntools: {terminal: deny}}}\n",              # flow collection over lines
+        "{a: 1,\nb: 2, approvals: {tools: {terminal: deny}}}\n",   # ...whose next line reads as a plain key
+        'approvals:\n  note: "abc\nx: 1"\n  tools:\n    terminal: deny\n',  # quoted scalar over lines
+        "  approvals:\n    tools:\n      terminal: deny\n",        # indented root
+        "x: 1\u2028approvals:\u2028  tools:\u2028    terminal: deny\n",  # a YAML 1.1 line break
+    ))
+    def test_unparseable_config_with_uncertain_tool_rules_still_blocks(self, config_file, text):
+        """#173731 Astra: every ``tools`` key base blocked on that the line view cannot place outside
+        ``approvals`` still blocks both terminal guards."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("prefix", MAY_DECLARE.values(), ids=MAY_DECLARE.keys())
+    def test_unparseable_config_whose_valid_prefix_declares_tool_rules_blocks(self, config_file, prefix):
+        """#173731 Astra (e0e6f4d) and Opus 2c: a prefix that loads as ``approvals.tools`` blocks both
+        terminal guards once a typo breaks the file, whatever block-scalar or comment look-alike follows an
+        unclosed quote or flow collection, or however a compact sequence indents its block scalar."""
+        assert_valid_prefix(prefix, declares=True)
+        config_file.write_text(prefix + SHAPES_TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    @pytest.mark.parametrize("prefix", STOCK.values(), ids=STOCK.keys())
+    def test_unparseable_config_with_stock_block_text_stays_usable(self, config_file, prefix):
+        assert_valid_prefix(prefix, declares=False)
+        config_file.write_text(prefix + SHAPES_TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    @pytest.mark.parametrize("text", (
+        "my_plugin:\n  tools:\n    terminal: deny\n",
+        '"my_plugin":\n  settings:\n    tools:\n      terminal: deny\n',
+    ))
+    def test_unparseable_config_with_tools_under_a_custom_top_level_key_blocks(self, config_file, text):
+        """Only the Tool Search ``tools`` block and ``mcp_servers`` clear a ``tools`` key."""
+        config_file.write_text(text + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    def test_unparseable_config_with_a_full_stock_layout_stays_usable(self, config_file):
+        config_file.write_text(
+            "---\napprovals:\n  mode: manual\nagent:\n  system_prompt: |\n    Use tools: sparingly, don't [guess.\n"
+            "mcp_servers:\n  gh:\n    command: npx  # tools: see below\n    args: [\"-y\", \"@scope/gh-mcp\"]\n"
+            "    # tools: only the read ones\n    tools:\n      include: [list_issues]\n"
+            "tools:\n  tool_search:\n    enabled: auto\n" + self.TYPO, encoding="utf-8")
         for result in self._verdict("ls -la"):
             assert result["approved"] is True
 

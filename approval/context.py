@@ -419,11 +419,84 @@ def _get_approval_config() -> dict:
         return FailedConfigRead(error=e)
 
 
-# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
-# (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
-# block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
-# followed by a comment are missed.
-_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
+# A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
+# failure leaves only the raw text, and a false hit costs a block until the file is fixed. Escaped
+# double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+# The same for ``tools``, also a stock top-level key (Tool Search) and an MCP server's include list: a hit
+# is cleared only when it provably sits under one of those two top-level keys (:func:`_may_declare_tool_rules`).
+_TOOLS_KEY_RE = re.compile(r"""(?<![\w-])["']?tools["']?\s*:""")
+# The only top-level keys whose ``tools`` keys are cleared: Tool Search's own block and the MCP server map.
+_STOCK_TOOLS_PARENTS = frozenset({"tools", "mcp_servers"})
+# Every YAML line break (1.1 included), so the line view below is the parser's.
+_LINE_BREAK_RE = re.compile(r"\r\n?|[\x85\u2028\u2029]")
+# A plain top-level mapping key: unquoted or simply quoted, no escapes, tags, ``?`` or anchors.
+_TOP_KEY_RE = re.compile(r"""(["']?)([A-Za-z0-9_.-]+)\1[ \t]*:(?=[ \t]|$)""")
+# A quoted scalar starting where a scalar can start (``Bob's`` is no quote); single-line only.
+_QUOTED_SCALAR_RE = re.compile(r"""(?<![^\s\[{,:])(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^']*(?:''[^']*)*')""")
+_STRAY_QUOTE_RE = re.compile(r"""(?<![^\s\[{,:])["']""")
+_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*")
+# An anchor, which lets an alias or merge key elsewhere graft this content under ``approvals``.
+_ANCHOR_RE = re.compile(r"(?<![^\s\[{,:])&[^\s\[\]{},&]")
+_BLOCK_SCALAR_RE = re.compile(r"(?:^\s*(?:-\s+)?|:\s+)[|>][-+0-9]*\s*$")
+
+
+def _may_declare_tool_rules(text: str) -> bool:
+    """Whether raw config text could declare ``approvals.tools``. Every ``tools`` key the plain key check
+    finds counts unless the line view proves it sits under the top-level ``tools`` (Tool Search) or
+    ``mcp_servers`` key; comment lines and block-scalar text are no keys. Anything the line view cannot
+    settle counts: a key split from its colon (``? tools`` / ``:``), a hit under any other top-level key or
+    one that is not a plain name (escaped, tagged, explicit ``?``, a root indented under nothing), and every
+    hit after a tab indent, an open flow collection or an unclosed quote, where the scan stops (so no later
+    line reads as a comment or a block scalar); an anchor anywhere counts every hit. A block scalar's text
+    is the lines indented deeper than its header's key, past any ``- `` entries (``- key: |``). Never true
+    without a hit, so it only narrows what the ``tools`` key alone blocked. One pass over the lines."""
+    text = _LINE_BREAK_RE.sub("\n", text)
+    hits = list(_TOOLS_KEY_RE.finditer(text))
+    if not hits:
+        return False
+    if any("\n" in hit.group() for hit in hits):
+        return True
+    hit_lines, line_no, pos = set(), 0, 0
+    for hit in hits:
+        line_no += text.count("\n", pos, hit.start())
+        pos = hit.start()
+        hit_lines.add(line_no)
+    last_hit = line_no
+    top_key: str | None = None
+    scalar_key: int | None = None  # a block scalar's header: its text sits deeper than this column
+    for index, line in enumerate(text.split("\n")):
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        if scalar_key is not None:
+            if not body.strip() or indent > scalar_key:
+                continue  # block-scalar text: a string, never a key
+            scalar_key = None
+        if not body.strip() or body[0] == "#":
+            continue
+        if body[0].isspace():
+            return last_hit >= index  # a tab (or other) indent: the nesting is unknown from here on
+        if indent == 0:
+            key = _TOP_KEY_RE.match(line)
+            top_key = key.group(2) if key else None
+        if index in hit_lines and top_key not in _STOCK_TOOLS_PARENTS:
+            return True
+        bare = _QUOTED_SCALAR_RE.sub('""', line)
+        if _STRAY_QUOTE_RE.search(_COMMENT_RE.sub("", bare.replace('""', ""))):
+            return last_hit > index  # a quoted scalar continues on later lines
+        bare = _COMMENT_RE.sub("", bare)
+        if _ANCHOR_RE.search(bare):
+            return True
+        depth = 0
+        for ch in bare:
+            depth += (ch in "[{") - (ch in "]}")
+            if depth < 0:
+                break
+        if depth:
+            return last_hit > index  # a flow collection spans lines
+        if _BLOCK_SCALAR_RE.search(bare):
+            scalar_key = len(line) - len(line.lstrip(" -"))  # the key's column, past any ``- `` entries
+    return False
 
 
 def _deny_rules_unverifiable(config) -> bool:
@@ -441,8 +514,8 @@ def _deny_rules_unverifiable(config) -> bool:
     except OSError:
         return True
     # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
-    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
-    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
+    # loader cannot decode either and whose text hides a key from the checks.
+    return "\x00" in text or _DENY_KEY_RE.search(text) is not None or _may_declare_tool_rules(text)
 
 
 def _get_approval_mode() -> str:

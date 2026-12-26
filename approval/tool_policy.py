@@ -4,8 +4,8 @@ A rule is a tool name or fnmatch glob (``send_message``, ``mcp_gmail_*``), optio
 argument value: ``send_message(target=telegram:*)`` matches only calls whose ``target`` argument
 matches the value glob. The argument matches when any value it carries does: the whole (stripped)
 text, each element of a list or value of a nested mapping, and for a recipient list such as
-``"ok@a.example, Bob <bad@blocked.example>"`` each item and its bare address, so a recipient cannot
-hide behind a co-recipient or a display name. A missing argument reads as its handler default
+``"ok@a.example, Bob <bad@blocked.example>"`` each item and its bare address (a quoted local part read
+as the mailbox it names), so a recipient cannot hide behind a co-recipient, a display name or quoting. A missing argument reads as its handler default
 (``send_message`` action ``send``) or as empty.
 
 Enforced at both tool dispatch funnels (``agent.tool_executor._dispatch_authorized_once`` for the agent
@@ -23,7 +23,7 @@ Three invariants:
   arguments and the prompt shows the redacted arguments plus the rule that asked, so a session/always
   answer for ``send_message(to=alice)`` never covers ``send_message(to=bob)``.
 - A policy that cannot be established blocks. A config.yaml that cannot be read, or that fails to parse with
-  no last-known-good copy while its text could declare ``tools:``, an evaluator
+  no last-known-good copy while its text could declare ``approvals.tools`` or ``approvals.deny``, an evaluator
   error, a non-mapping ``approvals`` / ``approvals.tools``, a blank or non-string key, a malformed rule or an
   unknown verb refuses the call; only an absent or empty map means "no policy".
 """
@@ -58,6 +58,14 @@ _ADDR_TOKEN_RE = re.compile(r'[^\s<>,;:"()\[\]]+')
 # collapsed first so the bounded " ?" pattern stays linear; a bare ``\s*([@.])\s*`` is quadratic on long runs.
 _WHITESPACE_RUN_RE = re.compile(r"\s+")
 _SPACE_AROUND_ADDR_PUNCT_RE = re.compile(r" ?([@.]) ?")
+# RFC 5322 specials: an atom is a maximal run of anything else (non-ASCII included, as in _ADDR_TOKEN_RE).
+_ATOM_RE = re.compile(r'[^\s()<>\[\]:;@\\,."]+')
+# Quoted-string / domain-literal content up to (not including) its closing character. Each step takes one
+# run or one quoted-pair, and no two steps can match the same text, so a match is linear and stops at the first closer.
+_QUOTED_CONTENT_RE = re.compile(r'[^"\\]*(?:\\.[^"\\]*)*', re.DOTALL)
+_LITERAL_CONTENT_RE = re.compile(r"[^\]\\]*(?:\\.[^\]\\]*)*", re.DOTALL)
+_QUOTED_PAIR_RE = re.compile(r"\\(.)", re.DOTALL)
+_DOT_ATOM_RE = re.compile(r'[^\s()<>\[\]:;@\\,."\x00-\x1f\x7f]+(?:\.[^\s()<>\[\]:;@\\,."\x00-\x1f\x7f]+)*')
 
 
 class ToolPolicyUnavailable(Exception):
@@ -134,6 +142,10 @@ def _string_texts(text: str) -> Iterator[str]:
                 token = match.group()
                 if "@" in token and token != stripped:
                     yield token
+        # The tokens above split at quotes, so a quoted local part (``"bad"@x``) left only ``@x``: it met a
+        # domain glob but never the exact-mailbox rule for the same mailbox.
+        if '"' in text:
+            yield from _quoted_mailboxes(text)
     if _RECIPIENT_SEPARATORS.search(text):
         for item in _RECIPIENT_SEPARATORS.split(text):
             item = item.strip()
@@ -167,6 +179,97 @@ def _without_cfws(text: str) -> str:
     return _SPACE_AROUND_ADDR_PUNCT_RE.sub(r"\1", _WHITESPACE_RUN_RE.sub(" ", text))
 
 
+def _address_tokens(text: str) -> Iterator[tuple[str, str]]:
+    """RFC 5322 lexical tokens of ``text``: ``("w", atom)``, ``("q", quoted-string content, quoted-pairs
+    decoded)``, ``("d", domain literal)``, ``(".", "")``, ``("@", "")``, ``("s", "")`` for folding whitespace
+    or a comment, ``("x", "")`` for any other delimiter. A quote or ``[`` with no closing partner is a plain
+    delimiter and, once one scan finds none, no later one rescans; an unclosed comment ends the text.
+    One pass: linear on any length, nesting or quoting."""
+    unclosed: set[str] = set()
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth, i = 1, i + 1
+            while i < n and depth:
+                c = text[i]
+                i += 2 if c == "\\" else 1
+                depth += (c == "(") - (c == ")")
+            if depth:
+                return
+            yield "s", ""
+        elif ch in "\"[" and ch not in unclosed:
+            content = (_QUOTED_CONTENT_RE if ch == '"' else _LITERAL_CONTENT_RE).match(text, i + 1)
+            j = content.end() if content else n  # always matches (it accepts empty content)
+            if j >= n or text[j] != ('"' if ch == '"' else "]"):
+                unclosed.add(ch)
+                yield "x", ""
+                i += 1
+            else:
+                yield ("q", _QUOTED_PAIR_RE.sub(r"\1", text[i + 1:j])) if ch == '"' else ("d", text[i:j + 1])
+                i = j + 1
+        elif (space := _WHITESPACE_RUN_RE.match(text, i)) is not None:
+            yield "s", ""
+            i = space.end()
+        elif ch in "@.":
+            yield ch, ""
+            i += 1
+        elif (atom := _ATOM_RE.match(text, i)) is not None:
+            yield "w", atom.group()
+            i = atom.end()
+        else:
+            yield "x", ""
+            i += 1
+
+
+def _quoted_mailboxes(text: str) -> Iterator[str]:
+    """The bare ``local@domain`` of every address whose local part holds a quoted string, read as the
+    mailbox it names (RFC 5322 3.4.1): ``"bad"@x``, ``"b\\ad" (c) @ x`` and ``bad@x`` are one mailbox, as are
+    ``"a"."b"@x`` and ``a.b@x``.
+    Quoted content is kept exactly, so a local part that is no dot-atom unquoted stays quoted
+    (``"b a d"@x``, ``"a . b"@x``) and never reads as another mailbox; comments and folding whitespace
+    outside quotes are dropped. Streams the tokens once, holding only the current address."""
+    local: list[str] = []  # word ("." word)* right before the current token, quoted content decoded
+    quoted, last = False, ""  # local holds a quoted word; its last piece: "w" word, "." dot, "" none
+    domain: list[str] | None = None  # the labels after the "@" of a quoted local part
+    dlast = ""  # the domain's last piece: "w" label, "." dot, "d" literal, "" none
+    for kind, value in _address_tokens(text):
+        if kind == "s":
+            continue
+        if domain is not None:
+            if (kind == "w" and dlast in ("", ".")) or (kind == "d" and not dlast) or (kind == "." and dlast == "w"):
+                domain.append(value or ".")
+                dlast = kind
+                continue
+            yield from _mailbox(local, domain)
+            local, quoted, last, domain, dlast = [], False, "", None, ""
+        if kind in "wq":
+            if last != ".":
+                local, quoted = [], False
+            local.append(value)
+            quoted, last = quoted or kind == "q", "w"
+        elif kind == "." and last == "w":
+            local.append(".")
+            last = "."
+        elif kind == "@" and last == "w" and quoted:
+            domain, dlast = [], ""
+        else:
+            local, quoted, last = [], False, ""
+    if domain is not None:
+        yield from _mailbox(local, domain)
+
+
+def _mailbox(local: list[str], domain: list[str]) -> Iterator[str]:
+    if domain and domain[-1] == ".":
+        domain.pop()
+    if not domain:
+        return
+    bare = "".join(local)
+    if _DOT_ATOM_RE.fullmatch(bare) is None:
+        bare = '"' + bare.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    yield bare + "@" + "".join(domain)
+
+
 def _parse_rule(key: Any, value: Any) -> ToolRule:
     verb = value.strip().lower() if isinstance(value, str) else value
     if verb not in _VERBS:
@@ -185,8 +288,9 @@ def _parse_rule(key: Any, value: Any) -> ToolRule:
 
 def _policy_rules() -> list[ToolRule]:
     # The deny floor's read: a broken config.yaml keeps its last-known-good policy, and with none it fails
-    # closed only when its text could declare ``tools:`` (or cannot be read), so an unrelated typo leaves
-    # users without a policy working instead of blocking every tool.
+    # closed only when its text could declare ``approvals.tools`` or ``approvals.deny`` (or cannot be read), so
+    # an unrelated typo, or a stock ``tools:`` key outside ``approvals``, leaves users without a policy working
+    # instead of blocking every tool.
     approvals = approval_context._get_approval_config()
     if isinstance(approvals, FailedConfigRead):
         error = approvals.read_error

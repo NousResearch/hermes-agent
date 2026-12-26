@@ -391,6 +391,7 @@ import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
+import { createLocalFileUploader, requestPayload, writePayload } from './local-file-upload'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
@@ -504,7 +505,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
-import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
+import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, profileRequestSource, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -4988,26 +4989,6 @@ async function ensureRuntime(
   throw new Error(`Unexpected bootstrap backend: ${backend.kind}`)
 }
 
-// Assemble a single-file multipart/form-data body (FastAPI `UploadFile`
-// endpoints, e.g. kanban attachments). Hand-rolled because node's http has no
-// FormData and the payload is one file — a dependency would be overkill.
-function multipartBody(upload) {
-  const boundary = `----hermes-${crypto.randomBytes(12).toString('hex')}`
-  const filename = String(upload.filename || 'file').replace(/["\r\n]/g, '_')
-
-  const body = Buffer.concat([
-    Buffer.from(
-      `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
-        `Content-Type: ${upload.contentType || 'application/octet-stream'}\r\n\r\n`
-    ),
-    Buffer.from(upload.bytes),
-    Buffer.from(`\r\n--${boundary}--\r\n`)
-  ])
-
-  return { body, contentType: `multipart/form-data; boundary=${boundary}` }
-}
-
 function fetchJson(url, token, options: any = {}) {
   return withConditionalConflictRetry(bypassConditional =>
     withRetry(
@@ -5017,13 +4998,7 @@ function fetchJson(url, token, options: any = {}) {
         : null
 
       return new Promise((resolve, reject) => {
-        const { body, contentType } = options.upload
-          ? multipartBody(options.upload)
-          : {
-              body: options.body === undefined ? undefined : Buffer.from(JSON.stringify(options.body)),
-              contentType: 'application/json'
-            }
-
+        const { body, contentType } = requestPayload(options)
         const parsed = new URL(url)
         const client = parsed.protocol === 'https:' ? https : http
         const agent = jsonAgentFor(parsed.protocol, options.freshSocket)
@@ -5084,11 +5059,7 @@ function fetchJson(url, token, options: any = {}) {
         // not be retried past this point.
         requestState.bodySent = true
 
-        if (body) {
-          req.write(body)
-        }
-
-        req.end()
+        writePayload(req, body)
       })
       },
       { method: options.method || 'GET' }
@@ -15180,6 +15151,16 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
     throw error
   }
 })
+
+ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
+  destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
+  imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
+  log: line => {
+    rememberLog(line)
+    scheduleDesktopLogFlush()
+  },
+  mimeTypeForPath, send: handleHermesApiRequest
+})))
 
 // Remote attachment transfer is independent of the preview / Settings path.
 // Keep a finite cap so Electron + base64 memory stays bounded while archives

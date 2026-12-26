@@ -88,6 +88,10 @@ class _NativePickerModelList(list[str]):
     """A successful native catalog, including an authoritative empty one."""
 
 
+# A server that is switched off costs an endpoint nobody is using, or an Ollama tag list, this much.
+_DEAD_ENDPOINT_WAIT_S = 5.0
+
+
 def _fetch_picker_live_models(
     api_key: Any, api_url: str, native_catalog_provider: str, preserve_native_models: bool,
     headers: dict[str, str] | None = None, timeout: float = 5.0,
@@ -132,8 +136,10 @@ def _fetch_picker_live_models(
         if preserve_native_models:
             return None
 
+        native_budget, started = min(timeout, _DEAD_ENDPOINT_WAIT_S), time.monotonic()
+
         def _probe_native_catalog() -> _NativePickerModelList | None:
-            models = fetch_ollama_local_models(api_url, timeout=timeout, headers=resolved_headers)
+            models = fetch_ollama_local_models(api_url, timeout=native_budget, headers=resolved_headers)
             return None if models is None else _NativePickerModelList(models)
 
         # Admit the native catalog to the SHARED disk cache: a no-probe picker open (every endpoint
@@ -147,13 +153,14 @@ def _fetch_picker_live_models(
         # locally pulled model must not stay invisible for the generic 1h TTL.
         native_models = (
             cached_fetch_api_models(
-                api_key, api_url, timeout=timeout, headers=headers, api_mode=api_mode,
+                api_key, api_url, timeout=native_budget, headers=headers, api_mode=api_mode,
                 fetch_models=_probe_native_catalog, ttl_seconds=_OLLAMA_LOCAL_MODELS_CACHE_TTL)
             if cache else _probe_native_catalog())
         if native_models is not None:
             return native_models
         # A failed native probe is not authoritative: retry the cached generic catalog.
         api_url = _normalize_openai_base_url(api_url)
+        timeout = max(timeout - (time.monotonic() - started), native_budget)  # one wait, not two
     generic_models = (cached_fetch_api_models if cache else fetch_api_models)(
         api_key, api_url, timeout=timeout, headers=resolved_headers, api_mode=api_mode)
     return generic_models if generic_models or use_native else None
@@ -716,10 +723,30 @@ def _group_display_name(display_name: str) -> str:
     return grp_display or display_name
 
 
+def _load_slow_catalog_in_background(
+    api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool,
+    headers: dict | None, api_mode: str | None) -> None:
+    """A chat ``/model`` waits 1.5s for the current endpoint, and Refresh Models 5s for each other one.
+    When that is too short, fetch the list on the full budget off-thread; it lands in the disk cache, so the next open shows it."""
+    from hermes_cli import models as _m
+    from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+
+    def _fetch() -> None:
+        # The fast attempt just marked this host as not answering, which would skip the real one.
+        _m._probe_neg_cache.pop(_m._probe_neg_key(api_url), None)
+        _fetch_picker_live_models(
+            api_key, api_url, native_catalog_provider, has_explicit_models, headers=headers,
+            timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, api_mode=api_mode)
+
+    # Per credential, as the cache is: two accounts on one URL each load their own list.
+    account = _m._custom_endpoint_fingerprint(api_key, api_mode, headers)
+    _m._spawn_swr_refresh(f"slow-catalog:{api_url}#{account}", _fetch)
+
+
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
-    fast_custom_probe: bool) -> tuple[list | None, bool]:
+    fast_custom_probe: bool, is_current: bool = True) -> tuple[list | None, bool]:
     """Return ``(models, native_catalog_empty)`` for a custom endpoint row.
 
     ``probe_live`` runs the native-aware picker fetch; otherwise, when discovery is allowed, a
@@ -728,11 +755,18 @@ def _discover_endpoint_models(
     declare a catalog), never the cache read — applying it to the read re-pins the endpoint to
     its declared subset. Returns ``(None, False)`` when nothing usable was found.
 
-    ``fast_custom_probe`` picks the discovery budget (1.5s fast / 5s full) independently of the
-    caller's exhausted-pool visibility flag: a picker that keeps cooldown providers visible
-    still deserves the full budget when it is the one surface that live-probes the current
-    custom endpoint."""
-    timeout = 1.5 if fast_custom_probe else 5.0
+    ``fast_custom_probe`` picks the discovery budget (1.5s fast / full = CUSTOM_ENDPOINT_PROBE_TIMEOUT)
+    independently of the caller's exhausted-pool visibility flag: a picker that keeps cooldown
+    providers visible still deserves the full budget when it is the one surface that live-probes
+    the current custom endpoint. The full budget must cover slow-but-working catalogs (entitlement
+    gateways answering in ~8s TTFB) or the cache row is never written and the provider stays
+    invisible on every later cache-only read (#134735)."""
+    from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+    timeout = CUSTOM_ENDPOINT_PROBE_TIMEOUT
+    if fast_custom_probe:
+        timeout = 1.5
+    elif not is_current:  # Refresh Models asks every endpoint in turn: several dead ones must not add up
+        timeout = _DEAD_ENDPOINT_WAIT_S
     if probe_live:
         try:
             live_models = _fetch_picker_live_models(
@@ -745,6 +779,9 @@ def _discover_endpoint_models(
                 return live_models, (is_native and not live_models)
         except Exception:
             pass
+        if timeout < CUSTOM_ENDPOINT_PROBE_TIMEOUT:
+            _load_slow_catalog_in_background(
+                api_key, api_url, native_catalog_provider, has_explicit_models, headers, api_mode)
     elif discovery_allowed:
         try:
             from hermes_cli.models import cached_fetch_api_models
@@ -826,7 +863,8 @@ class _PickerBuild:
     refresh: bool
     excluded: set
     curated: dict
-    # Discovery budget override for custom endpoints (1.5s fast / 5s full). None keeps the
+    # Discovery budget override for custom endpoints (1.5s fast / CUSTOM_ENDPOINT_PROBE_TIMEOUT
+    # full). None keeps the
     # historical coupling to for_picker; callers that only want exhausted-pool visibility set
     # for_picker=True, fast_custom_probe=False so their probe budget is unchanged (#103843).
     fast_custom_probe: bool | None = None
@@ -943,7 +981,8 @@ class _PickerBuild:
         discovered, native_catalog_empty = _discover_endpoint_models(
             api_key, api_url, native_provider, has_explicit_models,
             headers=headers, api_mode=api_mode, probe_live=probe_live,
-            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe)
+            discovery_allowed=discovery_allowed, fast_custom_probe=self.resolved_fast_custom_probe,
+            is_current=is_current)
         return discovered, native_catalog_empty, probe_live
 
 
@@ -1233,7 +1272,7 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
             probe_key, api_url, "custom", False, headers=None, api_mode=None,
             probe_live=bool(b.refresh or (b.probe_current_custom_provider and is_current)),
             discovery_allowed=True,
-            fast_custom_probe=b.resolved_fast_custom_probe)
+            fast_custom_probe=b.resolved_fast_custom_probe, is_current=is_current)
         if discovered is not None:
             models = discovered
     except Exception:
@@ -1398,8 +1437,8 @@ def list_authenticated_providers(
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
     the disk cache only and stale/missing ones warm in the background, so a degraded provider
     never stalls the picker (#114215). ``fast_custom_probe`` overrides the custom-endpoint
-    discovery budget ``for_picker`` otherwise implies (1.5s vs 5s) — ``None`` keeps the
-    historical coupling, ``False`` retains the full 5s budget for callers that only want
+    discovery budget ``for_picker`` otherwise implies (1.5s vs 15s) — ``None`` keeps the
+    historical coupling, ``False`` retains the full budget for callers that only want
     exhausted-pool visibility (#103843)."""
 
     from agent.models_dev import fetch_models_dev

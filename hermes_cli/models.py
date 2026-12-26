@@ -2304,8 +2304,7 @@ def probe_api_models(
     if alternate_base and alternate_base != normalized:
         candidates.append((alternate_base, True))
 
-    tried: list[str] = []
-    _neg_key = _probe_neg_key(normalized)
+    tried, _neg_key = [], _probe_neg_key(normalized)
     if _neg_key is not None:
         _neg_seen = _probe_neg_cache.get(_neg_key)
         if _neg_seen is not None and (time.monotonic() - _neg_seen) < _PROBE_NEG_TTL:
@@ -2332,26 +2331,26 @@ def probe_api_models(
     _ssl_context = _custom_provider_ssl_context(normalized)
     if _ssl_context is not None:
         _open_kwargs["ssl_context"] = _ssl_context
-    all_timed_out = True
+    all_timed_out, started = True, time.monotonic()
     for candidate_base, is_fallback in candidates:
         url = candidate_base.rstrip("/") + "/models"
         tried.append(url)
         try:
-            data = _get_json(url, timeout=timeout, headers=headers, **_open_kwargs)
+            data = _get_json(url, headers=headers, **_open_kwargs, timeout=max(  # one wait for both URLs
+                timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
         except Exception as exc:
             # TLS, authentication and parsing failures must not hide corrected settings.
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            all_timed_out = all_timed_out and isinstance(cause, TimeoutError)
+            if isinstance(cause, TimeoutError):
+                break  # same host: guessing its other URL only doubles the wait
+            all_timed_out = False
             continue
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
         from hermes_cli.chat_catalog import note_catalog_item
 
-        probed = []
-        for item in data.get("data", []):
-            if isinstance(item, dict) and note_catalog_item(item):
-                continue
-            probed.append(item.get("id", ""))
+        probed = [item.get("id", "") for item in data.get("data", [])
+                  if not (isinstance(item, dict) and note_catalog_item(item))]
         return _probe_result(
             probed, url, candidate_base.rstrip("/"),
             alternate_base if alternate_base != candidate_base else normalized, is_fallback)
@@ -2576,11 +2575,11 @@ def cached_fetch_api_models(
     def _entry(live, at=None):
         return {**_cache_entry(fp, live, at), "native_catalog": isinstance(live, _NativePickerModelList)}
 
-    def _live():
+    def _live(budget=timeout):
         if fetch_models is not None:
             return fetch_models()
         from agent.command_token_source import materialize_probe_api_key
-        return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=timeout, api_mode=api_mode, headers=headers)
+        return fetch_api_models(materialize_probe_api_key(api_key), base_url, timeout=budget, api_mode=api_mode, headers=headers)
 
     normalized_url = str(base_url or "").strip().rstrip("/").lower()
     if not normalized_url:  # nothing to key the cache on
@@ -2611,7 +2610,8 @@ def cached_fetch_api_models(
             # non-blocking refresh: without it a locally loaded model stayed invisible for the
             # whole 7-day stale window unless the user found "Refresh Models" (#71169 class).
             def _refresh_custom():
-                live = _live()
+                from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+                live = _live(CUSTOM_ENDPOINT_PROBE_TIMEOUT)  # nobody waits: a slow list refreshes too
                 return _entry(live) if live or isinstance(live, _NativePickerModelList) else None
 
             _spawn_swr_refresh(cache_key, _refresh_custom)

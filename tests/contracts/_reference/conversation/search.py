@@ -366,6 +366,8 @@ class _Session:
     delegate_child: bool = False
     #: Stored ``(user_id, chat_id, chat_type)``, what a ``SenderScope`` judges.
     origin: tuple = (None, None, None)
+    #: The user resumed this delegate row as the chat's own. The substring index still skips it.
+    chat_adopted: bool = False
 
 
 @dataclass
@@ -457,8 +459,9 @@ class InMemorySessionSearch:
         for sid, row in store.get("sessions", {}).items():
             started = row["started_at"]
             sessions[sid] = _Session(sid, row["source"], row["model"], started.timestamp() if started is not None else None,
-                                     "_delegate_from" in (row.get("model_config") or {}),
-                                     (row.get("user_id"), row.get("chat_id"), row.get("chat_type")))
+                                     (row.get("model_config") or {}).get("_delegate_from") is not None,
+                                     (row.get("user_id"), row.get("chat_id"), row.get("chat_type")),
+                                     (row.get("model_config") or {}).get("_chat_adopted") is not None)
         out: dict[str, list[_Row]] = {}
         for sid, transcript in transcripts_of(self._backend, scope).items():
             if sid not in sessions:
@@ -612,6 +615,7 @@ def _eligible(row: _Row, *, include_inactive: bool, source_filter: Optional[Sequ
         (row.display_kind or "") != "hidden",
         source_filter is None or session.source in source_filter,
         exclude_sources is None or not exclude_sources or (session.source is not None and session.source not in exclude_sources),
+        not (session.delegate_child and not session.chat_adopted and "subagent" in (exclude_sources or ())),
         not role_filter or row.role in role_filter,
         after_ts is None or (session.started_at is not None and session.started_at >= int(after_ts)),
         before_ts is None or (session.started_at is not None and session.started_at < int(before_ts)),

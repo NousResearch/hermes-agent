@@ -49,6 +49,26 @@ def subagent_listing_scope(
     return True, [s for s in excluded if s != SUBAGENT_SOURCE] or None
 
 
+def subagent_search_scope(
+    hermes_home: str | Path, *, sources: list[str] | None = None, exclude_sources: list[str] | None = None,
+) -> tuple[bool, list[str]]:
+    """``(include_subagents, exclude_sources)`` for one human-facing message search.
+
+    *sources* naming ``subagent`` asks for delegate runs: the caller's own exclusions then stand.
+    Otherwise :func:`subagent_listing_scope` decides from the caller's own filters, so a search
+    admits delegate runs exactly where the matching list does. A message read returns them unless
+    ``subagent`` is excluded, so where the list hides them the exclusion is added after that decision.
+    """
+    excluded = list(exclude_sources or [])
+    if SUBAGENT_SOURCE in (sources or ()):
+        return False, excluded
+    include_subagents, scoped = subagent_listing_scope(hermes_home, sources=sources, exclude_sources=excluded or None)
+    result = list(scoped or ())
+    if not include_subagents and SUBAGENT_SOURCE not in result:
+        result.append(SUBAGENT_SOURCE)
+    return include_subagents, result
+
+
 def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:
     """Parse `/resume` words into ``(include_all_sources, include_unnamed, target, search_query)``.
 

@@ -128,6 +128,35 @@ def test_present_reference_link_not_flagged(tmp_path):
     assert "dangling-reference" not in _rules(findings)
 
 
+def test_skill_qualified_reference_not_flagged(tmp_path):
+    # A cross-skill pointer names ANOTHER skill's file. Resolving it against this skill_dir is what
+    # reported `niranexus-design-system/references/per-project-palettes.md` as dangling while the file
+    # existed and was indexed in its own skill.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nSee other-skill/references/elsewhere.md for the table.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" not in _rules(findings)
+
+
+def test_dot_relative_reference_still_flagged(tmp_path):
+    # `./references/x.md` addresses THIS skill, so it must stay subject to the check.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nSee ./references/missing.md for detail.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" in _rules(findings)
+
+
+def test_traversal_reference_still_flagged(tmp_path):
+    # `../references/x.md` must not be swallowed by the qualified-path guard.
+    skill_dir = tmp_path / "my-skill"
+    skill_dir.mkdir()
+    content = CLEAN + "\nSee ../references/missing.md for detail.\n"
+    findings = lint_content(content, skill_dir=skill_dir)
+    assert "dangling-reference" in _rules(findings)
+
+
 def test_posix_primitive_without_platforms_warns(tmp_path):
     skill_dir = tmp_path / "my-skill"
     (skill_dir / "scripts").mkdir(parents=True)

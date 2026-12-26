@@ -169,13 +169,24 @@ class FakeLLMServer:
         server.daemon_threads = True
         self._server = server
         self._thread = threading.Thread(target=server.serve_forever, name="fake-llm", daemon=True)
-        self._thread.start()
+        try:
+            self._thread.start()
+        except BaseException:
+            # the socket is already bound and listening: never leave it behind when the server cannot serve
+            server.server_close()
+            raise
 
     def stop(self) -> None:
+        """Idempotent; closes the listener even if the serve thread never ran or shutdown raised."""
         self._stop.set()
-        if self._server is not None:
-            self._server.shutdown()
-            self._server.server_close()
+        server, thread = self._server, self._thread
+        if server is None:
+            return
+        try:
+            if thread is not None and thread.is_alive():
+                server.shutdown()  # waits for serve_forever, so only while it runs
+        finally:
+            server.server_close()
 
     @property
     def port(self) -> int:

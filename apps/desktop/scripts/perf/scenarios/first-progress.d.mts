@@ -1,9 +1,24 @@
 import type { PageSession } from '../lib/cdp.mjs'
 
+export interface PaintedReply {
+  message: string | null
+  answers: boolean[]
+  /** per part holding the answer: in the transcript viewport (true/false), or null when not established */
+  visible?: (boolean | null)[]
+}
 export function classifyPair(
   pair: Element | null,
-  options: { evidence: string[]; answer: string; userSelector: string; assistantSelector: string; replySelector: string }
-): { shown: boolean; evidence: boolean; replies: { message: string | null; answers: boolean[] }[] }
+  options: {
+    evidence: string[]
+    answer: string
+    userSelector: string
+    assistantSelector: string
+    replySelector: string
+    inView?: ((part: Element) => boolean | null) | null
+  }
+): { shown: boolean; evidence: boolean; replies: PaintedReply[] }
+/** Whether the answer text in this reply part is on screen in its transcript viewport (null: not established). */
+export function answerInView(part: Element, answer: string, viewportSelector: string, doc: Document): boolean | null
 export interface TurnSegments {
   byMessage: Record<string, string[]>
   last: string | null
@@ -11,13 +26,20 @@ export interface TurnSegments {
 /** The turn's reply text segments keyed by `<tool calls before>.<ordinal after them>` from its messages' parts. */
 export function turnSegments(parts: { id: string; parts: { kind: string; empty: boolean }[] }[] | null | undefined): TurnSegments
 /** The segment keys a sample shows holding the answer (aligned from the start while working, from the end once settled). */
-export function answerSegments(replies: { message: string | null; answers: boolean[] }[], segments: TurnSegments, working: boolean): string[]
+export function answerSegments(
+  replies: PaintedReply[],
+  segments: TurnSegments,
+  working: boolean,
+  which?: 'answer' | 'visible' | 'unknown'
+): string[]
 /** Frames' painted reply parts mapped to segments (latest structure per message) and marked final where they paint the settled final segment. */
-export function attributeFinal<F extends { replies?: { message: string | null; answers: boolean[] }[]; working: boolean }>(
+export function attributeFinal<F extends { replies?: PaintedReply[]; working: boolean }>(
   frames: F[],
   finalSegment: string | null,
   byMessage: Record<string, string[]>
-): (F & { answer: string[]; final: boolean })[]
+): (F & { answer: string[]; painted: boolean; final: boolean; unverified: boolean })[]
+/** Why recorded frames cannot be measured for visibility (an unverifiable paint before the first seen one), or null. */
+export function visibilityGap(frames: { final?: boolean; unverified?: boolean }[]): string | null
 /** The measured turn's session (from its own prompt.submit) and, while that chat is in front, the one pair holding its tag. */
 export function measuredTurn(
   tag: string,

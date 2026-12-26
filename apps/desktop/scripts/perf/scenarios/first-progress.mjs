@@ -38,7 +38,7 @@ const REPLAY = {
   answer: 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
 }
 
-// Samples the MEASURED turn only, at the animation frame after each DOM change or session change, and
+// Samples the MEASURED turn only, at the animation frame after each DOM change, session change, scroll or resize, and
 // classifies it in the page: { at, bound, ambiguous, front, shown, evidence, final, working }. A sample is
 // kept when its class changes.
 // Which turn is measured comes from the app's own send, never from what the screen happens to show:
@@ -56,8 +56,10 @@ const REPLAY = {
 // an assistant message), per message (its data-message-id) in paint order: `replies` is
 // [{ message, answers: [bool per reply text part] }]. A tool row, status line or reasoning holding the
 // answer text is evidence, never the answer. Which reply part is the turn's FINAL answer is decided only once
-// the turn has settled (turnSegments, attributeFinal). Self-contained: serialized into the page.
-export function classifyPair(pair, { evidence, answer, userSelector, assistantSelector, replySelector }) {
+// the turn has settled (turnSegments, attributeFinal). With `inView` each answer part also records whether that
+// answer is on screen (`visible`, answerInView): final is credited only where it was seen. Self-contained:
+// serialized into the page.
+export function classifyPair(pair, { evidence, answer, userSelector, assistantSelector, replySelector, inView = null }) {
   if (!pair) {
     return { shown: false, evidence: false, replies: [] }
   }
@@ -76,12 +78,136 @@ export function classifyPair(pair, { evidence, answer, userSelector, assistantSe
 
   const work = visit(pair)
 
-  const replies = [...pair.querySelectorAll(assistantSelector)].map(a => ({
-    message: a.getAttribute('data-message-id'),
-    answers: [...a.querySelectorAll(replySelector)].map(r => r.innerText.includes(answer))
-  }))
+  const replies = [...pair.querySelectorAll(assistantSelector)].map(a => {
+    const parts = [...a.querySelectorAll(replySelector)]
+    const answers = parts.map(r => r.innerText.includes(answer))
+
+    // with `inView` (the recorder's answerInView): for each part holding the answer, whether that answer is in
+    // the transcript viewport (true / false), or null when that cannot be established; null for the other parts
+    return inView
+      ? { message: a.getAttribute('data-message-id'), answers, visible: parts.map((r, i) => (answers[i] ? inView(r) : null)) }
+      : { message: a.getAttribute('data-message-id'), answers }
+  })
 
   return { shown: pair.innerText.trim() !== '', evidence: evidence.some(e => work.includes(e)), replies }
+}
+
+// Is the answer text inside this reply part on screen? true / false, or null when it cannot be established. The
+// renderer keeps recent turns mounted off screen and holds the reader's scroll (list.tsx, use-reader-hold.ts), so a
+// mounted part, or a long container intersecting the viewport, is not a seen answer. Read-only, never scrolls:
+//   * its transcript viewport (the closest `viewportSelector` ancestor) and a visible document, else null;
+//   * the answer's own text range inside the part (its text nodes' concatenation), else null;
+//   * each line box of that range clipped by the window, the viewport and every ancestor up to it that clips
+//     (overflow other than visible), and a hit test at points of each clipped box that lands inside the part
+//     (so the composer, a sticky bubble or another overlay covering it does not count): true if any lands, else
+//     false (scrolled away, clipped, hidden, collapsed or covered). The hit stack is read top down and an element
+//     whose own box paints nothing there (no text of its own, not replaced, transparent background, no image,
+//     inset shadow, visible border or backdrop filter) hides nothing and is looked through: the transcript's
+//     wheel-scroll shield (use-wheel-scroll-hover-rest) and the composer dock's transparent padding take hit tests
+//     over a line the reader can see.
+// Self-contained: serialized into the page.
+export function answerInView(part, answer, viewportSelector, doc) {
+  const view = doc.defaultView
+  const viewport = part.closest(viewportSelector)
+
+  if (!viewport || !view || doc.visibilityState !== 'visible') {
+    return null
+  }
+
+  const walker = doc.createTreeWalker(part, 4) // NodeFilter.SHOW_TEXT
+  const nodes = []
+  let text = ''
+
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    nodes.push({ node, start: text.length })
+    text += node.data
+  }
+
+  const from = text.indexOf(answer)
+
+  if (from < 0) {
+    return null
+  }
+
+  const at = offset => {
+    const hit = nodes.findLast(n => n.start <= offset) ?? nodes[0]
+
+    return [hit.node, Math.min(offset - hit.start, hit.node.data.length)]
+  }
+
+  const range = doc.createRange()
+  range.setStart(...at(from))
+  range.setEnd(...at(from + answer.length))
+
+  if (typeof part.checkVisibility === 'function' && !part.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+    return false
+  }
+
+  const meet = (a, b) => ({ left: Math.max(a.left, b.left), top: Math.max(a.top, b.top), right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom) })
+  let clip = meet({ left: 0, top: 0, right: view.innerWidth, bottom: view.innerHeight }, viewport.getBoundingClientRect())
+
+  for (let el = part.parentElement; el && el !== viewport; el = el.parentElement) {
+    const style = view.getComputedStyle(el)
+
+    if (style.overflowX !== 'visible' || style.overflowY !== 'visible') {
+      clip = meet(clip, el.getBoundingClientRect())
+    }
+  }
+
+  // Does this element's OWN box paint over the point (its descendants are separate entries of the hit stack)? Its own
+  // text, a replaced element, a background, an inset shadow, a visible border or a backdrop filter paint; a
+  // container that is only a transparent box around other elements (the composer dock's padding, the wheel-scroll
+  // shield) paints nothing of its own and is looked through.
+  const none = c => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c) || /\/\s*0\)$/.test(c)
+  const replaced = /^(IMG|VIDEO|CANVAS|SVG|IFRAME|EMBED|OBJECT|INPUT|TEXTAREA|SELECT|BUTTON)$/i
+  const clear = el => {
+    if (replaced.test(el.tagName || '') || [...(el.childNodes || [])].some(n => n.nodeType === 3 && n.data.trim() !== '')) {
+      return false
+    }
+
+    const st = view.getComputedStyle(el)
+
+    return none(st.backgroundColor) && st.backgroundImage === 'none' && !/inset/.test(st.boxShadow || '') &&
+      (!st.backdropFilter || st.backdropFilter === 'none') &&
+      ['Top', 'Right', 'Bottom', 'Left'].every(side => !(parseFloat(st[`border${side}Width`]) > 0) || none(st[`border${side}Color`]))
+  }
+
+  const sees = (x, y) => {
+    const stack = typeof doc.elementsFromPoint === 'function' ? doc.elementsFromPoint(x, y) : [doc.elementFromPoint(x, y)]
+
+    for (const el of stack) {
+      if (!el) {
+        return false
+      }
+
+      if (part.contains(el)) {
+        return true
+      }
+
+      if (!clear(el)) {
+        return false
+      }
+    }
+
+    return false
+  }
+
+  for (const box of range.getClientRects()) {
+    const seen = meet(box, clip)
+
+    if (seen.right - seen.left < 1 || seen.bottom - seen.top < 1) {
+      continue
+    }
+
+    const y = (seen.top + seen.bottom) / 2
+    const xs = [(seen.left + seen.right) / 2, seen.left + 1, seen.right - 1]
+
+    if (xs.some(x => sees(x, y))) {
+      return true
+    }
+  }
+
+  return false
 }
 
 // The turn's reply text segments, keyed by message/part structure, never by text: `<tool calls before it>.<its
@@ -121,10 +247,12 @@ export function turnSegments(parts) {
 // from the start; once it has settled, notes may have folded away ahead of the final text, so they align from
 // the end. A message the store does not hold, or with more painted parts than stored ones, maps to nothing.
 // Self-contained: serialized into the page.
-export function answerSegments(replies, segments, working) {
+// `which` picks the parts: 'answer' (painted holding the answer), 'visible' (and that answer in the viewport) or
+// 'unknown' (holding it, its visibility not established; a frame recorded without visibility counts as unknown).
+export function answerSegments(replies, segments, working, which = 'answer') {
   const keys = []
 
-  for (const { message, answers } of replies) {
+  for (const { message, answers, visible } of replies) {
     const texts = segments.byMessage[message]
 
     if (!texts || answers.length > texts.length) {
@@ -132,7 +260,9 @@ export function answerSegments(replies, segments, working) {
     }
 
     const offset = working ? 0 : texts.length - answers.length
-    answers.forEach((has, i) => has && keys.push(texts[offset + i]))
+    const seen = i => (visible ? visible[i] : null)
+    const pick = (has, i) => has && (which === 'answer' || (which === 'visible' ? seen(i) === true : seen(i) !== true && seen(i) !== false))
+    answers.forEach((has, i) => pick(has, i) && keys.push(texts[offset + i]))
   }
 
   return keys.sort()
@@ -177,6 +307,9 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
   const turnSegments = ${turnSegments.toString()}
   const answerSegments = ${answerSegments.toString()}
   const attributeFinal = ${attributeFinal.toString()}
+  const answerInView = ${answerInView.toString()}
+  const viewportSelector = ${JSON.stringify(SELECTORS.threadViewport)}
+  opts.inView = part => answerInView(part, opts.answer, viewportSelector, document)
   const frames = []
   let queued = false
   // byMessage: the latest part structure seen for each of the turn's messages (the store can lag the paint)
@@ -202,6 +335,7 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
     // a callback queued before stop() never adds a sample to a stopped recording
     if (!state.live) return
     const { own, working, segments } = read()
+    state.watch(own.pair)
     const seen = classify(own.pair, opts)
     Object.assign(state.byMessage, segments.byMessage)
     // unbound: the echo acknowledges; evidence and the answer count only once the send is bound (and its pair
@@ -217,7 +351,21 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
   const observer = new MutationObserver(schedule)
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
   const unlisten = drive.onSessionChange(schedule)
-  state.stop = () => { state.armed = false; state.live = false; observer.disconnect(); unlisten() }
+  // what moves the answer into or out of view without a DOM mutation: the reader scrolling (any scroller, so
+  // capture), the window or the transcript viewport changing size
+  const scrolled = () => schedule()
+  document.addEventListener('scroll', scrolled, { capture: true, passive: true })
+  window.addEventListener('resize', scrolled, { passive: true })
+  const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null
+  let watched = null
+  state.watch = pair => {
+    const viewport = pair && pair.closest(viewportSelector)
+    if (resized && viewport !== watched) { resized.disconnect(); watched = viewport; if (viewport) { resized.observe(viewport); if (viewport.firstElementChild) resized.observe(viewport.firstElementChild) } }
+  }
+  state.stop = () => {
+    state.armed = false; state.live = false; observer.disconnect(); unlisten()
+    document.removeEventListener('scroll', scrolled, { capture: true }); window.removeEventListener('resize', scrolled); resized?.disconnect()
+  }
   window.__FIRST_PROGRESS__ = state
   sample()
   return true
@@ -386,6 +534,7 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
   await cdp.eval(recorder(tag, { evidence, answer }))
   let frames = null
   let settled = false
+  let unseen = false
   let submitAt
 
   try {
@@ -402,10 +551,15 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
       const state = await cdp.eval(`(() => {
         const f = window.__FIRST_PROGRESS__.attributed()
         const last = f[f.length - 1]
-        return { n: f.length, ambiguous: f.some(x => x.ambiguous), done: !!last && last.bound && !last.ambiguous && last.front && last.final && !last.working }
+        const first = f.findIndex(x => x.final)
+        const unknown = f.findIndex(x => x.unverified)
+        return { n: f.length, ambiguous: f.some(x => x.ambiguous), unverifiable: unknown >= 0 && (first < 0 || unknown < first),
+          done: !!last && last.bound && !last.ambiguous && last.front && last.painted && !last.working && first >= 0,
+          unseen: !!last && last.bound && !last.ambiguous && last.front && last.painted && !last.working && first < 0 }
       })()`)
+      unseen = state.unseen
 
-      if (state.ambiguous) {
+      if (state.ambiguous || state.unverifiable) {
         break
       }
 
@@ -425,6 +579,16 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
 
   if (frames?.some(f => f.ambiguous)) {
     throw new Error(`turn ${turnId}: which run or which pair is this turn's became ambiguous (its tag was submitted more than once or into more than one chat, or two pairs hold it); not measured`)
+  }
+
+  const unverifiable = frames ? visibilityGap(frames) : null
+
+  if (unverifiable) {
+    throw new Error(`turn ${turnId}: ${unverifiable}; not measured`)
+  }
+
+  if (!settled && unseen) {
+    throw new Error(`turn ${turnId}: its final answer was painted and the chat idle, but the answer never came into the transcript viewport within ${timeoutMs} ms (the reader stayed elsewhere); not measured`)
   }
 
   if (!settled) {
@@ -451,12 +615,30 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
 // the answer, and `final` when that includes the settled turn's final segment. final_ms is so the first paint
 // of the answer in the final segment: never a note's paint, never the idle time. No final segment (still
 // working, ambiguous, not in front): no frame is final. Self-contained: serialized into the page.
+//   painted   : the frame paints the final segment's answer (anywhere in the mounted transcript);
+//   final     : and that answer is in the transcript viewport (answerInView): final_ms is the first such frame,
+//               so an answer kept mounted off screen while the reader looks elsewhere is credited when it comes
+//               into view, not when it was painted;
+//   unverified: it paints it but its visibility could not be established; such a frame before the first final one
+//               makes the turn unmeasurable (turnGap), never a guess either way.
 export function attributeFinal(frames, finalSegment, byMessage) {
   return frames.map(f => {
-    const answer = answerSegments(f.replies || [], { byMessage }, f.working)
+    const replies = f.replies || []
+    const answer = answerSegments(replies, { byMessage }, f.working)
+    const has = which => Boolean(finalSegment) && answerSegments(replies, { byMessage }, f.working, which).includes(finalSegment)
 
-    return { ...f, answer, final: Boolean(finalSegment) && answer.includes(finalSegment) }
+    return { ...f, answer, painted: has('answer'), final: has('visible'), unverified: has('unknown') }
   })
+}
+
+/** Why the recorded frames cannot be measured for visibility, or null: an unverifiable paint before the first seen one. */
+export function visibilityGap(frames) {
+  const first = frames.findIndex(f => f.final)
+  const unknown = frames.findIndex(f => f.unverified)
+
+  return unknown >= 0 && (first < 0 || unknown < first)
+    ? 'its final answer was painted where its visibility in the transcript viewport could not be established'
+    : null
 }
 
 /**

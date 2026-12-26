@@ -21,7 +21,8 @@ export const turnId = (runId, n) => `${runId}-${n}`
  * The model's completion (epoch ms) of `turn`'s `replay` request from the provider log, or null.
  * A malformed line throws: a corrupted log is reported, never read around. Only newline-terminated
  * lines count: the provider (a threaded server shared by legs) may be appending while this reads, and
- * a line it has not finished writing yet is not corruption.
+ * a line it has not finished writing yet is not corruption. The turn's latest line must carry a finite
+ * numeric `done_t`; one that does not (incomplete, null, a string) is no completion, never NaN.
  */
 export function completionAt(providerLog, turn, replay) {
   if (!providerLog || !existsSync(providerLog)) {
@@ -35,5 +36,5 @@ export function completionAt(providerLog, turn, replay) {
     .map(line => JSON.parse(line))
     .findLast(e => e.replay === replay && e.turn === turn)
 
-  return entry ? entry.done_t * 1000 : null
+  return entry && typeof entry.done_t === 'number' && Number.isFinite(entry.done_t) ? entry.done_t * 1000 : null
 }

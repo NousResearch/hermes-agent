@@ -131,9 +131,25 @@ describe('perf scenario page code against the bundled probe, with no module load
     const TAG = '[turn:fpr6-1]'
     const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
     const innerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
+    // jsdom lays nothing out: a minimal layout for the recorder's visibility read. The transcript viewport spans
+    // y 0..800; the i-th reply text part (document order) sits at y 300 + 30i, or 1500 px lower while `layout.away`
+    // (the reader scrolled up, the answer kept mounted below); the hit test returns the part at that line.
+    const layout = { away: false }
+    const box = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 600, width: 600, height, x: 0, y: top, toJSON: () => ({}) })
+    const parts = () => [...globalThis.document.querySelectorAll('[data-reply-content]')]
+    const partTop = (el: Element) => 300 + 30 * parts().indexOf(el) + (layout.away ? 1500 : 0)
+    const saved = { rect: Element.prototype.getBoundingClientRect, rangeRects: Range.prototype.getClientRects, hit: globalThis.document.elementFromPoint }
     beforeAll(() => {
       // jsdom paints nothing, so innerText is its text content here
       Object.defineProperty(HTMLElement.prototype, 'innerText', { configurable: true, get() { return this.textContent } })
+      Element.prototype.getBoundingClientRect = function () {
+        return (this.matches('[data-slot="aui_thread-viewport"]') ? box(0, 800) : box(0, 0)) as DOMRect
+      }
+      Range.prototype.getClientRects = function () {
+        const part = (this.startContainer.parentElement as Element | null)?.closest('[data-reply-content]')
+        return (part ? [box(partTop(part), 20)] : []) as unknown as DOMRectList
+      }
+      globalThis.document.elementFromPoint = (_x: number, y: number) => parts().find(p => y >= partTop(p) && y <= partTop(p) + 20) ?? null
     })
     afterAll(() => {
       if (innerText) {
@@ -141,7 +157,11 @@ describe('perf scenario page code against the bundled probe, with no module load
       } else {
         delete (HTMLElement.prototype as { innerText?: string }).innerText
       }
+      Element.prototype.getBoundingClientRect = saved.rect
+      Range.prototype.getClientRects = saved.rangeRects
+      globalThis.document.elementFromPoint = saved.hit
     })
+    afterEach(() => { layout.away = false })
 
     // One chat's thread as the app renders it: per turn, the user's message then the assistant's messages
     // (data-message-id) and their parts; the store holds the same messages as `$messages`.
@@ -152,7 +172,9 @@ describe('perf scenario page code against the bundled probe, with no module load
     const TOOL = '<div data-slot="tool-block">terminal sleep 2</div>'
     const reply = (text: string) => `<div data-reply-content="">${text}</div>`
     const REPLY = reply(ANSWER)
-    const show = (...pairs: string[]) => { globalThis.document.body.innerHTML = `<div data-slot="aui_thread-content">${pairs.join('')}</div>` }
+    const show = (...pairs: string[]) => {
+      globalThis.document.body.innerHTML = `<div data-slot="aui_thread-viewport"><div data-slot="aui_thread-content">${pairs.join('')}</div></div>`
+    }
     const busy = (states: Record<string, boolean>) =>
       $sessionStates.set(Object.fromEntries(Object.entries(states).map(([id, b]) => [id, { ...createClientSessionState(`stored-${id}`), busy: b }])) as never)
     const submitted = (submits = 1, sessions = ['s1']) => { window.__PERF_OWNERS__ = { tags: { [TAG]: { submits, sessions, submissions: ['sub1'] } } } }
@@ -278,6 +300,36 @@ describe('perf scenario page code against the bundled probe, with no module load
       await settle()
       const final = window.__FIRST_PROGRESS__!.attributed().find(f => f.final)
       expect([final?.at, finalSegment()]).toEqual([painted, '1.0'])
+    })
+
+    it('an answer painted while the reader is scrolled away is credited when a scroll brings it into view, with no DOM change (Astra R6)', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      await start()
+      layout.away = true
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
+      await settle()
+      busy({ s1: false })
+      await settle()
+      expect(window.__FIRST_PROGRESS__!.attributed().some(f => f.final)).toBe(false)
+      expect(window.__FIRST_PROGRESS__!.attributed().at(-1)).toMatchObject({ painted: true, final: false, working: false })
+      // the reader scrolls back: only a scroll event, the DOM is untouched
+      const n = window.__FIRST_PROGRESS__!.frames.length
+      layout.away = false
+      globalThis.document.querySelector('[data-slot="aui_thread-viewport"]')!.dispatchEvent(new Event('scroll'))
+      await settle()
+      const all = window.__FIRST_PROGRESS__!.attributed()
+      expect(all.length).toBe(n + 1)
+      expect(all.at(-1)).toMatchObject({ painted: true, final: true })
+      expect(all.filter(f => f.final)).toHaveLength(1)
+      // and after stop() a scroll adds nothing
+      window.__FIRST_PROGRESS__!.stop()
+      layout.away = true
+      globalThis.document.querySelector('[data-slot="aui_thread-viewport"]')!.dispatchEvent(new Event('scroll'))
+      await settle()
+      expect(window.__FIRST_PROGRESS__!.frames.length).toBe(n + 1)
     })
 
     it('a successor turn in the store is not part of the measured turn: its final text is not the final segment', async () => {

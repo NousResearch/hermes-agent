@@ -134,7 +134,7 @@ turn and reports, per fixture, durations only:
 - `ack` — the new turn first painted (the echo, a waiting row): the app heard the user;
 - `evidence` — first paint of text only this turn's work produces (the tool row naming the
   replayed command, or the answer); placeholders never count;
-- `final` — the complete answer painted; `paint_lag` — how long after the model finished
+- `final` — the complete answer painted where the user can see it (below); `paint_lag` — how long after the model finished
   (`--provider-log`, stamped when the answer's last text chunk was written), so a held delivery
   is never read as a slow model; `paint_lag_raw` is the same difference unfloored, so a negative
   value exposes a clock or log offset instead of reading as zero;
@@ -152,7 +152,14 @@ tool call, identified by the turn's message parts in the app's store (not by its
 what it painted (which reply parts of which message held the answer); once the turn settles each frame is
 mapped to segments with the latest part structure seen for its message (the store can lag the paint), and
 `final` is the first frame that painted the final segment, so a note written before a tool call (folded into "Worked for" once the turn settles) is never
-credited, even when it says the same thing as the final text. A tag that
+credited, even when it says the same thing as the final text. Painted is not seen: the transcript keeps recent turns
+mounted off screen and holds a reader's scroll, so a frame counts as `final` only when the final segment's answer text
+itself is in the transcript viewport (its line boxes inside the viewport and every clipping ancestor, and a hit test
+landing on it, so a covering composer or sticky bubble does not count; a layer whose own box paints nothing there,
+like the wheel-scroll shield or the composer dock's transparent padding, is looked through). Scrolling and resizes are sampled as well as DOM
+changes, so an answer that comes into view without any DOM change is credited when it does; the probe never scrolls.
+A turn whose final answer was painted where its visibility could not be established (no viewport, the answer's text
+not found, a hidden document) before it was seen is rejected, as is one whose answer never came into view. A tag that
 reached `prompt.submit` more than once or in more than one chat, or two pairs holding it, rejects the turn.
 
 Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's

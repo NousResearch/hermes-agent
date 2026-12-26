@@ -560,12 +560,19 @@ class GatewayProcess:
                 cwd=str(REPO_ROOT), env=self.env(), stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True)
         self.pids.append(self.proc.pid)
-        rec = wait_until(
-            lambda: next((r for r in read_jsonl(self.spool / "ready.jsonl")[ready_before:]
-                          if r["pid"] == self.proc.pid), None),
-            "gateway child ready", timeout=240, proc=self.proc, log=self.log)
-        self.sock = socket.create_connection(("127.0.0.1", rec["port"]), timeout=120)
-        self._rfile = self.sock.makefile("rb")
+        proc = self.proc
+        try:
+            rec = wait_until(
+                lambda: next((r for r in read_jsonl(self.spool / "ready.jsonl")[ready_before:]
+                              if r["pid"] == proc.pid), None),
+                "gateway child ready", timeout=240, proc=proc, log=self.log)
+            self.sock = socket.create_connection(("127.0.0.1", rec["port"]), timeout=120)
+            self._rfile = self.sock.makefile("rb")
+        except BaseException:
+            # the child was spawned (its own process group): a failed readiness wait or RPC connect must not
+            # leave it running for the rest of the parent's life
+            self.reap()
+            raise
         return self
 
     def rpc(self, cmd: str, **kw: Any) -> dict:
@@ -624,6 +631,25 @@ class GatewayProcess:
                     pass
                 self.proc.wait(timeout=30)
         self._close()
+
+    def reap(self) -> None:
+        """End this gateway's own child process group now and close its RPC socket; a no-op once stopped.
+
+        The release path for a failed start and for a ``stop`` that raised: SIGKILL only the group of the child
+        this object spawned (its pid is the group id, start_new_session) while that child is unreaped, so the
+        group id cannot have been reused; nothing else is signalled."""
+        proc = self.proc
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait(timeout=30)
+        finally:
+            self._close()
 
     def _close(self) -> None:
         for closer in (self._rfile, self.sock):

@@ -4,8 +4,10 @@
 //                   a timer. Proof the app heard the user, not proof of progress.
 //   evidence_ms     first paint containing text only this turn's work can produce (the tool row
 //                   naming the replayed command, or the answer). Placeholders never count.
-//   final_ms        first paint showing the complete answer.
-//   settled_ms      first paint showing the complete answer with the chat no longer working.
+//   final_ms        first paint showing the complete answer in the transcript viewport (a frame's `final`): an
+//                   answer painted off screen while the reader looks elsewhere counts once it comes into view.
+//   settled_ms      first paint from final_ms on showing the complete answer (in view or not: `painted`, else
+//                   `final`) with the chat no longer working.
 //   generation_ms   when the model finished the answer (the provider's log, matched by this
 //                   turn's own id), if known.
 //   paint_lag_ms    final_ms - generation_ms, floored at 0: a finished answer waiting to reach the
@@ -18,7 +20,7 @@
 //                   showing the turn again).
 //
 // `frames` are classified in the page, so no transcript text leaves it:
-// { at, shown, evidence, final, working } with `at` in epoch ms, one sample per change of class.
+// { at, shown, evidence, final, painted?, working } with `at` in epoch ms, one sample per change of class.
 
 export function progressTimeline(frames, { submitAt, generationDoneAt = null }) {
   const since = at => Math.round(at - submitAt)
@@ -26,7 +28,7 @@ export function progressTimeline(frames, { submitAt, generationDoneAt = null }) 
   const ack = after.find(f => f.shown)
   const proof = after.find(f => f.evidence)
   const final = after.find(f => f.final)
-  const settled = final ? after.find(f => f.at >= final.at && f.final && !f.working) : undefined
+  const settled = final ? after.find(f => f.at >= final.at && (f.painted ?? f.final) && !f.working) : undefined
   const span = ack ? after.filter(f => f.at > ack.at && (!final || f.at < final.at)) : []
   let blankEpisodes = 0
   let blankMs = 0

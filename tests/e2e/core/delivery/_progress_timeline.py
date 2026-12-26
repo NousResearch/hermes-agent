@@ -367,19 +367,38 @@ class ReplayBench:
         prior = [d for d in ("spool", "home") if (self.root / d).exists()]
         if prior:
             raise RuntimeError(f"{self.root} already holds a previous run ({', '.join(prior)}/); use a fresh directory")
-        self.llm.start()
-        self.gw = GatewayProcess(self.root, platforms=PLATFORMS, llm_base_url=self.llm.base_url,
-                                 extra_config=EXTRA_CONFIG + self.extra_config)
-        cfg = self.gw.hermes_home / "config.yaml"
-        cfg.write_text(cfg.read_text().replace(
-            "agent:\n", f"agent:\n  gateway_notify_interval: {HEARTBEAT_SECONDS}\n", 1))
-        self.gw.start()
+        # Python runs __exit__ only once __enter__ returned: a failure after the provider started or the gateway
+        # child spawned (construction, config, readiness, RPC connect) must release what was acquired here.
+        try:
+            self.llm.start()
+            self.gw = GatewayProcess(self.root, platforms=PLATFORMS, llm_base_url=self.llm.base_url,
+                                     extra_config=EXTRA_CONFIG + self.extra_config)
+            cfg = self.gw.hermes_home / "config.yaml"
+            cfg.write_text(cfg.read_text().replace(
+                "agent:\n", f"agent:\n  gateway_notify_interval: {HEARTBEAT_SECONDS}\n", 1))
+            self.gw.start()
+        except BaseException as error:
+            try:
+                self._release()
+            except BaseException as cleanup:  # the original failure is the one that surfaces
+                error.add_note(f"releasing the bench's resources also failed: {cleanup!r}")
+            raise
         return self
 
     def __exit__(self, *_exc: object) -> None:
-        if self.gw is not None:
-            self.gw.stop()
-        self.llm.stop()
+        self._release()
+
+    def _release(self) -> None:
+        """The gateway's child group, then the provider: each even if the step before it raised."""
+        gw = self.gw
+        try:
+            if gw is not None:
+                try:
+                    gw.stop()
+                finally:
+                    gw.reap()  # ends the child group if stop raised before ending it; a no-op after a clean stop
+        finally:
+            self.llm.stop()
 
     def send(self, fixture: str, platform: str, chat_id: str, *, sleep_s: float = 2.0,
              fault: Optional[dict[str, Any]] = None, answer: Optional[str] = None) -> Replay:

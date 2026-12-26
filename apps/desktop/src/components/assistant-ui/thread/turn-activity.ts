@@ -80,11 +80,9 @@ export function toolNarratesWait(content: readonly ActivityPart[]): boolean {
   )
 }
 
-/** Seconds before initial TTFT clarifies that we are waiting for the first token. */
-export const TTFT_FIRST_TOKEN_S = 10
 /** Seconds before hidden thinking or post-tool pause shifts to a sustained-wait message. */
 export const SUSTAINED_WAIT_S = 25
-/** Seconds before any unnamed wait acknowledges that the model is taking longer than usual. */
+/** Seconds before the status acknowledges that processing is still in progress. */
 export const LONG_WAIT_S = 45
 
 export type WaitPhaseKind = 'after-tool' | 'gap' | 'hidden-thinking' | 'ttft'
@@ -95,7 +93,6 @@ export interface WaitStatusCopy {
   reviewingToolOutput: string
   stillThinking: string
   thinking: string
-  waitingFirstToken: (model: string) => string
   waitingForModel: (model: string) => string
   waitingForResponse: string
   waitingSlowModel: (model: string) => string
@@ -151,10 +148,6 @@ export function resolveWaitStatus(opts: {
   }
 
   if (kind === 'ttft') {
-    if (elapsed >= TTFT_FIRST_TOKEN_S && modelName) {
-      return { label: copy.waitingFirstToken(modelName), prolonged: false }
-    }
-
     return {
       label: modelName ? copy.waitingForModel(modelName) : copy.waitingForResponse,
       prolonged: false

@@ -207,14 +207,14 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         ``offload`` claim (the cache is over, nothing compacted it) instead runs the cold prune on the
         stored transcript through the live agent, which commits it to the session store."""
         from agent.prompt_cache_lifecycle import TRIGGER
-        from agent.conversation_compression_manual import MIN_MESSAGES, CompressRequest
+        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
             return
         history = await self.async_session_store.load_transcript(entry.session_id)
         if len(history or ()) < MIN_MESSAGES or self._is_session_running(key):
             return
         if action == "offload":
-            from agent.turn_proactive_prune import offload_cold_history
+            from agent.compaction.turn_proactive_prune import offload_cold_history
             after = await asyncio.to_thread(offload_cold_history, live_agent, history, entry.session_id)
             if after is not history:
                 logger.info("Cache-expiry offload: session=%s", key)
@@ -230,7 +230,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         """``compression.idle_compact_after_seconds`` in the background: the turn-start idle gates on the
         stored transcript, then the cache-edge pipeline with the ``idle`` trigger. Silent on the chat; the
         outcome (a refusal or failure included) goes to the log."""
-        from agent.conversation_compression_manual import CompressRequest
+        from agent.compaction.conversation_compression_manual import CompressRequest
         if not await asyncio.to_thread(idle_admitted, live_agent, history):
             logger.debug("Background idle compaction skipped (idle gates refuse): session=%s", key)
             return

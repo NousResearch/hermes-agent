@@ -1,5 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useMemo, useRef, useState } from 'react'
 import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
+
+import { threadScrollEndTolerance } from '@/store/thread-scroll'
+
+import { threadScrollDistanceFromElement } from './use-thread-bottom-follow'
 
 // The stick library also reports “at bottom” within 70px and re-locks on
 // shrink. Neither means a reader has returned to the end. Gate its target
@@ -20,6 +24,7 @@ export function useReaderHold(
       // Restored offsets, selections and timeline jumps stay put.
       set(value, readerScroll = false) {
         this.readerScroll = readerScroll
+        this.fold = false
         if (this.active !== value) {
           this.active = value
           setReading(value)
@@ -61,11 +66,40 @@ export function useReaderHold(
     [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom]
   )
 
-  return { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }
+  const onFoldToggle = useFoldHold(hold, scrollRef)
+
+  return { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }
+}
+
+/**
+ * A reader who opens a "Worked for" line at the end of the chat reads down from it. Following the grown
+ * bottom would scroll the line they pressed out of view, so the view holds, and lets go again when the
+ * line leaves it at the end (it was closed, or its rows fit).
+ */
+function useFoldHold(hold: ReaderHold, scrollRef: RefObject<HTMLElement | null>): (opening: boolean) => void {
+  return useCallback(
+    opening => {
+      if (opening && !hold.active) {
+        hold.set(true, true)
+        hold.fold = true
+      }
+
+      requestAnimationFrame(() => {
+        const el = scrollRef.current
+
+        if (hold.fold && el && threadScrollDistanceFromElement(el) <= threadScrollEndTolerance()) {
+          hold.set(false)
+        }
+      })
+    },
+    [hold, scrollRef]
+  )
 }
 
 export interface ReaderHold {
   active: boolean
+  /** Held by opening a "Worked for" line, not scrolled since: the reader's next send follows again. */
+  fold?: boolean
   readerScroll?: boolean
   set(value: boolean, readerScroll?: boolean): void
 }

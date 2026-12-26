@@ -8,7 +8,7 @@ from unittest.mock import create_autospec
 
 import pytest
 
-from agent import compression_lock_attestation as attestation
+from agent.compaction import compression_lock_attestation as attestation
 
 
 @pytest.fixture(autouse=True)

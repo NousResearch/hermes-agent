@@ -115,6 +115,15 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('shows the selected route when the last response used a fallback', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    ...OPTIONS,
+    serving_fallback: { model: 'Hermes-4.5', provider: 'nous' }
+  })
+  renderPicker({ currentModel: 'Hermes-4.5', currentProvider: 'nous', sessionId: 's' })
+  expect(await screen.findByText(/Qwen3\.6-27B-UD-Q4_K_XL · llamacpp/)).toBeTruthy()
+})
+
 it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
   vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
   const onOpenChange = vi.fn()

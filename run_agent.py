@@ -118,7 +118,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
-from agent.compression_facade import CompressionFacadeMixin
+from agent.compaction.compression_facade import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
@@ -391,6 +391,9 @@ class AIAgent(
             _call_engine_hook(engine, "on_session_end", old_session_id, previous_messages)
         if reset_engine:
             _call_engine_hook(engine, "on_session_reset")
+            # Host-owned: a plugin's on_session_reset need not know the compaction wait the host armed.
+            from agent.turn_usage import discard_pending_compaction_verdict
+            discard_pending_compaction_verdict(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
         target_session_id = new_session_id or getattr(self, "session_id", "") or ""
@@ -994,7 +997,7 @@ class AIAgent(
         _quietly(self._close_codex_session)
         if getattr(self, "_memory_manager", None) is not None:
             _quietly(self._memory_manager.release_soft)
-        from agent.prepared_compaction import release_for_agent
+        from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
 
@@ -1014,7 +1017,7 @@ class AIAgent(
         _quietly(cancel_prompt_cache_warming, self, "agent_close")
         self._close_task_resources(getattr(self, "session_id", None) or "")
         self._close_active_children(soft=False)
-        from agent.prepared_compaction import release_for_agent
+        from agent.compaction.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
         _quietly(self._drop_shared_client, lambda c: self._close_openai_client(c, reason="agent_close", shared=True))
         self._close_request_clients("agent_close")

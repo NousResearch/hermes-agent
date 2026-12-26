@@ -333,7 +333,7 @@ def skill_pending_diff(
     return _preview_op(record.get("payload", {}), staged)[0]
 
 
-def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
+def _preview_op(payload, staged, history=None) -> tuple[str, Optional[str]]:
     """Return display text and the action to fold, or None on a rejected patch."""
     action = _preview_action(payload)
     name = payload.get("name", "")
@@ -366,7 +366,8 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
             # Fold through the same matcher approve will run, so the preview can't
             # fabricate a result the approve path would reject (repeated anchor without
             # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
-            folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
+            folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"),
+                                             (history or {}).get((name, target_label), []))
             if patch_err:
                 return f"(patch would fail: {patch_err})", None
             new = folded
@@ -377,8 +378,8 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
     return ("".join(diff) or "(no textual change)"), action
 
 
-def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False
-                ) -> tuple[str, Optional[str]]:
+def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False,
+                history: list[str] | None = None) -> tuple[str, Optional[str]]:
     """Fold one patch op through ``fuzzy_find_and_replace`` — the SAME matcher the approve
     path runs (``_patch_skill`` / ``apply_skill_pending``) — so a previewed diff is exactly
     what an approval would commit, and a patch approval would reject (repeated anchor with
@@ -391,15 +392,19 @@ def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = 
     without the tool chain (fuzzy_match is core-adjacent but guarded for safety anyway).
     """
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-    folded, match_count, _strategy, error = fuzzy_find_and_replace(
+    folded, match_count, strategy, error = fuzzy_find_and_replace(
         base, old_string, str(new_string), bool(replace_all))
     if error or match_count == 0:
         return base, error or "Could not find a match for old_string in the file"
+    if history:
+        from tools.skill_manager_batch import _stale_match_error  # health: allow PLC0415 -- avoid loading 108 modules on approval startup
+        if error := _stale_match_error(history, base, old_string, strategy):
+            return base, error
     return folded, None
 
 
 def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
-                 op: dict[str, Any]) -> None:
+                 op: dict[str, Any], history: dict[tuple[str, str], list[str]]) -> None:
     """Record what one op leaves in the staged view the next op diffs against."""
     if not name:
         return
@@ -416,8 +421,10 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
     elif action == "patch":
         base = _staged_base(name, label, staged)
         folded, patch_err = _fold_patch(base, op.get("old_string") or "",
-                                        op.get("new_string") or "", op.get("replace_all"))
+                                        op.get("new_string") or "", op.get("replace_all"),
+                                        earlier := history.setdefault((name, label), []))
         if patch_err is None:
+            earlier.append(base)
             files[label] = folded
         # On error the staged label keeps its prior content: approve would abort the batch
         # at this op, so nothing later in the preview should diff against a folded result
@@ -434,6 +441,10 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
     ops = [op for op in (payload.get("operations") or []) if isinstance(op, dict)]
     total = len(ops)
     staged: dict[str, dict[str, str]] = {}
+    history: dict[tuple[str, str], list[str]] = {}  # each file's text before each patch so far
+    aliases: dict[Path, str] = {}
+    labels: dict[Path, Optional[str]] = {}
+    manager = _skill_manager()
     parts = []
     for i, op in enumerate(ops):
         op_action, op_name = op.get("action", ""), op.get("name") or ""
@@ -441,8 +452,16 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
                           new_string=op.get("new_string"))
-        diff, fold_action = _preview_op({**op, "name": op_name}, staged)
+        # A qualified name and its display label can refer to the same installed skill.
+        owner = manager._find_skill(op_name, labels) if manager and op_name else None
+        if owner:
+            op_name = aliases.setdefault(owner["path"], op_name)
+        if isinstance(label := op.get("file_path"), str) and label:
+            op = {**op, "file_path": str(Path(label))}
+        diff, fold_action = _preview_op({**op, "name": op_name}, staged, history)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
         if fold_action is not None:
-            _fold_staged(staged, fold_action, op_name, op)
+            _fold_staged(staged, fold_action, op_name, op, history)
+            if owner and (text := staged.get(op_name, {}).get("SKILL.md")) is not None:
+                labels[owner["path"]] = manager._frontmatter_name(text)
     return "\n\n".join(parts) or "(empty batch)"

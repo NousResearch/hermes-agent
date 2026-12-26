@@ -311,7 +311,7 @@ voice:
     voice: ara                  # ara, eve, rex, sal, leo
     instructions: ""
   gemini_live:
-    model: gemini-3.8-live      # any bidiGenerateContent model your key lists
+    model: gemini-3.8-live      # any bidiGenerateContent model your key lists (gemini-live-1 is admitted too)
     voice: Kore                 # Kore, Laomedeia, Puck, Charon, Aoede, …
     instructions: ""
     google_search: false        # let Gemini ground answers itself instead of asking Hermes

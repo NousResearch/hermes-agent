@@ -298,6 +298,38 @@ class TestModelListingAndCache:
         gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY_2)
         assert len(calls) == 4
 
+    def test_includes_gemini_live_1_listed_without_supported_methods(self, monkeypatch):
+        gemini_live._MODELS_CACHE.clear()
+
+        def fake_open(req, timeout=0):
+            return _FakeHTTPResponse({
+                "models": [
+                    {
+                        # New-generation Live models come back without supportedGenerationMethods.
+                        "name": "models/gemini-live-1",
+                        "displayName": "Gemini Live 1",
+                    },
+                    {
+                        # Interactions API only; the constrained BidiGenerateContent socket refuses it.
+                        "name": "models/gemini-live-duplex-1",
+                        "displayName": "Gemini Live Duplex 1",
+                    },
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Text Only",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                ],
+            })
+
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fake_open)
+
+        conversational = gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY)
+        assert [m["id"] for m in conversational] == ["gemini-live-1"]
+        assert conversational[0]["conversational"] is True
+        all_models = gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY, include_all=True)
+        assert [m["id"] for m in all_models] == ["gemini-live-1"]
+
 
 class TestFastAPIRoutes:
     @pytest.fixture

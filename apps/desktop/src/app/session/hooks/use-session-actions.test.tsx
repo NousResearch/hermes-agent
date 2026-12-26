@@ -24,6 +24,7 @@ import {
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
+import { pickComposerEffort, setComposerEffortPick } from '@/store/composer-selection'
 import { $backgroundStatusBySession, type ComposerStatusItem } from '@/store/composer-status'
 import {
   activeGatewayConnectionId,
@@ -1529,8 +1530,8 @@ describe('createBackendSessionForSend profile routing', () => {
     })
   })
 
-  // Effort and fast mode are independent of the model-override decision.
-  it('keeps sending reasoning effort even when the model is omitted', async () => {
+  // Sent without a pick, the effort on screen would beat agent.reasoning_overrides (#168891).
+  it('omits a reasoning effort the user did not pick', async () => {
     const params = await createWith(() => {
       setCurrentModel('openai/gpt-5.6-sol')
       setCurrentProvider('openai-codex')
@@ -1538,8 +1539,7 @@ describe('createBackendSessionForSend profile routing', () => {
       setCurrentReasoningEffort('high')
     })
 
-    expect(params).not.toHaveProperty('model')
-    expect(params).toMatchObject({ reasoning_effort: 'high' })
+    expect(params).not.toHaveProperty('reasoning_effort')
   })
 
   it('passes the current workspace cwd into session.create', async () => {
@@ -1601,7 +1601,7 @@ describe('createBackendSessionForSend profile routing', () => {
     // atoms directly, so set the source explicitly. Only a manual selection
     // rides along as a per-session override.
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
+    pickComposerEffort('anthropic/claude-sonnet-4.6', 'high')
     setCurrentFastMode(true)
     // Priority rides as `fast` alone: a pre-Ultrafast backend rejects `service_tier`.
     setCurrentServiceTier('priority')
@@ -1632,7 +1632,7 @@ describe('createBackendSessionForSend profile routing', () => {
     // the profile is waking. This send must still use what was visible at Enter.
     setCurrentModel('openai/gpt-5.5')
     setCurrentProvider('openai-codex')
-    setCurrentReasoningEffort('low')
+    pickComposerEffort('openai/gpt-5.5', 'low')
     setCurrentFastMode(false)
     setCurrentServiceTier('ultrafast')
     profileReady.resolve()
@@ -6185,7 +6185,7 @@ describe('openNewSessionTile workspace target', () => {
     setCurrentModel('ambient-model')
     setCurrentProvider('ambient-provider')
     setCurrentModelSource('manual')
-    setCurrentReasoningEffort('high')
+    pickComposerEffort('ambient-model', 'high')
     setCurrentFastMode(true)
 
     let createParams: Record<string, unknown> | undefined
@@ -6223,7 +6223,7 @@ describe('openNewSessionTile workspace target', () => {
       setCurrentModelSource('')
       setCurrentModel('')
       setCurrentProvider('')
-      setCurrentReasoningEffort('')
+      setComposerEffortPick(null)
       setCurrentFastMode(false)
       // The hoisted agent-route mock keeps its call log across tests (restoreAllMocks only
       // restores spies); the next test asserts it was never called.

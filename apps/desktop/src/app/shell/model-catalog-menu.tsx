@@ -1109,6 +1109,7 @@ function ModelFamilyRow({
   // these so they never disagree.
   const preset = controller.presetFor(provider.slug, family.id)
   const effEffort = isCurrent ? current.effort : (preset.effort ?? '')
+  const modelEffort = caps?.configured_effort || defaultEffort
   const effFast = isCurrent ? current.fast : (preset.fast ?? false)
   const effTier = isCurrent ? current.serviceTier : preset.serviceTier
 
@@ -1135,7 +1136,7 @@ function ModelFamilyRow({
     daybreak?.on ? t.shell.modelOptions.daybreak : null,
     contextControl?.on ? contextBudgetLabel(contextControl.tokens) : null,
     (caps?.reasoning ?? true) && (isCurrent ? !current.effortPending : Boolean(effEffort))
-      ? reasoningEffortLabel(effEffort || defaultEffort, isCurrent ? current.effortWire : undefined)
+      ? reasoningEffortLabel(effEffort || modelEffort, isCurrent ? current.effortWire : undefined)
       : null
   ].filter((setting): setting is string => Boolean(setting))
 
@@ -1274,7 +1275,7 @@ function ModelFamilyRow({
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
         contextControl={contextControl}
         daybreak={daybreak}
-        defaultEffort={defaultEffort}
+        defaultEffort={modelEffort}
         effort={effEffort}
         effortLevels={((activeId && provider.capabilities?.[activeId]) || caps)?.reasoning_efforts}
         effortWire={isCurrent ? current.effortWire : undefined}
@@ -1286,6 +1287,7 @@ function ModelFamilyRow({
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
         persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
+        profileEffort={defaultEffort}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

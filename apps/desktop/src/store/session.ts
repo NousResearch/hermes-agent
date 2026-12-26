@@ -27,6 +27,16 @@ import {
 } from '@/lib/storage'
 import type { SessionInfo, UsageStats } from '@/types/hermes'
 
+import {
+  COMPOSER_MODEL_KEY,
+  COMPOSER_MODEL_SOURCE_KEY,
+  COMPOSER_PROVIDER_KEY,
+  composerSelectionKey,
+  composerSelectionScope,
+  getComposerEffort,
+  setComposerSelectionScope,
+  storedComposerString
+} from './composer-selection'
 import { $removedSessionIds, isSessionRemovalPending, tombstoneRowIds } from './session-removal'
 import type { SessionOwnerRoute, SessionOwnerScope } from './session-request-router'
 import { clearUnreadOnOpen } from './session-unread-remote'
@@ -42,24 +52,8 @@ export interface ComposerModelSelection {
 
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
 
-// The composer's model/effort/fast is sticky UI state, NOT the profile default
-// (that lives in Settings → Model). Persisting it in localStorage makes a pick
-// follow across Cmd+N and app restarts instead of snapping back to the default.
-// Model/provider/source are scoped to the remote (connection, profile) owner so
-// a provider authenticated on one profile cannot contaminate another profile's
-// session.create. Local/single-backend users retain the historical bare keys.
-const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
-const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
-const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
-const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
 const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
 const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
-
-// Unlike presentation-oriented $connection, this scope is published from the
-// gateway activation coordinate before profile-change effects can reseed the
-// composer. null means the exact owner is temporarily unknown: values may still
-// paint, but must not be written through the previous backend's storage key.
-let composerSelectionScope: string | null = ''
 
 function composerScopeForConnection(connection: HermesConnection | null): string | null {
   if (!connection) {
@@ -78,14 +72,6 @@ function composerScopeForConnection(connection: HermesConnection | null): string
   }
 
   return connectionScopeSuffix(connection)
-}
-
-function composerSelectionKey(base: string): string | null {
-  return composerSelectionScope === null ? null : `${base}${composerSelectionScope}`
-}
-
-function storedComposerString(base: string, scope = composerSelectionScope): string | null {
-  return scope === null ? null : storedString(`${base}${scope}`)
 }
 
 // The last chat the user had open, so a relaunch lands back on it instead of an
@@ -1431,7 +1417,7 @@ export function getSessionOwnerHint(
 export const $resumeExhaustedSessionId = atom<string | null>(null)
 export const $currentModel = atom(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
 export const $currentProvider = atom(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
-export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
+export const $currentReasoningEffort = atom(getComposerEffort())
 export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
 export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
 // Effective approval-bypass state mirrored from the gateway (session.info).
@@ -1494,7 +1480,7 @@ function rescopeComposerSelection(nextScope: string | null): void {
     return
   }
 
-  composerSelectionScope = nextScope
+  setComposerSelectionScope(nextScope)
   $currentModel.set(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
   $currentProvider.set(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
   $currentModelSource.set(getCurrentModelSource())
@@ -1785,6 +1771,10 @@ export const restoreComposerModelSelection = (): void => {
 
   setCurrentModelTransient(selection.model)
   setCurrentProviderTransient(selection.provider)
+
+  if ($currentReasoningEffort.get() !== getComposerEffort()) {
+    setCurrentReasoningEffort(getComposerEffort())
+  }
 }
 
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
@@ -1837,9 +1827,9 @@ export const markComposerSelectionManual = (): void => {
   setCurrentModelSource('manual')
 }
 
+/** The level on screen; '' shows the default. New chats launch on `getComposerEffort()`. */
 export const setCurrentReasoningEffort = (next: Updater<string>) => {
   updateAtom($currentReasoningEffort, next)
-  persistString(COMPOSER_EFFORT_KEY, $currentReasoningEffort.get() || null)
   // The wire level is only meaningful for the effort the gateway computed it
   // for; an optimistic pick clears it until the next session.info re-stamps.
   $currentReasoningEffortWire.set('')

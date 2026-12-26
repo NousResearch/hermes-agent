@@ -259,7 +259,10 @@ function resolveEffortSummaryLabel({
     return null
   }
 
-  return reasoningEffortLabel(reasoningEffort || defaultEffort || DEFAULT_REASONING_EFFORT, reasoningEffortWire)
+  return reasoningEffortLabel(
+    reasoningEffort || model.configuredEffort || defaultEffort || DEFAULT_REASONING_EFFORT,
+    reasoningEffortWire
+  )
 }
 
 function useCompactControlsSummary({

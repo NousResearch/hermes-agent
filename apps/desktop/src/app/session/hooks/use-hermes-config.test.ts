@@ -232,7 +232,7 @@ describe('useHermesConfig refreshHermesConfig', () => {
       await refreshB
     })
 
-    expect($currentReasoningEffort.get()).toBe('low')
+    expect($defaultReasoningEffort.get()).toBe('low')
     expect($currentFastMode.get()).toBe(false)
     expect($currentServiceTier.get()).toBe('normal')
   })

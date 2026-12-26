@@ -13,3 +13,8 @@ export function contextPickBase(model: string): null | string {
 
   return trimmed.toLowerCase().endsWith(CONTEXT_VARIANT_SUFFIX) ? trimmed.slice(0, -CONTEXT_VARIANT_SUFFIX.length) : null
 }
+
+/** A picker row edits the whole family. Only compare by family here; keep the exact id on the route. */
+export function modelPickFamilyId(model: string): string {
+  return contextPickBase(model) ?? model.replace(/-fast$/, '')
+}

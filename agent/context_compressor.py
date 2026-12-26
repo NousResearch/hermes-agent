@@ -323,6 +323,10 @@ class ContextCompressor(
         return call_llm
 
     @staticmethod
+    def _summary_monotonic() -> float:
+        return time.monotonic()
+
+    @staticmethod
     def _take_pinned_summary_call_kwargs() -> dict[str, Any]:
         return _pinned_summary_call_kwargs()
 

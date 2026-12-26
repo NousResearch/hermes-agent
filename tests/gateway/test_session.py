@@ -707,6 +707,85 @@ class TestSlackWorkspaceSessionKeys:
         assert recovered.session_key == "agent:main:slack:channel:T_ALPHA:C123:1700000000.000001"
         assert session_row(restarted.persistence, "legacy-db-session")["session_key"] == recovered.session_key
 
+    @pytest.mark.parametrize(
+        ("recorded_scope", "adopted"),
+        [("T_ALPHA", True), (None, True), (..., True), ("T_BETA", False)],
+        ids=["same-workspace", "no-recorded-workspace", "unreadable-origin", "other-workspace"],
+    )
+    def test_legacy_dm_row_in_db_is_recovered_only_for_its_own_workspace(
+        self, tmp_path, recorded_scope, adopted
+    ):
+        # Given a pre-workspace DM row whose recorded origin names recorded_scope
+        source = SessionSource(
+            platform=Platform.SLACK,
+            chat_id="D123",
+            chat_type="dm",
+            user_id="U123",
+            scope_id="T_ALPHA",
+        )
+        legacy_key = "agent:main:slack:dm:D123"
+        peer = dict(source="slack", user_id="U123", session_key=legacy_key, chat_id="D123", chat_type="dm")
+        original = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+        seed_session(original.persistence, "legacy-dm-session", "slack", **{k: v for k, v in peer.items() if k != "source"})
+        origin_json = "{" if recorded_scope is ... else json.dumps(
+            replace(source, scope_id=recorded_scope, guild_id=None).to_dict())
+        original.persistence.routing.record_session_peer("legacy-dm-session", origin_json=origin_json, **peer)
+        original.append_to_transcript("legacy-dm-session", {"role": "user", "content": "legacy context"})
+        original.close_all_db_handles()
+        restarted = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+
+        # When
+        routed = restarted.get_or_create_session(source)
+
+        # Then
+        assert routed.session_key == "agent:main:slack:dm:T_ALPHA:D123"
+        assert (routed.session_id == "legacy-dm-session") is adopted
+        expected_key = routed.session_key if adopted else legacy_key
+        assert session_row(restarted.persistence, "legacy-dm-session")["session_key"] == expected_key
+
+    @staticmethod
+    def _store_with_legacy_dm_row(tmp_path, recorded_scope):
+        """A restarted store whose DB holds one pre-workspace DM row, plus the Slack source for a workspace."""
+        def dm(scope):
+            return SessionSource(
+                platform=Platform.SLACK, chat_id="D123", chat_type="dm", user_id="U123", scope_id=scope)
+
+        peer = dict(user_id="U123", session_key="agent:main:slack:dm:D123", chat_id="D123", chat_type="dm")
+        original = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+        seed_session(original.persistence, "legacy-dm-session", "slack", **peer)
+        original.persistence.routing.record_session_peer(
+            "legacy-dm-session", source="slack", origin_json=json.dumps(dm(recorded_scope).to_dict()), **peer)
+        original.append_to_transcript("legacy-dm-session", {"role": "user", "content": "legacy context"})
+        original.close_all_db_handles()
+        return SessionStore(sessions_dir=tmp_path, config=GatewayConfig()), dm
+
+    def test_refused_legacy_dm_lookup_leaves_the_row_for_its_own_workspace(self, tmp_path):
+        store, dm = self._store_with_legacy_dm_row(tmp_path, "T_ALPHA")
+
+        # When another workspace with the same DM id writes first
+        other = store.get_or_create_session(dm("T_BETA"))
+        owner = store.get_or_create_session(dm("T_ALPHA"))
+
+        # Then the owner still gets its history, and keeps it after a restart
+        assert other.session_id != "legacy-dm-session"
+        assert owner.session_id == "legacy-dm-session"
+        store.close_all_db_handles()
+        restarted = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+        assert restarted.get_or_create_session(dm("T_ALPHA")).session_id == "legacy-dm-session"
+        assert restarted.get_or_create_session(dm("T_BETA")).session_id == other.session_id
+
+    def test_unattributed_legacy_dm_row_is_claimed_once_even_if_the_rekey_is_lost(self, tmp_path, monkeypatch):
+        store, dm = self._store_with_legacy_dm_row(tmp_path, None)
+        # The re-key is best-effort: when it fails, the row stays findable under the old key.
+        monkeypatch.setattr(store, "_record_gateway_session_peer", lambda *a, **k: None)
+
+        first = store.get_or_create_session(dm("T_ALPHA"))
+        second = store.get_or_create_session(dm("T_BETA"))
+
+        assert first.session_id == "legacy-dm-session"
+        assert session_row(store.persistence, "legacy-dm-session")["session_key"] == "agent:main:slack:dm:D123"
+        assert second.session_id != "legacy-dm-session"
+
 
 class TestWhatsAppIdentifierPublicHelpers:
     """Contract tests for the public WhatsApp identifier helpers.

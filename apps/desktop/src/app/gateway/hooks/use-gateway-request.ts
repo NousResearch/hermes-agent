@@ -21,6 +21,7 @@ import {
 } from '@/store/gateway'
 import { type PrimaryGatewayRecoveryResult, recoverRegisteredPrimaryGateway } from '@/store/gateway-reconnect'
 import { probeLauncherTransition } from '@/store/launcher-transition'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState, setConnection } from '@/store/session'
 
 type DesktopConnection = Awaited<ReturnType<NonNullable<typeof window.hermesDesktop>['getConnection']>>
@@ -60,7 +61,7 @@ async function recoverUnregisteredPrimaryGateway(existing: HermesGateway): Promi
       return { gateway: null, reauthError: null }
     }
 
-    setConnection(conn)
+    setConnection(conn, $activeGatewayProfile.get())
 
     const wsUrl = await withTimeout(
       resolveDesktopGatewayWsUrl(desktop, conn),

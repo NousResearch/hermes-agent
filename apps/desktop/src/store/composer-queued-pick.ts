@@ -3,9 +3,11 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { persistString, storedString } from '@/lib/storage'
 
+import { composerStorageScope } from './composer-scope'
 import { $connection, composerScopeForOwner, releaseComposerModelSelection } from './session'
 
 const QUEUED_PICK_KEY = 'hermes.desktop.composer.queued-pick'
+const queuedPickKey = (scope: string) => `${QUEUED_PICK_KEY}${composerStorageScope(scope)}`
 
 interface QueuedLaunchPick {
   model: string
@@ -16,7 +18,7 @@ interface QueuedLaunchPick {
 // Every read and write names the owner scope captured when the pick started: a result can outlive a switch.
 function storedQueuedLaunchPick(scope: string): null | QueuedLaunchPick {
   try {
-    const pick = JSON.parse(storedString(`${QUEUED_PICK_KEY}${scope}`) ?? 'null') as null | QueuedLaunchPick
+    const pick = JSON.parse(storedString(queuedPickKey(scope)) ?? 'null') as null | QueuedLaunchPick
 
     return typeof pick?.sessionId === 'string' ? pick : null
   } catch {
@@ -43,7 +45,7 @@ export const noteQueuedLaunchPick = (
   }
 
   if (pickOrder !== undefined) {
-    const answered = `${scope}\n${sessionId}`
+    const answered = `${composerStorageScope(scope)}\n${sessionId}`
 
     if (pickOrder < (newestAnswerBySession.get(answered) ?? 0)) {
       return
@@ -54,7 +56,7 @@ export const noteQueuedLaunchPick = (
 
   if (route || storedQueuedLaunchPick(scope)?.sessionId === sessionId) {
     persistString(
-      `${QUEUED_PICK_KEY}${scope}`,
+      queuedPickKey(scope),
       route ? JSON.stringify({ model: route.model, provider: route.provider, sessionId }) : null
     )
   }

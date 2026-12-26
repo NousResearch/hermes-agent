@@ -302,6 +302,13 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("help", "Show available commands (/help skills lists skill commands, /help <text> filters)", "Info", busy_policy="dispatch",
                execute="gateway_help", args_hint="[<page>|skills|<filter>]",
                folded_hints=(("help-pages", "<page>"),)),
+    # `!` is the composer's shell-mode escape hatch (`!git status`), not a slash command. It is in
+    # the registry so /help, completion, the palette and the docs derive it like any other command;
+    # `hermes_cli.cli_info_mixin._handle_bang_shell_command` routes the `/!` spelling back through
+    # handle_bang_shell, and the composer still handles a leading `!` before slash routing.
+    CommandDef("!", "Run a shell command in this process — no model turn, nothing in chat history",
+               "Info", cli_only=True, args_hint="<command>", busy_policy="dispatch",
+               desktop="terminal"),
     CommandDef("palette", "Open the fuzzy command palette (also Ctrl+P)", "Info",
                cli_only=True, busy_policy="dispatch"),
     CommandDef("restart", "Gracefully restart the gateway after draining active runs", "Session",

@@ -142,6 +142,17 @@ async def prepare_model(authority, live, payload, prepared):
         # The level picked with the model lands in the same commit (as prepare_reasoning writes it).
         from gateway.session_policy import pin_reasoning_effort
         pin_reasoning_effort(frozen, payload['reasoning'], session=True)
+    else:
+        from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
+        agent_cfg = frozen.get('agent') if isinstance(frozen.get('agent'), dict) else {}
+        if is_persistent(agent_cfg.get('reasoning_effort')) and persistent_rejection(
+                'persistent', result.target_provider, result.new_model,
+                result.base_url, result.api_mode) is not None:
+            from gateway.session_policy import profile_config, unpin_reasoning
+            profile = {} if old.ignore_user_config else await asyncio.to_thread(profile_config, authority)
+            # Drop the session pin, not the profile preference. The next turn filters the
+            # restored preference by model, including after profile refresh or resume.
+            unpin_reasoning(frozen, profile)
     if old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.

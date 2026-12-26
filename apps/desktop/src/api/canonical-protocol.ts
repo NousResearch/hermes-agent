@@ -325,7 +325,10 @@ export class CanonicalDesktopProtocol {
 
     // The owner answered (a typed refusal): the confirmed request's outcome is known. A transport
     // failure carries no reason; its outcome is unknown and the token stays for the exact retry.
-    if (typeof reason === 'string') { this.settleModelConfirmation(params) }
+    if (typeof reason === 'string') {
+      this.settleModelConfirmation(params)
+      for (const [key, id] of this.creates) { if (id === params.request_id) { this.creates.delete(key) } }
+    }
 
     // Any typed refusal of a rewind wrote nothing. A derived /undo or /retry is retained by operation
     // alone, so keeping the refused request would resend it for every later /undo instead of deriving.

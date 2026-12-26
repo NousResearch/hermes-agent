@@ -393,3 +393,57 @@ def test_sampling_ladder_file_beats_catalog_beats_nothing(hermes_home, tmp_path,
     off = ini["off-catalog-model"]
     assert "temp" not in off and "top-p" not in off, (
         "no file keys + no catalog entry = llama.cpp defaults, not ours")
+
+
+def test_growth_holds_a_zero_spill_model_instead_of_spilling(hermes_home, tmp_path, monkeypatch):
+    """The runtime growth guard: a zero-spill running preset never grows into a rung that
+    would displace weights. The next rung can price under VRAM+RAM yet spill on the card
+    alone; maybe_grow_window holds (None, no override written, no refresh) and compression
+    stays the alternative. A model that is ALREADY spilled is not held by this guard."""
+    from types import SimpleNamespace
+
+    from hermes_cli.local_runtime import (bootstrap, catalog, context_policy, estimator,
+                                          gguf, growth, hardware, presets)
+
+    model_id = "grow-guard-model"
+    mdir = tmp_path / "models"
+    _stage_fake_gguf(mdir, model_id)
+
+    saved, refreshed = [], []
+
+    def install(running):
+        monkeypatch.setattr(bootstrap, "get_supervisor",
+                            lambda: SimpleNamespace(is_idle=lambda m: True))
+        monkeypatch.setattr(bootstrap, "staged_models", lambda: list(mdir.glob("*.gguf")))
+        monkeypatch.setattr(bootstrap, "_launch_budget", lambda b, own_bytes=0: b)
+        monkeypatch.setattr(bootstrap, "refresh_local_runtime",
+                            lambda: refreshed.append(True) or True)
+        monkeypatch.setattr(growth, "is_managed_endpoint", lambda url: True)
+        monkeypatch.setattr(growth, "save_window_override", lambda mid, w: saved.append((mid, w)))
+        monkeypatch.setattr(hardware, "probe_budget", lambda **kw: SimpleNamespace())
+        monkeypatch.setattr(catalog, "entry_for_model", lambda mid: None)
+        monkeypatch.setattr(context_policy, "growth_decision",
+                            lambda *a, **k: SimpleNamespace(action="grow", next_window=98304,
+                                                            reason="occupancy"))
+        monkeypatch.setattr(estimator, "as_loaded", lambda p, b: p)
+        monkeypatch.setattr(estimator, "profile_from_gguf", lambda h: SimpleNamespace(name=model_id))
+        monkeypatch.setattr(gguf, "model_id_from_stem", lambda stem: stem)
+        monkeypatch.setattr(gguf, "read_gguf_header", lambda p: SimpleNamespace())
+        monkeypatch.setattr(presets, "read_preset_decisions", lambda *a, **k: {model_id: running})
+        monkeypatch.setattr(presets, "resident_footprint", lambda *a, **k: 0)
+        monkeypatch.setattr(presets, "preset_for_model",
+                            lambda *a, **k: SimpleNamespace(window=98304, spilled=True, refusal=None))
+
+    # Phase 1 — zero-spill runner, spilling next rung: HOLD.
+    install(SimpleNamespace(window=65536, spilled=False, keys={}))
+    held = growth.maybe_grow_window(model_id, base_url="http://127.0.0.1:1/v1",
+                                    session_tokens=65536, current_window=65536)
+    assert held is None
+    assert saved == [] and refreshed == [], "no override and no bounce for a held model"
+
+    # Phase 2 — already-spilled runner: the guard does not fire; growth proceeds.
+    install(SimpleNamespace(window=98304, spilled=True, keys={}))
+    grown = growth.maybe_grow_window(model_id, base_url="http://127.0.0.1:1/v1",
+                                     session_tokens=65536, current_window=65536)
+    assert grown == 98304
+    assert saved == [(model_id, 98304)] and refreshed == [True]

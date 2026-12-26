@@ -175,6 +175,13 @@ def test_a_home_the_startup_still_has_work_or_a_say_in_is_left_to_the_full_comma
     assert _early(capsys) is None
 
 
+@pytest.mark.parametrize("argv", [("ensure", "--json"), ("attach", "--json")])
+def test_an_ignored_user_config_is_the_full_commands_refusal(owner, capsys, monkeypatch, argv):
+    assert _early(capsys, *argv) is not None  # answered until the setting is inherited
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    assert _early(capsys, *argv) is None
+
+
 def test_no_owner_and_a_silent_owner_are_left_to_the_full_command(home, capsys, request, monkeypatch):
     _settle(SHA)
     assert _early(capsys) is None

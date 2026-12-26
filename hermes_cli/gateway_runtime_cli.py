@@ -142,7 +142,12 @@ def _early_timeout(argv: list[str]) -> float | None:
 
 def _startup_may_decide(home: Path, project_root: Path) -> bool:
     """Whether the startup this answer would skip could route or refuse the command: Windows (launcher
-    repair), container routing, or a config backend other than the file one, named by any ``.env``."""
+    repair), container routing, a run that ignores the user config (``main_ignored_config`` refuses these verbs),
+    or a config backend other than the file one, named by any ``.env``."""
+    from hermes_cli.config_backend import user_config_ignored
+
+    if user_config_ignored():
+        return True
     if sys.platform == "win32" or any(map(os.path.lexists, (_startup_fast.ROOT_CONTAINER_MODE, home / ".container-mode"))):
         return True
     managed = Path(os.environ.get("HERMES_MANAGED_DIR", "").strip() or "/etc/hermes")

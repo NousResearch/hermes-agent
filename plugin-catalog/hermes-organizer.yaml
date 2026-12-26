@@ -1,0 +1,38 @@
+name: hermes-organizer
+title: Hermes Organizer
+repo: https://github.com/tradersurfer/hermes-organizer
+sha: d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b
+subdir: hermes-plugin
+description: "Hermes Organizer cleans up the unnamed images in your Downloads folder, any other folder on your computer, or Google Drive. It reads each one on your own machine, suggests a clear name and the right folder, and shows you every change first. Every real run and every undo asks you in Hermes's own approval prompt, with each old name, new name and folder; your agent cannot answer it. After each run it checks the files, and one undo puts them back. It never deletes your files. Comes with a page in Hermes Desktop and a demo that needs no Google account. Disclosure: Google Drive is optional and asks for full access through Hermes's own sign-in, because Google's narrower permission cannot scan a folder; you bring your own Google OAuth client, and the plugin never sees the token. Vision is off until you turn it on in the plugin's settings; then images that need a second look go to Cloudflare or Google Gemini, whichever you picked. Your model provider sees a short excerpt of the text read from each image. Scan reports hold the full text and stay on your machine. No telemetry."
+maintainer: tradersurfer93
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+version: "0.4.0"
+docs_url: https://github.com/tradersurfer/hermes-organizer/blob/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/hermes-plugin/README.md
+image: https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-review.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-preview.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-done.png
+readme: true
+platforms: []
+known_issues:
+  - "Restart the gateway after enabling: Hermes loads the OCR package only when it starts."
+  - "Two switches, both off at first: enable the plugin for the tools, then turn on its page in Hermes Desktop."
+  - "The approval prompt lists up to 25 files. Bigger runs go in batches, or on the Organizer page."
+  - "With Hermes's approvals turned off (/yolo or approvals.mode: off), Hermes asks about nothing, this plugin included."
+  - "Tested in Hermes Desktop on Linux. Windows, macOS and live Google Drive are not tested yet."
+capabilities:
+  provides_tools:
+    - organizer_scan
+    - organizer_propose
+    - organizer_approve
+    - organizer_execute
+    - organizer_verify
+    - organizer_rollback
+    - organizer_report
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

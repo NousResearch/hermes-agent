@@ -25,6 +25,14 @@ from utils import atomic_json_write, file_cache_version
 logger = logging.getLogger(__name__)
 
 
+class PairingStoreUnreadableError(RuntimeError):
+    """A pairing file exists but could not be read, so it must not be rewritten.
+
+    Only read-modify-write paths raise it. Read-only lookups still fail closed with
+    an empty result: an unreadable allowlist denies access, it never grants it.
+    """
+
+
 # Unambiguous alphabet -- excludes 0/O, 1/I to prevent confusion
 ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 8
@@ -286,6 +294,30 @@ def _read_pending_strict(path: Path) -> tuple[dict, bool]:
     return (data, True) if isinstance(data, dict) else ({}, False)
 
 
+def _load_json_for_update(path: Path) -> dict:
+    """Load a pairing file that the caller will rewrite.
+
+    ``_load_json_file`` collapses "missing" and "exists but unreadable/corrupt" into
+    ``{}``. For a write that is destructive: the caller adds its entry and the atomic
+    replace drops every user already approved (a root-owned 0600 file after
+    ``docker exec ... hermes pairing approve`` is unreadable yet replaceable, #10270).
+    Missing loads empty; anything else unusable raises instead.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise PairingStoreUnreadableError(
+            f"Refusing to rewrite {path}: it exists but could not be read ({exc}). "
+            "Writing now would drop every user already approved. Repair the file "
+            "(or fix its ownership/permissions) and retry."
+        ) from exc
+    if not isinstance(data, dict):
+        raise PairingStoreUnreadableError(f"Refusing to rewrite {path}: it does not hold a JSON object.")
+    return data
+
+
 def _save_json_file(path: Path, data: dict) -> None:
     atomic_json_write(path, data, mode=0o600)
 
@@ -307,7 +339,11 @@ def _migrate_split_pairing_dirs(*, home: Optional[Path] = None, active: Optional
         merged = _load_json_file(src) if src.is_file() else {}
         if not merged:
             continue
-        current = _load_json_file(active / src.name)
+        try:
+            current = _load_json_for_update(active / src.name)
+        except PairingStoreUnreadableError as exc:
+            logger.warning("Pairing merge skipped: %s", exc)
+            continue
         merged.update(current)
         if merged != current:
             _save_json_file(active / src.name, merged)
@@ -401,6 +437,7 @@ class PairingStore:
 
     _load_json = staticmethod(_load_json_file)
     _save_json = staticmethod(_save_json_file)
+    _load_json_for_update = staticmethod(_load_json_for_update)
 
     def _platforms(self, platform: Optional[str], suffix: str) -> list:
         return [platform] if platform else self._all_platforms(suffix)
@@ -441,9 +478,10 @@ class PairingStore:
             for uid, info in self._load_json(self._approved_path(p)).items()
         ]
 
-    def _approve_user(self, platform: str, user_id: str, user_name: str = "") -> None:
+    def _approve_user(self, platform: str, user_id: str, user_name: str = "", approved: Optional[dict] = None) -> None:
         """Add a user to the approved list. Must be called under self._locked()."""
-        approved = self._load_json(self._approved_path(platform))
+        if approved is None:
+            approved = self._load_json_for_update(self._approved_path(platform))
         normalized_user_id = _normalize_user_id(platform, user_id)
         for approved_user_id in _matching_ids(platform, approved, normalized_user_id):
             del approved[approved_user_id]
@@ -494,13 +532,15 @@ class PairingStore:
 
     def _finish_approval(self, platform: str, pending: dict, matched_key: str, matched_entry: dict) -> dict:
         """Remove a pending request and approve its user. Must hold self._locked()."""
+        # Prove the approved store is rewritable BEFORE consuming the one-time code.
+        approved = self._load_json_for_update(self._approved_path(platform))
         del pending[matched_key]
         self._save_json(self._pending_path(platform), pending)
         # A successful approval proves legitimacy, so the persisted brute-force streak
         # must not carry over (isolated typos would accumulate into a spurious lockout).
         self._reset_failed_attempts(platform)
         result = {"user_id": matched_entry["user_id"], "user_name": matched_entry.get("user_name", "")}
-        self._approve_user(platform, result["user_id"], result["user_name"])
+        self._approve_user(platform, result["user_id"], result["user_name"], approved)
         return result
 
     def generate_code(self, platform: str, user_id: str, user_name: str = "") -> Optional[str]:

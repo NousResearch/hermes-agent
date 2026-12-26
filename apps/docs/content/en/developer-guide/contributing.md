@@ -82,6 +82,10 @@ edges, conservative at the waist.
   `_repair_tool_call_arguments` stays.)
 - **Dropping enabled tools.** Never strip the tools a session has enabled from agent requests, even
   for particular models. (A user who selects no toolsets, as a cron job can, gets none.)
+- **Per-task model routing for subagents in core.** No per-task model or provider choice on
+  `delegate_task`, model tiers or complexity-based routing in core or bundled code, and nothing there
+  that relies on it. Core has the delegation provider hook; routing comes from a plugin the user
+  installs. `delegation.provider` / `delegation.model` stay the built-in settings.
 - **User-facing `max_tokens` settings,** per job, platform or provider.
 - **Unnecessary setup.** Infer defaults from what Hermes already knows; a config key is an override.
   Credentials and service prerequisites a feature really needs are fine.

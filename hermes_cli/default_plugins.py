@@ -298,7 +298,7 @@ def fetch_policy(home: Path) -> str:
     profile: a whole-profile bind at boot would freeze the launch environment before boot sets it up."""
     if os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").strip().lower() in ("1", "true", "yes"):
         return "denied"
-    from gateway.config_loader import read_yaml_layers
+    from hermes_cli.config_layers import read_yaml_layers
     try:
         security = read_yaml_layers(home).get("security")
     except Exception:  # health: allow BLE001 -- a malformed or unreadable config never grants a fetch
@@ -814,20 +814,37 @@ def install_and_record(*, say: Callable[[str], None] = print, wait: float = 900.
         return outcome
 
 
+def _home_policies() -> Optional[dict[Path, str]]:
+    """Every home's :func:`fetch_policy`, or None when any of them uses a remote config backend."""
+    from pm.plugins_state import dependency_homes
+    if _is_remote_config_backend():
+        return None
+    homes = list(dependency_homes())
+    return None if any(_is_remote_config_backend(home) for home in homes) else {home: fetch_policy(home) for home in homes}
+
+
+def recheck_settled() -> bool:
+    """Whether :func:`step_install_default_plugins` would find nothing to install, by the settled marker alone:
+    no catalog is parsed and nothing is written. False when that cannot tell (a missing or expired catalog
+    copy, a remote config backend, an unreadable config): the step decides."""
+    from pm.environments import dependency_home_root
+    policies = _home_policies()
+    if not policies or "unreadable" in policies.values():
+        return False
+    allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]
+    return not allowed_homes or _fast_settled_hit(Path(dependency_home_root()), allowed_homes)
+
+
 def step_install_default_plugins() -> dict:
     """Boot-bootstrap step, never blocking startup on the network: owed until a pass reports every default
     settled for this revision AND recorded in every allowed home for the cached catalog's default set;
     when local files cannot prove settled (e.g. cache missing/expired), spawns the detached child."""
     from pm.environments import dependency_home_root
-    from pm.plugins_state import dependency_homes
     try:
-        if _is_remote_config_backend():
+        policies = _home_policies()
+        if policies is None:
             return {"ok": True, "skipped": "remote-config-backend"}
-        homes = list(dependency_homes())
-        if any(_is_remote_config_backend(home) for home in homes):
-            return {"ok": True, "skipped": "remote-config-backend"}
-        policies = {home: fetch_policy(home) for home in homes}
-        if homes and all(policy == "denied" for policy in policies.values()):
+        if policies and all(policy == "denied" for policy in policies.values()):
             return {"ok": True, "skipped": "lazy-installs-disabled"}
         root = Path(dependency_home_root())
         allowed_homes = [home for home, policy in policies.items() if policy == "allowed"]

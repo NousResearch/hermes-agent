@@ -39,7 +39,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from hermes_constants import WEBAPP_ATTACHMENT_MAX_BYTES
 from hermes_cli.config import load_config
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, prefetch_version_info
 
 try:
     from fastapi import FastAPI, HTTPException, Request
@@ -215,7 +215,16 @@ def _get_pty_active_session_files(app: FastAPI) -> dict[str, Path]:
     return _app_state_default(app, "pty_active_session_files", dict)
 
 
-app = FastAPI(title="Hermes Agent", version=get_version_info().base_version, lifespan=app_lifespan)
+class _HermesApp(FastAPI):
+    def openapi(self) -> dict:
+        self.version = get_version_info().base_version
+        return super().openapi()
+
+
+# This process's BOOT identity (``/api/health`` ``commit``) is read now, but git answers on a thread
+# while the routers below import; only the OpenAPI document needs the version on the app itself.
+prefetch_version_info()
+app = _HermesApp(title="Hermes Agent", version="unknown", lifespan=app_lifespan)
 
 from hermes_cli.dashboard_auth.body_limit import AuthBodyLimitMiddleware
 

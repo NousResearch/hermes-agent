@@ -28,10 +28,18 @@ _DISPLAY_ERR = 5300
 _lease_listener_installed = threading.Event()
 
 
-def _display_snapshot() -> dict:
+def _display_snapshot(*, resolve_provider: bool = False) -> dict:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    blocker = None
+    if resolve_provider:
+        try:
+            _bd_runtime.screen_provider()
+        except Exception as exc:  # health: allow BLE001 -- the reason is shown to the user as the status blocker, not dropped
+            blocker = str(exc)
     st = _bd_runtime.status()
+    if blocker:
+        st.blocker = blocker
     return {**st.as_dict(), "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
 
 
@@ -42,7 +50,18 @@ def _install_lease_listener() -> None:
     from bots.desktop import lease as _bd_lease
 
     def _on_change(profile_key: str, lease) -> None:
-        _broadcast_global_event("display.lease", {"profile_key": profile_key, "lease": _bd_lease.public_view(lease)})
+        from hermes_constants import get_hermes_home, hermes_home_key
+        from bots.desktop import lease as _bd_lease
+        from .methods_display_watch import _claim_lease_epoch
+        source = hermes_home_key(profile_key)
+        for home in [get_hermes_home(), *_served_profile_homes]:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            key = hermes_home_key(home)
+            if key != source and not _bd_lease.same_screen(source, key):
+                continue
+            current = _bd_lease.get(str(home))
+            path = str(_bd_lease.lease_path(str(home)))
+            _claim_lease_epoch(key, path, current.epoch, local_change=True, emit=lambda: _broadcast_global_event(
+                "display.lease", {"profile_key": key, "lease": _bd_lease.public_view(current)}))
     _bd_lease.on_change(_on_change)
     _lease_listener_installed.set()  # only once the subscription exists, or a failed import would silence every client
 
@@ -52,7 +71,7 @@ def _install_lease_listener() -> None:
 def _(rid, params: dict) -> dict:
     _install_lease_listener()
     try:
-        return _ok(rid, _display_snapshot())
+        return _ok(rid, _display_snapshot(resolve_provider=True))
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
 
@@ -65,13 +84,17 @@ def _(rid, params: dict) -> dict:
     the lease moved DURING the grab: a takeover racing the framebuffer read means the frame may
     already be the human's session, so it is dropped rather than shipped to every client."""
     try:
-        from bots.desktop import lease as _bd_lease
+        from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+        _bd_runtime.screen_provider()
+        before_path = str(_bd_lease.lease_path())
         before = _bd_lease.get()
         if before.holder == _bd_lease.HUMAN:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         from bots.desktop.thumbnail import thumbnail_data_url
         data_url = thumbnail_data_url()
-        if _bd_lease.get().epoch != before.epoch:
+        after_path = str(_bd_lease.lease_path())
+        after = _bd_lease.get()
+        if after_path != before_path or after.epoch != before.epoch:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         return _ok(rid, {"data_url": data_url})
     except Exception as e:
@@ -97,12 +120,12 @@ def _(rid, params: dict) -> dict:
     display.lease.release: refused while a human holds unless the caller says ``force``."""
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     force = bool(params.get("force"))
-    # Refusal and release are ONE lease transition: a takeover landing between a separate human_holds()
-    # check and the release would be acknowledged to the human and then silently revoked here.
-    if _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN:
-        return _err(rid, _DISPLAY_ERR, "a human holds this screen; pass force: true to stop it anyway",
-                    data={"code": "viewer_mismatch"})
     try:
+        # Provider binding must be resolved before reading or changing the lease.
+        _bd_runtime.screen_provider()
+        if _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN:
+            return _err(rid, _DISPLAY_ERR, "a human holds this screen; pass force: true to stop it anyway",
+                        data={"code": "viewer_mismatch"})
         stopped = _bd_runtime.stop()
         return _ok(rid, {**_display_snapshot(), "stopped": stopped})
     except Exception as e:
@@ -158,7 +181,9 @@ def _(rid, params: dict) -> dict:
     from bots.desktop import runtime as _bd_runtime
     try:
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
-        if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
+        # Bind the profile before checking availability or reading its lease.
+        _bd_runtime.screen_provider()
+        if not _bd_runtime.screen_available():
             return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
         viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
         extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}
@@ -242,17 +267,21 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
-    viewer_id = str(params.get("viewer_id") or "").strip()
-    if not viewer_id:
-        return _err(rid, _DISPLAY_ERR, "viewer_id required")
-    if (refused := _foreign_viewer_id(rid, viewer_id)) is not None:
-        return refused
-    # A takeover is use, stamped before the lease is written: an idle check (here or in the screen's launcher)
-    # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
-    # the human who just took it.
-    _bd_runtime.touch_activity()
-    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
-    return _ok(rid, {"lease": _bd_lease.public_view(lease)})
+    try:
+        _bd_runtime.screen_provider()
+        viewer_id = str(params.get("viewer_id") or "").strip()
+        if not viewer_id:
+            return _err(rid, _DISPLAY_ERR, "viewer_id required")
+        if (refused := _foreign_viewer_id(rid, viewer_id)) is not None:
+            return refused
+        # A takeover is use, stamped before the lease is written: an idle check (here or in the screen's launcher)
+        # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
+        # the human who just took it.
+        _bd_runtime.touch_activity()
+        lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+        return _ok(rid, {"lease": _bd_lease.public_view(lease)})
+    except Exception as e:  # health: allow BLE001 -- RPC boundary: any failure is the error response, as in the sibling display handlers
+        return _err(rid, _DISPLAY_ERR, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @method("display.lease.release")
@@ -265,7 +294,10 @@ def _(rid, params: dict) -> dict:
     if viewer_id is not None and not params.get("force") and (refused := _foreign_viewer_id(rid, viewer_id)) is not None:
         return refused
     # Same atomicity as display.stop: the "is a human holding?" decision happens inside the transition.
-    lease = _bd_lease.release(viewer_id, unless_human=viewer_id is None and not params.get("force"))
+    try:
+        lease = _bd_lease.release(viewer_id, unless_human=viewer_id is None and not params.get("force"))
+    except (RuntimeError, OSError) as e:  # an unreadable screen.json or a lease that cannot be written
+        return _err(rid, _DISPLAY_ERR, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if viewer_id is None and lease.holder == _bd_lease.HUMAN:
         return _err(rid, _DISPLAY_ERR, "viewer_id required to release another viewer's lease (or pass force: true)",
                     data={"code": "viewer_mismatch"})

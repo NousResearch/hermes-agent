@@ -11,7 +11,7 @@ def test_a_device_action_ignores_this_machines_bot_desktop(monkeypatch):
 
     def human_has_it():
         raise lease.HumanHasControl("a person is driving this machine's screen")
-    monkeypatch.setattr(lease, "assert_agent_may_act", human_has_it)
+    monkeypatch.setattr(lease, "agent_admission", lambda drives_host: human_has_it())
     monkeypatch.setattr(runtime, "ensure_started_for_tool", lambda: (_ for _ in ()).throw(AssertionError("started")))
     monkeypatch.setattr(binding, "device_task_for", lambda task_id: "device-task" if task_id == "dev" else None)
     seen = []

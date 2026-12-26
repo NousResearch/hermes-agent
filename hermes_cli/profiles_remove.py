@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from pathlib import Path
 import shutil
 import stat
 import time
+
+logger = logging.getLogger(__name__)
 
 # A multiplexer answers a delete's rescan ``pending`` after 5 s and keeps tearing the profile down;
 # its gateway.lock reservation is released last, once the profile's writers are gone.
@@ -133,3 +136,22 @@ def _rmtree_with_retry(profile_dir: Path, onexc_handler) -> None:
                 time.sleep(0.3 * (attempt + 1))
     if last_exc is not None:
         raise last_exc
+
+
+def release_provider_screen(profile_dir: Path) -> bool:
+    """True when the profile (its home already in scope) is bound to a plugin provider's screen, which core
+    never stops: the binding is dropped here instead, and a screen it cannot inspect is left alone too.
+    A failure is logged, never fatal: the profile op is what the user asked for."""
+    from bots.desktop import lease
+    try:
+        binding = lease.binding()
+    except Exception as exc:
+        logger.warning("Could not inspect the Bot Desktop binding of %s: %s", profile_dir, exc, exc_info=True)
+        return True
+    if binding is None:
+        return False
+    try:
+        lease.unbind_screen()
+    except Exception as exc:
+        logger.warning("Could not drop the Bot Desktop binding of %s: %s", profile_dir, exc, exc_info=True)
+    return True

@@ -13,7 +13,6 @@ from types import SimpleNamespace
 
 
 def test_turn_start_session_checks_do_not_wait_for_queued_usage(tmp_path, monkeypatch):
-    from agent.compaction.conversation_compression_store import _session_was_rotated_by_compression
     from agent.system_prompt import is_bot_chat
     from gateway.session_execution import GatewaySessionAgentMixin
     from persistence_assembly import open_persistence, profile_scope
@@ -43,7 +42,6 @@ def test_turn_start_session_checks_do_not_wait_for_queued_usage(tmp_path, monkey
         def turn_start_reads():
             started = time.monotonic()
             assert is_bot_chat(agent) is False
-            assert _session_was_rotated_by_compression(db, "s1", db) is False
             assert GatewaySessionAgentMixin._current_message_count(execution) == 0
             took.append(time.monotonic() - started)
 

@@ -1,5 +1,6 @@
 import type { AttachedMediaResult } from '@hermes/shared'
 
+import { attachRequestTimeoutMs } from '@/hermes'
 import { pathLabel } from '@/lib/chat-runtime'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
@@ -52,7 +53,7 @@ export async function attachMediaForSession(
         content_base64: bytes.contentBase64,
         filename: bytes.filename,
         session_id: liveSessionId
-      })
+      }, attachRequestTimeoutMs(bytes.contentBase64.length))
     : await requestGateway<AttachedMediaResult>('media.attach', { path, session_id: liveSessionId })
 
   if (!result?.attached) {

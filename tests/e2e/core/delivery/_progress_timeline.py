@@ -27,7 +27,18 @@ boundaries, never from text (two turns may share their command and their whole a
   say whose a record is;
 * a post landing after a later turn's run start but not strictly after that turn's first model output
   cannot be attributed (the earlier turn's progress sender is only awaited after its slot is released)
-  and the timeline refuses to guess (``OwnershipUnresolved``); edits belong to their post.
+  and the timeline refuses to guess (``OwnershipUnresolved``); edits belong to their post;
+* a later turn's run may be live before the provider records its first request (its heartbeat ticks from
+  the run's start). It cannot be live before the earlier turn's last output when its first request
+  already carries that turn's whole exchange (one assistant message per earlier main request, each done):
+  ``ChatTurn.live_from``. A status-class post (``interim`` / ``plain``) while another turn may be live
+  before its first request is not the latest started turn's by default; nor is a post at an arrival's
+  exact timestamp or at a run start two turns share;
+* such a post is still resolved when it was EDITED and exactly one turn's run can be live both when it was
+  sent and at its last edit: only a run edits a message, and only one it sent itself (heartbeat, progress,
+  stream and final-reconcile edits; no gateway-level notice is edited), and an earlier run sends nothing
+  after a later run's first output. An unedited post there is refused: an unanchored, unedited status
+  send can also be a gateway notice that belongs to no turn.
 
 A follow-up queued behind an earlier turn on the same chat is timed from its own receipt, but the
 typing indicators it is credited with start only once the earlier turn's last record before the
@@ -132,6 +143,10 @@ class ChatTurn:
     t_in: float
     run_t: Optional[float]  # first model request carrying this turn's [in:<token>] as the newest user message
     out_t: Optional[float]  # earliest first output (done_t) among those requests
+    # earliest time this turn's run can be live: t_in, or later when its first request proves it ran after
+    # earlier turns' runs (``follows``: their message ids) had produced their last output
+    live_from: Optional[float] = None
+    follows: tuple[str, ...] = ()
 
 
 _IN_TOKEN = re.compile(r"\[in:([^\]\s]+)\]")
@@ -144,6 +159,20 @@ def _newest_user_token(request: dict) -> Optional[str]:
     return found.group(1) if found else None
 
 
+def _messages_by_user_token(request: dict) -> list[tuple[Optional[str], int]]:
+    """Per user message of the request: its [in:<token>] (or None) and how many assistant messages follow it
+    before the next user message."""
+    messages = [m for m in (request.get("body") or {}).get("messages") or [] if isinstance(m, dict)]
+    out: list[tuple[Optional[str], int]] = []
+    for m in messages:
+        if m.get("role") == "user":
+            found = _IN_TOKEN.search(str(m.get("content") or ""))
+            out.append((found.group(1) if found else None, 0))
+        elif m.get("role") == "assistant" and out:
+            out[-1] = (out[-1][0], out[-1][1] + 1)
+    return out
+
+
 def chat_turns(ops: list[dict], requests: list[dict]) -> list[ChatTurn]:
     """The chat's turns in receipt order, each with its agent run's first request and first output."""
     by_token: dict[str, list[dict]] = {}
@@ -151,31 +180,80 @@ def chat_turns(ops: list[dict], requests: list[dict]) -> list[ChatTurn]:
         token = _newest_user_token(r)
         if token and "t" in r:
             by_token.setdefault(token, []).append(r)
-    turns = []
-    for o in (o for o in ops if o["op"] == "inbound"):
+    inbound = [o for o in ops if o["op"] == "inbound"]
+    token_of = {}
+    for o in inbound:
         found = _IN_TOKEN.search(str(o.get("content") or ""))
-        reqs = by_token.get(found.group(1), []) if found else []
+        token_of[o["message_id"]] = found.group(1) if found else None
+    turns = []
+    for o in inbound:
+        token = token_of[o["message_id"]]
+        reqs = by_token.get(token, []) if token else []
         outs = [r["done_t"] for r in reqs if r.get("done_t") is not None]
-        turns.append(ChatTurn(o["message_id"], o["t"], min((r["t"] for r in reqs), default=None), min(outs, default=None)))
+        live_from, follows = o["t"], []
+        mains = sorted((r for r in reqs if r.get("kind") == "main"), key=lambda r: r["t"])
+        if mains:
+            for other, (prior, n_assistant) in ((m, x) for m in token_of for x in _messages_by_user_token(mains[0])
+                                                 if token_of[m] is not None and x[0] == token_of[m] != token):
+                done = [r.get("done_t") for r in by_token.get(prior, []) if r.get("kind") == "main"]
+                if done and n_assistant == len(done) and all(d is not None for d in done):
+                    live_from = max(live_from, max(done))
+                    follows.append(other)
+        turns.append(ChatTurn(o["message_id"], o["t"], min((r["t"] for r in reqs), default=None), min(outs, default=None),
+                              live_from, tuple(follows)))
     return turns
 
 
-def record_owner(post: dict, turns: list[ChatTurn]) -> Optional[str]:
-    """The message id of the turn that produced ``post``, or None when the journals cannot tell."""
+def _live_from(turn: ChatTurn) -> float:
+    return turn.t_in if turn.live_from is None else turn.live_from
+
+
+def _may_be_live(turn: ChatTurn, t: float, turns: list[ChatTurn]) -> bool:
+    """``turn``'s run may be live at ``t``: arrived, not before ``live_from``, and no later turn proven to run
+    after it has produced its first output yet."""
+    ended = any(turn.message_id in later.follows and later.out_t is not None and later.out_t < t for later in turns)
+    return turn.t_in <= t and _live_from(turn) <= t and not ended
+
+
+def _edited_owner(post: dict, turns: list[ChatTurn], edited_t: Optional[float]) -> Optional[str]:
+    """An edited post is its creator run's (only a run edits, and only its own sends): the one turn whose run
+    may be live when it was sent and at its last edit; an answer-class send also needs that run's request."""
+    if edited_t is None:
+        return None
+    t, answer = post["t"], _ROLE.get(post.get("via")) == ANSWER
+    owners = [turn for turn in turns if _may_be_live(turn, t, turns) and _may_be_live(turn, edited_t, turns)
+              and not (answer and (turn.run_t is None or turn.run_t > t))]
+    return owners[0].message_id if len(owners) == 1 and owners[0].t_in < t else None
+
+
+def record_owner(post: dict, turns: list[ChatTurn], edited_t: Optional[float] = None) -> Optional[str]:
+    """The message id of the turn that produced ``post``, or None when the journals cannot tell.
+
+    ``edited_t``: the time of the post's last edit, if it was edited."""
     t, anchor = post["t"], post.get("reply_to")
     for turn in turns:  # receipt acknowledgement, before the anchored turn's own run
         if anchor == turn.message_id and turn.t_in < t and (turn.run_t is None or t < turn.run_t):
             return turn.message_id
+    if any(turn.t_in == t for turn in turns):
+        return None  # at an arrival's own timestamp: before or after that arrival cannot be told
     received = [turn for turn in turns if turn.t_in < t]
     if len(received) <= 1:
         return received[0].message_id if received else None
     started = [turn for turn in received if turn.run_t is not None and turn.run_t < t]
     if not started:
-        return None
+        return _edited_owner(post, turns, edited_t)
     latest = max(started, key=lambda turn: turn.run_t or 0.0)
+    if any(turn is not latest and turn.run_t == latest.run_t for turn in started):
+        return None  # two runs share the latest start
     if any(turn.run_t is not None and turn.run_t < (latest.run_t or 0.0) for turn in turns) and (
             latest.out_t is None or t <= latest.out_t):
-        return None  # not strictly after the later turn's first output: an earlier turn's flush can land here
+        # not strictly after the later turn's first output: an earlier turn's flush can land here
+        return _edited_owner(post, turns, edited_t)
+    status = _ROLE.get(post.get("via")) != ANSWER
+    if any(turn is not latest and turn.t_in <= t and _live_from(turn) <= t and (turn.run_t is None or turn.run_t >= t)
+           and (status or turn.run_t == t) for turn in turns):
+        # another turn's run may already be live before the provider saw its first request
+        return _edited_owner(post, turns, edited_t)
     return latest.message_id
 
 
@@ -227,7 +305,11 @@ def timeline(gw: GatewayProcess, llm: FakeLLMServer, replay: Replay, *, fixture:
     journal = read_jsonl(gw.spool / "platform.jsonl")
     posts = {r["message_id"]: r for r in journal
              if r["kind"] == "post" and r["platform"] == platform and r["chat_id"] == chat_id}
-    owner = {mid: record_owner(post, turns) for mid, post in posts.items()}  # an edit is its post's
+    edited_t: dict[str, float] = {}
+    for r in journal:
+        if r["kind"] == "edit" and r["message_id"] in posts:
+            edited_t[r["message_id"]] = max(edited_t.get(r["message_id"], r["t"]), r["t"])
+    owner = {mid: record_owner(post, turns, edited_t.get(mid)) for mid, post in posts.items()}  # an edit is its post's
     shown = [r for r in journal if r["kind"] in ("post", "edit") and r["message_id"] in posts and r["t"] >= t0]
     visible = [r for r in shown if owner[r["message_id"]] == message_id]
     role = {}  # an edit is its post's: a heartbeat edited is still a heartbeat, a stream edited still the answer

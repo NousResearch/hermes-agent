@@ -227,10 +227,13 @@ def test_a_receipt_notice_anchored_to_a_waiting_turn_is_that_turns_acknowledgeme
     assert (b.evidence_ms, b.final_ms) == (1700, 3800), b
 
 
-@pytest.mark.parametrize("at", [2.505, 2.51])
+@pytest.mark.parametrize("at", [2.5, 2.505, 2.51])
 def test_a_record_the_journals_cannot_attribute_is_refused_not_guessed(tmp_path, at):
     # A record after B's run start (2.5 s) but not strictly after B's first model output (2.51 s) may be
-    # A's cancel-time progress flush or B's own: the timeline refuses rather than guess.
+    # A's cancel-time progress flush or B's own: the timeline refuses rather than guess. At B's run start
+    # itself too: B's run is live from its arrival (2.45 s) before the provider records its request, and a
+    # run sends unmarked notices before its first request (the real gateway credited B's pre-request
+    # heartbeat to A under the old rule: p30 delay-rb captures).
     turns = [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06), ("b", "sleep 2", "DONE result ready", 2.45, 2.5, 2.51)]
     records = [(0.3, "terminal: sleep 2"), (2.4, "DONE result ready", "in-a"), (at, "terminal: sleep 2"),
                (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-b")]
@@ -238,10 +241,9 @@ def test_a_record_the_journals_cannot_attribute_is_refused_not_guessed(tmp_path,
         _journal_case(tmp_path, records, turns)
 
 
-@pytest.mark.parametrize(("at", "owner"), [(2.5, "a"), (2.52, "b")])
+@pytest.mark.parametrize(("at", "owner"), [(2.44, "a"), (2.52, "b")])
 def test_records_around_a_later_turns_run_start_resolve_by_its_boundaries(tmp_path, at, owner):
-    # Up to B's run start a record can only be A's (B has produced nothing yet); strictly after B's first
-    # model output it is B's.
+    # Before B arrives a record can only be A's; strictly after B's first model output it is B's.
     turns = [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06), ("b", "sleep 2", "DONE result ready", 2.45, 2.5, 2.51)]
     records = [(0.3, "terminal: sleep 2"), (2.4, "DONE result ready", "in-a"), (at, "terminal: sleep 2"),
                (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-b")]

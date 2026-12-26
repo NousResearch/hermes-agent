@@ -4,8 +4,10 @@
 // on screen explaining why:
 // - the window's renderer process died (Chromium reason `crashed`, `oom`,
 //   `killed`) and the lifecycle reloaded it — the chat just blinks back;
-// - the previous run never reached a normal quit (crash, force-quit, the
-//   system ending the process, power loss) — the next launch looks like any other.
+// - the previous run never reached a normal quit (crash, force-quit, power
+//   loss) — the next launch looks like any other. An OS shutdown signal is not
+//   in that set on Linux: the tracker records SIGTERM/SIGHUP exits as intended
+//   before the process dies, so a reboot does not read as a crash.
 //
 // This module only RECORDS those facts and hands them to the renderer once.
 // It never uploads anything and never claims a cause it cannot know: Chromium's
@@ -13,6 +15,7 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import process from 'node:process'
 
 export const RUN_STATE_FILENAME = 'desktop-run-state.json'
 
@@ -88,11 +91,16 @@ export function createCrashRecoveryTracker(options: {
   version: string
   now?: () => number
   log?: (line: string) => void
+  /** Test seams for the Linux shutdown-signal wiring; default to the live process. */
+  platform?: string
+  onSignal?: (signal: string, listener: () => void) => void
+  exitProcess?: (code: number) => void
 }): CrashRecoveryTracker {
   const now = options.now ?? Date.now
   const log = options.log ?? (() => undefined)
   let pending: CrashRecoveryNotice[] = []
   let runStarted = false
+  let signalsArmed = false
 
   const write = (state: RunState) => {
     try {
@@ -113,6 +121,22 @@ export function createCrashRecoveryTracker(options: {
           startedAt: typeof previous.startedAt === 'number' ? previous.startedAt : null,
           version: typeof previous.version === 'string' ? previous.version : null
         })
+      }
+
+      // A Linux shutdown or logout ends the app with SIGTERM/SIGHUP without any
+      // quit path running, which would otherwise leave the marker at `running`
+      // and read as a crash on the next launch. Registering listeners takes over
+      // the default terminate, so the handler writes the marker itself (already
+      // synchronous) and exits; hard kills still leave the marker for the notice.
+      if (!signalsArmed && (options.platform ?? process.platform) === 'linux') {
+        signalsArmed = true
+        for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
+          const arm = options.onSignal ?? ((name, listener) => process.on(name as NodeJS.Signals, listener))
+          arm(signal, () => {
+            write({ state: 'clean', version: options.version })
+            ;(options.exitProcess ?? (code => process.exit(code)))(0)
+          })
+        }
       }
 
       runStarted = true

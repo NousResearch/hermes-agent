@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import logging
 import os
+import re
 import unicodedata
 from collections.abc import Callable
 from functools import partial
@@ -303,6 +304,34 @@ def _head_and_tail(text: str, cap: int, marker: str) -> str:
     return f"{text[:half]}\n{marker.format(hidden=len(text) - 2 * half)}\n{text[-half:]}"
 
 
+# ``KEY="several words"``: the shared redactor masks a value only up to its first space.
+_QUOTED_VALUE_RE = re.compile(
+    r"""(?<![\w.-])(?P<lead>(?:export[ \t]+)?[\w.-]++["']?[ \t]*[=:][ \t]*)(?P<value>"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')""")
+
+
+def _mask_quoted_phrase(match: re.Match[str]) -> str:
+    """Mask a quoted phrase whole when the redactor would mask the same key holding one word. A value that
+    runs a command stays: the person approving must see it."""
+    lead, value = match["lead"], match["value"]
+    joined = lead + "".join(value.split())
+    if len(value.split()) < 2 or "$(" in value or "`" in value or redact_approval_display(joined, force=True) == joined:
+        return match[0]
+    return f"{lead}***"
+
+
+def _redact_text(text: str) -> str:
+    return redact_approval_display(_QUOTED_VALUE_RE.sub(_mask_quoted_phrase, sanitize_display_text(text)), force=True)
+
+
+def _redact_diff(diff: str) -> str:
+    """``diff`` with secrets masked. Each run of added, removed or context lines is read without its
+    markers: ``-password=...`` is not a line that starts with a key, so the redactor would let it through."""
+    out: list[str] = []
+    for marker, run in itertools.groupby(diff.split("\n"), lambda line: line[:1] if line[:1] in ("+", "-", " ") else ""):
+        out += [marker + line for line in _redact_text("\n".join(line[len(marker):] for line in run)).split("\n")]
+    return "\n".join(out)
+
+
 def _file_diff(path: str, diff: str) -> dict:
     """The change as a client draws it (``ApprovalFileDiff``); ``diff`` is already redacted."""
     return {"path": redact_approval_display(path, force=True), "partial": len(diff) > _FILE_DIFF_MAX_CHARS,
@@ -338,7 +367,7 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
     elif body is None:
         body = payload
     # Redact BEFORE cutting: a secret sliced by the cut loses the prefix or ``KEY=`` that identifies it.
-    body = redact_approval_display(sanitize_display_text(body), force=True).rstrip("\n")
+    body = (_redact_diff if drawable else _redact_text)(body).rstrip("\n")
     file_diff = None
     if drawable:
         # A V4A patch's own header lines become context, so none can pose as a hunk header and hide a change.

@@ -1093,7 +1093,13 @@ def _watch_interval_scale() -> float:
     falls back to 1.0 so config trouble never stalls the watcher."""
     try:
         from hermes_cli.config import load_config
-        value = float((load_config().get("gateway") or {}).get("change_watch_interval_scale", 1.0))
+        cfg = load_config()
+        # Top-level spelling first, then the nested gateway: section. The config bridge lands
+        # top-level keys at the config root, so reading only the nested section missed them.
+        raw = cfg.get("change_watch_interval_scale")
+        if raw is None:
+            raw = (cfg.get("gateway") or {}).get("change_watch_interval_scale")
+        value = float(raw) if raw is not None else 1.0
     except Exception:  # health: allow BLE001 -- a config read must never end the watcher thread
         return 1.0
     return value if 0.05 <= value <= 120.0 else 1.0

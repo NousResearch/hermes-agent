@@ -1,7 +1,21 @@
 """Config knobs for gateway concurrency cadence: housekeeping tick/pool width and the
 change-watcher interval scale. Defaults must mirror the historical hardcoded constants."""
+import os
+from unittest.mock import patch
+
+import pytest
+
 from gateway.config import GatewayConfig
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+
+@pytest.fixture
+def isolated_home(tmp_path):
+    """Point HERMES_HOME at a temp dir with a minimal .env so load_gateway_config() reads a
+    canonical config.yaml instead of the operator's real home."""
+    (tmp_path / ".env").write_text("")
+    with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+        yield tmp_path
 
 
 def test_defaults_match_historical_constants():
@@ -32,3 +46,62 @@ def test_defaults_file_documents_the_knobs():
 def test_out_of_range_scale_falls_back():
     cfg = GatewayConfig.from_dict({"gateway": {"change_watch_interval_scale": 0.0}})
     assert cfg.change_watch_interval_scale == 1.0
+
+
+# --- Real boot path: canonical config.yaml must reach the knobs through the loader bridge.
+# These cover the blocking review finding: from_dict() parses the keys, but real YAML startup
+# only honours keys present in _TOPLEVEL_BRIDGE. Without the bridge, load_gateway_config()
+# silently returned defaults no matter what config.yaml said.
+
+_NESTED_YAML = """\
+gateway:
+  housekeeping_interval_seconds: 300
+  housekeeping_max_workers: 16
+  change_watch_interval_scale: 2.5
+"""
+
+_TOPLEVEL_YAML = """\
+housekeeping_interval_seconds: 300
+housekeeping_max_workers: 16
+change_watch_interval_scale: 2.5
+"""
+
+
+def test_nested_yaml_knobs_bridge_through_load_gateway_config(isolated_home):
+    from gateway.config import load_gateway_config
+    (isolated_home / "config.yaml").write_text(_NESTED_YAML)
+    cfg = load_gateway_config()
+    assert cfg.housekeeping_interval_seconds == 300
+    assert cfg.housekeeping_max_workers == 16
+    assert cfg.change_watch_interval_scale == 2.5
+
+
+def test_toplevel_yaml_knobs_bridge_through_load_gateway_config(isolated_home):
+    from gateway.config import load_gateway_config
+    (isolated_home / "config.yaml").write_text(_TOPLEVEL_YAML)
+    cfg = load_gateway_config()
+    assert cfg.housekeeping_interval_seconds == 300
+    assert cfg.housekeeping_max_workers == 16
+    assert cfg.change_watch_interval_scale == 2.5
+
+
+def test_absent_yaml_knobs_keep_historical_defaults(isolated_home):
+    from gateway.config import load_gateway_config
+    (isolated_home / "config.yaml").write_text("gateway:\n  multiplex_profiles: true\n")
+    cfg = load_gateway_config()
+    assert cfg.housekeeping_interval_seconds == 60
+    assert cfg.housekeeping_max_workers == 4
+    assert cfg.change_watch_interval_scale == 1.0
+
+
+def test_watch_interval_scale_reads_toplevel_spelling(isolated_home):
+    # The TUI watcher must honour the top-level spelling, not only the nested gateway: section.
+    from tui_gateway.change_watcher import _watch_interval_scale
+    (isolated_home / "config.yaml").write_text(_TOPLEVEL_YAML)
+    assert _watch_interval_scale() == 2.5
+
+
+def test_watch_interval_scale_reads_nested_spelling(isolated_home):
+    from tui_gateway.change_watcher import _watch_interval_scale
+    (isolated_home / "config.yaml").write_text(_NESTED_YAML)
+    assert _watch_interval_scale() == 2.5

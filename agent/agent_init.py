@@ -1809,7 +1809,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         if hasattr(_cc, _attr):
             setattr(_cc, _attr, _value)
     if cs.prepare_ahead and isinstance(_cc, ContextCompressor):
-        from agent.prepared_compaction import PreparedCompaction
+        from agent.compaction.prepared_compaction import PreparedCompaction
         _cc.prepared_compaction = PreparedCompaction()
     agent.compression_checkpoint_required = cs.checkpoint_required
     from agent.compaction.conversation_compression_checkpoint import _warn_checkpoint_required_without_capable_provider
@@ -1952,10 +1952,10 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/usage_anchor.py): last response's exact usage + transcript
-    # snapshot; invalidated on compaction/session switch so stale anchors never suppress compression.
+    # Usage anchors (agent/usage_anchor.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
+    "_turn_preflight_display_snapshot": None,
     "_request_pressure_anchored": False,  # whether the last pressure figure came from the anchor
     # Cumulative token usage for the session
     "session_prompt_tokens": 0,

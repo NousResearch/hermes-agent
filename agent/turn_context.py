@@ -60,14 +60,16 @@ def _str_attr(agent: Any, name: str) -> str:
 
 
 def _preflight_request_tokens(
-    agent: Any, messages: list[dict[str, Any]], system_prompt: str
+    agent: Any, messages: list[dict[str, Any]], system_prompt: str, *, anchored: bool = True
 ) -> int:
     """Token estimate for automatic preflight compression: a valid provider usage anchor,
-    else the checkpoint-pruned native wire payload, else the generic estimator."""
-    anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
-    agent._request_pressure_anchored = anchored is not None
-    if anchored is not None:
-        return anchored
+    else the checkpoint-pruned native wire payload, else the generic estimator. ``anchored=False``
+    skips the anchor (and leaves ``_request_pressure_anchored`` alone): the rough figure only."""
+    if anchored:
+        reading = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
+        agent._request_pressure_anchored = reading is not None
+        if reading is not None:
+            return reading
     tools = getattr(agent, "tools", None) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
@@ -1732,7 +1734,7 @@ def build_turn_context(
             agent, messages=messages, system_message=system_message,
             active_system_prompt=active_system_prompt, conversation_history=conversation_history,
             current_turn_user_idx=current_turn_user_idx, user_message=user_message,
-            effective_task_id=effective_task_id,
+            effective_task_id=effective_task_id, plugin_user_context=plugin_user_context,
         )
     except PreflightCompressionTimedOut as exc:
         _withdraw_refused_input(agent, exc, pending_cli_message)
@@ -1857,7 +1859,7 @@ def build_api_messages(
     replayed verbatim."""
     from agent.agent_runtime_helpers import fill_empty_non_final_wire_payload
     from agent.conversation_loop import _clone_message_for_send
-    from agent.replay_cleanup import canonicalize_replay_history
+    from agent.compaction.replay_cleanup import canonicalize_replay_history
 
     if getattr(agent, "_memory_note_superseded", False) and isinstance(plugin_user_context, str):
         plugin_user_context = without_memory_note(plugin_user_context)

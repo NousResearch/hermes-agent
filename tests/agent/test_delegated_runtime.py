@@ -613,7 +613,7 @@ class TestTraitsAndLifecycle:
         assert _delegated_runtime_skips_auto_compaction(SimpleNamespace(api_mode="delegated_hermes_compact")) is False
 
         # Prepared compaction uses the exact same supports_hermes_compaction trait.
-        from agent.prepared_compaction import PreparedCompaction
+        from agent.compaction.prepared_compaction import PreparedCompaction
 
         mgr = PreparedCompaction()
         comp = SimpleNamespace(

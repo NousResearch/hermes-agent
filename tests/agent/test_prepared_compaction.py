@@ -1,4 +1,4 @@
-"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/prepared_compaction.py).
+"""Opt-in prepared compaction (``compression.prepare_ahead``, agent/compaction/prepared_compaction.py).
 
 Behaviour contracts, with the summariser stubbed at its model boundary:
 
@@ -26,10 +26,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.prepared_compaction import PreparedCompaction
+from agent.compaction.prepared_compaction import PreparedCompaction
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session

@@ -54,6 +54,23 @@ def test_ask_rule_prompts_through_every_bypass_and_persists_per_rule(approvals_c
     mod.clear_session(mod.get_current_session_key())
 
 
+def test_saved_answer_for_one_rule_never_covers_another_in_the_same_command(approvals_config, monkeypatch):
+    approvals_config(mode="off", ask=["ssh *", "scp *"])
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    mod.approve_session(mod.get_current_session_key(), "ask_rule:ssh *")
+    prompts = []
+
+    def human(command, description, **kwargs):
+        prompts.append(description)
+        return "deny"
+
+    try:
+        result = mod.check_all_command_guards("ssh a uptime && scp f b:", "local", approval_callback=human)
+    finally:
+        mod.clear_session(mod.get_current_session_key())
+    assert result["approved"] is False and prompts == ["matches your approvals.ask rule 'scp *'"]
+
+
 def test_ask_rule_blocks_where_no_human_can_answer(approvals_config, monkeypatch):
     """cron_mode: approve waives the heuristic prompt, never an explicit ask rule; the same rule in
     an isolated container prompts (deny-style intent about what the agent may DO, not reach)."""

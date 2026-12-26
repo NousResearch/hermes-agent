@@ -7,12 +7,13 @@ description: "How to turn off legacy post-turn summaries and keep standard compr
 
 Micro-compaction can delay the end of a turn and invalidate the provider's
 prompt cache by rewriting earlier messages. It is off by default. Existing
-opt-ins still work, but `hermes doctor` now flags them in `config.yaml`.
+opt-ins still work, but `hermes doctor` now flags the effective opt-in. If a
+managed configuration enables it, ask the administrator to change it there.
 
 To stop these extra summaries, run `hermes config set compression.micro_compact false`
 and restart the agent. Leave `compression.enabled` and your thresholds unchanged.
-You can also remove `micro_compact_every_n_turns` and
-`micro_compact_defrag_threshold_tokens` from the `compression` section. They
+You can also remove `compression.micro_compact_every_n_turns` and
+`compression.micro_compact_defrag_threshold_tokens`. These settings
 have no effect when micro-compaction is off.
 
 This change does not undo earlier summaries or require a new session. See

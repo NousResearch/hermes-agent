@@ -35,6 +35,13 @@ KEPT_ON_LOOP = {
     ('gateway/session_cron.py', '_create'),
     # The routing index's one-time load in a fresh process.
     ('gateway/session_persistence.py', '_load_routing_rows_into'),
+    # The drain report's liveness predicate reads each live session's row to learn whether its
+    # conversation is over: a turn claimed and lost inside one epoch keeps its execution stamp
+    # forever (the stamp clears when execution returns, and a gateway that died mid-turn never
+    # got there), so a conversation that is over must not be counted as live work (#171456).
+    # It is paired, in one loop step, with loop-only state: the live entry's execution stamp and
+    # its task, which only the loop owns.
+    ('gateway/session_runtime_workers.py', '_conversations_over'),
 }
 # The hot paths: a running cron job's poll (every <= 2 s per job) and the FIFO claim's reads (every
 # turn). Their direct reads (the innermost caller of the store) must never be on the loop again.

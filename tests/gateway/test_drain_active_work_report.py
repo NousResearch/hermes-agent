@@ -2,12 +2,21 @@
 
 Before: ``hermes update`` printed "draining (up to 1875s)..." and then nothing for up to 30 minutes
 while the gateway waited on one cron job; neither surface said WHAT was being waited on.
+
+★ #171456: a conversation whose session ENDED must stop being named as in-flight work.
+  A turn claimed and lost inside ONE epoch kept its row ``started`` forever (the boot-time
+  epoch fence only demotes a claim from ANOTHER epoch), so every drain report named the dead
+  session, a normal restart waited on it indefinitely, and every admission queued behind it
+  stayed blocked. These cases pin the exact scenario: same-epoch turn death + session_reset +
+  a restart that must not be blocked.
 """
 
 import json
 import threading
 import time
 from types import SimpleNamespace
+
+import pytest
 
 import cron.scheduler as sched
 from gateway.run import GatewayRunner
@@ -99,3 +108,96 @@ def test_drain_progress_reporter_prints_holder_and_config_knob(tmp_path, monkeyp
     out.clear()
     tick()
     assert out and out[0].strip()
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ★ #171456 · a session that ENDED must not be named as in-flight work
+# ══════════════════════════════════════════════════════════════════════════
+#
+# ★ The storage half of this scenario (a claim of an ended session is demoted on recovery,
+#   and the admissions queued behind it run again) lives with the admission backend:
+#   tests/persistence_sqlite/authority/test_admission_ended_session.py
+# ★ What is pinned HERE is the live half: the stamp that made the drain report name it.
+
+
+
+def _authority_with_store(tmp_path):
+    """An authority with a real persistence handle — the drain report reads the rows."""
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_persistence import authority_persistence
+
+    authority = object.__new__(SessionAuthority)
+    authority.sessions = {}
+    authority.persistence = _store_for(tmp_path)
+    return authority
+
+
+def _store_for(tmp_path):
+    """A persistence handle over a temporary store."""
+    from hermes_constants import set_hermes_home_override
+    from persistence import ProfileScope
+    from persistence.sqlite import SQLiteBackend
+    from persistence_assembly import open_persistence, profile_scope
+
+    set_hermes_home_override(tmp_path)
+    scope = profile_scope()
+    persistence = open_persistence(scope)
+    persistence.ready()
+    return persistence
+
+
+def test_an_ended_session_is_not_named_as_in_flight_work(tmp_path, monkeypatch):
+    """★ The live side: a conversation the chat moved past loses its execution stamp, so the
+    drain report stops naming it and a restart is not held for it."""
+    from gateway.session_runtime_workers import executing_sessions
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    authority = _authority_with_store(tmp_path)
+
+    live = SimpleNamespace(
+        route='agent:mei:telegram:dm:1',
+        event_stream=SimpleNamespace(
+            execution={'authority_epoch': 17, 'execution_generation': 43,
+                       'admission_id': 'admission-1'},
+            turn_segments=('43', object()),
+            lock=threading.RLock()),
+        source=None,
+        detached=False,
+    )
+    authority.sessions['s1'] = live
+
+    class _Task:
+        def done(self):
+            return False
+
+    live.task = _Task()
+    # ★ The stamp alone made the session in-flight work.
+    assert [sid for sid, _, _ in executing_sessions(authority)] == ['s1']
+
+    # ★ ★ Now the row ends for a deliberate boundary (the conversation is over). Its stamp
+    #   can never be finished — nothing can continue that turn — so the drain report stops
+    #   naming it, and a restart is not held for it.
+    assert _end_the_conversation(authority, 's1', 'session_reset') is True
+
+    assert live.event_stream.execution  # ★ the stamp is still there: the fix does not touch it
+    # ★ It is no longer in-flight work → a restart is not held for it.
+    assert list(executing_sessions(authority)) == []
+
+
+def _end_the_conversation(authority, session_id, reason):
+    """End the session's row, as a /new or a daily rotation does.
+
+    ★ The row must exist first: the drain report reads it to learn whether the conversation
+    is over.
+    """
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    store.sessions.create(_new_session_spec(session_id))
+    store.sessions.end(session_id, reason)
+    return True
+
+
+def _new_session_spec(session_id):
+    """A session spec for the row the drain report will read."""
+    from persistence.conversation.sessions import NewSession
+    return NewSession(session_id=session_id, source='telegram')

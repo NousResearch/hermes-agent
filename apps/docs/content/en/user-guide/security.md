@@ -969,7 +969,7 @@ A provider plugin that drives Claude Code itself (for example the Claude Code su
 
 | Sandbox | Default Filter | Passthrough Override |
 |---------|---------------|---------------------|
-| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name; only allows safe-prefix vars through | ✅ Passthrough vars bypass both checks |
+| **execute_code** | Blocks vars containing `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `CREDENTIAL`, `PASSWD`, `AUTH` in name and the secrets installed non-platform plugins declare (`type: secret` settings, `requires_env` entries marked `secret`/`password`); only allows safe-prefix vars through | ✅ Passthrough vars bypass these checks |
 | **terminal** (local) | Blocks explicit Hermes infrastructure vars (provider keys, gateway tokens, tool API keys) and the secrets installed plugins declare (`type: secret` settings, `requires_env` entries marked `secret`/`password`) | ✅ Passthrough vars bypass the blocklist |
 | **terminal** (Docker) | No host env vars by default | ✅ Passthrough vars + `docker_forward_env` forwarded via `-e` |
 | **terminal** (SSH) | No host env vars by default | ✅ Passthrough vars forwarded via `SendEnv`; the remote `sshd_config` needs a matching `AcceptEnv` (see [SSH backend](configuration.mdx#ssh-backend)) |

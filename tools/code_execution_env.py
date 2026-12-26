@@ -18,6 +18,7 @@ from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
+from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
 
@@ -59,7 +60,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
-    omitted; (2) secret-substring names and Tier-1 names (``_is_always_strip``) are blocked; (3) safe prefixes pass,
+    omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
+    plugin-secret names are blocked; (3) safe prefixes pass,
     as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
@@ -81,6 +83,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     # Secret-source bootstrap tokens by the name the bound profile's config gives them
     # (``VAULT_SESSION``): the frozen Tier-1 set knows only the default names.
     bootstrap = _bootstrap_token_env_now()
+    # A plugin's own secrets, whatever their names look like; passthrough still admits one, as in the terminal.
+    plugin_secrets = plugin_secret_env()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
@@ -94,7 +98,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             continue
         # Tier 1 too: names with no secret-looking part (OP_SESSION, OP_CONNECT_HOST) would
         # otherwise ride in as a local session's opted-in toolchain names.
-        if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap:
+        if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap or k.upper() in plugin_secrets:
             continue
         if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED

@@ -3,7 +3,6 @@ import type { MutableRefObject } from 'react'
 import type { ClientSessionState, SessionRedirectResponse } from '@/app/types'
 import { runtimeTranslations } from '@/i18n/runtime'
 import type { ChatMessage } from '@/lib/chat-messages'
-import { setComposerDraft } from '@/store/composer'
 import { enqueueQueuedPrompt, getQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -55,13 +54,13 @@ interface SlashOutput {
 }
 
 export interface SessionCommandEnv<C extends { arg: string }> {
-  activeSessionIdRef: MutableRefObject<null | string>
   busyRef: MutableRefObject<boolean>
   destination: SubmissionDestination
   attachments?: SubmitTextOptions['attachments']
   prepareSlashMessage?: ReturnType<typeof createSlashMessage>
   onMessageAccepted?: () => void
-  /** A side send whose delivery is unknown: its command text (and unconsumed files) return to the draft. */
+  /** Text the user should have back (a side send whose delivery is unknown, the message /undo removed)
+   *  returns, with any unconsumed files, to the draft the command was typed in. */
   returnUnsent?: (text: string) => void
   requestGateway: GatewayRequest
   /** Legacy (non-owner) gateways still serve these through the slash worker. */
@@ -166,7 +165,7 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
 }
 
 export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCommandEnv<C>) {
-  const { activeSessionIdRef, busyRef, destination, requestGateway, submitPromptText, updateSessionState } = env
+  const { busyRef, destination, requestGateway, submitPromptText, updateSessionState } = env
 
   // Rewind the Nth newest user turn on the owner. Resolves to the receipt's rewound text, or
   // undefined after it already rendered why nothing was rewound.
@@ -345,11 +344,12 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return
         }
 
-        // Main's /undo: the removed message goes back into the composer it was typed in.
+        // Main's /undo: the removed message goes back into the composer it was typed in, which may be a
+        // split pane's or a chat the user has since left, so the foreground session is not consulted.
         const text = typeof rewound.content === 'string' ? rewound.content : (retryText(rewound.content) ?? '')
 
-        if (text.trim() && activeSessionIdRef.current === out.sessionId) {
-          setComposerDraft(text)
+        if (text.trim()) {
+          env.returnUnsent?.(text)
         }
 
         const undid = rewound.count === 1 ? copy().undidOne('1') : copy().undidOther(String(rewound.count))

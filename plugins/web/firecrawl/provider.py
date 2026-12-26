@@ -236,7 +236,12 @@ def _to_plain_object(value: Any) -> Any:
 
 
 def _normalize_result_list(values: Any) -> list[dict[str, Any]]:
-    return [p for p in map(_to_plain_object, values) if isinstance(p, dict)] if isinstance(values, list) else []
+    """Plain dict rows with ``title`` and ``description`` always strings, as in every other backend's
+    ``web_hit``. Firecrawl leaves them out (REST) or sends ``None`` (SDK ``model_dump``) when a page has none."""
+    if not isinstance(values, list):
+        return []
+    rows = [p for p in map(_to_plain_object, values) if isinstance(p, dict)]
+    return [{**row, "title": row.get("title") or "", "description": row.get("description") or ""} for row in rows]
 
 
 def _extract_web_search_results(response: Any) -> list[dict[str, Any]]:

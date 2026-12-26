@@ -1291,7 +1291,7 @@ class MCPServerTask:
         inputs, configured_header_names = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         self._sends_header_credentials = bool(configured_header_names)
-        url, headers = inputs
+        url, headers = inputs[:2]
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}
         mode = str(config.get("protocol", "auto")).lower().strip()

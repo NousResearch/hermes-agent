@@ -478,6 +478,36 @@ def _refuse_cross_origin_redirects(client):
     return client
 
 
+def _mtls_kwargs(base_url) -> dict[str, Any]:
+    """``{"verify": context}`` when ``agent.mtls`` is configured, else ``{}``. TLS resolution lives in
+    ``agent.ssl_verify``; the Anthropic SDK takes an ``http_client`` rather than ``verify=``."""
+    from agent.ssl_verify import mtls_settings, resolve_httpx_verify  # health: allow PLC0415 -- lazy like every client dependency here
+
+    if not mtls_settings():
+        return {}
+    from hermes_cli.config import get_custom_provider_tls_settings, load_config_readonly  # health: allow PLC0415 -- agent.mtls only
+
+    tls = get_custom_provider_tls_settings(str(base_url or ""), config=load_config_readonly())
+    return {"verify": resolve_httpx_verify(ca_bundle=tls.get("ssl_ca_cert"), ssl_verify=tls.get("ssl_verify"))}
+
+
+def _mtls_http_client(sdk, verify, timeout):
+    """An httpx client carrying ``verify``, built from the SDK's own default client.
+
+    ``DefaultHttpxClient`` keeps the SDK's transport tweaks (redirects, connection
+    limits); the explicit ``timeout`` matters because the SDK adopts a supplied
+    client's timeout whenever it differs from httpx's 5s default. Passing ``verify``
+    to a plain ``httpx.Client`` instead would silently cut every stream at 5s.
+    """
+    import httpx
+
+    client_cls = getattr(sdk, "DefaultHttpxClient", None) or httpx.Client
+    kwargs: dict[str, Any] = {"verify": verify}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return client_cls(**kwargs)
+
+
 def _base_client_kwargs(base_url, timeout) -> tuple[str, dict[str, Any]]:
     """Shared SDK constructor kwargs -> ``(normalized_base_url, kwargs)``. Retry is delegated to
     hermes's outer loop (``max_retries=0``): the SDK default of 2 uses its own backoff that ignores
@@ -513,6 +543,7 @@ def _build_anthropic_client_with_bearer_hook(
     kwargs["http_client"] = build_bearer_http_client(
         token_provider, timeout=kwargs["timeout"],
         sends_as_api_key=(lambda token: not _is_oauth_token(token)) if is_native_anthropic_host(base_url) else None,
+        **_mtls_kwargs(base_url),
     )
     kwargs["auth_token"] = "entra-id-bearer-via-http-hook"
     betas = _common_betas_for_base_url(normalized_base_url, drop_context_1m_beta=drop_context_1m_beta)
@@ -542,6 +573,10 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     SDK-sanctioned way to drop the other header, and unlike an attribute clear it survives
     ``with_options()``, which re-runs the constructor and re-reads the environment."""
     merged = dict(headers)
+    callers_transport = "http_client" in kwargs
+    if not callers_transport and (mtls := _mtls_kwargs(route or kwargs.get("base_url"))):
+        # mTLS (agent.mtls): the SDK takes an http_client, never a verify= argument.
+        kwargs["http_client"] = _mtls_http_client(sdk, mtls["verify"], kwargs.get("timeout"))
     if "api_key" in kwargs and "auth_token" not in kwargs:
         merged["Authorization"] = sdk.Omit()
     elif "auth_token" in kwargs and "api_key" not in kwargs:
@@ -553,7 +588,7 @@ def _new_sdk_client(sdk, kwargs: dict[str, Any], headers: dict[str, str], route:
     if merged:
         kwargs["default_headers"] = merged
     client = install_llm_response_hook(sdk.Anthropic(**kwargs))
-    if "http_client" in kwargs:  # the caller's transport (Entra bearer) keeps its own redirect policy
+    if callers_transport:  # the caller's transport (Entra bearer) keeps its own redirect policy
         return client
     return _refuse_cross_origin_redirects(client)
 

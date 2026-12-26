@@ -862,7 +862,7 @@ class ProviderProfile:
     responses_trusts_completed_status: bool = True  # False: a reasoning-only ``completed`` response continues
     responses_native_compaction: bool = True  # False: never send ``context_management``
     responses_profile_reasoning: bool = False  # True: ``reasoning`` = ``reasoning_payload`` + summary, no ``include``
-    message_carrier_opaque: str = ""  # top-level assistant key of an opaque reasoning blob (latest streamed wins)
+    message_carrier_opaque: str = ""  # top-level assistant key of an opaque reasoning blob (first streamed wins)
     message_carrier_text: str = ""  # top-level assistant key of readable reasoning text (streamed parts concatenate)
     replays_tool_call_signatures: bool = False  # tool calls keep Gemini ``extra_content`` signatures (by provider name)
 

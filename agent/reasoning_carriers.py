@@ -161,9 +161,10 @@ def carrier_record(assistant_message: Any) -> Optional[dict]:
 
 
 class StreamCarriers:
-    """Accumulates the carriers from streamed deltas: the latest signature / opaque blob per declared key (a
-    provider may send a new opaque before each tool call and expect only the latest back) and the concatenated
-    text of each declared text key. Keys are resolved once per stream."""
+    """Accumulates the carriers from streamed deltas: the latest signature, the first opaque blob per declared
+    key and the concatenated text of each declared text key. Keys are resolved once per stream. A reply with
+    several thinking blocks can stream one opaque blob per block; replaying only a later blob is rejected when
+    the server checks that the block before it is present, while the first blob (with all the text) is accepted."""
 
     def __init__(self) -> None:
         self.opaque_keys, self.text_keys = declared_carrier_keys()
@@ -177,7 +178,7 @@ class StreamCarriers:
         for key in self.opaque_keys:
             opaque = field(delta, key)
             if isinstance(opaque, str) and opaque:
-                self.opaque[key] = opaque
+                self.opaque.setdefault(key, opaque)
         for key in self.text_keys:
             text = field(delta, key)
             if isinstance(text, str) and text:

@@ -1,0 +1,24 @@
+name: trackcourier-io
+repo: https://github.com/ashishthedev/trackcourier-io-agent-plugin
+sha: fd49b123c720cbfbd7de09db51d9974f6984f479
+description: >-
+  Track shipments from Speed Post, DTDC, Delhivery, Blue Dart and other Indian couriers
+  through the hosted TrackCourier.io Streamable HTTP MCP server plus one skill. Portable
+  Agent Plugins v1 package (mcp.json + skills/), no plugin code. Every call needs a
+  sign-in: after installing with --enable, run hermes mcp login trackcourier-io and sign in
+  with Google.
+  No credentials are stored in the plugin. Disclosure: hosted-only connector; couriers and
+  tracking numbers go to api.trackcourier.io; each parcel tracked for the first time uses
+  one shipment of the person's TrackCourier.io account; all three tools set readOnlyHint,
+  so Hermes does not prompt for them, and the plugin sets no spend limit.
+maintainer: ashishthedev
+tier: community
+category: tools
+docs_url: https://api.trackcourier.io/blog/track-parcels-from-claude-and-chatgpt
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

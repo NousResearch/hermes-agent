@@ -553,6 +553,7 @@ describe('submission intent destinations', () => {
           handleSkinCommand: () => '',
           handoffSession: async () => ({ ok: true }),
           openMemoryGraph: vi.fn(),
+          openPickedSession: vi.fn(),
           refreshSessions: async () => undefined,
           startFreshSessionDraft: vi.fn()
         })
@@ -793,6 +794,7 @@ describe('submission intent destinations', () => {
         handleSkinCommand: () => '',
         handoffSession: async () => ({ ok: true }),
         openMemoryGraph: vi.fn(),
+        openPickedSession: vi.fn(),
         refreshSessions: async () => undefined,
         startFreshSessionDraft: vi.fn()
       })

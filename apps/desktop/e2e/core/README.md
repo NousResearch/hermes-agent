@@ -52,6 +52,9 @@ A small, deterministic Electron suite that guards three issue classes end to end
   the app without the active-work question and leaves a clean run state. A signal
   to the Wayland launcher alone, or one Ctrl-C in a terminal, also quits cleanly.
 
+- **Resume by name** — `resume-by-name.spec.ts`: `/resume <name>` and the
+  popped-out pet's mail icon leave the chosen chat on screen, a chat open in
+  another tab keeps its tab, and an unknown id leaves the current chat (#175892).
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3
   round trips + reload) never renders the other session's turn or a duplicate

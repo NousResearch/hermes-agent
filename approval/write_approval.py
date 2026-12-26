@@ -14,7 +14,6 @@ the write under
 
 from __future__ import annotations
 
-import difflib
 import json
 import logging
 import os
@@ -28,6 +27,7 @@ from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
+from utils.diff import unified_diff_text
 
 logger = logging.getLogger(__name__)
 
@@ -373,9 +373,8 @@ def _preview_op(payload, staged, history=None) -> tuple[str, Optional[str]]:
             new = folded
     else:
         new = payload.get("content" if action == "edit" else "file_content") or ""
-    diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
-                                fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
-    return ("".join(diff) or "(no textual change)"), action
+    diff = unified_diff_text(current, new, fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
+    return (diff or "(no textual change)"), action
 
 
 def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False,

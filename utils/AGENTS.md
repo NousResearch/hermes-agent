@@ -18,6 +18,7 @@ and it is never the fix for an import cycle.
 | `booleans.py` | parsing a boolean token, with the caller's default for anything else |
 | `path_containment.py` | whether one path lies inside another, lexically or resolved |
 | `path_safety.py` | a path checked before use: resolves inside a root, holds a literal `..`, holds control characters or line separators |
+| `diff.py` | the unified diff of two texts, with `diff -u`'s marker below a last line that has no newline |
 | `text.py` | characters that must not reach a terminal or a model: ANSI escapes, control characters, Unicode TAG and bidi controls; `strip_tool_metadata_text` predates test 3 and keeps its name |
 
 ## Before adding anything: three tests, all must pass

@@ -593,3 +593,21 @@ def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):
     assert "def first():\n    x = 1" in text
     assert "def second():\n    x = 2" in text
 
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_patch_diff_of_a_file_without_final_newline_keeps_both_lines(tmp_path, monkeypatch, mode):
+    """The old and the new last line were joined into one, ``-old+new`` (#175923)."""
+    _bind_local(monkeypatch, tmp_path)
+    target = tmp_path / "qa.txt"
+    target.write_bytes(b"first\nold")
+    if mode == "replace":
+        args = {"mode": "replace", "path": str(target), "old_string": "old", "new_string": "new"}
+    else:
+        args = {"mode": "patch", "patch": _make_v4a_update(str(target), ["old"], ["new"])}
+
+    result = _j(patch_tool(**args, task_id=f"no-final-newline-{mode}"))
+
+    assert not result.get("error"), result
+    assert target.read_bytes() == b"first\nnew"
+    marker = "\\ No newline at end of file"
+    assert result["diff"].splitlines()[-5:] == [" first", "-old", marker, "+new", marker]

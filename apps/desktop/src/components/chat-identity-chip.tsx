@@ -19,7 +19,7 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
-import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
+import { newSessionTitle, sessionTitle } from '@/lib/chat-runtime'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
@@ -66,7 +66,7 @@ function useChatIdentityChipInput({
   const resolvedSessionId = sessionId || storedId || runtimeId || ''
   const row = resolvedSessionId ? sessions.find(session => sessionMatchesStoredId(session, resolvedSessionId)) : undefined
   const scopedTitle = botChatScopes[resolvedSessionId]?.workspaceTabTitle
-  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || NEW_SESSION_TITLE)
+  const resolvedTitle = title || (row ? sessionTitle(row) : scopedTitle || newSessionTitle())
   const contributed = useChatHeaderIdentity({ sessionId: resolvedSessionId, title: resolvedTitle })
   const coreIdentity = useCoreAgentIdentity(resolvedSessionId)
 

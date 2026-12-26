@@ -678,7 +678,7 @@ async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
 
     Per ``SessionRepository.delete_many``: unknown ids are skipped (``deleted``
     reports what really happened), children are orphaned, active/archived rows
-    ARE deleted (hand-picked), on-disk cleanup is left to the next prune.
+    ARE deleted (hand-picked), and each deleted row's on-disk artifacts go with it.
 
     Compression chains are deleted whole: the sessions list shows one row per
     logical conversation carrying the chain *tip's* id, so deleting only that
@@ -700,7 +700,8 @@ async def bulk_delete_sessions_endpoint(body: BulkDeleteSessions):
         outcome = store.sessions.delete_many(
             body.ids, skip_guarded=True, include_compression_chain=True, media_root=_media_root())
         after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason="delete",
-                               primary=unique_ids[0] if len(unique_ids) == 1 else None)
+                               primary=unique_ids[0] if len(unique_ids) == 1 else None,
+                               sessions_dir=_session_files_dir(profile))
         return outcome.deleted, list(outcome.skipped_guarded)
 
     # skipped: rows a live turn/compression still owns; the UI must keep them listed

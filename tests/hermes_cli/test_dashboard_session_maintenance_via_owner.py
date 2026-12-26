@@ -120,6 +120,30 @@ async def test_a_bulk_delete_skips_a_chat_with_queued_work_and_deletes_the_rest(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('gateway', [True, False], ids=['owner', 'offline'])
+async def test_a_bulk_delete_scrubs_the_deleted_chats_files_only(home, gateway):
+    """A row-only bulk delete left ``request_dump_<id>_*.json`` (full request bodies) and the older
+    ``session_<id>.json`` snapshot readable after the user removed the chat (#55088, #60207)."""
+    sessions_dir = home.path / 'sessions'
+    sessions_dir.mkdir(exist_ok=True)
+    files = {sid: [sessions_dir / name for name in (f'session_{sid}.json', f'{sid}.jsonl', f'request_dump_{sid}_1.json')]
+             for sid in ('picked', 'kept')}
+    for path in files['picked'] + files['kept']:
+        path.write_text('{}', encoding='utf-8')
+    owner = ProfileOwnership()
+    if gateway:
+        owner.reserve([home.path])
+    try:
+        result = await routes.bulk_delete_sessions_endpoint(BulkDeleteSessions(ids=['picked'], profile=None))
+    finally:
+        if gateway:
+            owner.release(home.path)
+    assert result['deleted'] == 1 and bool(home.calls) is gateway
+    assert not any(path.exists() for path in files['picked'])
+    assert all(path.exists() for path in files['kept'])
+
+
+@pytest.mark.asyncio
 async def test_delete_empty_under_a_gateway_is_run_by_the_owner(owned):
     assert await routes.delete_empty_sessions_endpoint(profile=None) == {'ok': True, 'deleted': 1}
     assert session_row(owned.handle, 'empty') is None and session_row(owned.handle, 'kept') is not None

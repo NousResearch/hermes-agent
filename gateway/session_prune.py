@@ -94,7 +94,7 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
                                              media_root=media_root)
         unique = list(dict.fromkeys(named_ids))
         after_sessions_removed(store, store.scope.profile_dir, outcome.removed_ids, reason='delete',
-                               primary=unique[0] if len(unique) == 1 else None)
+                               primary=unique[0] if len(unique) == 1 else None, sessions_dir=sessions_dir)
         return outcome
 
     def delete_empty():  # the dashboard's delete-empty sweep

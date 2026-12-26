@@ -1776,8 +1776,7 @@ button.portal-section-title:hover {
   color: var(--portal-sidebar-agent-subtitle-open);
 }
 
-/* The card's end (1250:37611): the menu, a new chat with the agent, then the disclosure. The caret
-   stays at rest; the menu and the plus appear on hover or focus. */
+/* Keep the agent menu visible: it is the sidebar entry point for creating a project. */
 .portal-sidebar :is(.portal-agent-collapse, .portal-agent-new, .portal-agent-menu-trigger) {
   width: var(--portal-target-min);
   height: var(--portal-target-min);
@@ -1785,13 +1784,15 @@ button.portal-section-title:hover {
   margin-inline-start: var(--portal-sidebar-agent-action-gap);
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-tertiary);
+}
+
+.portal-sidebar .portal-agent-new {
   opacity: 0;
 }
 
 .portal-sidebar
   [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
-  :is(.portal-agent-new, .portal-agent-menu-trigger),
-.portal-sidebar .portal-agent-collapse,
+  .portal-agent-new,
 /* A new chat still being created stays shown, so the pointer leaving the card cannot hide the
    only sign the click landed. */
 .portal-sidebar .portal-agent-new[data-creating] {
@@ -1842,12 +1843,8 @@ button.portal-section-title:hover {
   outline-offset: var(--portal-focus-ring-offset);
 }
 
-/* No hover on touch: the menu shows and carries the new chat, so the plus steps aside. */
+/* On touch the menu also carries New chat. */
 @media (hover: none), (pointer: coarse) {
-  .portal-sidebar :is(.portal-agent-collapse, .portal-agent-menu-trigger) {
-    opacity: 1;
-  }
-
   .portal-sidebar .portal-agent-new {
     display: none;
   }
@@ -1880,8 +1877,7 @@ button.portal-section-title:hover {
   );
 }
 
-/* With a pointer, the menu and new chat stand over the count's end instead of taking room from it,
-   the way a chat row's actions replace its age; the name gives way to them only while they show. */
+/* Reserve the action slots so the visible menu cannot cover the chat count in compact rows. */
 @media (hover: hover) and (pointer: fine) {
   :root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading'] :is(.portal-agent-new, .portal-agent-menu-trigger) {
     position: absolute;
@@ -1905,17 +1901,7 @@ button.portal-section-title:hover {
     );
   }
 
-  :root[data-portal-sidebar]
-    .portal-sidebar
-    [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
-    .portal-agent-subtitle {
-    opacity: 0;
-  }
-
-  :root[data-portal-sidebar]
-    .portal-sidebar
-    [data-slot='agent-heading']:is(:hover, :has(:focus-visible), :has(.portal-agent-menu-trigger[data-state='open']))
-    .portal-agent-text {
+  :root[data-portal-sidebar] .portal-sidebar [data-slot='agent-heading'] .portal-agent-text {
     padding-inline-end: calc(2 * (var(--portal-target-min) + var(--portal-sidebar-agent-action-gap)));
   }
 }

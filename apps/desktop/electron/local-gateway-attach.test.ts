@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { ensureLocalGateway } from './local-gateway'
-import { attachRunningLocalGateway, installedCommit } from './local-gateway-attach'
+import { attachRunningLocalGateway, installedCommit, profileBeforeConnect } from './local-gateway-attach'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
 const COMMIT = 'c'.repeat(40)
@@ -48,7 +48,7 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   const serveVerdict = (verdict: object) => serve(request => ({ ok: true, protocol: 1, id: request.id, result: verdict }))
 
   const attach = (query: Partial<Parameters<typeof attachRunningLocalGateway>[0]> = {}) =>
-    attachRunningLocalGateway({ git: () => 'git', hermesHome: home, installRoot, profile: null, ...query }, line => logged.push(line), () => attachedCount++)
+    attachRunningLocalGateway({ env: {}, git: () => 'git', hermesHome: home, installRoot, profile: null, ...query }, line => logged.push(line), () => attachedCount++)
 
   beforeEach(async () => {
     home = await shortSocketTmpDir('gw-attach-')
@@ -90,6 +90,50 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
 
     expect((await attach({ profile }))?.gatewayEndpoint).toMatchObject({ profile_id: work, control_home: home })
     expect(asked[0].params).toEqual({ home: work })
+  })
+
+  // `_under_gateway_supervisor` (hermes_cli/main.py) decides this for the `gateway ensure` child.
+  it.each([
+    ['INVOCATION_ID, as a systemd desktop session sets it', { INVOCATION_ID: 'a1b2' }, null, false],
+    ['HERMES_SUPERVISED_CHILD', { HERMES_SUPERVISED_CHILD: '1' }, null, false],
+    ['HERMES_S6_SUPERVISED_CHILD', { HERMES_S6_SUPERVISED_CHILD: '1' }, null, false],
+    ['HERMES_GATEWAY_EXTERNAL_SUPERVISOR', { HERMES_GATEWAY_EXTERNAL_SUPERVISOR: ' Yes ' }, null, false],
+    ['HERMES_GATEWAY_PROFILE_PIN', { HERMES_GATEWAY_PROFILE_PIN: 'on' }, null, false],
+    ['a marker that is switched off', { HERMES_GATEWAY_EXTERNAL_SUPERVISOR: '0', INVOCATION_ID: '' }, null, true],
+    ['a marker, but a profile named by --profile', { INVOCATION_ID: 'a1b2' }, 'work', true]
+  ])('picks the profile `gateway ensure` would under %s', async (_case, env, profile, asksWork) => {
+    const work = path.join(home, 'profiles', 'work')
+    await fs.mkdir(work, { recursive: true })
+    await fs.chmod(path.dirname(work), 0o700)
+    await fs.chmod(work, 0o700)
+    await fs.writeFile(path.join(home, 'active_profile'), 'work\n')
+    const expected = asksWork ? work : home
+    await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }))
+
+    expect((await attach({ env, profile }))?.gatewayEndpoint.profile_id).toBe(expected)
+    expect(asked.map(request => request.params.home)).toEqual([expected])
+  })
+
+  it('names the profile a window opens on only where `gateway ensure` would serve that one', async () => {
+    const before = (profile: null | string, routed: string, env = {}) => profileBeforeConnect({ env, hermesHome: home, profile }, routed)
+    expect(before(null, 'default')).toBe('default')
+
+    await fs.writeFile(path.join(home, 'active_profile'), 'work\n')
+    // Desktop routes as `default`, `ensure` serves `work`: neither one's saved chats may show early.
+    expect(before(null, 'default')).toBeNull()
+    expect(before(null, 'default', { INVOCATION_ID: 'a1b2' })).toBe('default')
+    expect(before('default', 'default')).toBe('default')
+    expect(before('coder', 'coder')).toBe('coder')
+  })
+
+  it.each(['Work', 'no such!', '../work', 'gone', 'hermes'])('leaves a saved active_profile of %j to `gateway ensure`', async saved => {
+    // A reserved name is refused even where its folder predates the rule.
+    await fs.mkdir(path.join(home, 'profiles', 'hermes'), { recursive: true, mode: 0o700 })
+    await fs.writeFile(path.join(home, 'active_profile'), saved)
+    await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }))
+
+    expect(await attach()).toBeNull()
+    expect(asked).toEqual([])
   })
 
   it('asks the private root gateway when a non-default profile dir is 0775 (umask 0002) with no socket of its own', async () => {

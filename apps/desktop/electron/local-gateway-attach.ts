@@ -13,7 +13,7 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
@@ -25,26 +25,59 @@ import { type GatewayEndpoint, localGatewayConnection, privateNode, reservedHome
 export const ATTACH_DEADLINE_MS = 1_000
 const MAX_REPLY_CHARS = 512 * 1024
 const PROFILE_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/
+/** `_RESERVED_NAMES` in `hermes_cli/profiles.py`, without `default`: the CLI refuses them. */
+const RESERVED_NAMES = new Set(['hermes', 'root', 'sudo', 'test', 'tmp'])
 
 export interface RunningGatewayQuery {
   hermesHome: string
-  /** The profile `--profile` names; null follows the saved `active_profile`, as the CLI does. */
+  /** The profile `--profile` names; null follows the saved `active_profile` where the CLI does. */
   profile: null | string
+  /** The environment `gateway ensure` would inherit. */
+  env?: NodeJS.ProcessEnv
   /** The install root of the backend this app would start. */
   installRoot: null | string | undefined
   git: () => null | string
 }
 
+/** `_under_gateway_supervisor` in `hermes_cli/main.py`: with any of these set, `hermes gateway ensure` without
+ *  `--profile` runs the root home whatever `active_profile` says. A systemd desktop session hands its apps
+ *  INVOCATION_ID. */
+function ignoresSavedProfile(env: NodeJS.ProcessEnv): boolean {
+  return (
+    Boolean(env.HERMES_SUPERVISED_CHILD || env.HERMES_S6_SUPERVISED_CHILD || env.INVOCATION_ID) ||
+    [env.HERMES_GATEWAY_EXTERNAL_SUPERVISOR, env.HERMES_GATEWAY_PROFILE_PIN].some(value =>
+      ['1', 'on', 'true', 'yes'].includes((value ?? '').trim().toLowerCase())
+    )
+  )
+}
+
+/** The profile `hermes gateway ensure` runs without `--profile`. The name is as saved: not yet known to be valid. */
+function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
+  try {
+    return (ignoresSavedProfile(env) ? '' : readFileSync(path.join(rootHome, 'active_profile'), 'utf8').trim()) || 'default'
+  } catch {
+    return 'default'
+  }
+}
+
+/** `routed`, the profile this launch routes as, when `gateway ensure` would serve that one too; else null, and the
+ *  window shows no saved chats until the connection says whose they are. */
+export function profileBeforeConnect(
+  { hermesHome, profile, env = process.env }: Pick<RunningGatewayQuery, 'env' | 'hermesHome' | 'profile'>,
+  routed: string
+): null | string {
+  return profile || unnamedProfile(hermesHome, env) === routed ? routed : null
+}
+
 /** The home `hermes [--profile P]` runs (canonical + raw child under `rootHome`), or null when only the CLI can say. */
 async function profileHome(
-  hermesHome: string,
-  rootHome: string,
-  profile: null | string
+  { hermesHome, profile, env = process.env }: RunningGatewayQuery,
+  rootHome: string
 ): Promise<null | { home: string; rawDir: string }> {
   if (path.basename(path.dirname(hermesHome)) === 'profiles') {return null}
-  const name = profile || (await fs.readFile(path.join(rootHome, 'active_profile'), 'utf8').catch(() => '')).trim() || 'default'
+  const name = profile || unnamedProfile(rootHome, env)
 
-  if (!PROFILE_NAME.test(name)) {return null}
+  if (!PROFILE_NAME.test(name) || RESERVED_NAMES.has(name)) {return null}
   const rawDir = name === 'default' ? rootHome : path.join(rootHome, 'profiles', name)
 
   return { home: name === 'default' ? rootHome : await reservedHome(rawDir), rawDir }
@@ -204,7 +237,7 @@ export async function attachRunningLocalGateway(query: RunningGatewayQuery, log:
 
   try {
     const rootHome = await reservedHome(query.hermesHome)
-    const resolved = await profileHome(query.hermesHome, rootHome, query.profile)
+    const resolved = await profileHome(query, rootHome)
 
     if (!resolved || await anyProfileRunsElsewhere(rootHome)) {return null}
     const { home, rawDir } = resolved

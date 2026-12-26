@@ -1962,6 +1962,12 @@ auxiliary:
                                # CPU-bound encode step so a video-frame fan-out can't saturate
                                # every core and starve the event loop; LLM calls stay fully
                                # concurrent. Minimum 1; values < 1 are ignored.
+    max_dimension: 1568        # long-edge px cap applied BEFORE the first upload to the
+                               # auxiliary vision model (aspect kept, region crops are taken
+                               # first at full resolution). Providers downsample anyway
+                               # (Anthropic to 1568px), so this mostly saves upload time and
+                               # avoids the >5 MB reject-and-retry round trip. 0 = send the
+                               # original first and shrink only after a size rejection.
 
   # Dangerous command approval classifier
   approval:

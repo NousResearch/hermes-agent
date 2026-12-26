@@ -8,7 +8,10 @@ model (multimodal tool-result envelope) or are described by the auxiliary vision
 
 import base64
 import asyncio
+import hashlib
 import json
+import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 import logging
@@ -46,6 +49,7 @@ from tools.vision_tools_history_budget import (
     resolve_repeat_cap as _resolve_repeat_cap,
     resolve_embed_target_bytes as _resolve_embed_target_bytes,
 )
+from tools import vision_tools_image_prep
 from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
     _VISION_MAX_VALIDATED_FRAME_COUNT,
@@ -374,6 +378,15 @@ _EMBED_MAX_DIMENSION = 1568
 # Target when auto-resizing after a provider size rejection (retry once).
 _RESIZE_TARGET_BYTES = 5 * 1024 * 1024
 
+
+def _resolve_aux_max_dimension() -> int:
+    """Long-edge cap for images sent to the auxiliary vision model: HERMES_VISION_MAX_DIMENSION →
+    ``auxiliary.vision.max_dimension`` → 1568 (Anthropic's own downsample size; OpenAI's high-detail
+    tiling lands below it). ``0`` sends the original first and only shrinks after a size rejection."""
+    val = _read_vision_setting("HERMES_VISION_MAX_DIMENSION", "max_dimension", int, minimum=0)
+    return _EMBED_MAX_DIMENSION if val is None else val
+
+
 _SIZE_ERROR_HINTS = (
     "too large", "payload", "413", "content_too_large",
     "request_too_large", "exceeds", "size limit",
@@ -427,6 +440,53 @@ def _import_pillow_for_resize():
     return Image
 
 
+def _pillow_has_webp() -> bool:
+    """Whether this Pillow build can encode WebP (a compiled-in codec, absent on minimal builds)."""
+    global _PILLOW_WEBP
+    if _PILLOW_WEBP is None:
+        try:
+            from PIL import features  # health: allow PLC0415 -- Pillow is an optional, lazily installed extra
+        except ImportError:
+            _PILLOW_WEBP = False
+        else:
+            _PILLOW_WEBP = bool(features.check("webp"))
+    return _PILLOW_WEBP
+
+
+_PILLOW_WEBP: Optional[bool] = None
+
+
+def _route_accepts_webp() -> bool:
+    """Whether the active route decodes WebP (the managed llama-server's stb_image does not)."""
+    return "image/webp" in vision_tools_image_prep._supported_media_types()
+
+
+def _has_real_alpha(img) -> bool:
+    """True when ``img`` carries transparency a viewer would see (an all-opaque RGBA is False)."""
+    if img.mode in ("RGBA", "LA", "PA", "RGBa", "La"):
+        try:
+            return img.getchannel("A").getextrema()[0] < 255
+        except (ValueError, OSError):  # no readable alpha band: assume it matters
+            return True
+    return img.mode == "P" and "transparency" in img.info
+
+
+def _fit_long_edge(Image, img, max_dimension: Optional[int]):
+    """``img`` resampled once so its long edge is ``max_dimension`` (aspect kept); unchanged when it
+    already fits. JPEG sources decode DCT-reduced first (``draft``), and ``reducing_gap`` does the
+    bulk of a large shrink as a cheap integer box-reduce before the Lanczos pass."""
+    if not max_dimension or max(img.size) <= max_dimension:
+        return img
+    w, h = img.size
+    scale = max_dimension / max(w, h)
+    target = (max(1, round(w * scale)), max(1, round(h * scale)))
+    if getattr(img, "format", None) == "JPEG" and img.mode in ("RGB", "L"):
+        img.draft(img.mode, target)  # never below target; a no-op once decoded
+    if img.mode in ("P", "PA", "1"):  # resize() is NEAREST-only for these modes
+        img = img.convert("RGBA" if img.mode == "PA" or "transparency" in img.info else "RGB")
+    return img.resize(target, Image.LANCZOS, reducing_gap=3.0)
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -446,6 +506,13 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     MB byte cap. force_jpeg: Re-encode as JPEG even for PNG input when a resize is needed. History-reuse
     embeds (#92699) opt in so a text-heavy screenshot keeps its readable resolution and shrinks via JPEG
     quality instead. Images already under both caps are returned unchanged (still PNG).
+
+    An image over ``max_dimension`` is resampled ONCE straight to the cap before any encode: encoding at
+    the oversize dims first only burned full-resolution encodes that ``dims_ok`` then discarded, and
+    halving overshot the cap (a 4123px print design landed at 1030px, not 1568px). A lossy re-encode of
+    an image with real transparency goes to WebP (alpha kept) rather than JPEG, whose RGB conversion
+    paints every transparent pixel with its hidden colour (usually black) — when the active route
+    can't take WebP it stays PNG.
     """
     file_size = image_path.stat().st_size
     estimated_b64 = (file_size * 4) // 3 + 100  # base64 ~4/3 + data URL header
@@ -468,27 +535,43 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                 max_base64_bytes / (1024 * 1024), max_dimension)
     # JPEG for photos (smaller), PNG for transparency — unless force_jpeg.
     is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
-    pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     try:
         img = Image.open(image_path)
+        orig_dims = (img.width, img.height)
+        img = _fit_long_edge(Image, img, max_dimension)
     except Exception as exc:
         logger.info("Pillow cannot open image for resizing: %s", exc)
         return _raw()
 
-    # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
-        img = img.convert("RGB")
-    quality_steps = (None,) if is_png else (85, 70, 50)
-    orig_dims = prev_dims = (img.width, img.height)
+    if is_png:
+        pil_format, out_mime = "PNG", "image/png"
+    elif _has_real_alpha(img):
+        # Lossy WITH alpha: JPEG would paint transparent pixels with their hidden RGB.
+        if _route_accepts_webp() and _pillow_has_webp():
+            pil_format, out_mime = "WEBP", "image/webp"
+            if img.mode != "RGBA":
+                img = img.convert("RGBA")
+        else:
+            pil_format, out_mime, is_png = "PNG", "image/png", True
+    else:
+        pil_format, out_mime = "JPEG", "image/jpeg"
+        # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
+        if img.mode not in {"RGB", "L"}:
+            img = img.convert("RGB")
+    # WebP: two quality steps and libwebp method 1 (the default 4 costs ~2x the CPU for ~5% smaller files).
+    quality_steps = (None,) if is_png else (80, 60) if pil_format == "WEBP" else (85, 70, 50)
+    save_kwargs = {"method": 1} if pil_format == "WEBP" else {}
+    prev_dims = (img.width, img.height)
     candidate = None
+    factor = 0.5
 
     def _record_scale(w: int, h: int) -> None:
         if scale_out is not None and (w, h) != orig_dims:
             scale_out.update(orig_width=orig_dims[0], orig_height=orig_dims[1], new_width=w, new_height=h)
     for attempt in range(5):
         if attempt > 0:
-            # Halve, then re-derive from whichever axis hit the 64px floor so both shrink equally.
-            new_w, new_h = max(int(img.width * 0.5), 64), max(int(img.height * 0.5), 64)
+            # Shrink by ``factor``, then re-derive from whichever axis hit the 64px floor so both shrink equally.
+            new_w, new_h = max(int(img.width * factor), 64), max(int(img.height * factor), 64)
             if new_w == 64 and img.width > 0:
                 new_h = max(int(img.height * (64 / img.width)), 64)
             elif new_h == 64 and img.height > 0:
@@ -501,13 +584,18 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         dims_ok = max_dimension is None or max(img.width, img.height) <= max_dimension
         for q in quality_steps:
             buf = BytesIO()
-            img.save(buf, format=pil_format, **({} if q is None else {"quality": q}))
+            img.save(buf, format=pil_format, **save_kwargs, **({} if q is None else {"quality": q}))
             candidate = f"data:{out_mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
             if len(candidate) <= max_base64_bytes and dims_ok:
                 logger.info("Auto-resized image fits: %.1f MB (quality=%s, %dx%d)",
                             len(candidate) / (1024 * 1024), q, img.width, img.height)
                 _record_scale(img.width, img.height)
                 return candidate
+            if pil_format == "WEBP" and len(candidate) > 2.5 * max_base64_bytes:
+                break  # WebP encodes are slow and its quality ladder can't close a 2.5x gap: shrink pixels
+        # Bytes track pixel area, so aim the next size at the budget (with margin) instead of halving
+        # blindly — halving lands far below what fits. Clamped so each step makes real progress.
+        factor = 0.5 if not dims_ok else min(0.85, max(0.25, 0.95 * (max_base64_bytes / len(candidate)) ** 0.5))
     if candidate is None:
         return _raw()
     logger.warning("Auto-resize could not fit image under %.1f MB (best: %.1f MB)",
@@ -646,6 +734,81 @@ class _PreparedImage(NamedTuple):
     crop_offset: dict
 
 
+class _EncodedImage(NamedTuple):
+    """A finished vision payload: the data URL plus the disclosures the result text needs."""
+    data_url: str
+    size_bytes: int
+    scale_info: dict
+    crop_offset: dict
+
+
+# Encoded-payload cache. QC loops ask several questions about the same multi-MB print file; each
+# call re-decoded, re-validated, re-resampled and re-encoded identical pixels. Keyed by a digest of
+# the RESOLVED bytes (not path+mtime): resolution and its access checks still run on every call, an
+# edit can never be served stale (mtime granularity can miss a rewrite), and a hit needs the caller
+# to already hold the identical bytes, so nothing crosses sessions or profiles. Bounded both ways.
+_PAYLOAD_CACHE_MAX_ENTRIES = 32
+_PAYLOAD_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_payload_cache: "OrderedDict[tuple, _EncodedImage]" = OrderedDict()
+_payload_cache_bytes = 0
+_payload_cache_lock = threading.Lock()
+
+
+def _clear_payload_cache() -> None:
+    global _payload_cache_bytes
+    with _payload_cache_lock:
+        _payload_cache.clear()
+        _payload_cache_bytes = 0
+
+
+async def _payload_cache_key(lane: str, data: bytes, region: Any, params: tuple) -> tuple:
+    """Everything that shapes the payload: lane, source bytes, crop, size caps, accepted formats."""
+    digest = await asyncio.to_thread(lambda: hashlib.blake2b(data, digest_size=20).digest())
+    formats = tuple(sorted(vision_tools_image_prep._supported_media_types()))
+    return lane, digest, json.dumps(region, default=str), params, formats
+
+
+def _payload_cache_get(key: tuple) -> Optional[_EncodedImage]:
+    with _payload_cache_lock:
+        hit = _payload_cache.get(key)
+        if hit is not None:
+            _payload_cache.move_to_end(key)
+    if hit is None:
+        return None
+    return hit._replace(scale_info=dict(hit.scale_info), crop_offset=dict(hit.crop_offset))
+
+
+def _payload_cache_put(key: tuple, encoded: _EncodedImage) -> None:
+    global _payload_cache_bytes
+    size = len(encoded.data_url)
+    if size > _PAYLOAD_CACHE_MAX_BYTES // 4:
+        return
+    stored = encoded._replace(scale_info=dict(encoded.scale_info), crop_offset=dict(encoded.crop_offset))
+    with _payload_cache_lock:
+        old = _payload_cache.pop(key, None)
+        if old is not None:
+            _payload_cache_bytes -= len(old.data_url)
+        _payload_cache[key] = stored
+        _payload_cache_bytes += size
+        while _payload_cache and (len(_payload_cache) > _PAYLOAD_CACHE_MAX_ENTRIES
+                                  or _payload_cache_bytes > _PAYLOAD_CACHE_MAX_BYTES):
+            _, evicted = _payload_cache.popitem(last=False)
+            _payload_cache_bytes -= len(evicted.data_url)
+
+
+async def _resolve_for_vision(image_url: str, task_id: Optional[str]):
+    """Resolve a source to bytes (``ResolvedImage``). Raises ``_ImagePrepError``."""
+    from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source  # health: allow PLC0415 -- moved unchanged from _prepare_image (call-time import, as before)
+    from tools.context import host_feature_enabled  # health: allow PLC0415 -- moved unchanged from _prepare_image (call-time import, as before)
+    if not host_feature_enabled("media_processing"):
+        # Hosted: decoding, conversion and the temp file would all happen on this host.
+        raise _ImagePrepError("Image processing is not available to a hosted agent.")
+    try:
+        return await resolve_image_source(image_url, ResolveContext(task_id=task_id))
+    except ImageResolutionError as exc:
+        raise _ImageSourceError(str(exc)) from exc
+
+
 async def _prepare_image(
     image_url: str, task_id: Optional[str], region: Optional[list], *, validate_decode: bool,
 ) -> _PreparedImage:
@@ -653,15 +816,12 @@ async def _prepare_image(
     Unsupported formats (SVG, BMP) become PNG BEFORE encoding — an unsupported media_type baked
     into immutable history would 400 on every resume. The crop runs BEFORE any downscale so the
     region keeps the full resolution budget. On error no temp file is left."""
-    from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
-    from tools.context import host_feature_enabled
-    if not host_feature_enabled("media_processing"):
-        # Hosted: decoding, conversion and the temp file would all happen on this host.
-        raise _ImagePrepError("Image processing is not available to a hosted agent.")
-    try:
-        resolved = await resolve_image_source(image_url, ResolveContext(task_id=task_id))
-    except ImageResolutionError as exc:
-        raise _ImageSourceError(str(exc)) from exc
+    resolved = await _resolve_for_vision(image_url, task_id)
+    return await _prepare_resolved(resolved, region, validate_decode=validate_decode)
+
+
+async def _prepare_resolved(resolved: Any, region: Optional[list], *, validate_decode: bool) -> _PreparedImage:
+    """The materialize → normalize → (validate) → (crop) half of :func:`_prepare_image`."""
     temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
     await asyncio.to_thread(_write_private_bytes, path, resolved.data)
@@ -722,50 +882,70 @@ async def _vision_analyze_native(
     if refusal is not None:
         return refusal
     reserved = _resolve_repeat_cap() > 0
-    prepared: Optional[_PreparedImage] = None
     embedded = False
     try:
         from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
-        try:
-            prepared = await _prepare_image(image_url, task_id, region, validate_decode=True)
-        except _ImagePrepError as exc:
-            return tool_error(str(exc), success=False)
-        image_data_url = await _run_encode_on_cpu_executor(
-            _image_to_base64_data_url, prepared.path, mime_type=prepared.mime)
         # Proactive embed cap: this image is re-sent on every later turn, so resize DOWN to the
         # history-reuse target whenever the byte or long-edge cap is exceeded, not just at 20 MB.
-        _scale_info: dict = {}
         # Anthropic still rejects >5 MB / >8000px with a non-retryable 400, but those are one-shot viewing
         # limits — history embeds are sized smaller so repeated vision_analyze turns don't blow the context
         # (#92699).
         embed_target_bytes = _resolve_embed_target_bytes()
-        _over_dims = await _run_encode_on_cpu_executor(
-            _image_exceeds_dimension, prepared.path, _EMBED_MAX_DIMENSION)
-        if len(image_data_url) > embed_target_bytes or _over_dims:
-            image_data_url = await _resize_prepared(
-                prepared, _scale_info,
-                max_base64_bytes=embed_target_bytes, max_dimension=_EMBED_MAX_DIMENSION, force_jpeg=True)
-            # Reject rather than embed a session-wedging payload.
-            if len(image_data_url) > _MAX_BASE64_BYTES:
-                return tool_error(_too_large_message(image_data_url), success=False)
+        try:
+            encoded = await _encode_image_source(
+                image_url, task_id, region, lane="native", validate_decode=True,
+                params=(embed_target_bytes, _EMBED_MAX_DIMENSION),
+                resize_kwargs={"max_base64_bytes": embed_target_bytes,
+                               "max_dimension": _EMBED_MAX_DIMENSION, "force_jpeg": True})
+        except _ImagePrepError as exc:
+            return tool_error(str(exc), success=False)
+        # Reject rather than embed a session-wedging payload.
+        if len(encoded.data_url) > _MAX_BASE64_BYTES:
+            return tool_error(_too_large_message(encoded.data_url), success=False)
         embedded = True
         if not reserved:
             _record_embed(image_url)
         return _build_native_vision_tool_result(
-            image_url=image_url, question=question, image_data_url=image_data_url,
-            image_size_bytes=prepared.size_bytes,
-            scale_note=_build_scale_note(_scale_info or None, prepared.crop_offset or None))
+            image_url=image_url, question=question, image_data_url=encoded.data_url,
+            image_size_bytes=encoded.size_bytes,
+            scale_note=_build_scale_note(encoded.scale_info or None, encoded.crop_offset or None))
     except Exception as exc:
         logger.warning("Native vision fast path failed: %s", exc)
         return tool_error(f"Native vision failed: {exc}", success=False)
     finally:
         if reserved and not embedded:
             _release_embed(image_url)
+
+
+async def _encode_image_source(
+    image_url: str, task_id: Optional[str], region: Optional[list], *, lane: str,
+    validate_decode: bool, params: tuple, resize_kwargs: dict,
+) -> _EncodedImage:
+    """Resolve → (payload cache) → prepare → :func:`_resize_image_for_vision`. Raises
+    ``_ImagePrepError``; leaves no temp file. ``params`` must name every cap in ``resize_kwargs``
+    (it is the cache key's say in what the payload looks like)."""
+    resolved = await _resolve_for_vision(image_url, task_id)
+    key = await _payload_cache_key(lane, resolved.data, region, params)
+    hit = _payload_cache_get(key)
+    if hit is not None:
+        logger.info("vision: reusing encoded payload (%.1f KB)", len(hit.data_url) / 1024)
+        return hit
+    prepared = await _prepare_resolved(resolved, region, validate_decode=validate_decode)
+    try:
+        scale_info: dict = {}
+        data_url = await _resize_prepared(prepared, scale_info, **resize_kwargs)
+    finally:
         # Only delete temp files we created — never user-provided paths.
-        if prepared is not None:
-            _unlink_quietly(prepared.path)
+        try:
+            prepared.path.unlink(missing_ok=True)
+        except Exception as cleanup_error:
+            logger.warning("Could not delete temporary file: %s", cleanup_error, exc_info=True)
+    encoded = _EncodedImage(data_url, prepared.size_bytes, scale_info, prepared.crop_offset)
+    if len(data_url) <= resize_kwargs.get("max_base64_bytes", _RESIZE_TARGET_BYTES):
+        _payload_cache_put(key, encoded)  # an over-budget best effort is never worth replaying
+    return encoded
 
 
 def _aux_call_kwargs(messages: list, model: Optional[str], default_timeout: float, *,
@@ -912,20 +1092,33 @@ async def vision_analyze_tool(
     """Describe an image (URL, local path, data: URL) with the auxiliary vision LLM. ``user_prompt``
     is pre-formatted by the caller. Temp images live under $HERMES_HOME/cache/vision/."""
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
-        prepared = await _prepare_image(image_url, task_id, region, validate_decode=False)
-        temp_paths.append(prepared.path)
-        logger.info("Image ready (%.1f KB)", prepared.size_bytes / 1024)
-        # Send at full resolution first; on a size rejection, downscale and retry.
-        logger.info("Converting image to base64...")
-        image_data_url = await _run_encode_on_cpu_executor(
-            _image_to_base64_data_url, prepared.path, mime_type=prepared.mime)
-        logger.info("Image converted to base64 (%.1f KB)", len(image_data_url) / 1024)
+        max_dimension = _resolve_aux_max_dimension()
+        prepared: Optional[_PreparedImage] = None
         _scale_info: dict = {}
-        if len(image_data_url) > _MAX_BASE64_BYTES:
-            image_data_url = await _resize_prepared(prepared, _scale_info)
+        if max_dimension > 0:
+            # Fit BEFORE the first upload: providers downsample anyway (Anthropic to a 1568px long
+            # edge), so a multi-MB 4500px original only bought upload time and, past Anthropic's
+            # 5 MB cap, a guaranteed 400 → resize → second upload.
+            encoded = await _encode_image_source(
+                image_url, task_id, region, lane="aux", validate_decode=False,
+                params=(_RESIZE_TARGET_BYTES, max_dimension),
+                resize_kwargs={"max_base64_bytes": _RESIZE_TARGET_BYTES,
+                               "max_dimension": max_dimension, "force_jpeg": True})
+            image_data_url, size_bytes = encoded.data_url, encoded.size_bytes
+            _scale_info, crop_offset = encoded.scale_info, encoded.crop_offset
+        else:
+            prepared = await _prepare_image(image_url, task_id, region, validate_decode=False)
+            temp_paths.append(prepared.path)
+            size_bytes, crop_offset = prepared.size_bytes, prepared.crop_offset
+            # max_dimension 0: send at full resolution first; on a size rejection, downscale and retry.
+            image_data_url = await _run_encode_on_cpu_executor(
+                _image_to_base64_data_url, prepared.path, mime_type=prepared.mime)
             if len(image_data_url) > _MAX_BASE64_BYTES:
-                raise ValueError(_too_large_message(image_data_url))
-        debug_call_data["image_size_bytes"] = prepared.size_bytes
+                image_data_url = await _resize_prepared(prepared, _scale_info)
+        logger.info("Image ready (%.1f KB source, %.1f KB payload)", size_bytes / 1024, len(image_data_url) / 1024)
+        if len(image_data_url) > _MAX_BASE64_BYTES:
+            raise ValueError(_too_large_message(image_data_url))
+        debug_call_data["image_size_bytes"] = size_bytes
         messages = _media_messages(prompt, "image_url", image_data_url)
         logger.info("Processing image with vision model...")
         call_kwargs = _aux_call_kwargs(messages, model, 120.0)
@@ -933,7 +1126,9 @@ async def vision_analyze_tool(
         try:
             response = await async_call_llm(**call_kwargs)
         except Exception as _api_err:
-            if not (_is_image_size_error(_api_err) and len(image_data_url) > _RESIZE_TARGET_BYTES):
+            # A pre-fitted payload already went through the same resize ladder: nothing to retry.
+            if not (prepared is not None and _is_image_size_error(_api_err)
+                    and len(image_data_url) > _RESIZE_TARGET_BYTES):
                 raise
             logger.info(
                 "API rejected image (%.1f MB, likely too large); auto-resizing to ~%.0f MB and retrying...",
@@ -943,7 +1138,7 @@ async def vision_analyze_tool(
             response = await async_call_llm(**call_kwargs)
         analysis = await _call_vision_llm(
             call_kwargs, "Vision LLM returned empty content, retrying once", response)
-        return analysis, _build_scale_note(_scale_info or None, prepared.crop_offset or None)
+        return analysis, _build_scale_note(_scale_info or None, crop_offset or None)
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 

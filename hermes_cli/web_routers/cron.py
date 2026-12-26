@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
-    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
+    _create_cron_job_sync, _cron_optional_text, _cron_store_scope, _keep_paused_kwarg, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
@@ -741,8 +741,9 @@ def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None):
     return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "resume_job", job_id))
 
 
-def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None):
-    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job."""
+def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None, keep_paused: bool = False):
+    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job.
+    ``keep_paused``: a paused job runs once and stays paused (by default Run now resumes it)."""
     selected = _job_profile(job_id, profile)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
     # Never expose the job as due before claiming it: the built-in ticker and
@@ -750,13 +751,14 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # this run even racing across processes. Active jobs keep the legacy call
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
+    extra = _keep_paused_kwarg(force and keep_paused)
     # The relay serve started with owns the decision (config is read once, at startup, as for the
     # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
     relay = getattr(app.state, "session_relay", None) if app is not None else None
     if relay is not None:
-        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay, **extra)
     else:
-        ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
+        ran = _fire_cron_job_for_profile(selected, job["id"], force=force, **extra)
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
     if refreshed and refreshed.get("last_run_at") != job.get("last_run_at"):
         return refreshed
@@ -768,6 +770,18 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any 
     # shape without inventing an outcome the store no longer holds; the list
     # refresh removes the completed row.
     return {**job, "enabled": False, "state": "completed"}
+
+
+def _preview_cron_job_run_sync(job_id: str, profile: Optional[str] = None):
+    """What Run now would start with (``cron/run_preview.py``), read in the owner's profile scope
+    so its config, secrets (home channels) and execution ledger are that profile's. Runs nothing."""
+    selected = _job_profile(job_id, profile)
+    job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
+    _profile_name, home = _cron_profile_home(selected)
+    from cron.run_preview import preview_run  # lazy like the other cron routes: loads the scheduler
+
+    with _config_profile_scope(selected), _cron_store_scope(home):
+        return preview_run(job)
 
 
 def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
@@ -899,9 +913,15 @@ async def resume_cron_job(job_id: str, profile: Optional[str] = None):
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
 async def trigger_cron_job(job_id: str, profile: Optional[str] = None,
-                           request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+                           request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
+                           keep_paused: bool = False):
     return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
-                                        request.app if request is not None else None)
+                                        request.app if request is not None else None, keep_paused)
+
+
+@router.get("/api/cron/jobs/{job_id}/run-preview")
+async def preview_cron_job_run(job_id: str, profile: Optional[str] = None):
+    return await _run_cron_dashboard_io(_preview_cron_job_run_sync, job_id, profile)
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")

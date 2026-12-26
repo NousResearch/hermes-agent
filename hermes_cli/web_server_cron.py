@@ -380,13 +380,14 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None, dr
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False) -> bool:
+def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False, keep_paused: bool = False) -> bool:
     """Run ONE due cron job for ``profile`` via the scheduler provider's ``fire_due``.
 
     DEPRECATED for NAS webhook fires — superseded by :func:`_forward_cron_fire_to_gateway`, since
     fires must run in the GATEWAY process (it owns the live adapters; the standalone path here
     cannot serve relay-fronted platforms or E2EE rooms). Retained for the dashboard trigger path
-    and external callers on the web_deps late-binding seam; do not add new uses.
+    and external callers on the web_deps late-binding seam; do not add new uses. ``keep_paused``
+    (with ``force``): run a paused job once and leave it paused.
     """
     _profile_name, home = _cron_profile_home(profile)
     from cron.scheduler_provider import effective_cron_scheduler, provider_fire_due_accepts, provider_supports_force_fire
@@ -399,6 +400,12 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
                     detail=(
                         f"Cron provider '{getattr(provider, 'name', 'custom')}' "
                         "does not support atomic forced firing of paused jobs"))
+            if keep_paused:
+                if not provider_fire_due_accepts(provider, "keep_paused"):
+                    raise HTTPException(status_code=409, detail=(
+                        f"Cron provider '{getattr(provider, 'name', 'custom')}' "
+                        "cannot run a paused job without resuming it"))
+                return bool(provider.fire_due(job_id, adapters=None, loop=None, force=True, keep_paused=True))
             return bool(provider.fire_due(job_id, adapters=None, loop=None, force=True))
         # Off-tick run-now: never stamp next_run_at as the occurrence (#104790); third-party
         # providers without the kwarg keep the legacy call.
@@ -584,7 +591,14 @@ def _gateway_discovery_reason(found: Any) -> str:
     return f"gateway_{found.state}:{found.reason_code or 'not_ready'}"
 
 
-def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: Any = None) -> bool:
+def _keep_paused_kwarg(keep_paused: bool) -> dict[str, bool]:
+    """Pass ``keep_paused`` only when set, so callers that predate it keep their call shape."""
+    return {"keep_paused": True} if keep_paused else {}
+
+
+def _run_cron_job_on_gateway(
+    profile: str, job_id: str, *, force: bool, relay: Any = None, keep_paused: bool = False,
+) -> bool:
     """The dashboard's Run now while the session relay hands this process's chats to the gateway
     (``dashboard.sessions: gateway``): the gateway claims and runs it (its ``cron-run-now`` verb,
     ``gateway/cron_fire.py``), never this process. True when the gateway claimed this run.
@@ -602,7 +616,7 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
 
     profile_name, home = _cron_profile_home(profile)
     owner_home = gateway_profile_home(home)
-    params = {"job_id": job_id, "home": str(home), "force": force}
+    params = {"job_id": job_id, "home": str(home), "force": force, "keep_paused": keep_paused}
 
     attach_only = session_relay.attach_only_reason(owner_home) is not None
     if attach_only:
@@ -616,7 +630,7 @@ def _run_cron_job_on_gateway(profile: str, job_id: str, *, force: bool, relay: A
             else session_relay._resolve_gateway(home, start=True)
         )
         if session_relay._local_owner(found):
-            return _fire_cron_job_for_profile(profile_name, job_id, force=force)
+            return _fire_cron_job_for_profile(profile_name, job_id, force=force, **_keep_paused_kwarg(keep_paused))
         if not attachable(found):
             reason = _gateway_discovery_reason(found)
             _log.warning("cron run-now refused for profile %s: %s%s", profile_name, reason,

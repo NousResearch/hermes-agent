@@ -158,6 +158,23 @@ export interface RoutinesCopy {
   saveRoutine: string
   agentRoutinesHint: string
   openRoutines: string
+  /** Run now's review: what one real run will do, shown before it starts. */
+  runReview: {
+    title: (name: string) => string
+    intro: string
+    agent: string
+    sendsTo: string
+    canChange: string
+    everyTool: string
+    noTools: string
+    folder: string
+    script: string
+    sameAsScheduled: string
+    changedSinceScheduled: string
+    staysPaused: string
+    wouldFail: string
+    confirm: string
+  }
 }
 
 const plural = (count: number, one: string, other: string) => (count === 1 ? one : other)
@@ -308,7 +325,23 @@ const en: RoutinesCopy = {
   savedPaused: 'Paused until you resume it',
   saveRoutine: 'Save & update routine',
   agentRoutinesHint: 'Routines are created and changed on the Routines page.',
-  openRoutines: 'Open Routines'
+  openRoutines: 'Open Routines',
+  runReview: {
+    title: name => `Run “${name}” now?`,
+    intro: 'This is a real run, not a test: it sends its results and can use the tools listed here.',
+    agent: 'Agent',
+    sendsTo: 'Sends results to',
+    canChange: 'Can make changes with',
+    everyTool: 'Every tool this agent allows',
+    noTools: 'Nothing that makes changes',
+    folder: 'Works in',
+    script: 'Runs script',
+    sameAsScheduled: 'Same setup as its last scheduled run.',
+    changedSinceScheduled: 'The setup changed since its last scheduled run.',
+    staysPaused: 'Runs once. The routine stays paused.',
+    wouldFail: 'This run would not start:',
+    confirm: 'Run once'
+  }
 }
 
 const fr: RoutinesCopy = {
@@ -457,7 +490,23 @@ const fr: RoutinesCopy = {
   savedPaused: 'En pause jusqu’à ce que vous la repreniez',
   saveRoutine: 'Enregistrer la routine',
   agentRoutinesHint: 'Les routines se créent et se modifient sur la page Routines.',
-  openRoutines: 'Ouvrir Routines'
+  openRoutines: 'Ouvrir Routines',
+  runReview: {
+    title: name => `Exécuter « ${name} » maintenant ?`,
+    intro: 'C’est une vraie exécution, pas un test : elle envoie ses résultats et peut utiliser les outils listés ici.',
+    agent: 'Agent',
+    sendsTo: 'Envoie les résultats à',
+    canChange: 'Peut modifier avec',
+    everyTool: 'Tous les outils autorisés pour cet agent',
+    noTools: 'Rien qui modifie quoi que ce soit',
+    folder: 'Travaille dans',
+    script: 'Exécute le script',
+    sameAsScheduled: 'Même configuration que sa dernière exécution planifiée.',
+    changedSinceScheduled: 'La configuration a changé depuis sa dernière exécution planifiée.',
+    staysPaused: 'Une seule exécution. La routine reste en pause.',
+    wouldFail: 'Cette exécution ne démarrerait pas :',
+    confirm: 'Exécuter une fois'
+  }
 }
 
 const de: RoutinesCopy = {
@@ -606,7 +655,23 @@ const de: RoutinesCopy = {
   savedPaused: 'Pausiert, bis du sie fortsetzt',
   saveRoutine: 'Routine speichern',
   agentRoutinesHint: 'Routinen werden auf der Seite Routinen erstellt und geändert.',
-  openRoutines: 'Routinen öffnen'
+  openRoutines: 'Routinen öffnen',
+  runReview: {
+    title: name => `„${name}“ jetzt ausführen?`,
+    intro: 'Das ist eine echte Ausführung, kein Test: Sie sendet ihre Ergebnisse und kann die hier aufgeführten Werkzeuge nutzen.',
+    agent: 'Agent',
+    sendsTo: 'Sendet Ergebnisse an',
+    canChange: 'Kann Änderungen vornehmen mit',
+    everyTool: 'Alle Werkzeuge, die dieser Agent erlaubt',
+    noTools: 'Nichts, was Änderungen vornimmt',
+    folder: 'Arbeitet in',
+    script: 'Führt Skript aus',
+    sameAsScheduled: 'Gleiche Einrichtung wie bei der letzten geplanten Ausführung.',
+    changedSinceScheduled: 'Die Einrichtung hat sich seit der letzten geplanten Ausführung geändert.',
+    staysPaused: 'Läuft einmal. Die Routine bleibt pausiert.',
+    wouldFail: 'Diese Ausführung würde nicht starten:',
+    confirm: 'Einmal ausführen'
+  }
 }
 
 const es: RoutinesCopy = {
@@ -755,7 +820,23 @@ const es: RoutinesCopy = {
   savedPaused: 'En pausa hasta que la reanudes',
   saveRoutine: 'Guardar rutina',
   agentRoutinesHint: 'Las rutinas se crean y se cambian en la página Rutinas.',
-  openRoutines: 'Abrir Rutinas'
+  openRoutines: 'Abrir Rutinas',
+  runReview: {
+    title: name => `¿Ejecutar “${name}” ahora?`,
+    intro: 'Es una ejecución real, no una prueba: envía sus resultados y puede usar las herramientas que aparecen aquí.',
+    agent: 'Agente',
+    sendsTo: 'Envía resultados a',
+    canChange: 'Puede hacer cambios con',
+    everyTool: 'Todas las herramientas que este agente permite',
+    noTools: 'Nada que haga cambios',
+    folder: 'Trabaja en',
+    script: 'Ejecuta el script',
+    sameAsScheduled: 'La misma configuración que su última ejecución programada.',
+    changedSinceScheduled: 'La configuración cambió desde su última ejecución programada.',
+    staysPaused: 'Se ejecuta una vez. La rutina sigue en pausa.',
+    wouldFail: 'Esta ejecución no empezaría:',
+    confirm: 'Ejecutar una vez'
+  }
 }
 
 const ja: RoutinesCopy = {
@@ -904,7 +985,23 @@ const ja: RoutinesCopy = {
   savedPaused: '再開するまで一時停止中',
   saveRoutine: 'ルーティンを保存',
   agentRoutinesHint: 'ルーティンの作成と変更はルーティンページで行います。',
-  openRoutines: 'ルーティンを開く'
+  openRoutines: 'ルーティンを開く',
+  runReview: {
+    title: name => `「${name}」を今すぐ実行しますか?`,
+    intro: 'これはテストではなく実際の実行です。結果を送信し、ここに表示されたツールを使えます。',
+    agent: 'エージェント',
+    sendsTo: '結果の送信先',
+    canChange: '変更に使えるツール',
+    everyTool: 'このエージェントで許可されたすべてのツール',
+    noTools: '変更を加えるものはありません',
+    folder: '作業フォルダー',
+    script: '実行するスクリプト',
+    sameAsScheduled: '前回の予定実行と同じ設定です。',
+    changedSinceScheduled: '前回の予定実行から設定が変わっています。',
+    staysPaused: '1回だけ実行します。ルーティンは一時停止のままです。',
+    wouldFail: 'この実行は開始されません:',
+    confirm: '1回実行'
+  }
 }
 
 const zh: RoutinesCopy = {
@@ -1053,7 +1150,23 @@ const zh: RoutinesCopy = {
   savedPaused: '已暂停，恢复后才会运行',
   saveRoutine: '保存例行任务',
   agentRoutinesHint: '例行任务在“例行任务”页面创建和修改。',
-  openRoutines: '打开例行任务'
+  openRoutines: '打开例行任务',
+  runReview: {
+    title: name => `现在运行“${name}”?`,
+    intro: '这是一次真实运行,不是测试:它会发送结果,并可使用这里列出的工具。',
+    agent: '智能体',
+    sendsTo: '结果发送到',
+    canChange: '可用于更改的工具',
+    everyTool: '此智能体允许的所有工具',
+    noTools: '没有会做更改的工具',
+    folder: '工作目录',
+    script: '运行脚本',
+    sameAsScheduled: '与上次定时运行的设置相同。',
+    changedSinceScheduled: '自上次定时运行以来设置已更改。',
+    staysPaused: '只运行一次。例行任务保持暂停。',
+    wouldFail: '此次运行无法开始:',
+    confirm: '运行一次'
+  }
 }
 
 const zhHant: RoutinesCopy = {
@@ -1202,7 +1315,23 @@ const zhHant: RoutinesCopy = {
   savedPaused: '已暫停，恢復後才會執行',
   saveRoutine: '儲存例行任務',
   agentRoutinesHint: '例行任務在「例行任務」頁面建立和修改。',
-  openRoutines: '開啟例行任務'
+  openRoutines: '開啟例行任務',
+  runReview: {
+    title: name => `現在執行「${name}」?`,
+    intro: '這是一次真實執行,不是測試:它會傳送結果,並可使用這裡列出的工具。',
+    agent: '代理程式',
+    sendsTo: '結果傳送到',
+    canChange: '可用於變更的工具',
+    everyTool: '此代理程式允許的所有工具',
+    noTools: '沒有會做變更的工具',
+    folder: '工作資料夾',
+    script: '執行指令碼',
+    sameAsScheduled: '與上次排程執行的設定相同。',
+    changedSinceScheduled: '自上次排程執行以來設定已變更。',
+    staysPaused: '只執行一次。例行任務保持暫停。',
+    wouldFail: '此次執行無法開始:',
+    confirm: '執行一次'
+  }
 }
 
 const RU_PLURAL = (count: number, one: string, few: string, many: string) => {
@@ -1369,7 +1498,23 @@ const ru: RoutinesCopy = {
   savedPaused: 'На паузе, пока вы её не возобновите',
   saveRoutine: 'Сохранить задачу',
   agentRoutinesHint: 'Регулярные задачи создаются и меняются на странице «Регулярные задачи».',
-  openRoutines: 'Открыть регулярные задачи'
+  openRoutines: 'Открыть регулярные задачи',
+  runReview: {
+    title: name => `Запустить «${name}» сейчас?`,
+    intro: 'Это настоящий запуск, а не тест: он отправит результаты и может использовать перечисленные здесь инструменты.',
+    agent: 'Агент',
+    sendsTo: 'Отправляет результаты в',
+    canChange: 'Может вносить изменения с помощью',
+    everyTool: 'Все инструменты, разрешённые этому агенту',
+    noTools: 'Ничего, что вносит изменения',
+    folder: 'Рабочая папка',
+    script: 'Запускает скрипт',
+    sameAsScheduled: 'Та же настройка, что и при последнем запуске по расписанию.',
+    changedSinceScheduled: 'Настройка изменилась после последнего запуска по расписанию.',
+    staysPaused: 'Запустится один раз. Задача останется на паузе.',
+    wouldFail: 'Этот запуск не начнётся:',
+    confirm: 'Запустить один раз'
+  }
 }
 
 const ar: RoutinesCopy = {
@@ -1518,7 +1663,23 @@ const ar: RoutinesCopy = {
   savedPaused: 'متوقفة مؤقتًا حتى تستأنفها',
   saveRoutine: 'حفظ المهمة الروتينية',
   agentRoutinesHint: 'تُنشأ المهام الروتينية وتُعدَّل في صفحة المهام الروتينية.',
-  openRoutines: 'فتح المهام الروتينية'
+  openRoutines: 'فتح المهام الروتينية',
+  runReview: {
+    title: name => `تشغيل «${name}» الآن؟`,
+    intro: 'هذا تشغيل حقيقي وليس اختبارًا: يرسل نتائجه ويمكنه استخدام الأدوات المذكورة هنا.',
+    agent: 'الوكيل',
+    sendsTo: 'يرسل النتائج إلى',
+    canChange: 'يمكنه إجراء تغييرات باستخدام',
+    everyTool: 'كل الأدوات التي يسمح بها هذا الوكيل',
+    noTools: 'لا شيء يُجري تغييرات',
+    folder: 'يعمل في',
+    script: 'يشغّل البرنامج النصي',
+    sameAsScheduled: 'الإعداد نفسه كما في آخر تشغيل مجدول.',
+    changedSinceScheduled: 'تغيّر الإعداد منذ آخر تشغيل مجدول.',
+    staysPaused: 'يعمل مرة واحدة. تبقى المهمة الروتينية متوقفة مؤقتًا.',
+    wouldFail: 'لن يبدأ هذا التشغيل:',
+    confirm: 'تشغيل مرة واحدة'
+  }
 }
 
 const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }

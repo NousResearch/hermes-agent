@@ -144,6 +144,7 @@ class PreparedSummary(_Window):
     telemetry: dict[str, Any] = field(default_factory=dict, compare=False)  # _SUMMARY_CALL_TELEMETRY of the pass
     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
     restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
+    borrowed: bool = field(default=False, compare=False)  # read-only copy borrowed by a detached same-model fork
 
 
 class _PendingPass:
@@ -157,23 +158,50 @@ class _PendingPass:
         # Set once nothing can use the pass any more; its summary stream is closed (the aux hard-cancel path).
         self.cancelled = threading.Event()
         self.cancel_reason = "superseded"  # set by whoever cancels first; the pass records it
+        self.published: Optional[PreparedSummary] = None
         self.on_progress: Optional[Callable[[], None]] = None
         self.on_reading: Optional[Callable[[float], None]] = None
+        self._waiter_lock = threading.Lock()
+        self._waiters: list[tuple[object, Optional[Callable[[], None]], Optional[Callable[[float], None]]]] = []
 
     def cancel(self, reason: str) -> None:
         if not self.cancelled.is_set():
             self.cancel_reason = reason
         self.cancelled.set()
 
+    def add_waiter(
+        self,
+        on_progress: Optional[Callable[[], None]],
+        on_reading: Optional[Callable[[float], None]],
+    ) -> object:
+        token = object()
+        with self._waiter_lock:
+            self._waiters.append((token, on_progress, on_reading))
+        return token
+
+    def remove_waiter(self, token: object) -> None:
+        with self._waiter_lock:
+            self._waiters = [w for w in self._waiters if w[0] is not token]
+
     def touch(self) -> None:
         hook = self.on_progress
         if hook is not None:
             hook()
+        with self._waiter_lock:
+            waiters = tuple(self._waiters)
+        for _token, progress, _reading in waiters:
+            if progress is not None:
+                progress()
 
     def read(self, seconds: float) -> None:
         hook = self.on_reading
         if hook is not None:
             hook(seconds)
+        with self._waiter_lock:
+            waiters = tuple(self._waiters)
+        for _token, _progress, reading in waiters:
+            if reading is not None:
+                reading(seconds)
 
 
 def _message_identity(msg: Any) -> _Identity:
@@ -832,6 +860,7 @@ class PreparedCompaction:
                     self._pending = None
                     if entry is not None:
                         self._entry = entry
+                        token.published = entry
                     else:
                         self._retry_after = max(
                             worker._summary_failure_cooldown_until, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS,
@@ -917,21 +946,24 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
     """Leave the live compressor as the inline summary call would have: the summary is the iterative base,
     failure state cleared, the pass's main-model fallback (if any) carried over, its call in the telemetry. A
     restored summary's pass ran on another agent, so its per-call state is never applied here."""
+    is_borrowed = bool(getattr(prepared, "borrowed", False))
     state = getattr(compressor, "prepared_compaction", None)
     telemetry = getattr(compressor, "_active_compression_telemetry", None)
     if state is not None:
         with state._lock:
             if state._taken is prepared:
                 state._taken = None
-            state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
+            if not is_borrowed:
+                state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
-    for name, value in ({} if prepared.restored else prepared.call_state).items():
+    for name, value in ({} if (prepared.restored or is_borrowed) else prepared.call_state).items():
         setattr(compressor, name, value)
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True
-    _record("used", reason="aux_fallback_main" if prepared.telemetry.get("fallback_used") else None,
-            wait_seconds=prepared.waited, origin=_origin(prepared))
+    if not is_borrowed:
+        _record("used", reason="aux_fallback_main" if prepared.telemetry.get("fallback_used") else None,
+                wait_seconds=prepared.waited, origin=_origin(prepared))
 
 
 def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) -> Optional[threading.Thread]:

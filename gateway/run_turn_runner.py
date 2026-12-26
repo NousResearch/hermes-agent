@@ -1264,30 +1264,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return persist_override, ctx.persist_user_timestamp
 
     def _native_image_run_message(self):
-        """Wrap the user turn as an OpenAI-style multimodal content list when
-        _prepare_inbound_message_text buffered image paths; consume-and-clear so later turns on the
-        same runner never re-attach stale images. Falls back to plain text when nothing is readable."""
-        ctx = self._ctx
-        from gateway.session_api_turn import api_execution
-        api = api_execution.get()
-        if api is not None and isinstance(api.get('content'), list):
-            return api['content']
-        native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
-        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
-        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
-            return native_media_run_content(self, ctx.message, native_imgs, media)
-        if not native_imgs:
-            return ctx.message
-        try:
-            from agent.image_routing import build_native_content_parts
-            parts, skipped = build_native_content_parts(ctx.message, native_imgs)
-            if skipped:
-                logger.warning("Native image attachment: skipped %d unreadable path(s): %s", len(skipped), skipped)
-            if any(p.get("type") == "image_url" for p in parts):
-                return parts
-        except Exception as exc:
-            logger.warning("Native image attachment failed, falling back to text: %s", exc)
-        return ctx.message
+        """Wrap the user turn as an OpenAI-style multimodal content list when buffered media exists."""
+        from gateway.run_inbound_native_media import build_native_turn_message
+        return build_native_turn_message(self)
 
     def _opening_prelude(self, agent, agent_history):
         """The turn's scripted opening: onboarding's wins; otherwise a fresh approval-owned CLI

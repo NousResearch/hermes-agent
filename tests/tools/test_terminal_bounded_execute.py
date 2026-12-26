@@ -20,6 +20,7 @@ def test_execute_returns_when_wait_loop_never_returns(monkeypatch):
     monkeypatch.setattr(base_mod, "_EXECUTE_WAIT_BOUND_GRACE_S", 0.05)
 
     env = LocalEnvironment()
+    env.execute("true")  # Windows defers shell startup to the first command; run it before the wedge
     fake_proc = SimpleNamespace(pid=424242)
     monkeypatch.setattr(env, "_run_bash", lambda *a, **k: fake_proc)
 

@@ -519,9 +519,9 @@ def test_buzz_secret_never_reaches_second_profile_via_snapshot(child_env, monkey
     try:
         env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
         snap = Path(env._snapshot_path)
+        assert observe_terminal(env, ["BUZZ_PRIVATE_KEY"]) == {"BUZZ_PRIVATE_KEY": first_value}
         assert snap.exists()
         assert "BUZZ_PRIVATE_KEY" not in snap.read_text(encoding="utf-8")
-        assert observe_terminal(env, ["BUZZ_PRIVATE_KEY"]) == {"BUZZ_PRIVATE_KEY": first_value}
         assert "fake-profile-a" not in snap.read_text(encoding="utf-8")
         monkeypatch.delenv("BUZZ_PRIVATE_KEY")
         _SESSION_PLATFORM.reset(platform)

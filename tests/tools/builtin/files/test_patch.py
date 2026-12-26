@@ -403,7 +403,7 @@ def test_v4a_dangling_symlink_destination_is_occupied(tmp_path):
 def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     f = tmp_path / "idem.py"
-    f.write_text("alpha = ONE\nbeta = TWO\ngamma = THREE\n", encoding="utf-8")
+    f.write_bytes(b"alpha = ONE\nbeta = TWO\ngamma = THREE\n")
 
     # Identical old==new present is success noop; absent errors.
     r_same = fops.patch_replace(str(f), "alpha = ONE", "alpha = ONE")

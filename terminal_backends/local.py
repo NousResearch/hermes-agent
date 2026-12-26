@@ -1,6 +1,7 @@
 """Local execution environment — spawn-per-call with session snapshot."""
 
 import contextlib
+import contextvars
 import logging
 import ntpath
 import os
@@ -23,6 +24,7 @@ from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.terminal_env_provider import HostLaunch
+from tools.context import acting_for_tid, is_interrupted
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -1568,7 +1570,60 @@ class LocalEnvironment(HostEnvShell):
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
         self._secret_handoff = SecretHandoff()
-        self.init_session()
+        self._session_init_lock = threading.Lock()
+        self._init_context = contextvars.copy_context()
+        # On Windows, defer Git Bash login-shell snapshot creation until the first shell command
+        # executes so native file tools (read_file, search_files, write_file, patch) never pay
+        # multi-second Git Bash startup when no shell command is needed.
+        self._session_initialized = not _IS_WINDOWS
+        if not _IS_WINDOWS:
+            self.init_session()
+
+    def init_session(self):
+        self._init_session_impl(move_session=True)
+
+    def _init_session_impl(self, *, move_session: bool = True):
+        super()._init_session_impl(move_session=move_session)
+        if getattr(self, "_init_session_transient_result", None) is None:
+            self._session_initialized = True
+
+    def _acquire_session_init_lock(self, lock: threading.Lock) -> dict | None:
+        """Acquire *lock* while honoring interrupts; None means acquired. No deadline of its own:
+        the holder is bounded by ``_snapshot_timeout`` plus the non-login probe."""
+        while not is_interrupted():
+            if lock.acquire(timeout=0.05):
+                return None
+        return {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
+
+    def _run_deferred_init(self) -> dict | None:
+        ctx = getattr(self, "_init_context", None)
+        if ctx is not None:
+            run_ctx = ctx.copy()
+            # Always bind the caller's acting_for_tid (including None) so a plain caller
+            # never inherits a stale worker's interrupt target captured at construction.
+            run_ctx.run(acting_for_tid.set, acting_for_tid.get())
+            run_ctx.run(self._init_session_impl, move_session=False)
+        else:
+            self._init_session_impl(move_session=False)
+        return getattr(self, "_init_session_transient_result", None)
+
+    def _prepare_to_execute(self) -> dict | None:
+        if getattr(self, "_session_initialized", True) or self._snapshot_ready:
+            self._session_initialized = True
+            return None
+        lock = getattr(self, "_session_init_lock", None)
+        if lock is None:
+            return self._run_deferred_init()
+        early = self._acquire_session_init_lock(lock)
+        if early is not None:
+            return early
+        try:
+            if not self._session_initialized and not self._snapshot_ready:
+                return self._run_deferred_init()
+            self._session_initialized = True
+            return None
+        finally:
+            lock.release()
 
     def _secret_dump_args(self) -> dict:
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and

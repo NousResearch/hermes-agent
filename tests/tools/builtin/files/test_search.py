@@ -352,9 +352,17 @@ class _BashRecordingEnv:
     def __init__(self, cwd):
         self.cwd = cwd
         self.max_stdout = 0
+        if os.name == "nt":
+            from terminal_backends.local import _find_bash, _make_run_env
+            self._bash = _find_bash() or "bash"
+            self._env = _make_run_env({})
+        else:
+            self._bash = "bash"
+            self._env = None
 
     def execute(self, command, timeout=60, **kwargs):
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, errors="replace",
+        proc = subprocess.run([self._bash, "-c", command], cwd=self.cwd, env=self._env,
+                              capture_output=True, text=True, errors="replace",
                               timeout=timeout + 30, check=False)
         out = proc.stdout + (proc.stderr or "")
         self.max_stdout = max(self.max_stdout, len(out))
@@ -375,7 +383,7 @@ def test_giant_single_line_match_is_bounded_at_the_engine(tmp_path, engine):
     ops = ShellFileOperations(env)
     ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
 
-    result = ops.search("needle", path=str(tmp_path), target="content")
+    result = ops.search("needle", path=tmp_path.as_posix(), target="content")
     assert result.error is None
     assert {os.path.basename(m.path) for m in result.matches} == {"trace.json", "small.py"}  # reported, not omitted
     assert all(len(m.content) <= 500 for m in result.matches)
@@ -394,7 +402,7 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
 
     previews = {os.path.basename(m.path): m.content
-                for m in ops.search("needle", path=str(tmp_path), target="content").matches}
+                for m in ops.search("needle", path=tmp_path.as_posix(), target="content").matches}
     assert previews["exact.txt"] == "a" * 494 + "needle"
     assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
     assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"] and "first" not in previews["cjk.txt"]
@@ -569,3 +577,103 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     assert result.files
     assert "'/c/remote-tools/rg' --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]
+
+
+def test_multiline_crlf_pattern_quantifiers_nested_classes_and_verbose_mode():
+    import re
+    from tools.builtin.files.search import _multiline_crlf_pattern
+
+    # Quantifiers bind to the whole (?:\r?\n) ending and reject lone \r.
+    p_plus = _multiline_crlf_pattern(r"foo\n+bar")
+    assert re.search(p_plus, "foo\r\n\r\nbar")
+    assert re.search(p_plus, "foo\n\nbar")
+    assert not re.search(p_plus, "foo\rbar")
+
+    p_rep = _multiline_crlf_pattern(r"a\n{2}b")
+    assert re.search(p_rep, "a\r\n\r\nb")
+    assert not re.search(p_rep, "a\r\nb")
+
+    p_opt = _multiline_crlf_pattern(r"a\n?b")
+    assert not re.search(p_opt, "a\rb")
+    assert re.search(p_opt, "a\r\nb") and re.search(p_opt, "ab")
+
+    # Nested and POSIX character classes stay untouched (never inject \r? inside [...]).
+    assert _multiline_crlf_pattern(r"[[:alpha:]\n]x") == r"[[:alpha:]\n]x"
+    assert _multiline_crlf_pattern(r"[a[b]\n]x") == r"[a[b]\n]x"
+
+    # Verbose (?x) formatting newlines and # comments stay intact; escaped \n still matches CRLF.
+    verbose_pat = _multiline_crlf_pattern("(?x)a # start\n\\n{2}b")
+    assert verbose_pat == "(?x)a # start\n(?:\\r?\\n){2}b"
+    assert re.search(verbose_pat, "a\n\nb")
+    assert re.search(verbose_pat, "a\r\n\r\nb")
+
+    scoped_verbose = _multiline_crlf_pattern("(?ix:a # c\n\\n+)b")
+    assert scoped_verbose == "(?ix:a # c\n(?:\\r?\\n)+)b"
+    assert re.search(scoped_verbose, "A\r\n\r\nb")
+
+
+@pytest.mark.platforms("windows")
+def test_dead_session_cwd_grep_and_find_fallbacks_still_search_absolute_path(tmp_path, monkeypatch):
+    import shutil
+    gone = tmp_path / "gone_cwd"
+    gone.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    hidden = target / ".hidden_root"
+    hidden.mkdir()
+    (target / "needle.txt").write_text("DEAD_CWD_GREP_HIT\n", encoding="utf-8")
+    (hidden / "hidden.txt").write_text("DEAD_CWD_PRUNED_HIT\n", encoding="utf-8")
+
+    env = LocalEnvironment(cwd=str(gone), timeout=30)
+    try:
+        ops = ShellFileOperations(env)
+        monkeypatch.setattr(ops.shell, "resolve_command", lambda cmd: None if cmd == "rg" else cmd)
+        shutil.rmtree(gone)
+
+        res_grep = ops.search("DEAD_CWD_GREP_HIT", path=str(target), target="content")
+        assert not res_grep.error and res_grep.total_count == 1, res_grep
+
+        res_pruned = ops.search("DEAD_CWD_PRUNED_HIT", path=str(hidden), target="content")
+        assert not res_pruned.error and res_pruned.total_count == 1, res_pruned
+
+        res_find = ops.search("*.txt", path=str(target), target="files")
+        assert not res_find.error and any("needle.txt" in f for f in res_find.files), res_find
+    finally:
+        env.cleanup()
+
+
+@pytest.mark.platforms("windows")
+def test_dead_session_cwd_rg_files_msys_root_dirs_and_long_line_window(tmp_path):
+    """After deleting the session cwd on Windows, rg target='files', MSYS /c/... roots,
+    empty directory matching, and long-line match windowing all succeed."""
+    import shutil
+    from terminal_backends.local import _windows_to_msys_path
+
+    gone = tmp_path / "gone_cwd_rg"
+    gone.mkdir()
+    target = tmp_path / "target_rg"
+    target.mkdir()
+    empty_sub = target / "wanted_empty_dir"
+    empty_sub.mkdir()
+    (target / "found.py").write_text("x = 1\n", encoding="utf-8")
+    (target / "long.txt").write_text("A" * 700 + "NEEDLE_BEYOND_500" + "B" * 200 + "\n", encoding="utf-8")
+
+    env = LocalEnvironment(cwd=str(gone), timeout=30)
+    try:
+        ops = ShellFileOperations(env)
+        msys_target = _windows_to_msys_path(str(target))
+        shutil.rmtree(gone)
+
+        # 1. rg target="files" over Windows and MSYS /c/... absolute roots (plus empty directory match)
+        for root in (str(target), msys_target):
+            res_files = ops.search("*.py", path=root, target="files")
+            assert not res_files.error and any("found.py" in f for f in res_files.files), (root, res_files)
+            res_dirs = ops.search("wanted_empty_dir", path=root, target="files")
+            assert not res_dirs.error and any("wanted_empty_dir" in f for f in res_dirs.files), (root, res_dirs)
+
+        # 2. Long-line content match windowing via fenced_read over a deleted session cwd
+        res_long = ops.search("NEEDLE_BEYOND_500", path=msys_target, target="content")
+        assert not res_long.error and res_long.matches, res_long
+        assert "NEEDLE_BEYOND_500" in res_long.matches[0].content, res_long.matches[0]
+    finally:
+        env.cleanup()

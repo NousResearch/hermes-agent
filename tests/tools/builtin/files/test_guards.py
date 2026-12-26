@@ -353,11 +353,14 @@ def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_p
     f = tmp_path / "eol.txt"
     f.write_bytes(b"\xef\xbb\xbfline1\r\nline2\r\n")
     f.chmod(0o640)
+    mode_before = stat.S_IMODE(f.stat().st_mode)
+    if os.name != "nt":
+        assert mode_before == 0o640
     ino_before = f.stat().st_ino
     w = ops.write_file(str(f), "line1\nline3\n")
     assert not w.error and w.verified is True
     assert f.stat().st_ino != ino_before
-    assert stat.S_IMODE(f.stat().st_mode) == 0o640
+    assert stat.S_IMODE(f.stat().st_mode) == mode_before
     assert f.read_bytes() == b"\xef\xbb\xbfline1\r\nline3\r\n"
 
     # Surrogateescape bytes roundtrip cleanly; unencodable lone surrogate rejected without touching target.

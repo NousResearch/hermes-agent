@@ -415,20 +415,39 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         On success ``_snapshot_ready`` is set so commands source the snapshot instead of running
         under ``bash -l``. On failure, fall back to ``bash -l`` per command — unless a non-login
         probe shows login bash itself is dead, in which case prefer ``bash -c``."""
+        self._init_session_impl(move_session=True)
+
+    def _init_session_impl(self, *, move_session: bool = True):
+        """Internal implementation for ``init_session`` keeping ``init_session(self)`` compatible
+        with zero-arg subclass overrides (such as ``PluginEnvironment.init_session``).
+
+        ``move_session=False`` keeps deferred startup from mutating ``self.cwd`` before
+        ``execute()`` decides whether a deleted directory fails (126) or falls back.
+        Only an interrupt records ``_init_session_transient_result`` so deferred startup can
+        retry on the next command. A login shell that outlasts ``_snapshot_timeout`` is hung and
+        takes the non-login probe like any other failure; retrying it would hang every command."""
+        self._init_session_transient_result = None
         bootstrap = _snapshot_bootstrap_script(
             excluded_names=self._snapshot_excluded_passthrough_names(), **self._secret_dump_args(),
             **self._snapshot_script_kwargs(self.cwd))
         try:
             proc = self._run_bash(bootstrap, login=True, timeout=self._snapshot_timeout)
             result = self._wait_for_process(proc, timeout=self._snapshot_timeout)
+            if result.get("hermes_interrupted"):
+                self._snapshot_ready = False
+                self._init_session_transient_result = result
+                return
             if int(result.get("returncode") or 0) != 0:
                 raise RuntimeError(f"snapshot bootstrap failed with exit code {result.get('returncode')}")
             self._snapshot_ready = True
-            self._update_cwd(result)
+            if move_session:
+                self._update_cwd(result)
             logger.info("Session snapshot created (session=%s, cwd=%s)", self._session_id, self.cwd)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- snapshot bootstrap boundary degrades to non-login fallback
             self._snapshot_ready = False
             self._prefer_nonlogin, detail = self._probe_nonlogin_fallback(str(exc))
+            if self._init_session_transient_result is not None:
+                return
             if self._prefer_nonlogin:
                 logger.warning(
                     "init_session failed (session=%s): %s — "
@@ -445,6 +464,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         try:
             probe = self._run_bash("true", login=False, timeout=probe_timeout)
             probe_result = self._wait_for_process(probe, timeout=probe_timeout)
+            if probe_result.get("hermes_interrupted"):
+                self._init_session_transient_result = probe_result
+                return False, detail
             prefer_nonlogin = int(probe_result.get("returncode") or 0) == 0
             if not prefer_nonlogin:
                 detail = (probe_result.get("stdout") or detail).strip() or detail
@@ -686,6 +708,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """Hook before each command. Remote backends (SSH, Modal, Daytona)
         trigger their FileSyncManager here; bind-mount backends and Local don't."""
 
+    def _prepare_to_execute(self) -> dict | None:
+        """Run ``_before_execute``. Returns an early result dict if deferred startup was
+        interrupted so ``execute`` skips spawning."""
+        self._before_execute()
+        return None
+
     def _mark_recreated(self) -> None:
         """Flag that the live container/sandbox was replaced while serving the
         current command. ``execute`` folds the flag into the result as
@@ -732,7 +760,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         instead (exit 126), because a file op's relative path would silently resolve against the
         ancestor and read or write a different file.
         """
-        self._before_execute()
+        # Deferred shell startup has its own limit (``_snapshot_timeout``): charged to the command,
+        # a short ``timeout`` would expire before the command ever ran.
+        early = self._prepare_to_execute()
+        if early is not None:
+            return early
+        effective_timeout = timeout or self.timeout
 
         exec_command, sudo_stdin = self._prepare_command(command)
         # Guard against the `A && B &` subshell-wait trap by default; callers
@@ -740,7 +773,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if rewrite_compound_background:
             from terminal_backends.sudo import _rewrite_compound_background
             exec_command = _rewrite_compound_background(exec_command)
-        effective_timeout = timeout or self.timeout
         exec_command = fill_timeout_token(exec_command, effective_timeout)
         # An explicit ``cwd`` (the session's recorded cd state) can be just as dead as
         # ``self.cwd``; resolving only the latter left every call exiting 126 at ``cd``.

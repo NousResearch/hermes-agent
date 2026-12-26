@@ -3,9 +3,17 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
-import { appIconCandidates, decodingFileProbe, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+// The shipped probe decodes through Electron's own decoder; this stub lets the
+// tests count how often a resolver asks it to read the file.
+const electron = vi.hoisted(() => ({
+  createFromPath: vi.fn((): { isEmpty: () => boolean; id?: string } => ({ isEmpty: () => false }))
+}))
+
+vi.mock('electron', () => ({ nativeImage: electron }))
+
+import { appIconCandidates, createAppIconResolver, decodingFileProbe, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 
 // Regression: a packaged app.asar can contain a TRUNCATED apple-touch-icon.png
 // (interrupted electron-builder run, partial copy). Electron's
@@ -111,5 +119,90 @@ test('shouldOverrideDockIcon never applies off macOS (there is no dock)', () => 
   for (const platform of ['win32', 'linux'] as const) {
     assert.equal(shouldOverrideDockIcon({ platform, isPackaged: false }), false)
     assert.equal(shouldOverrideDockIcon({ platform, isPackaged: true }), false)
+  }
+})
+
+// Every window used to decode the same PNG synchronously inside
+// `new BrowserWindow({ icon: path })`. One resolver per process decodes once and
+// every later window reuses the NativeImage.
+test('createAppIconResolver decodes the resolved path once across windows', () => {
+  let probes = 0
+  let decodes = 0
+  const icons = createAppIconResolver(
+    ['/packaged/undecodable.png', '/packaged/dist/apple-touch-icon.png'],
+    candidate => {
+      probes += 1
+
+      return candidate === '/packaged/dist/apple-touch-icon.png'
+    },
+    candidate => {
+      decodes += 1
+
+      return { file: candidate } as never
+    }
+  )
+
+  const first = icons.image()
+
+  assert.deepEqual(first, { file: '/packaged/dist/apple-touch-icon.png' })
+  assert.equal(icons.image(), first)
+  assert.equal(icons.image(), first)
+  assert.equal(decodes, 1)
+  // The ladder is probed once too: the second window does no work at all.
+  assert.equal(probes, 2)
+})
+
+test('createAppIconResolver keeps the path API and skips decoding until an image is asked for', () => {
+  let decodes = 0
+  const icons = createAppIconResolver(
+    ['/a.png'],
+    () => true,
+    candidate => {
+      decodes += 1
+
+      return { file: candidate } as never
+    }
+  )
+
+  assert.equal(icons.path(), '/a.png')
+  assert.equal(decodes, 0)
+  assert.equal(icons.path(), '/a.png')
+  assert.equal(decodes, 0)
+})
+
+test('createAppIconResolver decodes nothing when every candidate fails', () => {
+  let decodes = 0
+  const icons = createAppIconResolver(['/a.png'], () => false, () => {
+    decodes += 1
+
+    return {} as never
+  })
+
+  assert.equal(icons.image(), undefined)
+  assert.equal(decodes, 0)
+})
+
+// The default probe decodes the candidate to prove it is a real image. The
+// resolver must reuse that decode for the first window instead of calling
+// `createFromPath` a second time on first use.
+test('createAppIconResolver decodes once with the shipped probe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-icon-once-'))
+  const iconFile = path.join(dir, 'apple-touch-icon.png')
+
+  try {
+    fs.writeFileSync(iconFile, 'png-bytes')
+    const decodedImage = { isEmpty: () => false, id: 'decoded' }
+
+    electron.createFromPath.mockClear()
+    electron.createFromPath.mockReturnValue(decodedImage)
+
+    const icons = createAppIconResolver([iconFile])
+    const first = icons.image()
+
+    assert.equal(icons.image(), decodedImage)
+    assert.equal(icons.image(), first)
+    assert.equal(electron.createFromPath.mock.calls.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

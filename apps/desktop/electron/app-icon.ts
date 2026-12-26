@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { nativeImage } from 'electron'
+import { nativeImage, type NativeImage } from 'electron'
 
 /**
  * Validate that a candidate app-icon file exists and decodes as an image.
@@ -25,21 +25,29 @@ import { nativeImage } from 'electron'
  */
 export type IconProbe = (filePath: string) => boolean
 
-/** Eager-decoding default probe: the file must decode to a non-empty image. */
-export function decodingFileProbe(filePath: string): boolean {
+/** Decode a candidate file once; null when it is missing, not a regular file,
+ *  or does not decode to a non-empty image. */
+function decodeCandidate(filePath: string): NativeImage | null {
   try {
     if (!fs.statSync(filePath).isFile()) {
-      return false
+      return null
     }
   } catch {
-    return false
+    return null
   }
 
   try {
-    return !nativeImage.createFromPath(filePath).isEmpty()
+    const image = nativeImage.createFromPath(filePath)
+
+    return image.isEmpty() ? null : image
   } catch {
-    return false
+    return null
   }
+}
+
+/** Eager-decoding default probe: the file must decode to a non-empty image. */
+export function decodingFileProbe(filePath: string): boolean {
+  return decodeCandidate(filePath) !== null
 }
 
 /**
@@ -60,6 +68,98 @@ export function resolveAppIcon(
   }
 
   return undefined
+}
+
+/** Decode a validated candidate into the image a native API takes. */
+export type IconDecoder = (filePath: string) => NativeImage
+
+export interface AppIconResolver {
+  /** The first candidate that exists AND decodes; resolved once per process. */
+  path: () => string | undefined
+  /** The decoded image for `path()`, decoded once per path and reused. */
+  image: () => NativeImage | undefined
+}
+
+/**
+ * Resolve and decode the app icon once for the process.
+ *
+ * Window factories used to hand the resolved *path* to
+ * `new BrowserWindow({ icon })`, which re-reads and re-decodes the PNG on the
+ * main thread for every primary, session, browser-popout and instance window.
+ * Pass the returned `NativeImage` instead: the file is decoded once for the
+ * process and later windows reuse it. `image()` is keyed by the resolved path,
+ * so a dock override resolving a different file never shares the wrong bitmap.
+ * The shipped probe hands its decoded image over, so a default resolver calls
+ * `nativeImage.createFromPath` once in total, not once to probe and once again
+ * on first use.
+ */
+export function createAppIconResolver(
+  candidates: readonly string[],
+  probe: IconProbe = decodingFileProbe,
+  decode: IconDecoder = filePath => nativeImage.createFromPath(filePath)
+): AppIconResolver {
+  let resolvedPath: string | undefined
+  let probed = false
+  const decoded = new Map<string, NativeImage>()
+  // The shipped probe already decoded the candidate it accepted; keep that
+  // image so first use never decodes the same bytes a second time.
+  const probedImages = new Map<string, NativeImage>()
+
+  const probeOnce: IconProbe =
+    probe === decodingFileProbe
+      ? candidate => {
+          const image = decodeCandidate(candidate)
+
+          if (!image) {
+            return false
+          }
+
+          probedImages.set(candidate, image)
+
+          return true
+        }
+      : probe
+
+  const pathOf = (): string | undefined => {
+    if (!probed) {
+      resolvedPath = resolveAppIcon(candidates, probeOnce)
+      probed = true
+    }
+
+    return resolvedPath
+  }
+
+  return {
+    image: () => {
+      const filePath = pathOf()
+
+      if (!filePath) {
+        return undefined
+      }
+
+      const probedImage = probedImages.get(filePath)
+
+      if (probedImage) {
+        probedImages.delete(filePath)
+        decoded.set(filePath, probedImage)
+
+        return probedImage
+      }
+
+      const known = decoded.get(filePath)
+
+      if (known) {
+        return known
+      }
+
+      const image = decode(filePath)
+
+      decoded.set(filePath, image)
+
+      return image
+    },
+    path: pathOf
+  }
 }
 
 /**

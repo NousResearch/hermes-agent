@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
+import { BOOT_FACTS_CHANNEL, type BootFacts } from './boot-facts'
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
 import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
@@ -9,15 +10,20 @@ import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
 
-// Which translucency the OS can back. Asked synchronously because the renderer
-// needs it before its first paint, and answered by main because deciding it
-// needs `os.release()` — a sandboxed preload may only require electron, events,
-// timers and url, so importing node:os here throws before contextBridge runs
-// and takes the ENTIRE bridge down with it (window.hermesDesktop undefined =>
-// "Desktop IPC bridge is unavailable"). No reply means no glass, which degrades
-// to an ordinary opaque window rather than a page thinned over nothing.
-const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
-const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
+// Every fact the renderer needs before its first paint arrives in ONE blocking
+// round-trip (electron/boot-facts.ts). These were five separate `sendSync`
+// channels, so every window open — HUD and Quick Entry included — paid five
+// renderer→main→renderer handshakes before it could paint.
+//
+// Why sync at all: deciding translucency support needs `os.release()`, and a
+// sandboxed preload may only require electron, events, timers and url — so
+// importing node:os here throws before contextBridge runs and takes the ENTIRE
+// bridge down (window.hermesDesktop undefined => "Desktop IPC bridge is
+// unavailable"). No reply means no glass, which degrades to an ordinary opaque
+// window rather than a page thinned over nothing.
+const bootFacts: Partial<BootFacts> = ipcRenderer.sendSync(BOOT_FACTS_CHANNEL) ?? {}
+const translucencySupport = bootFacts.translucency
+const hudWindowing = bootFacts.hud
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
 const REMOTE_KINDS = new Set<RemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
@@ -49,16 +55,16 @@ function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
   }
 }
 
-const launchFlags: Partial<LaunchFacts> | undefined = ipcRenderer.sendSync('hermes:feature-flags')
+const launchFlags: Partial<LaunchFacts> | undefined = bootFacts.featureFlags
 
 // Local, sanitized skin payload for the first renderer theme paint. This does
 // not wait on `gateway.ready`, so an unreachable remote primary cannot force
 // the built-in palette over the skin configured on this machine.
-const localSkin = ipcRenderer.sendSync('hermes:skin:local')
+const localSkin = bootFacts.localSkin
 
 // This machine's UI preferences store (#145213), read before the first paint so
 // a preference set in another window or in this machine's Webapp paints at once.
-const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
+const uiPreferencesSnapshot = bootFacts.uiPreferences
 
 // Remember notifications even while the renderer is still booting with an old descriptor.
 const endedLogins = new Set<string>()

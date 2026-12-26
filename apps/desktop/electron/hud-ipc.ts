@@ -6,12 +6,8 @@ import { type BrowserWindow, ipcMain, screen } from 'electron'
 
 import { createHudDragSession } from './hud-drag'
 import { normalizeHudResizeBounds } from './hud-geometry'
-import { hudWindowingView, resolveHudWindowing } from './hud-windowing'
+import { processHudWindowing } from './hud-windowing'
 import { hudFrostFor, type TranslucencyState } from './translucency'
-
-function hudWindowing() {
-  return resolveHudWindowing(process.platform, process.env, process.argv)
-}
 
 export interface HudIpcDeps {
   isMac: boolean
@@ -39,11 +35,7 @@ export function registerHudIpc({
   // Chromium drag region that steals modifier-drag gestures from the WM.
   // Main answers because it owns the actual Ozone backend selection.
   ipcMain.on('hermes:hud:native-drag', event => {
-    event.returnValue = hudWindowing().move === 'native-drag'
-  })
-
-  ipcMain.on('hermes:hud:windowing', event => {
-    event.returnValue = hudWindowingView(hudWindowing())
+    event.returnValue = processHudWindowing().move === 'native-drag'
   })
 
   // X11/KWin window transfer: a renderer-driven grab is temporarily sticky so
@@ -59,7 +51,7 @@ export function registerHudIpc({
       !hudWindow ||
       hudWindow.isDestroyed() ||
       event.sender !== hudWindow.webContents ||
-      !hudWindowing().workspaceTransfer
+      !processHudWindowing().workspaceTransfer
     ) {
       return
     }
@@ -166,7 +158,7 @@ export function registerHudIpc({
     // cannot restore the input region afterwards. Veto the request there so
     // the HUD stays a normal solid window. Native Wayland and macOS/Windows
     // keep the per-element path.
-    if (Boolean(ignore) && !hudWindowing().ignoreMouse) {
+    if (Boolean(ignore) && !processHudWindowing().ignoreMouse) {
       return
     }
 
@@ -180,7 +172,7 @@ export function registerHudIpc({
       !hudWindow ||
       hudWindow.isDestroyed() ||
       event.sender !== hudWindow.webContents ||
-      !hudWindowing().clientPlacement
+      !processHudWindowing().clientPlacement
     ) {
       return
     }
@@ -209,7 +201,7 @@ export function registerHudIpc({
     const width = Number(delta?.width)
     const height = Number(delta?.height)
 
-    if (!Number.isFinite(width) || !Number.isFinite(height) || !hudWindowing().clientPlacement) {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || !processHudWindowing().clientPlacement) {
       return
     }
 

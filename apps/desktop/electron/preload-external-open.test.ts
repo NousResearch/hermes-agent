@@ -9,7 +9,7 @@ import { expect, it, vi } from 'vitest'
 const host = vi.hoisted(() => ({
   exposeInMainWorld: vi.fn(),
   send: vi.fn<(channel: string, ...args: unknown[]) => void>(),
-  sendSync: vi.fn((channel: string): unknown => (channel === 'hermes:feature-flags' ? {} : {})),
+  sendSync: vi.fn((channel: string): unknown => (channel === 'hermes:boot-facts' ? {} : {})),
   on: vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
     handlers.set(channel, listener)
   }),

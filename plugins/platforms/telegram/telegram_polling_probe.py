@@ -3,6 +3,7 @@ general request path stays healthy is only visible through ``getWebhookInfo.pend
 
 import asyncio
 import logging
+from typing import TYPE_CHECKING, Any, Awaitable
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
 
@@ -11,6 +12,10 @@ class TelegramPendingProbeMixin:
     """Stuck-consumer probe for ``TelegramAdapter``'s polling heartbeat, plus the conflict quiet window."""
 
     _polling_conflict_quiet_banked = 0.0  # healthy polling seconds proven in earlier generations since the last 409
+
+    if TYPE_CHECKING:
+        @staticmethod
+        async def _await_polling_probe(request: Awaitable[Any], timeout: float) -> Any: ...
 
     async def _probe_pending_updates(self, bot, probe_timeout: float) -> bool:
         """Detect a wedged or stopped getUpdates consumer via pending_update_count.
@@ -67,7 +72,7 @@ class TelegramPendingProbeMixin:
         if not callable(get_webhook_info):
             return False
         try:
-            info = await asyncio.wait_for(get_webhook_info(), probe_timeout)  # type: ignore[arg-type]
+            info = await self._await_polling_probe(get_webhook_info(), probe_timeout)
         except (TimeoutError, OSError):
             return False  # connectivity symptom for the get_me() path, not a stuck-queue signal
         pending = int(getattr(info, "pending_update_count", 0) or 0)

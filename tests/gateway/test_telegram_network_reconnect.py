@@ -15,6 +15,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from plugins.platforms.telegram import adapter as tg_adapter
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from gateway.run import GatewayRunner
+from tests.waiting import async_wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -385,6 +386,55 @@ async def test_reconnect_drain_survives_cancellation_resistant_close(monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("probe", ["get_me", "get_webhook_info"])
+async def test_heartbeat_escalates_while_probe_cleanup_is_stuck(monkeypatch, probe):
+    """A reconnect can start while a heartbeat request is already on the wire (#172870)."""
+    adapter = _make_adapter()
+    adapter._app, _ = _make_mock_app()
+    adapter._notify_fatal_error = AsyncMock()
+    adapter._drain_polling_connections = AsyncMock(side_effect=asyncio.Event().wait)
+    bot = adapter._app.bot
+    bot.get_me = AsyncMock()
+    release = asyncio.Event()
+    cancelled = asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def skip_backoff_and_heartbeat(delay):
+        if delay < 5:
+            await real_sleep(delay)
+
+    async def stuck_probe():
+        adapter._schedule_polling_recovery(ConnectionError("Bad Gateway"), reason="polling")
+        bot.get_me = AsyncMock()  # subsequent heartbeats can reach Telegram
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()  # httpcore can shield cleanup on a dead socket
+            raise
+
+    setattr(bot, probe, stuck_probe)
+    monkeypatch.setattr(tg_adapter, "_POLLING_HEARTBEAT_PROBE_TIMEOUT", 0.05, raising=False)
+    monkeypatch.setattr(tg_adapter, "_POLLING_ERROR_TASK_STUCK_TIMEOUT", 0)
+    with patch("asyncio.sleep", new=skip_backoff_and_heartbeat):
+        heartbeat = asyncio.create_task(adapter._polling_heartbeat_loop())
+        try:
+            await async_wait_until(cancelled.is_set, timeout=20, what="heartbeat probe cancellation")
+            done, _ = await asyncio.wait({heartbeat}, timeout=2)
+            assert heartbeat in done, "probe cleanup blocked the reconnect watchdog"
+            await heartbeat
+            assert adapter.fatal_error_code == "telegram_network_error"
+            assert adapter.fatal_error_retryable
+            adapter._notify_fatal_error.assert_awaited_once()
+        finally:
+            release.set()
+            heartbeat.cancel()
+            if recovery := adapter._polling_error_task:
+                recovery.cancel()
+            await asyncio.gather(heartbeat, *adapter._background_tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_heartbeat_force_escalates_wedged_recovery_task(monkeypatch):
     """#66377: the heartbeat is an independent, cause-agnostic watchdog.
 
@@ -419,7 +469,8 @@ async def test_heartbeat_force_escalates_wedged_recovery_task(monkeypatch):
     async def _fake_sleep(*_a, **_k):
         clock[0] += 200.0
 
-    monkeypatch.setattr(tg_adapter.time, "monotonic", lambda: clock[0])
+    # Advance the watchdog clock without expiring asyncio's own timers between probe tasks.
+    monkeypatch.setattr(tg_adapter, "time", MagicMock(monotonic=lambda: clock[0]))
 
     with patch("asyncio.sleep", new=AsyncMock(side_effect=_fake_sleep)):
         await asyncio.wait_for(adapter._polling_heartbeat_loop(), timeout=5)
@@ -616,6 +667,7 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
     adapter._handle_polling_network_error = AsyncMock()
 
     mock_app = MagicMock()
+    mock_app.bot.get_me = AsyncMock(side_effect=TimeoutError)
     adapter._app = mock_app
 
     sleep_call = 0
@@ -626,14 +678,8 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
         if sleep_call >= 3:
             raise asyncio.CancelledError()
 
-    async def timeout_wait_for(coro, timeout):
-        if asyncio.iscoroutine(coro):
-            coro.close()
-        raise TimeoutError()
-
     with patch("asyncio.sleep", side_effect=fast_sleep):
-        with patch("plugins.platforms.telegram.adapter.asyncio.wait_for", side_effect=timeout_wait_for):
-            await adapter._polling_heartbeat_loop()
+        await adapter._polling_heartbeat_loop()
 
     # _handle_polling_network_error must NOT have been called — existing task still running.
     adapter._handle_polling_network_error.assert_not_awaited()

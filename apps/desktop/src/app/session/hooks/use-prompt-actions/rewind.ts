@@ -210,6 +210,7 @@ export function truncateSubmitParams(
 }
 
 interface DurableHistoryMessage {
+  archived?: boolean
   display_kind?: string
   role?: string
   row_id?: unknown
@@ -227,7 +228,9 @@ interface DurableHistoryMessage {
  * ambiguity prefers the LAST match only when `expectedOrdinal` says the target
  * is the latest persisted turn (the edit-after-interrupt shape — the just-sent
  * message is by definition the newest). Anything else returns undefined and the
- * caller degrades to a plain resubmit, never a guessed cut.
+ * caller degrades to a plain resubmit, never a guessed cut. Rows a compression
+ * archived (`archived: true`) are display-only. They still count for ambiguity
+ * and rendered ordinals; reject an archived target only after resolving it.
  */
 export async function resolveDurableRowId(
   requestGateway: RequestGateway,
@@ -251,7 +254,7 @@ export async function resolveDurableRowId(
     return undefined
   }
 
-  const durableUsers = messages.filter(
+  const users = messages.filter(
     message =>
       message.role === 'user' &&
       !message.display_kind &&
@@ -259,16 +262,16 @@ export async function resolveDurableRowId(
       Number.isInteger(message.row_id)
   )
 
-  const matches = durableUsers.filter(message => (message.text ?? '').trim() === wanted)
+  const matches = users.filter(message => (message.text ?? '').trim() === wanted)
 
   if (matches.length === 1) {
-    return matches[0].row_id as number
+    return matches[0].archived === true ? undefined : (matches[0].row_id as number)
   }
 
-  if (matches.length > 1 && typeof expectedOrdinal === 'number' && expectedOrdinal >= durableUsers.length - 1) {
+  if (matches.length > 1 && typeof expectedOrdinal === 'number' && expectedOrdinal >= users.length - 1) {
     const last = matches[matches.length - 1]
 
-    return durableUsers[durableUsers.length - 1] === last ? (last.row_id as number) : undefined
+    return users[users.length - 1] === last && last.archived !== true ? (last.row_id as number) : undefined
   }
 
   return undefined

@@ -126,7 +126,7 @@ async def export_session(connection, ref, params):
 
 
 async def session_history(connection, ref, params):
-    """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it."""
+    """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it. Rows outside the live set (ancestors, and the rows an in-place compaction archived) carry ``archived: true``: shown, never live. The rows follow the display lineage, as ``session.attach``'s do: every live row stays, and so does every row main returned that the display lineage shows; the rows main never returned fill what those leave of ``RESUME_HISTORY_BYTES`` (``session.attach``'s budget), newest first, and the first message carries ``archived_truncated: true`` when older ones were left out."""
     _, ref = _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_local_recovery import transcript_target
@@ -135,11 +135,13 @@ async def session_history(connection, ref, params):
 
     def read():
         from gateway.session_controls import display_projection
+        from gateway.session_local_recovery import history_rows
         from gateway.session_persistence import authority_persistence
-        from persistence.conversation.messages import ConversationRequest
-        rows = [row.as_openai_message() for row in authority_persistence(authority).messages.read_conversation(
-            target, ConversationRequest(include_lineage=True, include_row_ids=True))]
-        return {'count': len(rows), 'messages': display_projection(rows, authority.profile_id)}
+        rows, truncated = history_rows(authority_persistence(authority), target)
+        messages = display_projection(rows, authority.profile_id)
+        if truncated and messages:
+            messages[0]['archived_truncated'] = True  # older archived rows were left out (the byte budget)
+        return {'count': len(messages), 'messages': messages}
     return await asyncio.to_thread(read)
 
 

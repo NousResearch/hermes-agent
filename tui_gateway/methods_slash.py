@@ -217,16 +217,22 @@ def _format_live_usage_tokens(session: dict) -> str:
     return "\n".join(lines)
 
 
-def _live_session_messages(session: dict) -> Optional[list]:
+def _live_session_messages(session: dict, *, display: bool = True) -> Optional[list]:
     """Session-scoped transcript read; None when no db/key or the read fails. Uses
     ``_session_db`` (not ``_get_db()``): a profile session's rows live in its own
     profile's state.db, and through the launch handle this read comes back empty."""
     from persistence.conversation.messages import ConversationRequest
+    target = _submit_row_target_key(session) if display else session.get("session_key")
     with _session_db(session) as db, _persistence_for(db) as persistence:
-        if persistence is not None and session.get("session_key"):
+        if persistence is not None and target:
             with contextlib.suppress(Exception):
+                if display:
+                    from gateway.session_local_recovery import history_rows
+                    rows, _ = history_rows(persistence, target)
+                    return rows
+                # /context counts only active messages, never display-only rows.
                 return [message.as_openai_message() for message in persistence.messages.read_conversation(
-                    session["session_key"], ConversationRequest(include_lineage=True, include_row_ids=True))]
+                    target, ConversationRequest(include_lineage=True, include_row_ids=True))]
     return None
 
 
@@ -250,7 +256,7 @@ def _format_live_history_output(sid: str, session: dict, arg: str) -> str:
 def _format_live_context_output(sid: str, session: dict, arg: str) -> str:
     from collections import Counter
     try:
-        messages = _history_to_messages(_live_session_messages(session) or [], profile_home=session.get("profile_home"))
+        messages = _history_to_messages(_live_session_messages(session, display=False) or [], profile_home=session.get("profile_home"))
     except Exception:
         messages = []  # malformed db rows fall back to the live history below
     if not messages:

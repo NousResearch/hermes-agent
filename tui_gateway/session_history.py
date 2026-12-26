@@ -374,6 +374,19 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _history_row_metadata(row: dict) -> dict:
+    """Display-only time and durable identity; archived rows are never edit or retry targets."""
+    metadata = {}
+    ts = row.get("timestamp")
+    if isinstance(ts, (int, float)) and ts > 0:
+        metadata["timestamp"] = float(ts)
+    if row.get("_row_id") is not None:
+        metadata["row_id"] = row["_row_id"]
+    if row.get("archived"):
+        metadata["archived"] = True
+    return metadata
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -423,7 +436,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                              # Edit cards and settled clarify cards need the original result; other
                              # tool outputs remain omitted from this compact display projection.
                              **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
-                             **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
+                             **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata", "archived")
                                 if m.get(key) is not None},
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
@@ -434,15 +447,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         has_assistant_detail = role == "assistant" and any(m.get(key) for key in _HISTORY_ASSISTANT_DETAIL_KEYS)
         if not content_text.strip() and not has_assistant_detail:
             continue
-        msg = {"role": role, "text": content_text}
-        # Authoring time (Unix seconds) for display.timestamps; display-only.
-        # Display-only: never fed back into model context. See #41531.
-        ts = m.get("timestamp")
-        if isinstance(ts, (int, float)) and ts > 0:
-            msg["timestamp"] = float(ts)
-        # Durable row identity (_rows_to_conversation); reactions etc. address persisted messages by it.
-        if m.get("_row_id") is not None:
-            msg["row_id"] = m["_row_id"]
+        msg = {"role": role, "text": content_text, **_history_row_metadata(m)}
         # A user turn shows its skill invocation, never the expanded body (rewind re-sends by ordinal).
         invocation = _skill_scaffold_projection(content_text) if role == "user" else ""
         if invocation:

@@ -116,15 +116,20 @@ class _OpenWakeWordEngine(_Engine):
         self._labels = [self._model.id]
 
     def _refuse_unloadable(self, path: str) -> None:
-        """Raise when TFLite cannot load ``path``. pyopen-wakeword never checks the NULL model
-        TFLite returns for a missing or damaged file, and using it segfaults the whole process."""
+        """Raise when TFLite cannot run ``path``. pyopen-wakeword ignores every failure TFLite reports for
+        a missing, damaged or wrong-type file, and carrying on segfaults the whole process."""
         lib = self._features.lib
         model = lib.TfLiteModelCreateFromFile(str(Path(path).resolve()).encode("utf-8"))
+        interpreter = lib.TfLiteInterpreterCreate(model, None) if model else None
+        usable = bool(interpreter) and lib.TfLiteInterpreterAllocateTensors(interpreter) == 0
+        if interpreter:
+            lib.TfLiteInterpreterDelete(interpreter)
         if model:
             lib.TfLiteModelDelete(model)
+        if usable:
             return
         self._features.close()
-        problem = "is not a valid .tflite model" if os.path.exists(path) else "was not found"
+        problem = "is not a working wake word model" if os.path.exists(path) else "was not found"
         raise ValueError(
             f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model "
             "to the full path of a .tflite file, or to hey_hermes.")

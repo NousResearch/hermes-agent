@@ -114,8 +114,8 @@ meaningful:
    secrets only through Hermes's routes. Its declared `requires_env` and
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
    which honours the active agent (a bare `os.environ` read can pick up another
-   agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   or Nous Portal) is used only through `credentialed_provider_request` with
+   agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT,
+   xAI Grok or Nous Portal) is used only through `credentialed_provider_request` with
    `requires_auth`: Hermes attaches the token itself, never hands the plugin its
    auth objects, and redacts that token from what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for

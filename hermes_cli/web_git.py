@@ -809,10 +809,8 @@ def worktree_add(cwd: str, options: dict) -> dict:
     root = _main_root(cwd)
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"], options)
-        if result.get("path") != root:  # a new checkout, not a switch of the main tree
-            from hermes_cli.worktree_registry import record_worktree_repo
-            record_worktree_repo(root)
-        return result
+        # A switch of the main tree is not a new checkout: nothing to record or place.
+        return result if result.get("path") == root else _new_checkout(root, result, options)
 
     _check_disk_space(root, options, str(options.get("base") or "HEAD"))
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
@@ -839,9 +837,17 @@ def worktree_add(cwd: str, options: dict) -> dict:
         if "already exists" not in (err or "").lower():
             raise RuntimeError(err.strip() or "git worktree add failed")
         _git_ok(root, ["worktree", "add", target, branch])
+    return _new_checkout(root, {"path": target, "branch": branch, "repoRoot": root}, options)
+
+
+def _new_checkout(root: str, result: dict, options: dict) -> dict:
+    """Record a freshly created worktree and place its ``.worktreeinclude`` inputs (new or converted branch)."""
     from hermes_cli.worktree_registry import record_worktree_repo
+    from hermes_cli.worktree_ops import _copy_worktree_includes
     record_worktree_repo(root)
-    return {"path": target, "branch": branch, "repoRoot": root}
+    # Desktop semantics: credential-like inputs wait for the user's per-path approval.
+    approved = options.get("approveSensitive") or []
+    return {**result, "includes": _copy_worktree_includes(root, Path(result["path"]), approve_sensitive=approved)}
 
 
 def worktree_remove(cwd: str, worktree_path: str, force: bool) -> dict:

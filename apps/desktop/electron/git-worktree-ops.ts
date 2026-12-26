@@ -13,6 +13,11 @@ import {
   statfsFreeBytes,
   worktreeLowDiskError
 } from './worktree-disk-space'
+import {
+  applyWorktreeIncludes,
+  listedWorktreeIncludes,
+  previewWorktreeIncludes as previewIncludesPlan
+} from './worktree-includes'
 
 function runGit(gitBin, args, cwd): Promise<string> {
   return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
@@ -286,6 +291,42 @@ async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref
   }
 }
 
+// The new tree's ignored inputs (`.worktreeinclude`), placed like the CLI does.
+function withIncludes(result, approveSensitive) {
+  const approved = Array.isArray(approveSensitive) ? approveSensitive.map(String) : []
+
+  return { ...result, includes: applyWorktreeIncludes(result.repoRoot, result.path, approved) }
+}
+
+// The `.worktreeinclude` plan for a worktree not yet created, so the New
+// worktree dialog can show the candidates and ask about credential-like files.
+// Tracked paths come from the base the dialog selected (HEAD when none), the
+// tree the new checkout will actually hold.
+async function previewWorktreeIncludes(repoPath, gitBin, base?: string) {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
+  const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree include preview' })
+  const root = await mainRoot(gitBin, resolved)
+  // Only in-repo paths can be tracked; git refuses a pathspec outside the repository.
+  const listed = listedWorktreeIncludes(root).filter(entry => {
+    const rel = path.normalize(entry)
+
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`)
+  })
+  const rev = typeof base === 'string' && base.trim() ? base.trim() : 'HEAD'
+  const tracked = listed.length
+    ? (
+        await runGit(gitBin, ['ls-tree', '-r', '--name-only', '-z', '--end-of-options', rev, '--', ...listed], root)
+      )
+        .split('\0')
+        .filter(Boolean)
+    : []
+
+  return previewIncludesPlan(root, tracked)
+}
+
 async function addExistingBranchWorktree(gitBin, root, name, space) {
   const requested = sanitizeBranch(name)
 
@@ -372,7 +413,10 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
 
   if (opts.existingBranch) {
-    return addExistingBranchWorktree(gitBin, root, opts.existingBranch, space)
+    const result = await addExistingBranchWorktree(gitBin, root, opts.existingBranch, space)
+
+    // Switching the main checkout to its default branch creates no new tree.
+    return result.path === root ? result : withIncludes(result, opts.approveSensitive)
   }
 
   await space(opts.base ? String(opts.base) : 'HEAD')
@@ -426,7 +470,7 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
     }
   }
 
-  return { path: dir, branch, repoRoot: root }
+  return withIncludes({ path: dir, branch, repoRoot: root }, opts.approveSensitive)
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {
@@ -639,6 +683,7 @@ export {
   listBranches,
   listWorktrees,
   parseWorktrees,
+  previewWorktreeIncludes,
   removeWorktree,
   sanitizeBranch,
   switchBranch

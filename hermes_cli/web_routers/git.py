@@ -277,7 +277,7 @@ async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {
         key: value
         for key, value in body.model_dump(
-            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
+            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace", "approveSensitive"}).items()
         if value
     }
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)

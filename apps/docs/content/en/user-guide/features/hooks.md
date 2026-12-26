@@ -2239,6 +2239,14 @@ With `fail_closed: true`, each of these now **blocks** the tool call with `hook 
 
 `fail_closed` only applies to blocking-capable events (`pre_tool_call` today); setting it on any other event logs a warning at config-parse time and is ignored. `hermes hooks test` reflects these semantics — the `parsed` line shows exactly the block shape the dispatcher would receive.
 
+### Background helpers
+
+A hook finishes when **its own process** exits. A helper it leaves running in the background (`some-daemon &`) keeps running, even when it still holds the hook's stdout/stderr; the hook's verdict is read from what it printed before exiting, and only the timeout and Ctrl+C paths kill the hook's whole process tree. Redirect a helper's output (`> /dev/null 2>&1`) when you don't want its later writes to land in the hook's pipes.
+
+### Output limits
+
+A hook answers with one JSON object, so its output is bounded. If a hook prints more than **1 MiB** on stdout or stderr, Hermes stops its whole process tree right away and treats the run as a failed hook: logged and ignored, or a block when the hook is `fail_closed`. A block reason or `pre_verify` message longer than one tool result (100,000 characters) is cut there, with a note giving the original length. Oversized `context` is saved to a file and the model gets a preview with its path. An `async_rewake` hook may print for hours: only its newest output is kept.
+
 ### Async rewake: wake an idle session [#async-rewake]
 
 A hook with `async_rewake: true` runs in the background instead: the event that fired it goes on at once, the hook may wait for minutes or hours, and when it **exits 2** Hermes starts a new turn in the session that fired it, even when that session is idle. This is Hermes' counterpart of Claude Code's `asyncRewake`.

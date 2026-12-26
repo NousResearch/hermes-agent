@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from agent.compaction.compression_marker import elide
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_BLOCK_MESSAGE = "Blocked by shell hook."
@@ -56,10 +58,18 @@ def _is_json_object(text: str) -> bool:
         return False
 
 
+def _model_text(text: str) -> str:
+    """A hook's message to the model, cut at the tool-result limit as exit-code-2 stderr is
+    (``runner._evaluate_result``). Oversized ``context`` is spilled to a file by ``agent.turn_context``."""
+    # health: allow PLC0415 -- 140 modules (the model-metadata stack) every hook registration would load
+    from tools.results import DEFAULT_RESULT_SIZE_CHARS
+    return elide(text, DEFAULT_RESULT_SIZE_CHARS)
+
+
 def _block_message(primary: Any, secondary: Any) -> str:
     """Validated string block message (primary wins), falling back to the default."""
     raw = primary or secondary
-    return raw if isinstance(raw, str) and raw else _DEFAULT_BLOCK_MESSAGE
+    return _model_text(raw) if isinstance(raw, str) and raw else _DEFAULT_BLOCK_MESSAGE
 
 # pre_tool_call dialects in check order — Hermes ``action`` then Claude-Code ``decision`` — as (verb key,
 # block-message primary, secondary, modify payload key); both translate to the canonical Hermes shape.
@@ -90,7 +100,7 @@ def _parse_pre_verify(data: dict[str, Any]) -> Optional[dict[str, Any]]:
     action = str(data.get("action") or data.get("decision") or "").strip().lower()
     message = data.get("message") or data.get("reason")
     if action in {"continue", "block"} and isinstance(message, str) and message.strip():
-        return {"action": "continue", "message": message.strip()}
+        return {"action": "continue", "message": _model_text(message.strip())}
     return None
 
 

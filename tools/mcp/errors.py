@@ -25,6 +25,7 @@ from hermes_platform.resolver.core import CheckState
 from typing import Any, List, Optional
 from urllib.parse import urlparse
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _unwrap_exception_group
+from tools.mcp.missing_scope import insufficient_scope
 from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
@@ -249,7 +250,7 @@ def _make_http_rejection_recorder(sink: dict):
                           body, redact_url_credentials=True))[:_HTTP_REJECTION_BODY_CHARS])
         sink.update(detail)
         if rejections is not None and rid is not None:
-            rejections[rid] = detail
+            rejections[rid] = {**detail, "missing_scope": insufficient_scope(response)}
 
     return _record
 

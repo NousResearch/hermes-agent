@@ -41,6 +41,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
+from tools.mcp.missing_scope import missing_scope_message
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -199,6 +200,21 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
+
+
+def _handle_missing_scope(server_name: str, exc: BaseException, _retry_call, op_description: str, *, rejections: dict):
+    """The error for a call an OAuth server refused with 403 ``insufficient_scope``; None otherwise (an API key in
+    ``headers`` gets its access elsewhere). No breaker strike: the server and the sign-in work, only this call needs
+    access the user has not given."""
+    missing = next((r["missing_scope"] for r in rejections.values() if r.get("missing_scope") is not None), None)
+    if missing is None or _http_auth_shape(server_name) != "oauth":
+        return None
+    srv = _lookup_reconnectable_server(server_name)
+    if srv is not None and _is_session_expired_error(exc):  # an approval that was started but not finished
+        _loop._signal_reconnect_and_wait(server_name, srv, op_description=f"{op_description} after a scope refusal")
+    from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- the OAuth stack loads on first use
+    message = missing_scope_message(server_name, missing, get_manager().granted_scope(server_name))
+    return tool_error(message, insufficient_scope=True, server=server_name)
 
 
 def _claim_tool_call_status(statuses: dict, code: int) -> bool:
@@ -857,7 +873,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (partial(_handle_stdio_child_exited_and_retry, write_reply_lost=_write_reply_lost), auth, session_expired),
+                (partial(_handle_stdio_child_exited_and_retry, write_reply_lost=_write_reply_lost),
+                 partial(_handle_missing_scope, rejections=rejections), auth, session_expired),
                 _on_failure, record_outcome=True, rejections=rejections, write_reply_lost=_write_reply_lost)
         finally:
             if not reached_server:
@@ -902,7 +919,8 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
 
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (auth, session_expired), _on_failure, rejections=rejections)
+                (partial(_handle_missing_scope, rejections=rejections), auth, session_expired),
+                _on_failure, rejections=rejections)
         return _handler
     return _factory
 

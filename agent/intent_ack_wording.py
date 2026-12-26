@@ -56,39 +56,30 @@ _ASK_RE = re.compile(
     r"|\b(?:please|explicitly)\s+(?:explicitly\s+)?(?:confirm|approve|authori[sz]e|initiate|choose|pick|select|decide|reply|respond)\b"
     r"|\b(?:when|whenever|once|if)\s+you(?:['’]re| are)\s+(?:ready|happy|good to go)\b|\bready when you are\b"
     r"|^(?!(?:then |next,? |now )?(?:i\b|let me\b)).*\bwhen(?:ever)? ready\b"
+    r"|^(?:which|what|where|when|how)\b[^?]*\b(?:do|would|will|can|could|did|are) you\b[^?]*\?"
     r"|\b(?:shall|should|may|can) i\b[^?]*\?|\b(?:do you want|would you like|want) me to\b[^?]*\?"
     r"|^(?:can|could) you\b[^?]*\?|\bok(?:ay)? to (?:proceed|start|continue|go)\b[^?]*\?"
     r"|^(?:(?:for now|next|now|so|then),?\s+)?(?:i['’]ll |i will |i['’]m |i am |let me )?(?:now )?"
-    rf"(?:(?:wait|hold|holding|pause|pausing|waiting)(?: here)? (?:for|on|until) (?:you\b|your {_REPLY})|await(?:ing)? your {_REPLY})"
-    r"|\bi (?:won['’]t|will not) (?:run|start|do|proceed|continue|begin|call|fetch|execute|go)\b.*\b(?:until|unless|before) you\b"
+    rf"(?:(?:pause|stop|hold)(?: here)? and )?(?:(?:wait|hold|holding|pause|pausing|waiting)(?: here)? (?:for|on|until) (?:you\b|your {_REPLY})|await(?:ing)? your {_REPLY})"
+    rf"|^(?:(?:next|now|so),? )?i (?:now )?need (?:you to\b|your {_REPLY})"
+    r"|\bi (?:won['’]t|will not) .*\b(?:until|unless|before) you\b"
 )
 # An optional extra ("let me know if you want a write-up") leaves announced work standing.
-_OPTIONAL_RE = re.compile(r"\b(?:let me know|tell me) if you\b")
-# What an approval covers: "before <scope>", "won't proceed with <scope> until you ...", "once you approve, I'll <scope>".
-_SCOPE_RES = (
-    re.compile(r"\bbefore (?!you\b)(?:i\b)?(?P<scope>.*)"),
-    re.compile(r"\bi (?:won['’]t|will not)(?P<scope>.*)\b(?:until|unless|before) you\b"),
+_OPTIONAL_RE = re.compile(r"\b(?:let me know|tell me) if you(?:['’]d| would)? (?:want|like|need|have|prefer|see|notice|find|spot) (?!me to\b|that\b|it\b|this\b)")
+_REQUEST_RE = re.compile(r"^(?:please|give|send|say|reply|respond|tell me|let me know)\b")
+# Steps an approval is usually about, as opposed to the inspecting or testing announced before it.
+_CHANGE_RE = re.compile(
+    r"\b(?:chang|edit|modif|writ|delet|remov|deploy|push|commit|merg|install|touch|appl(?:y|i)|publish|releas|migrat|production)"
 )
-_RESUME_WORDS = frozenset(
-    "proceed proceeding start starting begin beginning continue continuing go going ahead run running do doing "
-    "execute executing fetch fetching call calling move moving forward with it that this them anything any further "
-    "the a an i i'll will then on now can".split()
-)
-_WORD_RE = re.compile(r"[a-z]+(?:'[a-z]+)?")
-_RESUME_VERB_RE = re.compile(r"\b(?:run|execut|fetch|call|start|proceed|continu|begin|do)")
 _QUOTED_RE = re.compile(r"“[^”\n]*”|\"[^\"\n]*\"|`[^`\n]*`|(?<!\w)‘[^’\n]*’")
 _MEANWHILE_RE = re.compile(r"\b(?:meanwhile|in the meantime|while (?:you|i wait)|right now)\b")
-_SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?…])[\"'”’)*_`]*\s+|\n+")
-
-# What may not follow the stall guard's lead ("next, i", "i'll now"): a wait on the user.
-NOT_A_WAIT_ON_USER = (
-    r"(?!(?:\s+will|['’]ll)?(?:\s+now)?\s+(?:(?:wait|hold|pause)(?: here)? (?:for|on|until) "
-    rf"(?:you\b|your {_REPLY})|await your {_REPLY}|need (?:you to\b|your {_REPLY})))"
-)
+_WORKS_RE = re.compile(r"\bi (?:will|can)\b|\blet me\b|\bi['’]ll\b|\bi(?:['’]m| am) \w+ing\b")
+_ONGOING_RE = re.compile(r"^\w+ing\b.*\bnow$")  # "Running the tests now."
+_SENTENCE_BREAK_RE = re.compile(r";\s+|,? but (?=i\b)|(?<=[.!?…])[\"'”’)*_`]*\s+|\n+")
 
 
 def _announces(sentence: str) -> bool:
-    return bool(FUTURE_RE.search(sentence) and ACTION_RE.search(sentence))
+    return bool(ACTION_RE.search(sentence) and (FUTURE_RE.search(sentence) or _ONGOING_RE.search(sentence.rstrip(".!…"))))
 
 
 def _gated(sentence: str) -> bool:
@@ -100,29 +91,22 @@ def _gated(sentence: str) -> bool:
     if _EVENT_RE.search(before) or _UI_OBJECT_RE.search(after):
         return False
     # "I'll check the repo now and once you approve I'll edit": the first step needs no answer.
-    return not (_announces(before) and (_LIMIT_RE.search(before) or _LEAD_RE.search(after)))
+    another_step = _LEAD_RE.search(after) and not set(ACTION_RE.findall(before)) & set(ACTION_RE.findall(after))
+    return not (_announces(before) and (_LIMIT_RE.search(before) or another_step))
 
 
-def _covers_other_work(sentence: str, earlier: list[str]) -> bool:
-    """Whether the wait is about a later step than the work ``earlier`` announced.
+def _covers_later_step(sentence: str, earlier: str) -> bool:
+    """Whether the wait is for a change the announced work did not include.
 
     "I'll wait for your approval before making changes" leaves "I'll inspect the project now"
-    standing; "... before I proceed" and "... before running the retrieval" (when the retrieval is
-    what was announced) do not.
+    standing. Anything less clear counts as waiting for the announced work itself.
     """
     if _OPTIONAL_RE.search(sentence):
         return True
-    match = next((m for m in (rx.search(sentence) for rx in _SCOPE_RES) if m), None)
-    if match:
-        scope = match["scope"]
-        words = set(_WORD_RE.findall(scope.replace("’", "'"))) - _RESUME_WORDS
-        same = words & {w for part in earlier for w in _WORD_RE.findall(part)}
-        return bool(words) and not (same and _RESUME_VERB_RE.search(scope))
-    if _ASK_RE.search(sentence):
+    if _REQUEST_RE.search(sentence) and " before " not in sentence:
         return False
-    gate = _GATED_RE.search(sentence)
-    rest = (sentence[: gate.start()] + sentence[gate.end():]) if gate else sentence
-    return bool(set(_WORD_RE.findall(rest.replace("’", "'"))) - _RESUME_WORDS)
+    steps = set(_CHANGE_RE.findall(sentence))
+    return bool(steps) and not steps & set(_CHANGE_RE.findall(earlier))
 
 
 def waits_on_user(text: str) -> bool:
@@ -142,8 +126,10 @@ def waits_on_user(text: str) -> bool:
         if not rest and sentence.endswith("?"):
             return True
         if (_ASK_RE.search(sentence) or _gated(sentence)) and not (
-            announced and _covers_other_work(sentence, sentences[:index])
+            announced and _covers_later_step(sentence, " ".join(sentences[:index]))
         ):
-            return not any(_LEAD_RE.search(later) and _MEANWHILE_RE.search(later) for later in rest)
+            return not any(
+                _MEANWHILE_RE.search(later) and _WORKS_RE.search(later) and not _ASK_RE.search(later) for later in rest
+            )
         announced = announced or _announces(sentence)
     return False

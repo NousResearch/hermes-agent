@@ -346,6 +346,17 @@ _WAITS_ON_USER = (
     "Completed: options A and B are ready in the repo. Next, I will wait for your decision.",
     "I'll run one read-only retrieval for the project. I'll wait for your approval before running the retrieval.",
     "I'll check the repo once you send me the branch name.",
+    "I'll fix the path in the repo. Which branch do you prefer?\n- main\n- dev",
+    "I'll fix the repo files. Let me know if you want me to proceed.",
+    # The approval covers the announced step itself.
+    "I'll inspect the project files. I'll wait for your approval before inspecting the files.",
+    "I'll fix the repo files. I won't fix them until you approve.",
+    # Waiting in the meantime is not work.
+    "Give me a go and I'll inspect the repo. I'll wait for your reply in the meantime.",
+    # Shapes the stall guard sees first.
+    "Once you approve, I will now inspect the repo.",
+    "Next, I will fix the repo files after you confirm.",
+    "I will wait for your decision. Next, I will run the project tests.",
 )
 _STILL_ANNOUNCES = (
     "I'll inspect the files first. Once you approve the plan, I'll make the edits.",
@@ -353,7 +364,8 @@ _STILL_ANNOUNCES = (
     "I'll look at the project now; that will tell me whether the config loads.",
     "The bug appears when you reply to a message. I'll check the repo files now.",
     "Give me a go when the name is settled. In the meantime, I'll scan the repo files.",
-    "I will wait for your decision. Next, I will run the project tests.",
+    "I'll inspect the repo now. I'll deploy when you're ready.",
+    "I'll inspect the repo now, but I won't run the migration until you approve.",
     "I will now check the project logs and wait for your decision.",
     # An approval that covers only a later step.
     "I'll inspect the project now. I'll wait for your approval before making changes.",

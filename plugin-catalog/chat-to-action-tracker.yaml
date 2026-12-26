@@ -1,0 +1,28 @@
+name: chat-to-action-tracker
+repo: https://github.com/leosgarza/chat-to-action-tracker
+sha: 4a1ee2f0dfb697060d41cbbd093e5d993ee52e97
+description: Catch the ideas, decisions and promises in a chat with /cat catch, keep only what you confirm, and follow them to done on a board drawn from your Hermes Projects and Kanban.
+maintainer: Leo Garza
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+docs_url: https://github.com/leosgarza/chat-to-action-tracker#readme
+version: "0.3.1"
+title: Chat-to-Action Tracker (CAT)
+screenshots:
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/5-catch-in-chat.png
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/6-confirm-step.png
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/1-portfolio.png
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/2-why-does-this-need-me.png
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/3-project-tab.png
+  - https://raw.githubusercontent.com/leosgarza/chat-to-action-tracker/4a1ee2f0dfb697060d41cbbd093e5d993ee52e97/docs/screenshots/4-finished.png
+readme: true
+platforms: []
+known_issues:
+  - Needs the hermes-genui plugin (0.4.0 or later) for the board; install it first.
+  - On hermes-genui 0.4.1, tapping a board row does not put the command in your message box; type the command the row shows instead.
+capabilities:
+  provides_tools: [cat_catch]
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []

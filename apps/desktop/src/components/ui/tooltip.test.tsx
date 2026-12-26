@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { suppressNonKeyboardFocusOpen } from './tooltip'
+import { RootTooltipProvider, suppressNonKeyboardFocusOpen, Tip } from './tooltip'
 
 // Radix opens tooltips on ANY trigger focus; menus/dialogs restore focus to
 // their trigger on close, which left tips stuck open after a mouse pick (e.g.
@@ -70,5 +71,107 @@ describe('suppressNonKeyboardFocusOpen', () => {
     suppressNonKeyboardFocusOpen(pointer.event, 'pointer')
 
     expect(pointer.preventDefault).toHaveBeenCalledOnce()
+  })
+})
+
+// A disabled Tip refuses Radix's open, and Radix's provider counts the request as an open before the
+// refusal: the page stayed warm, and tips opened with no delay, until some other tip opened and closed.
+describe('a disabled Tip and the shared warm window', () => {
+  // These tests are about delays, so they own the clock: a busy runner eats a real 100ms margin.
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+
+  function renderPair() {
+    render(
+      <RootTooltipProvider>
+        <Tip disabled label="Hidden">
+          <button type="button">Hidden</button>
+        </Tip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    return screen.getByRole('button', { name: 'Hidden' })
+  }
+
+  function expectPlainTipWaitsItsDelay() {
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Plain')
+  }
+
+  it('leaves the page cold after a hover that outlasts the open delay', () => {
+    const hidden = renderPair()
+
+    fireEvent.pointerMove(hidden, { pointerType: 'mouse' })
+    wait(300)
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    fireEvent.pointerLeave(hidden, { pointerType: 'mouse' })
+    expectPlainTipWaitsItsDelay()
+  })
+
+  it('leaves the page cold after keyboard focus', () => {
+    const hidden = renderPair()
+    const native = hidden.matches.bind(hidden)
+
+    // jsdom never matches `:focus-visible`; state the focus ring a Tab paints in Chromium.
+    Object.defineProperty(hidden, 'matches', {
+      configurable: true,
+      value: (selector: string) => selector === ':focus-visible' || native(selector)
+    })
+    fireEvent.keyDown(hidden, { key: 'Tab' })
+    act(() => hidden.focus())
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    act(() => hidden.blur())
+    expectPlainTipWaitsItsDelay()
+  })
+
+  it('closes for good and cools the page when it is disabled with its tip open', () => {
+    const pair = (disabled: boolean) => (
+      <RootTooltipProvider>
+        <Tip disabled={disabled} label="Toggled">
+          <button type="button">Toggled</button>
+        </Tip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    const { rerender } = render(pair(false))
+    const toggled = screen.getByRole('button', { name: 'Toggled' })
+
+    fireEvent.pointerMove(toggled, { pointerType: 'mouse' })
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Toggled')
+
+    rerender(pair(true))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.pointerLeave(toggled, { pointerType: 'mouse' })
+    // It really opened, so the page is warm for the 300ms cooldown.
+    wait(400)
+    expectPlainTipWaitsItsDelay()
+
+    fireEvent.pointerLeave(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+    rerender(pair(false))
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('hides the hover from Radix without cancelling it for a handler above', () => {
+    // A context menu's long press, for one, reads the same pointermove and skips a prevented one.
+    expect(fireEvent.pointerMove(renderPair(), { pointerType: 'mouse' })).toBe(true)
   })
 })

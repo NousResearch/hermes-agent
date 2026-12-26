@@ -17,7 +17,7 @@ import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
+import { Tip, type TipControls, TipKeybindLabel } from '@/components/ui/tooltip'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
@@ -369,6 +369,7 @@ function useGlobalNavResize() {
   // (opened by our timer, closed the instant the pointer leaves) or keyboard-focus-only; Radix's
   // own hover/focus transitions are gated so a click/drag can never latch it open.
   const [tipOpen, setTipOpen] = useState(false)
+  const tipControlsRef = useRef<TipControls>(null)
   const tipTimerRef = useRef<number | null>(null)
   const pointerInsideRef = useRef(false)
   const suppressHoverRef = useRef(false)
@@ -383,6 +384,8 @@ function useGlobalNavResize() {
 
   const closeResizeTip = useCallback(() => {
     cancelTipTimer()
+    // A drag's press is `preventDefault`ed, so Radix never closes the hint for it by itself.
+    tipControlsRef.current?.close()
     setTipOpen(false)
   }, [cancelTipTimer])
 
@@ -402,7 +405,7 @@ function useGlobalNavResize() {
       tipTimerRef.current = null
 
       if (canHoverOpenTip()) {
-        setTipOpen(true)
+        tipControlsRef.current?.open()
       }
     }, RESIZE_TIP_DELAY_MS)
   }, [canHoverOpenTip])
@@ -410,8 +413,8 @@ function useGlobalNavResize() {
   const onResizeTipOpenChange = useCallback(
     (open: boolean) => {
       if (open) {
-        // Radix also requests an open on its own hover/focus timers. Accept only when the
-        // pointer is deliberately on the strip or the separator holds keyboard focus.
+        // Radix requests an open when our timer says so (`tipControlsRef`) and on focus. Accept only
+        // when the pointer is deliberately on the strip or the separator holds keyboard focus.
         if (keyboardFocusRef.current || canHoverOpenTip()) {
           cancelTipTimer()
           setTipOpen(true)
@@ -422,10 +425,11 @@ function useGlobalNavResize() {
 
       // Radix's pointerleave close must not dismiss a tip that Tab focus still owns.
       if (!keyboardFocusRef.current) {
-        closeResizeTip()
+        cancelTipTimer()
+        setTipOpen(false)
       }
     },
-    [cancelTipTimer, canHoverOpenTip, closeResizeTip]
+    [cancelTipTimer, canHoverOpenTip]
   )
 
   /** Fold or unfold the rail in ONE layout pass. The click path never animates the painted
@@ -776,6 +780,7 @@ function useGlobalNavResize() {
     progress,
     resizeHint,
     suppressHover,
+    tipControlsRef,
     tipOpen,
     toggleNav
   }
@@ -814,6 +819,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     progress,
     resizeHint,
     suppressHover,
+    tipControlsRef,
     tipOpen,
     toggleNav
   } = useGlobalNavResize()
@@ -1036,7 +1042,13 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           </span>
         </>
       )}
-      <Tip label={resizeHint} onOpenChange={onResizeTipOpenChange} open={tipOpen} placement="left-rail">
+      <Tip
+        controlsRef={tipControlsRef}
+        label={resizeHint}
+        onOpenChange={onResizeTipOpenChange}
+        open={tipOpen}
+        placement="left-rail"
+      >
         <div
           aria-controls={navId}
           aria-label={collapsed ? 'Expand sidebar' : 'Resize or collapse sidebar'}

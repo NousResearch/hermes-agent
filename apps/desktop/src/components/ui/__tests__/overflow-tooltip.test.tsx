@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { OverflowTip } from '@/components/ui/tooltip'
+import { OverflowTip, RootTooltipProvider, Tip } from '@/components/ui/tooltip'
 
 const TITLE = 'A session title that is definitely wider than its row'
 
@@ -156,5 +156,176 @@ describe('OverflowTip dismissal', () => {
     act(() => void fireEvent.pointerLeave(title))
 
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+describe('OverflowTip and the shared warm window', () => {
+  // These tests are about delays, so they own the clock: a busy runner eats a real 100ms margin.
+  beforeEach(() => void vi.useFakeTimers())
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms))
+
+  it('leaves the page cold: a plain Tip hovered after the cooldown still waits its delay', () => {
+    render(
+      <RootTooltipProvider>
+        <Harness label={TITLE} />
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    // A title that fits never opens its tip, the common case for a sidebar row.
+    const title = screen.getByTestId('title')
+    measure(title, { clientWidth: 420, scrollWidth: 420 })
+    fireEvent.pointerEnter(title)
+    fireEvent.pointerMove(title, { pointerType: 'mouse' })
+    wait(50)
+    fireEvent.pointerLeave(title)
+
+    // Well past the 300ms cooldown: the page must be cold again.
+    wait(400)
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Plain')
+  })
+
+  it('leaves the page cold after keyboard focus on a directly focusable trigger that fits', () => {
+    render(
+      <RootTooltipProvider>
+        <OverflowTip label={TITLE}>
+          <button data-testid="tab" type="button">
+            {TITLE}
+          </button>
+        </OverflowTip>
+        <Tip label="Plain">
+          <button type="button">Plain</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+
+    const tab = screen.getByTestId('tab')
+    measure(tab, { clientWidth: 420, scrollWidth: 420 })
+    stubFocusVisible(tab, true)
+    fireEvent.keyDown(tab, { key: 'Tab' })
+    act(() => tab.focus())
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+
+    act(() => tab.blur())
+    // Well past the 300ms cooldown: the page must be cold again.
+    wait(400)
+    fireEvent.pointerMove(screen.getByRole('button', { name: 'Plain' }), { pointerType: 'mouse' })
+
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    wait(200)
+    expect(screen.getByRole('tooltip').textContent).toContain('Plain')
+  })
+
+  describe('after the tip really opened from a hover', () => {
+    /** Rests the pointer on a truncated title until its own 350ms delay opens the tip. */
+    function openByHover() {
+      render(
+        <RootTooltipProvider>
+          <Harness label={TITLE} />
+          <Tip label="Plain">
+            <button type="button">Plain</button>
+          </Tip>
+        </RootTooltipProvider>
+      )
+
+      const title = screen.getByTestId('title')
+      measure(title, { clientWidth: 120, scrollWidth: 420 })
+      fireEvent.pointerEnter(title, { pointerType: 'mouse' })
+      fireEvent.pointerMove(title, { pointerType: 'mouse' })
+      wait(250)
+      expect(title.dataset.state).toBe('closed')
+      wait(200)
+      expect(title.dataset.state).not.toBe('closed')
+
+      return title
+    }
+
+    function hoverPlain() {
+      const plain = screen.getByRole('button', { name: 'Plain' })
+      fireEvent.pointerMove(plain, { pointerType: 'mouse' })
+
+      return plain.dataset.state
+    }
+
+    function leave(title: HTMLElement) {
+      fireEvent.pointerLeave(title, { pointerType: 'mouse' })
+      // The bubble is hoverable: it closes once the pointer is clear of the path to it.
+      fireEvent.pointerMove(window.document.body, { clientX: 900, clientY: 900 })
+    }
+
+    it('warms the page: a neighbour hovered inside the cooldown opens instantly', () => {
+      leave(openByHover())
+      wait(100)
+
+      expect(hoverPlain()).toBe('instant-open')
+    })
+
+    it('cools the page when the row loses focus with the tip open', () => {
+      const title = openByHover()
+
+      fireEvent.blur(screen.getByTestId('row'))
+      expect(title.dataset.state).toBe('closed')
+      wait(400)
+
+      expect(hoverPlain()).toBe('closed')
+    })
+  })
+
+  // Radix drops an open that starts inside another tip's grace area, or after a press that never ended.
+  // Our delay fires once per hover, so a dropped open would leave the title without its tip.
+  it.each([
+    [
+      'the pointer is still in the grace area of the tip it left',
+      (first: HTMLElement) => fireEvent.pointerLeave(first, { clientX: 0, clientY: 0, pointerType: 'mouse' }),
+      'second'
+    ],
+    [
+      'the last press was cancelled, so no pointerup came',
+      (first: HTMLElement) => {
+        fireEvent.pointerDown(first, { pointerType: 'mouse' })
+        fireEvent.pointerCancel(first, { pointerType: 'mouse' })
+        fireEvent.pointerLeave(first, { clientX: 900, clientY: 900, pointerType: 'mouse' })
+      },
+      'first'
+    ]
+  ])('opens on the next hover when %s', (_name, endFirstHover, next) => {
+    render(
+      <RootTooltipProvider>
+        {['first', 'second'].map(id => (
+          <OverflowTip key={id} label={`${TITLE} ${id}`}>
+            <span data-testid={id}>{TITLE}</span>
+          </OverflowTip>
+        ))}
+      </RootTooltipProvider>
+    )
+
+    const hover = (id: string) => {
+      const title = screen.getByTestId(id)
+      measure(title, { clientWidth: 120, scrollWidth: 420 })
+      fireEvent.pointerEnter(title, { clientX: 3, clientY: 0, pointerType: 'mouse' })
+      fireEvent.pointerMove(title, { clientX: 3, clientY: 0, pointerType: 'mouse' })
+      wait(450)
+
+      return title
+    }
+
+    const first = hover('first')
+    expect(first.dataset.state).not.toBe('closed')
+    act(() => void endFirstHover(first))
+
+    expect(hover(next).dataset.state).not.toBe('closed')
+    expect(window.document.querySelectorAll('[data-slot="tooltip-content"]')).toHaveLength(1)
   })
 })

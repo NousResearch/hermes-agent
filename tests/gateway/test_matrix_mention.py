@@ -398,3 +398,26 @@ def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, seco
         if token is not None:
             reset_secret_scope(token)
         set_multiplex_active(False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, label, user, expected", [
+    ("Hermes Bot (dev): !stop", "Hermes Bot (dev)", "@hermes:example.org", "/stop"),
+    ("Hermes Bot !stop", "Hermes Bot", "%40hermes%3Aexample.org", "/stop"),
+    ("Hermes & Co: what's new?", "Hermes &amp; Co", "@hermes:example.org", "what's new?"),
+    # The label is only an address at the start, and only for a pill that links to us.
+    ("Will /stop end my jobs, Will?", None, "@hermes:example.org", "Will /stop end my jobs, Will?"),
+    ("Hermes Bot: hi", "Hermes Bot", "@other:example.org", "Hermes Bot: hi"),
+])
+async def test_leading_display_name_pill_is_stripped(monkeypatch, body, label, user, expected):
+    """Element writes a pill into ``body`` as the bare display name; the command behind it must run."""
+    monkeypatch.setenv("MATRIX_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("MATRIX_AUTO_THREAD", "false")
+    adapter = _make_adapter()
+    _set_dm(adapter, is_dm=False)
+    pill = '<a href="https://matrix.to/#/{}">{}</a>'
+    formatted = pill.format(user, label) if label else f"Will /stop end my jobs, {pill.format(user, 'Will')}?"
+    await adapter._on_room_message(_make_event(
+        body, formatted_body=formatted,
+        mention_user_ids=["@hermes:example.org"]))
+    assert adapter.handle_message.await_args.args[0].text == expected

@@ -875,15 +875,18 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
 
-    missing = named - pruned_archive_refs(kept)
-    if not missing:
+    if not named:
         return ""
     home = hermes_constants.get_hermes_home()
     if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
-        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+        # A partial path in a summary (e.g. "Home/cache/pruned/a.json") is enough for
+        # retention, but read_file needs the full display path, including any spaces.
+        pointer = re.compile(re.escape(prefix + "/") + r"(cache/pruned/" + _ARCHIVE_NAME_RE.pattern + ")")
+        present = {ref for row in kept for ref in pointer.findall(_row_text(row))}
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(named - present)]
     else:
-        paths = _sandbox_archive_paths(home, sorted(missing))
+        paths = _sandbox_archive_paths(home, sorted(named - pruned_archive_refs(kept)))
     return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 

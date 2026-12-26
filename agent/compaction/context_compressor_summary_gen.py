@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-import time
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.anchors import _LEAN_ANCHOR_HEADING
@@ -165,6 +164,7 @@ class SummaryGenerationMixin:
         _serialize_for_summary: Any
         _serialize_records_for_summary: Any
         _summary_call_llm: Any
+        _summary_monotonic: Any
         _summary_failure_cooldown_until: Any
         _summary_language_anchor: Any
         _take_pinned_summary_call_kwargs: Any
@@ -395,7 +395,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # Without this, an incoming user message aborts the summary and compression falls back to a degraded
         # static marker, losing the real handoff (#23975). Re-entrant: a main-model retry (_generate_summary
         # recursion) re-enters harmlessly.
-        _aux_call_start = time.monotonic()
+        _aux_call_start = self._summary_monotonic()
         _latency_info: dict[str, int] = {"prompt_build_ms": max(0, int((_aux_call_start - prompt_started_at) * 1000))}
         call_kwargs["latency_info"] = _latency_info
         # Per-attempt observable (#114594): with this line a stalled attempt is distinguishable from a slow
@@ -418,7 +418,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
                 prompt_messages=call_kwargs["messages"],
                 # max_tokens is intentionally absent; .get() keeps the telemetry hook from breaking the call.
                 max_tokens=call_kwargs.get("max_tokens"),
-                duration_ms=int((time.monotonic() - _aux_call_start) * 1000),
+                duration_ms=int((self._summary_monotonic() - _aux_call_start) * 1000),
                 aux_provider=_aux_route.get("provider") or self.provider or "",
                 aux_model=_aux_model,
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
@@ -466,7 +466,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         memory_context: str = "", bypass_cooldown: bool = False,
     ) -> Optional[str]:
         """Structured summary of the turns (iterative update when a previous summary exists); None if all attempts fail."""
-        prompt_started_at = time.monotonic()
+        prompt_started_at = self._summary_monotonic()
         if self._compression_cancelled():
             raise AuxiliaryExplicitCancellation()
         # bypass_cooldown: provider-proven overflow gets ONE real attempt while armed.

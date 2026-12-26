@@ -1612,7 +1612,6 @@ async def _reclaim_stale(runner: object) -> None:
     """Fail handoffs left in ``running`` by a gateway that died mid-dispatch (once per store at startup).
     ``running`` is only set for one in-process dispatch, so a leftover row belongs to a dead process and
     blocks ``request_handoff`` for that session forever. Defensive: a raising reclaim aborts startup."""
-    # Resolving the scoped store can stat and canonicalize the profile home.
     store = await asyncio.to_thread(getattr, runner, "persistence", None)
     if store is None:
         return

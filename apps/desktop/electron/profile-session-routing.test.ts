@@ -1807,6 +1807,23 @@ test('all-profiles project tree merges one read per profile by folder', async ()
   assert.deepEqual(result.errors, [{ profile: 'broken', error: '403: denied' }])
 })
 
+test('a folder shared by two profiles is archived only when both archived it', async () => {
+  for (const archived of [['default'], ['work'], ['default', 'work']]) {
+    const result = (await fetchAllProfilesAggregatePerProfile(
+      '/api/profiles/projects/tree?preview_limit=2',
+      ['default', 'work'],
+      async profile => ({
+        projects: [
+          { id: '/repo', mergeKey: '/repo', path: '/repo', isAuto: true, ...(archived.includes(profile) && { inArchivedProject: true }) }
+        ],
+        errors: []
+      })
+    )) as any
+
+    assert.equal(Boolean(result.projects[0].inArchivedProject), archived.length === 2)
+  }
+})
+
 test('all-profiles project tree fails when no profile can be read', async () => {
   await assert.rejects(
     fetchAllProfilesAggregatePerProfile('/api/profiles/projects/tree', ['default'], async () => {

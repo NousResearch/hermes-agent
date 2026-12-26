@@ -1,0 +1,28 @@
+name: agent365
+repo: https://github.com/Satscryption/Hermes-A365
+sha: 80ec610f6c1f6df33b05bcfe880c74682aef7996
+subdir: src/hermes_a365/plugin
+description: >-
+  Microsoft Agent 365 gateway adapter for Hermes Agent. Receives Bot Framework
+  activities from Agent 365 on a local webhook endpoint, validates inbound
+  tokens against the configured Microsoft Entra tenant, and posts replies back.
+  Surfaces include Microsoft Teams 1:1 chat as an agentic user and Microsoft 365
+  Copilot Chat. For classic Teams bot chat, use the bundled Teams adapter
+  (teams-platform). Requires a Microsoft 365 tenant with Agent 365 / Frontier
+  preview access; the Copilot Chat path also requires an Azure Bot Service
+  resource. Setup guides: https://github.com/Satscryption/Hermes-A365#readme
+maintainer: Satscryption
+tier: community
+category: platform
+docs_url: https://github.com/Satscryption/Hermes-A365#readme
+version: "1.0.1"
+requires_hermes: ">=0.12.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - A365_TENANT_ID
+    - A365_APP_ID
+    - AA_INSTANCE_ID
+    - HERMES_BRIDGE_PORT

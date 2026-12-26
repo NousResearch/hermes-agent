@@ -16,7 +16,7 @@ interface AppearanceOverviewCopy {
   switchToPortal: string
 }
 
-const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceOverviewCopy> = {
   en: {
     intro: 'Choose how Hermes looks. Every appearance setting is on this page.',
     reading: 'Reading & display',
@@ -128,5 +128,8 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     switchToPortal: 'Cambiar a Portal'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceOverviewCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const appearanceOverviewCopy = redesignCopy('appearanceOverview', COPY)

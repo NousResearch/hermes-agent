@@ -23,7 +23,7 @@ export interface AppearanceAdvancedCopy {
   welcome: Row
 }
 
-const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, AppearanceAdvancedCopy> = {
   en: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'This device' },
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
@@ -215,9 +215,12 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
   }
 }
 
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = { ...COPY_BASE, it: COPY_BASE.en }
+
 export const appearanceAdvancedCopy = redesignCopy('appearanceAdvanced', COPY)
 
-const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
+const READING_WIDTH_LABELS_BASE: Record<Exclude<BundledLocale, 'it'>, { comfortable: string; wide: string; full: string }> = {
   en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
   fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
   de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },
@@ -227,6 +230,12 @@ const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: s
   'zh-hant': { comfortable: '舒適', wide: '寬螢幕', full: '全寬' },
   ru: { comfortable: 'Обычная', wide: 'Широкая', full: 'Во всю ширину' },
   ar: { comfortable: 'مريح', wide: 'واسع', full: 'كامل' }
+}
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
+  ...READING_WIDTH_LABELS_BASE,
+  it: READING_WIDTH_LABELS_BASE.en
 }
 
 export const readingWidthLabels = redesignCopy('readingWidthLabels', READING_WIDTH_LABELS)

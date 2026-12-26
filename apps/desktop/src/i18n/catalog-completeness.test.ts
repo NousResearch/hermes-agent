@@ -6,7 +6,7 @@ import type { BundledLocale } from './types'
 // Locales that shipped fully translated. They are `defineLocale` overlays like
 // ja/ru, so an English key added later falls back to English instead of
 // failing typecheck; these checks keep the translated copy structurally sound.
-const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly BundledLocale[]
+const COMPLETE_LOCALES = ['fr', 'de', 'es', 'it'] as const satisfies readonly BundledLocale[]
 
 type Leaf = { path: string; value: unknown }
 

@@ -12,7 +12,7 @@ export interface PageFrameCopy {
   webhooksTitle: string
 }
 
-const COPY: Record<BundledLocale, PageFrameCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, PageFrameCopy> = {
   en: {
     agentsDescription:
       'Every agent on this device and the machines you connect. Open one to see and change its settings.',
@@ -83,6 +83,9 @@ const COPY: Record<BundledLocale, PageFrameCopy> = {
     webhooksTitle: 'خطافات الويب'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, PageFrameCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const pageFrameCopy = redesignCopy('pageFrame', COPY)
 

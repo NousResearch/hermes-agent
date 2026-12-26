@@ -41,7 +41,7 @@ export interface PortalProjectsCopy {
   importNothing: string
 }
 
-const COPY: Record<BundledLocale, PortalProjectsCopy> = {
+const COPY_BASE: Record<Exclude<BundledLocale, 'it'>, PortalProjectsCopy> = {
   en: {
     newChat: 'New chat',
     newChatIn: project => `New chat in ${project}`,
@@ -384,6 +384,9 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.'
   }
 }
+
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, PortalProjectsCopy> = { ...COPY_BASE, it: COPY_BASE.en }
 
 export const portalProjectsCopy = redesignCopy('portalProjects', COPY)
 

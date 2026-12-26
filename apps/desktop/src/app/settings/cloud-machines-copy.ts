@@ -916,7 +916,8 @@ const ar: CloudMachinesCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+// `it` rides on the English copy until the dedicated pass translates the redesign modules.
+const COPY: Record<BundledLocale, CloudMachinesCopy> = { en, it: en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const cloudMachinesCopy = redesignCopy('cloudMachines', COPY)
 

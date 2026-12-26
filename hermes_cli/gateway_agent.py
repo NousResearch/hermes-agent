@@ -153,6 +153,7 @@ class _Turn:
 
     def __init__(self, session_id):
         self.session_id, self.admission = session_id, None
+        self.generation = None  # the execution already running this admission, when its receipt named one
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
         self.unshown = []  # the segment's deltas no consumer took (``display.streaming: false``)
@@ -1015,6 +1016,8 @@ class GatewayAgent:
         turn.admission = self._admission = (receipt or {}).get("admission_id")
         if receipt and receipt.get("execution_generation") is not None:
             self._generation = receipt["execution_generation"]
+            if adopted is not None or receipt.get("status") == "started":
+                turn.generation = receipt["execution_generation"]
         starts: dict = {}
         try:
             settled = (adopted or {}).get("receipt")
@@ -1134,10 +1137,14 @@ class GatewayAgent:
                 continue
             kind, payload = params.get("type"), params.get("payload") or {}
             admission = params.get("admission_id") or (payload.get("admission_id") if isinstance(payload, dict) else None)
-            if self._admission and admission and admission != self._admission:
+            if self._admission and admission and admission != self._admission and not self._batched(turn, params):
                 from hermes_cli.gateway_tools_notify import missed_start
                 missed_start(self._state(), params)  # a /queue turn run ahead of this one: painted after it
                 self._paint_viewer_turn(params)  # another surface's turn run ahead of this one: painted now
+                if kind == "message.complete":
+                    outcome = self._settled_unnamed(turn, params)
+                    if outcome is not None:
+                        return outcome
                 continue
             if params.get("execution_generation") is not None:
                 self._generation = params["execution_generation"]
@@ -1159,6 +1166,31 @@ class GatewayAgent:
             except Exception:
                 logger.debug("event %s dispatch failed", kind, exc_info=True)
         return None
+
+    def _batched(self, turn, params):
+        """The owner runs queued notices and this prompt as one turn
+        (``gateway.session_queue_batch``) whose frames, the completion included, name only the batch's
+        head. The same execution under another admission id is this turn, not one run ahead of it."""
+        row = self._state().admission_rows.get(turn.admission) or {}
+        generation = turn.generation
+        if generation is None and row.get("status") == "started":
+            generation = row.get("execution_generation")
+        return generation is not None and params.get("execution_generation") == generation
+
+    def _settled_unnamed(self, turn, params):
+        """Another admission's turn ended. When it settled this one too
+        (a batch this viewer had not learned of), no completion naming it will come: use its receipt. A
+        receipt of another execution is this prompt's own later turn, whose frames are still to be read."""
+        from hermes_cli.gateway_replay_gap import settled
+        try:
+            receipt = self.connection.call("prompt.receipt", session_id=turn.session_id, admission_id=turn.admission,
+                                           include_result=True, abandon=self._stop(turn))
+        except GatewayClientError:
+            return None
+        if not settled(receipt or {}) or receipt.get("execution_generation") != params.get("execution_generation"):
+            return None
+        turn.gapped = True  # its live text was not shown: the reply is painted from the receipt
+        return {"_receipt": receipt}
 
     def _recover(self, turn):
         """``gateway_replay_gap``: re-attach, answer the controls the hole hid, stop painting live text. A

@@ -1,0 +1,14 @@
+name: protocolis
+title: Protocolis
+repo: https://github.com/protocolis-labs/hermes-plugin
+sha: 34c811f29af334cb95a80093a4d4ce01306b1221
+description: "Use websites through Protocolis. The engine turns page controls into named operations and reports what changed. Runs a local browser via @protocolis/engine (BUSL 1.1). The CLI offers a pinned npm install. Setup downloads browsers and models. The plugin stores no credentials and asks before a saved card is used."
+maintainer: protocolis-labs
+tier: community
+category: web
+requires_hermes: ">=1.0.6"
+version: "0.1.9"
+docs_url: https://protocolis.co/hermes/
+platforms: []
+known_issues: ["Requires Node.js 24+. Approve Node dependencies during CLI install, then run npm run setup in the plugin directory to review terms and finish setup. If the installer skips Node dependencies, run npm ci there first. An existing apc on PATH works from 1.0.21. The browser reaches public addresses only. Saved cards need Hermes approvals on; with approvals off, no card is filled. Uploads require an owner-configured absolute PROTOCOLIS_UPLOAD_ROOT folder."]
+capabilities: {provides_tools: [protocolis], provides_hooks: [pre_tool_call, post_approval_response], provides_middleware: [], requires_env: []}

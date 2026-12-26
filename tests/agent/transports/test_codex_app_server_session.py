@@ -804,6 +804,36 @@ class TestServerRequestRouting:
         assert s._decide_exec_approval({"command": "ssh prod uptime"}) == "decline"
         assert s._decide_exec_approval({"command": "ls"}) == "accept"
 
+    @pytest.mark.parametrize("answer, decision", [("session", "accept"), ("deny", "decline")])
+    def test_ask_rule_reaches_a_gateway_user_and_keeps_the_saved_answer(self, monkeypatch, answer, decision):
+        """A gateway or TUI turn has a notifier, not a CLI callback: the match is asked there, not declined unseen."""
+        import threading
+        from approval import context, gate
+        key = f"codex-ask-{answer}"
+        cards = []
+
+        def notify(card):
+            cards.append(card["command"])
+            threading.Timer(0.05, gate.resolve_gateway_approval, (key, answer)).start()
+
+        monkeypatch.setattr(context, "_get_approval_config", lambda: {"mode": "off", "ask": ["ssh *"], "timeout": 20})
+        monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+        monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+        monkeypatch.setenv("HERMES_EXEC_ASK", "1")
+        gate.register_gateway_notify(key, notify)
+        token = context.set_current_session_key(key)
+        try:
+            s = make_session(FakeClient(), request_routing=_ServerRequestRouting(auto_approve_exec=True))
+            assert s._decide_exec_approval({"command": "ssh prod uptime"}) == decision
+            assert cards == ["ssh prod uptime"]
+            if answer == "session":
+                assert s._decide_exec_approval({"command": "ssh prod df"}) == "accept"
+                assert len(cards) == 1
+        finally:
+            context.reset_current_session_key(token)
+            gate.unregister_gateway_notify(key)
+            gate.clear_session(key)
+
 
 
 # ---- enriched approval prompts ----

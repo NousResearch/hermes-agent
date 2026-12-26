@@ -85,3 +85,18 @@ def test_ask_rule_blocks_where_no_human_can_answer(approvals_config, monkeypatch
 
     assert mod.check_all_command_guards("ssh prod uptime", "modal").get("user_ask") is True
     assert mod.check_all_command_guards("rm -rf build/", "modal")["approved"] is True
+
+
+@pytest.mark.parametrize("value, command, blocked", [
+    ("git push", "git push origin main", False),  # the whole string is the rule, and it has no wildcard
+    ("git push", "git push", True),
+    ("ssh *", "ssh prod uptime", True),
+    ("ssh *", "ls", False),
+    (True, "ls", True),  # not a list of rules at all: ask, never crash or skip
+])
+def test_ask_written_as_a_plain_value_is_one_rule(approvals_config, value, command, blocked):
+    approvals_config(mode="off", ask=value)
+    result = mod.check_all_command_guards(command, "local")
+    assert (result["approved"], bool(result.get("user_ask"))) == (not blocked, blocked)
+    if value is True:
+        assert "write them as a list" in result["message"]

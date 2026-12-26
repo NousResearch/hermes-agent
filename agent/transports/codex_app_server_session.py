@@ -778,10 +778,19 @@ class CodexAppServerSession:
                 description += f" — {params['reason']}"
             return params.get("command") or "", description
 
-        # An ``approvals.ask`` match reaches the human (or is declined) even where a bypass auto-approves.
+        # An ``approvals.ask`` match is asked by the command gate even where a bypass auto-approves: it reaches a
+        # gateway or TUI user (who has no callback here), honours saved answers, and refuses when nobody can answer.
         from approval.floors import _match_user_ask_rules
-        auto_approve = self._routing.auto_approve_exec and not _match_user_ask_rules(params.get("command") or "")
-        return self._run_approval_callback(auto_approve, prompt, "exec request")
+        command = params.get("command") or ""
+        if self._routing.auto_approve_exec and _match_user_ask_rules(command):
+            from approval.gate import check_dangerous_command
+            try:
+                verdict = check_dangerous_command(command, "local", approval_callback=self._approval_callback)
+            except Exception:
+                logger.exception("approvals.ask check raised on a codex exec request")
+                return "decline"
+            return "accept" if verdict.get("approved") else "decline"
+        return self._run_approval_callback(self._routing.auto_approve_exec, prompt, "exec request")
 
     def _decide_apply_patch_approval(self, params: dict) -> str:
         def prompt() -> tuple[str, str]:

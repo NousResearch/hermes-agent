@@ -26,6 +26,7 @@ from hermes_cli.config_read_errors import FailedConfigRead
 logger = logging.getLogger("approval.gate")
 
 _POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
+_ASK_UNREADABLE_DESCRIPTION = "the approvals.ask rules in config.yaml could not be read (write them as a list)"
 
 
 def _matching_user_rules(command: str, key: str, *, first: bool = False) -> list[str]:
@@ -33,14 +34,17 @@ def _matching_user_rules(command: str, key: str, *, first: bool = False) -> list
     fnmatch over the same normalized/deobfuscated variants the dangerous-pattern detector uses, so
     quoting tricks (``r\\m``, ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
     read match every command (:func:`approval.context._get_approval_config`)."""
+    unreadable = [_ASK_UNREADABLE_DESCRIPTION if key == "ask" else _POLICY_UNVERIFIED_DESCRIPTION]
     approvals = _ctx._get_approval_config()
     if isinstance(approvals, FailedConfigRead):
-        return [_POLICY_UNVERIFIED_DESCRIPTION]
+        return unreadable
     try:
         patterns = approvals.get(key) or []
-    except AttributeError:  # ``approvals`` is not a mapping
-        return [_POLICY_UNVERIFIED_DESCRIPTION]
-    globs = list(dict.fromkeys(p.strip() for p in patterns if isinstance(p, str) and p.strip()))
+        if isinstance(patterns, str):  # ``ask: ssh *`` is one rule, not one per character
+            patterns = [patterns]
+        globs = list(dict.fromkeys(p.strip() for p in patterns if isinstance(p, str) and p.strip()))
+    except (AttributeError, TypeError):  # ``approvals`` is not a mapping, or the value is ``true`` / a number
+        return unreadable
     if not globs:
         return []
     # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
@@ -84,6 +88,8 @@ def _ask_rule_finding(pattern: str) -> tuple[str, str]:
     matcher could not read to the end is the scan-incomplete finding: asked once, never remembered."""
     if pattern == _PARSER_LIMIT_DESCRIPTION:
         return _SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION
+    if pattern == _ASK_UNREADABLE_DESCRIPTION:
+        return f"ask_rule:{pattern}", pattern
     return f"ask_rule:{pattern}", f"matches your approvals.ask rule '{pattern}'"
 
 

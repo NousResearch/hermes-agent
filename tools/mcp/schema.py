@@ -232,14 +232,14 @@ def strip_schema_annotations(node, tool_name: str = "", _contract: bool = False,
     return node
 
 
-def _convert_mcp_schema(server_name: str, mcp_tool) -> dict:
+def _convert_mcp_schema(server_name: str, mcp_tool, input_schema: Optional[dict] = None) -> dict:
     """Convert an MCP ``Tool`` (``.input_schema``, or ``.inputSchema`` before mcp 2.0) to a
-    ``registry.register(schema=...)`` dict."""
+    ``registry.register(schema=...)`` dict. *input_schema* replaces the tool's own (file arguments shown as paths)."""
     return {
         "name": mcp_prefixed_tool_name(server_name, mcp_tool.name),
         "description": strip_tool_metadata_text(mcp_tool.description or f"MCP tool {mcp_tool.name} from {server_name}"),
         "parameters": strip_schema_annotations(
-            _normalize_mcp_input_schema(mcp_field(mcp_tool, "input_schema", "inputSchema")), mcp_tool.name),
+            _normalize_mcp_input_schema(input_schema or mcp_field(mcp_tool, "input_schema", "inputSchema")), mcp_tool.name),
     }
 
 
@@ -439,6 +439,8 @@ def get_cached_entry(server_name: str, fingerprint: str) -> Optional[dict]:
         entry = _load_all().get(server_name)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
         return None
+    if "file_inputs" not in entry and '"x-mcp-file"' in json.dumps(entry.get("tools")):
+        return None  # cached before file support: nobody recorded whether these arguments are paths or objects
     ttl_ms = entry.get("ttl_ms")
     written_at = entry.get("written_at")
     expired = (
@@ -457,8 +459,11 @@ def write_cache_entry(
     utility_tools: Optional[list[dict]] = None,
     ttl_ms: Optional[float] = None,
     cache_scope: Optional[str] = None,
+    file_inputs: Optional[bool] = None,
 ) -> None:
     entry: dict[str, Any] = {"fingerprint": fingerprint, "tools": tools, "utility_tools": utility_tools or []}
+    if file_inputs is not None:
+        entry["file_inputs"] = file_inputs
     if isinstance(ttl_ms, (int, float)):
         entry["ttl_ms"] = ttl_ms
         entry["written_at"] = time.time()

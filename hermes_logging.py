@@ -240,9 +240,10 @@ def _is_unavailable_log_stream(exc: BaseException | None) -> bool:
     )
 
 
-# Third-party loggers that are noisy at DEBUG/INFO level.
+# Third-party loggers that are noisy at DEBUG/INFO level. ``mcp`` (the SDK) and ``httpcore2`` also write whole
+# requests, responses and headers there: file contents, signed addresses, credentials.
 _NOISY_LOGGERS = (
-    "openai", "openai._base_client", "httpx", "httpx2", "httpcore", "asyncio", "hpack",
+    "openai", "openai._base_client", "httpx", "httpx2", "httpcore", "httpcore2", "mcp", "asyncio", "hpack",
     "hpack.hpack", "grpc", "modal", "urllib3", "urllib3.connectionpool", "websockets",
     "charset_normalizer", "markdown_it",
 )

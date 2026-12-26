@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Iterator, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from tools.connectors.gateway.wire import FileMode
 from tools.schema_sanitizer import resolve_local_schema_ref
@@ -66,13 +66,19 @@ def walk_file_inputs(schema: dict, arguments: dict) -> list[FileInput]:
     return list(entries.values())
 
 
-def model_schema(node: Any) -> Any:
-    if isinstance(node, list):
-        return [model_schema(item) for item in node]
-    if not isinstance(node, dict):
-        return node
+def _connector_hint(node: dict) -> str | None:
     flag = node.get("file_uploadable")
     if flag is True or flag == "directory":
-        noun = "directory" if flag == "directory" else "file"
-        return {"type": "string", "description": f"{node.get('description') or ''} Pass a local {noun} path.".strip()}
-    return {key: model_schema(value) for key, value in node.items()}
+        return f"Pass a local {'directory' if flag == 'directory' else 'file'} path."
+    return None
+
+
+def model_schema(node: Any, hint: Callable[[dict], str | None] = _connector_hint) -> Any:
+    """The schema the model sees: a node ``hint`` recognises becomes a string parameter described by it."""
+    if isinstance(node, list):
+        return [model_schema(item, hint) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if text := hint(node):
+        return {"type": "string", "description": f"{node.get('description') or ''} {text}".strip()}
+    return {key: model_schema(value, hint) for key, value in node.items()}

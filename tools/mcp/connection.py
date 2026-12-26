@@ -22,6 +22,7 @@ from agent.secret_scope import reset_secret_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
+from tools.mcp import files as _files
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
@@ -148,6 +149,7 @@ class MCPServerTask:
         # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
         # cause when the SDK reports only ``Server returned an error response``.
         self._http_rejection: dict = {}
+        self._mcp_endpoint: Optional[_files.Endpoint] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
@@ -1036,6 +1038,9 @@ class MCPServerTask:
                 kwargs.update(handler.session_kwargs())
         return kwargs
 
+    def _remember_endpoint(self, endpoint: _files.Endpoint) -> None:
+        self._mcp_endpoint = endpoint
+
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
@@ -1083,6 +1088,9 @@ class MCPServerTask:
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
+        if _files.server_files(self) is not None:  # declared on every later request, only to a server that offers it
+            session._extensions = {_files.EXTENSION: _files.CLIENT_SETTINGS}
+            session.adopt(self.initialize_result)
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:
@@ -1189,6 +1197,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                response_hooks=(_files.endpoint_recorder(self._remember_endpoint),),
             ) as http_client:
                 async with streamable_http_client(
                     url,

@@ -143,7 +143,7 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_image_shrink": "agent.compaction.media",
     # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
     "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
-    "agent.context_compressor_summary": "agent.compaction.context_compressor_summary",
+    "agent.context_compressor_summary": "agent.compaction.summary",
     "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
     "agent.context_compressor_window": "agent.compaction.context_compressor_window",
     "agent.context_compressor_prune": "agent.compaction.context_compressor_prune",

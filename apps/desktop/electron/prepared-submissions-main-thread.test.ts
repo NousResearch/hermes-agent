@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 // take seconds under antivirus. These drive the registered IPC handlers as win32 with stand-in tools.
 const host = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  quit: [] as (() => void)[],
   release: [] as (() => void)[],
   syncSpawns: [] as string[],
   tightened: [] as string[],
@@ -16,7 +17,10 @@ const host = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => host.userData },
+  app: {
+    getPath: () => host.userData,
+    on: (event: string, listener: () => void) => event === 'quit' && host.quit.push(listener)
+  },
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => host.handlers.set(channel, handler) }
 }))
 
@@ -94,4 +98,23 @@ test('two windows racing for one slot while a write is pending: one wins, neithe
   expect(await first).toEqual({ applied: true, current: a })
   expect(await second).toEqual({ applied: false, current: a })
   expect(JSON.parse((await invoke('read')) as string)).toEqual({ other: { id: 'a' }, slot: { id: 'a' } })
+})
+
+// Last: the module stays in its app-is-ending state afterwards.
+test('a quit does not complete before running, queued and later changes are in the journal file', async () => {
+  const [a, b] = ['a', 'b'].map(id => JSON.stringify({ id }))
+  const running = invoke('update', 'running', a)
+  await vi.waitFor(() => expect(host.release).toHaveLength(1))
+  const queued = invoke('compare-and-set', 'queued', null, b)
+  const [journal] = fs.readdirSync(host.userData).map(name => path.join(host.userData, name.replace(/\.json.*$/, '.json')))
+  const onDisk = () => (fs.existsSync(journal) ? JSON.parse(fs.readFileSync(journal, 'utf8')) : {})
+
+  host.quit.forEach(listener => listener())
+  expect(onDisk()).toEqual({ running: { id: 'a' }, queued: { id: 'b' } })
+
+  const later = invoke('update', 'later', a)
+  host.release.shift()!() // the interrupted icacls returns after all; its older text must not win
+  await Promise.all([running, later])
+  expect(await queued).toEqual({ applied: true, current: b })
+  expect(onDisk()).toEqual({ running: { id: 'a' }, queued: { id: 'b' }, later: { id: 'a' } })
 })

@@ -1,14 +1,14 @@
 name: klava-mind
 title: Klava Mind
-repo: https://github.com/jaksoncompany888-stack/klava-mind
-sha: ef7af0876132063e0804164316268f172c54654a
-version: "0.1.1"
+repo: https://github.com/klava-agent/klava-mind
+sha: 254a78bdaf9baa1cbb796f9c7a786016b446fa93
+version: "0.1.2"
 description: "Long-term memory that stays on your machine: keeps every conversation, finds it by meaning, by words and by the date a question names (\"two weeks ago\", \"in August\"), and offers it before a reply when it is close enough. Everyone who writes to the agent has a separate memory, and so does each group chat. English and Russian. Recall works without model calls, a server or an API key. Disclosure — saves the text of conversations unencrypted in klava-mind/memory.sqlite under the profile's home, readable only by the owner; on first start downloads one search model (about 475 MB, checksum-verified) from huggingface.co and makes no other network calls; recalled text goes to the chat model as part of the prompt; runs one in-process background thread and uses about 300 MB of memory. No telemetry."
 maintainer: jaksoncompany888-stack
 tier: community
 category: memory
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/jaksoncompany888-stack/klava-mind#readme
+docs_url: https://github.com/klava-agent/klava-mind#readme
 platforms: []
 capabilities:
   provides_tools: [klava_mind_forget, klava_mind_recall]

@@ -43,6 +43,24 @@ def test_phone_number_still_masked(text):
 
 
 @pytest.mark.parametrize("text", [
+    "Math.floor(t)+" + "28800000",
+    "const end = cursor.next()+" + "28800000;",
+    "offset = (8 * 60 * 60 * 1000)+" + "28800000",
+    "slot = arr[i]+" + "28800000",
+    "ms = state.box}+" + "28800000",
+])
+def test_addition_after_a_closing_parenthesis_is_not_a_phone(text):
+    assert redact_sensitive_text(text, force=True) == text
+
+
+@pytest.mark.parametrize("text", ["(cell) +" + "15551234567", "(office) +" + "15551234567", "(+" + "15551234567)",
+                                  "(office)+" + "15551234567", "(cell)+" + "4915123456789",
+                                  ")+" + "15551234567", "foo()+" + "15551234567"])
+def test_phone_number_after_a_parenthesised_label_still_masked(text):
+    assert "****" in redact_sensitive_text(text, force=True)
+
+
+@pytest.mark.parametrize("text", [
     '    "authorization: bearer ",',
     '    "authorization: bot ",',
     "Authorization: Basic",

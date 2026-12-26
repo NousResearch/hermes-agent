@@ -14,6 +14,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from hermes_cli.gitlock import fetch_full_commit_graph
 
 
@@ -113,3 +115,20 @@ def test_a_tag_refresh_is_bounded_short_and_a_history_fill_keeps_the_long_budget
     assert seen[str(full)] == gitlock._TAG_REFRESH_TIMEOUT_SECONDS < seen[str(shallow)]
     assert seen[str(shallow)] == gitlock._HISTORY_FETCH_TIMEOUT_SECONDS
     assert "v0.21.6" in _git(full, "tag", "--list")
+
+
+@pytest.mark.parametrize("prune_key", ["fetch.prune", "remote.origin.prune"])
+def test_tag_fetch_never_prunes_upstream_release_tags_under_fetch_prune(tmp_path, prune_key):
+    """With fetch.prune=true or remote.origin.prune=true, refreshing refs/tags/v* from a
+    lagging fork origin must not delete newer release tags already fetched from upstream.
+    (--no-prune-tags is also passed defensively even though fetch.pruneTags=true alone
+    does not prune under --no-tags.)"""
+    checkout = _clone(tmp_path, _server_repo(tmp_path), "fork")
+    _git(checkout, "config", prune_key, "true")
+    _git(checkout, "tag", "v0.21.7")
+
+    fetch_full_commit_graph(checkout)
+
+    tags = _git(checkout, "tag", "--list").splitlines()
+    assert "v0.21.6" in tags
+    assert "v0.21.7" in tags

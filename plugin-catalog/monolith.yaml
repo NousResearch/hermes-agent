@@ -1,0 +1,22 @@
+name: monolith
+repo: https://github.com/bjcatar/hermes-skin-monolith
+sha: fde246fbad74fe54c865e72f720cac944a5db2c3
+title: Monolith
+description: "Clean, flat dark theme for Hermes Desktop with crisp vector icons, colorful shape-with-eyes agent avatars (with pure-CSS blink/hover life, never overriding uploaded photos), an elevated lead agent card, slate-blue user bubbles, uniform 90%-width assistant bubbles with aligned footers, and compact attachment chips. Ships as a single-source-of-truth dual package (both a Desktop plugin and a standalone ~/.hermes/skins/monolith.yaml skin). Disclosure — registered through THEMES_AREA; its customCSS restyles native Desktop surfaces (sidebar, avatars, bubbles, composer, dialogs) by selecting the app's data-slot / data-sidebar hooks; no script DOM access, no network calls, no storage; no agent tools, hooks, middleware, or env vars."
+maintainer: bjcatar
+tier: community
+category: desktop
+requires_hermes: ">=0.23"
+version: "1.0.0"
+docs_url: https://github.com/bjcatar/hermes-skin-monolith
+image: https://raw.githubusercontent.com/bjcatar/hermes-skin-monolith/fde246fbad74fe54c865e72f720cac944a5db2c3/screenshots/after-monolith.png
+screenshots:
+  - https://raw.githubusercontent.com/bjcatar/hermes-skin-monolith/fde246fbad74fe54c865e72f720cac944a5db2c3/screenshots/after-monolith.png
+  - https://raw.githubusercontent.com/bjcatar/hermes-skin-monolith/fde246fbad74fe54c865e72f720cac944a5db2c3/screenshots/before-default.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

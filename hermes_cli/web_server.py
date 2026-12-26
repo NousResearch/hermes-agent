@@ -76,6 +76,7 @@ from hermes_cli.web_server_lifecycle import (
     _read_bound_port,
     _report_port_in_use,
     _start_parent_death_watchdog,
+    _start_profile_store_upgrade,
     _uvicorn_console_logging,
     _warm_gateway_module,
     _write_dashboard_ready_file,
@@ -1462,6 +1463,8 @@ def _on_server_started(
         _write_machine_sentinel_line(f"HERMES_DASHBOARD_READY port={actual_port}")
     else:
         _write_machine_sentinel_line(f"HERMES_DASHBOARD_READY port={actual_port}")
+    # Serving now: upgrade every idle profile's store off-thread (stores a running gateway owns stay with it).
+    _start_profile_store_upgrade()
     if headless:
         # Auth-gated JSON-RPC/WS only — announce the bind, not a URL. flush:
         # a piped stdout otherwise surfaces this minutes after the sentinel.

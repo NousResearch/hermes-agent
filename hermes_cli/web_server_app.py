@@ -219,6 +219,7 @@ async def http_lifespan(app: FastAPI):
     from hermes_cli.pool_claim import is_pool_unclaimed
     from hermes_cli.web_server import _dashboard_selftest_loop
     from hermes_cli.web_server_chat import PTY_REGISTRY
+    from hermes_cli.web_server_lifecycle import _start_profile_store_upgrade
     from hermes_cli.web_server_surface import policy
 
     app.state.event_channels = {}
@@ -230,6 +231,8 @@ async def http_lifespan(app: FastAPI):
         asyncio.create_task(run_reaper(PTY_REGISTRY), name="gateway-api-pty-reaper"),
         asyncio.create_task(_dashboard_selftest_loop(), name="gateway-api-selftest"),
     ]
+    # The gateway serving Desktop's sidebar: upgrade every idle profile's store off-thread (its own stay with it).
+    _start_profile_store_upgrade()
     # A warm slot mounts this listener before sign-in. apply_claim must start owner services too.
     if not is_pool_unclaimed():
         machines.start_discovery("cloud-list-at-boot")

@@ -4,6 +4,8 @@ the reload the boundary marker asks for is progress, not a replay."""
 
 import types
 
+import pytest
+
 from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 
 
@@ -81,6 +83,36 @@ def test_note_context_boundary_resets_the_agents_live_controller():
     assert c._no_progress == {}
     assert c.halt_decision is None
     assert not c.before_call("skill_view", {"name": "x"}).should_halt
+
+
+@pytest.mark.parametrize("state", ["intact", "truncated", "missing", "persisted", "rewritten"])
+def test_boundary_reference_is_independent_of_loop_count(state):
+    from agent.conversation_compression import note_context_boundary
+    from agent.tool_guardrails import IDENTICAL_RESULT_STUB_MIN_CHARS
+
+    c = _controller()
+    agent = types.SimpleNamespace(session_id="s", _tool_guardrails=c)
+    body = "x" * IDENTICAL_RESULT_STUB_MIN_CHARS
+    call = ("web_search", {"query": "hermes"}, body)
+    c.observe_call(*call, tool_call_id="c1")
+    if state == "persisted":
+        c.record_persisted_result("c1", "results/search.txt")
+    left = {"intact": body, "truncated": body[:-1], "rewritten": "y" * len(body)}.get(state)
+    messages = [{"role": "tool", "tool_call_id": "c1", "content": left}] if left else []
+    note_context_boundary(agent, "task", messages=messages)
+
+    again = c.observe_call(*call, tool_call_id="c2")
+    kept = state in {"intact", "persisted"}
+    if kept:
+        assert "tool_call_id c1" in (again.stub or "")
+    else:
+        assert not again.stub
+    if state == "persisted":
+        assert "results/search.txt" in again.stub
+    third = c.observe_call(*call, tool_call_id="c3")
+    assert f"tool_call_id {'c1' if kept else 'c2'}" in third.stub
+    assert not third.notice and not third.steer
+    assert c.observe_call(*call, tool_call_id="c4").kind == "identical_call_streak"
 
 
 def test_note_context_boundary_tolerates_an_agent_without_a_controller():

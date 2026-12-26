@@ -31,7 +31,7 @@ from agent import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
-from agent.context_engine.boundaries import reset_after_context_boundary
+from agent.context_engine.boundaries import note_context_boundary, reset_after_context_boundary
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
@@ -3219,13 +3219,6 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
             )
 
 
-def note_context_boundary(agent: Any, task_id: str, *, messages: Optional[list] = None) -> None:
-    """Forget repeated reads and loop evidence together when a rewrite survives (#146217)."""
-    _reset_read_dedup_caches(task_id, session_id=getattr(agent, "session_id", None) or "",
-                             agent=agent, messages=messages)
-    reset_after_context_boundary(agent)
-
-
 def _finish_compaction_boundary(
     agent: Any, compressed: list, *, new_system_prompt: str, old_session_id: Optional[str], in_place: bool,
     compacted_in_place: bool, session_commit_succeeded: bool, defer_context_engine_notification: bool,
@@ -4080,9 +4073,6 @@ def compress_context(
             committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
             note_context_boundary(agent, task_id, messages=compressed)
-            with contextlib.suppress(Exception):
-                from tools.vision_tools_history_budget import forget_compacted_attachments
-                forget_compacted_attachments(compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
             refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(

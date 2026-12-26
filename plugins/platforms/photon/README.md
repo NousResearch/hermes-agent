@@ -1,5 +1,10 @@
 # Photon iMessage platform plugin
 
+> New setups run on **Photon 2.0**, implemented in [`v2/`](v2) on Photon's Python SDK. This README covers
+> **Photon Spectrum**, which installs set up before 2.0 keep using until their owner runs
+> `hermes photon upgrade`. `v2/version.py` decides which one a profile runs on. See the
+> [user guide](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/photon) for both.
+
 This plugin connects Hermes Agent to iMessage (and other Spectrum
 interfaces) through [Photon][photon] — a managed service that handles
 iMessage line allocation, delivery, and abuse-prevention so users don't

@@ -705,11 +705,13 @@ Connect Hermes to a [SimpleX Chat](https://simplex.chat/) network via a local `s
 
 ### Photon
 
-Connect Hermes to [Photon](https://photon.codes/) / Spectrum (iMessage and other Spectrum platforms) via the Node sidecar. See [the Photon messaging guide](../user-guide/messaging/photon.md).
+Connect Hermes to iMessage through [Photon](https://photon.codes/): Photon 2.0, or Photon Spectrum via the Node sidecar on installs still set up with it. See [the Photon messaging guide](../user-guide/messaging/photon.md).
 
 | Variable | Description |
 |----------|-------------|
-| `PHOTON_PROJECT_ID` | Spectrum project id (the project's `spectrumProjectId`; set by `hermes photon setup`). |
+| `PHOTON_PROJECT_ID` | Photon project id: `pho_prj_…` on Photon 2.0, the Spectrum project id on Spectrum (set by `hermes photon setup`). |
+| `PHOTON_API_KEY` | Photon 2.0 project API key, `pho_sk_…` (set by `hermes photon setup` or `hermes photon upgrade`). With a 2.0 project, it puts the profile on Photon 2.0. |
+| `PHOTON_API_HOST` | Photon 2.0 API host (default `https://api.photon.codes`). |
 | `PHOTON_PROJECT_SECRET` | Project secret paired with the Spectrum project id (set by `hermes photon setup`). |
 | `PHOTON_ALLOWED_USERS` | Comma-separated E.164 phone numbers allowed to talk to the bot. |
 | `PHOTON_ALLOW_ALL_USERS` | Allow any sender to trigger the bot (dev only — disables allowlist). |

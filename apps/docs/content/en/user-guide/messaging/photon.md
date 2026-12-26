@@ -20,9 +20,96 @@ your first iMessage from Hermes — just a phone number we can bind to
 your account.
 :::
 
-## Architecture
+## Photon 2.0 and Photon Spectrum
 
-Photon is a **persistent-connection** channel, like Discord or Slack —
+Photon has two versions, and Hermes supports both:
+
+- **Photon 2.0** is what every new setup gets.
+- **Photon Spectrum** is the version before it. If you set Photon up on
+  Spectrum, Hermes keeps running it unchanged. `hermes photon` commands and
+  the gateway log recommend moving to 2.0, but nothing moves until you do.
+
+Each profile has its own version. It runs on 2.0 once it has a 2.0 project
+and `PHOTON_API_KEY`, and otherwise on Spectrum if it has Spectrum
+credentials. `hermes photon status` shows which one you are on.
+
+## Set up Photon 2.0
+
+You need a Photon 2.0 account ([sign up][app2]) and a phone number that can
+receive iMessage. There is no Node, webhook or public URL to set up.
+
+```bash
+hermes photon setup --phone +15551234567
+```
+
+`hermes gateway setup` runs the same steps when you pick **iMessage via
+Photon**. Setup:
+
+1. **Signs you in** with a code you approve in the browser. It prints the URL,
+   so it also works over SSH.
+2. **Creates a `Hermes Agent` project** and an API key. If you already have
+   projects with that name, it lists them with their phone numbers and last
+   message, and asks which one to reuse or whether to create another.
+3. **Assigns your number an iMessage line** and prints it.
+4. **Waits for your first text** to that line. Photon's shared lines can only
+   message people who have texted them.
+
+Reuse a project only if no other Hermes runs on it: both would answer every
+message. `--project-name` looks for a project with another name, and is the way
+to reuse one from a script, where setup cannot ask.
+
+To skip the sign-in, set `PHOTON_PROJECT_ID` (`pho_prj_…`) and
+`PHOTON_API_KEY` (`pho_sk_…`) in `~/.hermes/.env` before you run it.
+
+Then start the gateway with `hermes gateway start`. It reads messages from
+Photon's event stream and picks up where it left off after a restart.
+[Authorizing users](#authorizing-users) and
+[mentions in group chats](#require-mentions-in-group-chats) work the same on
+both versions.
+
+When you react to one of the agent's messages, the agent sees the reaction and
+may answer it. With `PHOTON_REACTIONS=true` in `~/.hermes/.env`, it also reacts
+to your messages to show progress: 👀 while it works, then 👍 when it's done or
+👎 if it failed.
+
+### Move from Spectrum to 2.0
+
+```bash
+hermes photon upgrade
+hermes gateway restart
+```
+
+This adds 2.0 credentials and leaves your Spectrum ones where they are. Before
+you switch:
+
+- Your agent may get a **new iMessage number**. Text it once so it can reply.
+- Chats start fresh: 2.0 has its own chat ids, so earlier conversations
+  aren't continued.
+- Polls and message effects aren't available on 2.0 in Hermes yet.
+- If `PHOTON_HOME_CHANNEL` is a Spectrum group id, set it again. A phone
+  number keeps working.
+
+To go back, remove `PHOTON_API_KEY` from `~/.hermes/.env` and restart the
+gateway.
+
+### Photon 2.0 limits
+
+- **Shared lines serve direct chats only.** Group chats need a dedicated line.
+- **Hermes can only message a number that already has a chat with your line.**
+  This also applies to cron deliveries and `hermes send`.
+- **Files** can be up to 100 MB going out. Files over 64 MB coming in reach the
+  agent as a note with their name and type.
+- **Voice notes** need `ffmpeg`. Without it, spoken replies are sent as audio
+  files.
+
+Cron jobs and `hermes send` don't need the gateway running on 2.0.
+
+## Spectrum architecture
+
+The Spectrum sections of this page apply to installs that are still on
+Photon Spectrum.
+
+Photon Spectrum is a **persistent-connection** channel, like Discord or Slack —
 **no webhook, no public URL, no signing secret to manage.**
 
 The `spectrum-ts` SDK holds a long-lived **gRPC stream** to Photon for
@@ -39,7 +126,7 @@ small supervised **Node sidecar** and talks to it over loopback:
 The Python plugin starts, supervises, and shuts down the sidecar
 automatically.
 
-## Prerequisites
+## Spectrum prerequisites
 
 - A Photon account — sign up at [app.photon.codes][app]
 - Node.js 24 or later: Hermes uses its managed Node when available.
@@ -48,15 +135,10 @@ automatically.
 
 That's it — there is no public URL or tunnel to set up.
 
-## First-time setup
+## Spectrum setup
 
-Either run the unified gateway wizard and pick **Photon iMessage**:
-
-```bash
-hermes gateway setup
-```
-
-…or run the Photon setup directly (the wizard calls the same flow):
+On an install that has Spectrum credentials, `hermes photon setup` and the
+`hermes gateway setup` wizard run Spectrum's setup:
 
 ```bash
 # Device-code login + project + user + sidecar deps, all in one
@@ -147,7 +229,7 @@ Both keys also accept env vars (`PHOTON_REQUIRE_MENTION`,
 `PHOTON_MENTION_PATTERNS`). This is the same mention-gating model the
 BlueBubbles iMessage channel uses.
 
-## Start the gateway
+## Start the gateway on Spectrum
 
 ```bash
 hermes gateway start
@@ -161,7 +243,7 @@ You'll see something like:
 
 Send an iMessage to your assigned number and Hermes will reply.
 
-## Status & troubleshooting
+## Spectrum status & troubleshooting
 
 ```bash
 hermes photon status
@@ -196,7 +278,7 @@ Common issues:
 - **Sidecar won't start** — check that `PHOTON_NODE_BIN`, if set, points to
   Node 24 or later and that `hermes photon install-sidecar` completed without errors.
 
-## Limits today
+## Spectrum limits today
 
 - **Inbound attachments are metadata-only.** Inbound events carry the
   filename + MIME type; the agent sees a marker but can't yet read the
@@ -238,8 +320,10 @@ Common issues:
 
 | Variable                  | Default            | Notes                                      |
 |---------------------------|--------------------|--------------------------------------------|
-| `PHOTON_PROJECT_ID`       | from `.env`        | Spectrum project id (the SDK's `projectId`); set by setup |
-| `PHOTON_PROJECT_SECRET`   | from `.env`        | Project secret; set by setup               |
+| `PHOTON_PROJECT_ID`       | from `.env`        | Project id: `pho_prj_…` on 2.0, the Spectrum project id on Spectrum; set by setup |
+| `PHOTON_API_KEY`          | from `.env`        | 2.0 only: project API key (`pho_sk_…`); set by setup |
+| `PHOTON_API_HOST`         | `https://api.photon.codes` | 2.0 only: override the API host    |
+| `PHOTON_PROJECT_SECRET`   | from `.env`        | Spectrum only: project secret; set by setup |
 | `PHOTON_SIDECAR_PORT`     | `8789`             | Loopback port for the sidecar control + inbound channel |
 | `PHOTON_SIDECAR_AUTOSTART`| `true`             | Whether the adapter spawns the sidecar     |
 | `PHOTON_HOME_CHANNEL`     | (unset)            | Default space id for cron / notifications  |
@@ -253,3 +337,4 @@ Common issues:
 
 [photon]: https://photon.codes/
 [app]: https://app.photon.codes/
+[app2]: https://app.beta.photon.codes/

@@ -207,3 +207,73 @@ def test_profiles_without_model_listing_never_hit_the_network():
         for profile in flagged:
             assert profile.fetch_models(api_key="k", base_url=profile.base_url) is None, profile.name
     opener.assert_not_called()
+
+
+class _GzipModelHandler(BaseHTTPRequestHandler):
+    """Serves /models gzip-encoded with ``Content-Encoding: gzip`` set, the way
+    api.kimi.com answers a catalog probe that negotiates compression (#176304)."""
+
+    models = [{"id": "k3.1-pro"}, {"id": "k3.2-flash"}]
+
+    def do_GET(self):
+        if self.path.rstrip("/") == "/models":
+            import gzip
+
+            body = gzip.compress(json.dumps({"data": self.models}).encode())
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def log_message(self, format, *args):
+        pass  # suppress noise
+
+
+def _start_gzip_server(models=None):
+    """Start a local HTTP server that gzip-encodes /models (#176304)."""
+    if models is not None:
+        _GzipModelHandler.models = models
+    server = HTTPServer(("127.0.0.1", 0), _GzipModelHandler)
+    port = server.server_address[1]
+    Thread(target=server.serve_forever, daemon=True).start()
+    return server, port
+
+
+class TestFetchModelsGzipDecoding:
+    """#176304: ``default_headers`` may carry ``Accept-Encoding: gzip`` (the httpx SSE
+    brotli workaround, #28043/#48428/#59556), but the urllib catalog probe never
+    decompressed — ``json.loads`` died on the ``\\x1f\\x8b`` magic bytes and the
+    picker silently degraded to the curated list."""
+
+    def test_gzip_encoded_catalog_is_decoded(self):
+        """A profile whose ``default_headers`` negotiate gzip must still decode
+        the gzipped catalog reply instead of returning None."""
+        server, port = _start_gzip_server([{"id": "k3.1-pro"}, {"id": "k3.2-flash"}])
+        try:
+            profile = ProviderProfile(
+                name="test",
+                base_url=f"http://127.0.0.1:{port}",
+                default_headers={"Accept-Encoding": "gzip"},
+            )
+            result = profile.fetch_models(api_key="test-key")
+            assert result == ["k3.1-pro", "k3.2-flash"]
+        finally:
+            server.shutdown()
+
+    def test_gzipped_reply_decoded_without_requesting_gzip(self):
+        """Decoding keys on the reply's ``Content-Encoding``, not on what the request
+        asked for — a server that compresses anyway must still decode."""
+        server, port = _start_gzip_server([{"id": "plain-catalog"}])
+        try:
+            profile = ProviderProfile(
+                name="test",
+                base_url=f"http://127.0.0.1:{port}",
+            )
+            result = profile.fetch_models(api_key="test-key")
+            assert result == ["plain-catalog"]
+        finally:
+            server.shutdown()

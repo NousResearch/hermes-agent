@@ -47,6 +47,23 @@ _CHECKOUT_HEURISTICS = (
     (re.compile(r"\b(?:zip|postal|postcode)\b"), "postal-code"),
     (re.compile(r"\b(?:country)\b"), "country-name"),
 )
+# The card wording above also reads "card number" and "security code" off gift-card, coupon and
+# loyalty boxes, which sit on the same checkout page as the (often iframed, so unseen) payment fields.
+# Wording that one of these words directly qualifies ("gift card number", "discount card code", "gift
+# card PIN or security code") is not a card match, unless a payment card is named as the alternative
+# right before it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
+# one). Only the words right before the match count, and only within one attribute: a gift-card ORDER
+# names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
+_OTHER_CARD_KIND = r"\b(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+_RE_OTHER_CARD_QUALIFIER = re.compile(_OTHER_CARD_KIND + r"(?:cards?\s*)?"
+                                      r"(?:pin\s*(?:(?:or|and)\s*)?|(?:or|and)\s*store\s*credit\s*)?$")
+# An attribute that names the box itself another card ("Gift card", "giftCardNumber") rules out every card
+# value, whatever the other attributes say. The name has to end there or go on with a card value: an id
+# such as "gift-card-order-cvv" names the page.
+_RE_OTHER_CARD_NAME = re.compile(_OTHER_CARD_KIND + r"cards?\s*(?:(?:(?:or|and)\s*)*store\s*credit\s*)?"
+                                 r"(?:$|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
+_RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
+    r"(?<!store )\b(?:credit|debit|visa|mastercard|amex|(?:payment|bank)\s*cards?)\s*(?:cards?\s*)?(?:(?:or|and)\s*)*$")
 
 _EXCLUDED_AUTOCOMPLETE = {"new-password", "one-time-code"}
 
@@ -74,11 +91,15 @@ class LoginControl:
     name: str
     type: str
     max_length: Optional[int] = None
+    # Each attribute's own text (name, id, every label, placeholder, title); ``name`` and ``label``
+    # hold the same text joined. Empty for a descriptor from before the inspection reported it.
+    texts: tuple[str, ...] = ()
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> LoginControl:
         form_index = raw.get("formIndex", raw.get("form_index"))
         max_length = raw.get("maxLength", raw.get("max_length"))
+        texts = raw.get("texts")
         return cls(
             autocomplete=str(raw.get("autocomplete") or ""),
             form_index=int(form_index) if form_index is not None else None,
@@ -87,6 +108,7 @@ class LoginControl:
             name=str(raw.get("name") or ""),
             type=str(raw.get("type") or ""),
             max_length=int(max_length) if max_length is not None else None,
+            texts=tuple(str(t) for t in texts if t) if isinstance(texts, list) else (),
         )
 
 
@@ -188,18 +210,36 @@ def select_password_fill(
 
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
-    label/name heuristic 70), or None. Password/email inputs are never checkout targets."""
+    label/name heuristic 70), or None. Without a declared token, password/email inputs are never
+    checkout targets. Unless a payment card is named as the alternative, a control is no target for any
+    card token when an attribute names it another kind of card, nor for a token whose wording is
+    qualified that way."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
             return ClassifiedLoginControl(control, 100, "country-name" if token == "country" else token)
     if control.type in ("password", "email"):
         return None
-    searchable = _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+    texts = [text for text in map(_normalize_text, control.texts or (control.name, control.label)) if text]
+    searchable = " ".join(texts)
+    starts = list(itertools.accumulate((len(text) + 1 for text in texts), initial=0))
+    other_card = any(_names_another_card(text, _RE_OTHER_CARD_NAME) for text in texts)
     for pattern, token in _CHECKOUT_HEURISTICS:
-        if pattern.search(searchable):
+        if other_card and token in PAYMENT_AUTOFILL_TOKENS:
+            continue
+        # What precedes each match inside the attribute it begins in (wording may run over two).
+        before = [searchable[max(s for s in starts if s <= m.start()):m.start()] for m in pattern.finditer(searchable)]
+        if token in PAYMENT_AUTOFILL_TOKENS and any(_names_another_card(b, _RE_OTHER_CARD_QUALIFIER) for b in before):
+            continue
+        if before:
             return ClassifiedLoginControl(control, 70, token)
     return None
+
+
+def _names_another_card(text: str, pattern: re.Pattern[str]) -> bool:
+    """Whether ``pattern`` finds a gift, loyalty or coupon card in one attribute's text with no payment
+    card named as the alternative right before it."""
+    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[:m.start()]) for m in pattern.finditer(text))
 
 
 def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict[str, str],
@@ -283,6 +323,13 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       .map((id) => { const r = element.getRootNode(); const n = (r.getElementById ? r.getElementById(id) : null) || document.getElementById(id); return n ? (n.textContent || "") : ""; })
       .join(" ");
     const resolvedFormIndex = element.form ? forms.indexOf(element.form) : -1;
+    const labelTexts = [
+      ...labels,
+      element.getAttribute("aria-label") || "",
+      ariaText,
+      element.getAttribute("placeholder") || "",
+      element.getAttribute("title") || "",
+    ];
     return [{
       // The attribute, not the property: Chromium reports "" for a token list it rejects
       // ("off one-time-code"), which would hide the token the exclusions look for.
@@ -290,14 +337,10 @@ _LOGIN_CONTROL_INSPECTION_JS_TEMPLATE = """(() => {
       formIndex: resolvedFormIndex >= 0 ? resolvedFormIndex : null,
       index,
       maxLength: element.maxLength > 0 ? element.maxLength : null,
-      label: [
-        ...labels,
-        element.getAttribute("aria-label") || "",
-        ariaText,
-        element.getAttribute("placeholder") || "",
-        element.getAttribute("title") || "",
-      ].join(" "),
+      label: labelTexts.join(" "),
       name: [element.name, element.id].join(" "),
+      // Each attribute on its own: the last word of one must not qualify the first word of the next.
+      texts: [element.name, element.id, ...labelTexts].filter((t) => typeof t === "string" && t),
       type: element.tagName === "SELECT" ? "select" : (element.type || ""),
     }];
   });

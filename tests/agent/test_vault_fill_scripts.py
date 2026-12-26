@@ -15,6 +15,7 @@ import subprocess
 import pytest
 
 from agent.vault_login_classifier import (
+    LoginControl,
     build_clear_js,
     build_fill_js,
     build_fill_verify_js,
@@ -22,6 +23,7 @@ from agent.vault_login_classifier import (
     build_inspection_js,
     build_origin_check_js,
     build_unstamp_js,
+    classify_checkout_control,
 )
 
 NODE = shutil.which("node")
@@ -286,6 +288,24 @@ class TestInspection:
         """
         [control] = _run(setup, build_inspection_js(NONCE))
         assert control["autocomplete"] == "off one-time-code"
+
+    def test_each_attribute_is_reported_on_its_own_for_the_card_wording(self):
+        """The checkout classifier reads card wording within one attribute: an id ending in "gift" must
+        not turn the label "Card number" into a gift-card number, while a label that says "Gift card
+        number" keeps its box out whatever the field is named."""
+        setup = """
+          globalThis.getComputedStyle = () => ({ display: "block", visibility: "visible" });
+          const card = add(document, "input", { type: "text", name: "", id: "purchase-gift" });
+          card.labels = [{ textContent: "Card number" }];
+          card.setAttribute("placeholder", "1234 5678 9012 3456");
+          const gift = add(document, "input", { type: "text", name: "card_number", id: "" });
+          gift.labels = [{ textContent: "Gift card number" }];
+          for (const n of [card, gift]) n.getClientRects = () => [1];
+        """
+        card, gift = (LoginControl.from_dict(raw) for raw in _run(setup, build_inspection_js(NONCE)))
+        assert card.texts == ("purchase-gift", "Card number", "1234 5678 9012 3456")
+        assert classify_checkout_control(card).token == "cc-number"
+        assert classify_checkout_control(gift) is None
 
 
 class TestOverlappingOperations:

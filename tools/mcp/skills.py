@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import posixpath
 import re
 from dataclasses import dataclass
 from functools import cached_property
@@ -37,6 +38,14 @@ def _valid_uri(uri: object) -> bool:
             and not re.search(r"%(?![a-fA-F0-9]{2})", uri)
             and not re.search(r"[\x00-\x1f\x7f\\]", decoded)
             and all(p not in (".", "..") for p in decoded.split("/")))
+
+
+def canonical_uri(uri: str) -> str:
+    """The address a lenient server would resolve ``uri`` to. Only for comparing spellings, never sent."""
+    bare = unquote(re.split(r"[?#]", re.sub(r"[\x00-\x20]", "", uri), maxsplit=1)[0]).replace("\\", "/")
+    scheme, _, rest = bare.partition(":")
+    host, _, path = rest.removeprefix("//").partition("/")
+    return f"{scheme}://{host}".lower() + posixpath.normpath("/" + path.lstrip("/"))
 
 
 @dataclass(frozen=True)
@@ -145,13 +154,14 @@ async def read_verified(session, entry: SkillEntry, uri: str) -> dict:
 
 
 def _verify_frontmatter(text: str, expected: dict) -> None:
-    lines = text.splitlines()
+    lines = text.removeprefix("\ufeff").splitlines()
     if not lines or lines[0] != "---":
         raise SkillVerificationError("SKILL.md must begin with YAML frontmatter.")
     try:
         end = lines.index("---", 1)
         actual = yaml.safe_load("\n".join(lines[1:end]))
-        canonical = json.dumps(actual, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        # JSON has no date type: a server sends an unquoted YAML date as its text.
+        canonical = json.dumps(actual, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     except (ValueError, TypeError, yaml.YAMLError) as exc:
         raise SkillVerificationError("Invalid SKILL.md frontmatter.") from exc
     if canonical != json.dumps(expected, sort_keys=True, ensure_ascii=False, separators=(",", ":")):

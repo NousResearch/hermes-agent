@@ -712,14 +712,15 @@ approval to activate, even if their files were read as supporting data.
 Skills stay associated with their configured server and full URI, so identical names
 and URIs on different servers remain distinct from each other and from local skills.
 Generic resource reads do not activate skills. While a remote skill is loaded, its
-files must use the verified skill reader; reads from another server require consent
+files must use the verified skill reader, however the address is spelled; reads from another server require consent
 for each call. Skill content remains untrusted model input.
 
 No remote files are installed into local skill directories or eagerly downloaded.
 Loaded manifests and consent are retained for the conversation in memory; after a
 restart, reload a skill before reading its supporting files. Dynamic skills without
 stable manifests are listed but cannot be loaded. Hermes accepts manifests with up
-to 512 files and 16 MiB in total.
+to 512 files and 16 MiB in total; a larger or invalid skill is listed as not loadable,
+with the reason, and the server's other skills stay available.
 
 To disable these utilities for one server, set `mcp_servers.<server>.tools.skills: false`.
 Setting `tools.resources: false` also disables Skills utilities. Existing servers

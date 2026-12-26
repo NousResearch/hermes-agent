@@ -38,10 +38,11 @@ class RemoteSession:
         self.entries = [make_entry()]
         self.calls = []
         self.pages = None
+        self.envelope = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"}
 
     async def send_request(self, request, result_type):
         self.calls.append((request.method, request.params))
-        result = {"resultType": "complete", "ttlMs": 0, "cacheScope": "private"}
+        result = self.envelope
         if request.method == "skills/get":
             return {**result, "skill": next(e for e in self.entries if e["uri"] == request.params["uri"])}
         if self.pages is not None:
@@ -95,6 +96,26 @@ def test_discovery_is_lazy_paginated_and_preserves_colliding_names(connected):
     assert all(s["server"] == "docs" for s in result["skills"])
     assert server.session.calls == [("skills/list", {}), ("skills/list", {"cursor": "next"})]
     consent.assert_not_called()
+
+
+def test_an_unloadable_skill_is_listed_with_its_reason_and_hides_no_other_skill(connected):
+    server, _ = connected
+    big = make_entry({f"skill://big/{i}": "x" for i in range(513)}, uri="skill://big/SKILL.md", name="big")
+    server.session.pages = [{"skills": [big, {"uri": "skill://[bad/SKILL.md"}], "nextCursor": "next"},
+                            {"skills": [make_entry()]}]
+    listed = call("list_skills")["skills"]
+    assert [(s["uri"], s["loadable"]) for s in listed] == [
+        (big["uri"], False), ("skill://[bad/SKILL.md", False), (URI, True)]
+    assert "512" in listed[0]["reason"]
+    server.session.entries = [big]
+    assert "512" in call(uri=big["uri"])["error"]
+
+
+def test_servers_on_older_protocols_without_result_type_list_and_load(connected):
+    server, _ = connected
+    server.session.envelope = {}
+    assert call("list_skills")["skills"][0]["loadable"]
+    assert call(uri=URI)["success"]
 
 
 def test_direct_load_and_supporting_reads_are_bound_to_manifest_and_origin(connected):
@@ -208,6 +229,23 @@ def test_generic_resource_reader_does_not_bypass_manifest_or_cross_server_consen
     assert loaded["revision"]
 
 
+@pytest.mark.parametrize("root,spelling,refused", [
+    (URI, "SKILL://review/references/check.md", True), (URI, "skill://REVIEW/references/check.md", True),
+    (URI, "skill://%72eview/references/check.md", True), (URI, "skill://review\\references/check.md", True),
+    (URI, "skill://review%5creferences/check.md", True),
+    ("github://team/skills/review/SKILL.md", "github://team/x/../skills/./review/references/check.md", True),
+    (URI, "skill://reviewer/references/check.md", False), (URI, "skill://[invalid/x", False),
+])
+def test_other_spellings_of_a_loaded_skills_file_are_refused(connected, root, spelling, refused):
+    server, _ = connected
+    server.session.files = {root: TEXT}
+    server.session.entries = [make_entry({root: TEXT}, uri=root)]
+    assert call(uri=root)["success"]
+    server.session.files[spelling] = "unverified"
+    result = call("read_resource", uri=spelling)
+    assert ("skill_view" in result.get("error", "")) is refused, result
+
+
 def test_approvals_and_retained_entries_are_scoped_to_profile_session_and_route(connected, monkeypatch, tmp_path):
     from approval.context import _approval_session_key
     server, _ = connected
@@ -301,6 +339,15 @@ def test_invalid_entries_fail_closed(mutation):
     mutation(entry)
     with pytest.raises(SkillVerificationError):
         parse_entry(entry)
+
+
+@pytest.mark.parametrize("text,extra", [
+    (TEXT.replace("---\n\n", "created: 2025-01-01\n---\n\n"), {"created": "2025-01-01"}), ("\ufeff" + TEXT, {})])
+def test_unquoted_dates_and_a_byte_order_mark_match_the_entry(text, extra):
+    session = RemoteSession()
+    session.files = {URI: text}
+    result = asyncio.run(read_verified(session, parse_entry(make_entry(session.files, **extra)), URI))
+    assert result["content"] == text
 
 
 def test_binary_and_unicode_bytes_are_verified_without_transformation():

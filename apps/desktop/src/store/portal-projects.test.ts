@@ -48,6 +48,7 @@ import {
   mergeBackendPortalProjects,
   mergePortalProjectView,
   moveSessionToPortalProject,
+  observePortalBackendSessionsSupport,
   pendingProjectClaimCandidate,
   PORTAL_PROJECT_NAME_MAX,
   portalProjectCacheKey,
@@ -88,6 +89,19 @@ beforeEach(() => {
 })
 
 describe('portal-projects store', () => {
+  it('determines project support from backend sessions and ignores provisional drafts', () => {
+    const draft = makeSessionInfo({ provisional: true })
+
+    observePortalBackendSessionsSupport(owner, [draft])
+    expect($portalProjectBackendSupport.get()).toEqual({})
+
+    observePortalBackendSessionsSupport(owner, [draft, makeSessionInfo()])
+    expect(Object.values($portalProjectBackendSupport.get())).toEqual([false])
+
+    observePortalBackendSessionsSupport(owner, [draft, makeSessionInfo({ project_id: null })])
+    expect(Object.values($portalProjectBackendSupport.get())).toEqual([true])
+  })
+
   it('creates an empty project (Flow B) and rejects empty or >25 char names', () => {
     expect(createPortalProject(owner, '   ')).toBeNull()
     expect(createPortalProject(owner, 'a'.repeat(PORTAL_PROJECT_NAME_MAX + 1))).toBeNull()

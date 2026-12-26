@@ -317,14 +317,13 @@ export function recordPortalBackendProjectSupport(owner: AgentSidebarOwner, supp
 
 export function observePortalBackendSessionsSupport(
   owner: AgentSidebarOwner,
-  rows: readonly { project_id?: null | string }[]
+  rows: readonly Pick<SessionInfo, 'project_id' | 'provisional'>[]
 ): void {
-  if (rows.length === 0) {
-    return
+  // Synthetic draft rows have never come from a backend.
+  const backendRows = rows.filter(row => !row.provisional)
+  if (backendRows.length > 0) {
+    recordPortalBackendProjectSupport(owner, backendRows.some(row => Object.hasOwn(row, 'project_id')))
   }
-
-  const supported = rows.some(row => Object.hasOwn(row, 'project_id'))
-  recordPortalBackendProjectSupport(owner, supported)
 }
 
 export function ownerSupportsProjectMembership(

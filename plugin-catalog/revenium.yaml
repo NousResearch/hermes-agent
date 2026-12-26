@@ -1,0 +1,26 @@
+name: revenium
+repo: https://github.com/revenium/hermes-revenium
+sha: 91c3c02132cc1e125ba3a170807be7d8745ea538
+subdir: skills/revenium
+description: >-
+  Track AI costs and token usage per task and job. Set budget guardrails to limit
+  agent spending and block further tool calls after a halt. Includes opt-in
+  metering and reporting for AI FinOps.
+maintainer: revenium
+category: general
+requires_hermes: ">=0.21.5"
+version: "1.0.0"
+docs_url: https://github.com/revenium/hermes-revenium/tree/main/skills/revenium
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_end
+    - on_session_finalize
+    - post_llm_call
+    - post_api_request
+    - pre_llm_call
+    - pre_tool_call
+    - post_tool_call
+  provides_middleware: []
+  requires_env: []

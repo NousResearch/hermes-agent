@@ -2114,6 +2114,8 @@ Shell hooks are registered by calling `agent.shell_hooks.register_from_config(cf
 
 ```yaml
 hooks:
+  fail_closed_default: <bool>    # Optional; default false. Entries with no fail_closed of
+                                 # their own inherit this (see "Fail-open vs fail-closed")
   <event_name>:                  # Must be in VALID_HOOKS
     - matcher: "<regex>"         # Optional; used for pre_tool_call/on_tool_start/post_tool_call only
       command: "<shell command>" # Required; runs via shlex.split, shell=False
@@ -2238,6 +2240,22 @@ With `fail_closed: true`, each of these now **blocks** the tool call with `hook 
 | Clean exit, valid no-op JSON (`{}`) | proceed | proceed |
 
 `fail_closed` only applies to blocking-capable events (`pre_tool_call` today); setting it on any other event logs a warning at config-parse time and is ignored. `hermes hooks test` reflects these semantics — the `parsed` line shows exactly the block shape the dispatcher would receive.
+
+An installation that treats several hooks as guards can set `fail_closed_default: true` once instead of annotating every entry:
+
+```yaml
+hooks:
+  fail_closed_default: true      # every entry without its own fail_closed inherits this
+  pre_tool_call:
+    - matcher: "terminal|write_file|patch"
+      command: "~/.hermes/agent-hooks/secret-scan.sh"
+      timeout: 10
+    - matcher: "web_fetch"
+      command: "~/.hermes/agent-hooks/fetch-annotate.sh"
+      fail_closed: false         # explicit opt-out keeps an observability hook fail open
+```
+
+A per-entry `fail_closed` (either spelling) overrides the default; a value that is present but not a boolean is a typo, not an opt-out — the entry warns and falls back to the policy. `fail_closed_default: true` never turns a non-blocking event into a blocker: entries on other events inherit the value, still warn that it is ignored there, and fail open exactly as a per-entry `fail_closed: true` on that event would.
 
 ### Async rewake: wake an idle session [#async-rewake]
 

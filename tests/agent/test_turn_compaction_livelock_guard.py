@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 
 from agent.compaction import turn_compaction_guard as guard_mod
 from agent.compaction.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
-from agent.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
+from agent.compaction.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Text, ToolCall
 
 
@@ -198,7 +198,7 @@ def test_paused_post_tool_gate_compacts_a_request_above_the_window(monkeypatch):
         _warn_context_overflow_blocked=lambda *_a: None, _emit_warning=lambda _m: None,
         _current_turn_message_uid=None, max_tokens=None,
     )
-    monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     compress_after_tool_results(
         agent, messages=[{"role": "user", "content": "ask"}], system_message="sys", user_message="ask",
         active_system_prompt="sys", conversation_history=[], compression_attempts=0, max_compression_attempts=3,
@@ -228,7 +228,7 @@ def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
         _compress_context=lambda *_a, **_k: calls.append(1) or ([], "sys"),
         _warn_context_overflow_blocked=lambda reason, *_a: warned.append(reason), max_tokens=None,
     )
-    monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]
     verdict = compress_after_tool_results(
         agent, messages=msgs, system_message="sys", user_message="ask", active_system_prompt="sys",
@@ -260,7 +260,7 @@ def test_unchanged_compaction_never_burns_a_strike(monkeypatch):
         _emit_warning=warnings.append, _warn_context_overflow_blocked=lambda *_a: None,
         _current_turn_message_uid=None,
     )
-    monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    monkeypatch.setattr("agent.compaction.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]
     for _ in range(PAUSE_STRIKES + 1):
         compress_after_tool_results(

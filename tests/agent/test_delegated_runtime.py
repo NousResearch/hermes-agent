@@ -584,7 +584,7 @@ class TestTraitsAndLifecycle:
             compress_context(agent, msgs, "sys-msg", force=True)
 
     def test_turn_context_compaction_gate_honors_traits(self, cleanup_modes):
-        from agent.turn_context_compaction import (
+        from agent.compaction.turn_context_compaction import (
             _codex_native_auto_compaction,
             _delegated_runtime_skips_auto_compaction,
         )

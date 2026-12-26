@@ -82,6 +82,7 @@ class GatewaySessionStore:
         self._reader_lock = threading.Lock()  # opened by ``reader_ready``'s worker or the first read elsewhere
         self._reader_opening, self._reader_retry_at = False, 0.0
         self._create_contract = None
+        self._capabilities = ()
 
     def __bool__(self):
         return not self.connection.final
@@ -220,9 +221,9 @@ class GatewaySessionStore:
             _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
                                   "ignore_rules": getattr(cli, "_explicit_ignore_rules", None) or None}, snapshot)
             return self._adopt(snapshot)
-        return self.create(launch)
+        return self.create(launch, initial=True)
 
-    def create(self, launch=None, title=None, *, record_cwd=True):
+    def create(self, launch=None, title=None, *, record_cwd=True, initial=False):
         """``session.create`` with the launch policy (and ``title``: the owner's resolve -> create ->
         title step); adopts and returns the new session id. ``record_cwd=False`` (``/new``,
         ``--create-if-missing``) leaves the row's cwd empty, as main's explicit creates did.
@@ -232,7 +233,7 @@ class GatewaySessionStore:
         prepared, abandon = self._retry_state()
         params = prepared.get("params") if prepared is not None else None
         if params is None:
-            params = self._create_params(launch, title, record_cwd)
+            params = self._create_params(launch, title, record_cwd, initial=initial)
             if prepared is not None:
                 prepared["params"] = params
         snapshot = self._call("session.create", abandon, **params)
@@ -241,7 +242,7 @@ class GatewaySessionStore:
             print(f"Warning: {warning}", file=sys.stderr)
         return self._adopt(snapshot)
 
-    def _create_params(self, launch, title, record_cwd):
+    def _create_params(self, launch, title, record_cwd, *, initial):
         from agent.session_source import CLI_FAMILY_SOURCES
         params = _creation_policy(launch or {})
         params["cwd"] = _launch_cwd()
@@ -252,7 +253,7 @@ class GatewaySessionStore:
         params["row_cwd"] = os.getcwd() if record_cwd and local and params["source"] in CLI_FAMILY_SOURCES else ""
         if title:
             params["title"] = title
-        params.update(self.client_env())
+        params.update(self.client_env(initial=initial))
         params["request_id"] = uuid.uuid4().hex
         return params
 
@@ -261,6 +262,7 @@ class GatewaySessionStore:
         if self._create_contract is None:
             described = self.call("runtime.describe")
             contract = described.get("session_create") if isinstance(described, dict) else None
+            self._capabilities = (described.get("capabilities") or ()) if isinstance(described, dict) else ()
             self._create_contract = contract if isinstance(contract, dict) else {}
         return self._create_contract
 
@@ -282,10 +284,11 @@ class GatewaySessionStore:
         finite = get_session_env("HERMES_SINGLE_QUERY_SESSION", "") == "1"
         return ONESHOT_SOURCE if finite and ONESHOT_SOURCE in sources else "cli"
 
-    def client_env(self):
-        """This shell's ``client_env`` when the gateway takes it."""
+    def client_env(self, *, initial):
+        """Only startup creates take the launch prompt. /new detaches first, clearing ``current``."""
         from hermes_cli.gateway_chat import client_env_policy
-        return client_env_policy(list(self._session_create_contract().get("parameters") or []))
+        return client_env_policy(self._session_create_contract().get("parameters") or (),
+                                 capabilities=self._capabilities, initial=initial)
 
     def branch(self, session_id, title=None):
         """``session.mutate branch``: the gateway forks the whole active transcript into a child it
@@ -787,7 +790,7 @@ def create_titled_session(title):
     params["row_cwd"] = ""
     try:
         store = session_store()
-        params.update(store.client_env())
+        params.update(store.client_env(initial=True))
         snapshot = store.call("session.create", request_id=uuid.uuid4().hex, title=title, **params)
     except GatewayClientError as exc:
         logger.warning("Failed to create titled session %r on the gateway: %s", title, exc)

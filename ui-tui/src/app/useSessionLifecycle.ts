@@ -534,7 +534,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         const r = await rpc<SessionCreateResponse>(
           'session.create',
           gw.isCanonical
-            ? { request_id: randomUUID(), ...localCreationOptions(), ...workspaceCwd }
+            ? { request_id: randomUUID(), ...localCreationOptions(process.env, !previousSid), ...workspaceCwd }
             : { cols: colsRef.current, ...workspaceCwd }
         )
 

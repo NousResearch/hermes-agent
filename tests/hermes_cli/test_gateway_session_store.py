@@ -468,6 +468,29 @@ def test_rewind_refuses_when_the_warm_view_diverged(store):
     assert len([c for c in client.calls if c[0] == "session.mutate"]) == before
 
 
+def test_new_session_after_detach_does_not_repeat_launch_prompt(store, monkeypatch):
+    from hermes_cli.cli_init_mixin import CLIInitMixin
+    from hermes_cli.main_launch_env import APPEND_PROMPT_ENV
+
+    monkeypatch.setenv(APPEND_PROMPT_ENV, "first session only")
+    monkeypatch.setenv("HERMES_EPHEMERAL_SYSTEM_PROMPT", "every session")
+    db, client = store
+    db._create_contract = {"parameters": ["client_env"]}
+    db._capabilities = ("append-system-prompt-v1",)
+    host = cli()
+    host._session_db = db
+    host.session_id = db.open_session(host)
+    host._gateway_session_open = True
+    # Classic /new detaches before asking for a replacement id.
+    db.end_session(host.session_id, "new_session")
+    CLIInitMixin._new_session_id(host, None)
+
+    first, replacement = [params["client_env"] for method, params in client.calls if method == "session.create"]
+    assert first[APPEND_PROMPT_ENV] == "first session only"
+    assert APPEND_PROMPT_ENV not in replacement
+    assert replacement["HERMES_EPHEMERAL_SYSTEM_PROMPT"] == "every session"
+
+
 def test_new_session_id_is_a_fresh_gateway_session(store, monkeypatch):
     """/new: the id main mints is the gateway's new session (created with the profile's default model:
     an explicit -m was for the previous session only)."""

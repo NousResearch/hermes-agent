@@ -912,10 +912,10 @@ export class GatewayClient extends EventEmitter {
     if (!this.describeFlight) {
       const flight: Promise<void> = this.requestOverWebSocket<{ capabilities?: unknown; session_create: CreationContract; skin?: Record<string, unknown> | null }>('runtime.describe').then(
         description => {
-          this.creationContract = description.session_create
           this.runtimeCapabilities = Array.isArray(description.capabilities)
             ? description.capabilities.filter((c): c is string => typeof c === 'string')
             : []
+          this.creationContract = { ...description.session_create, capabilities: this.runtimeCapabilities }
           this.describedSkin = description.skin && typeof description.skin === 'object' ? description.skin : undefined
         },
         error => {

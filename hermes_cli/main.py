@@ -685,6 +685,7 @@ from hermes_cli.main_web_build import (  # frozen updater surface: update_cmd*.p
     _record_bytecode_fingerprint,
     _run_npm_install_deterministic,
 )
+from hermes_cli.main_launch_env import _apply_append_system_prompt, _apply_safe_mode, _apply_user_config_bypass
 from hermes_cli.main_tui_launch import (
     _bypass_chat_launch,
     _launch_tui,
@@ -1393,6 +1394,7 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    _apply_append_system_prompt(args)  # Includes deferred-startup CLI and TUI launches on Termux.
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
@@ -2597,20 +2599,6 @@ def _prepare_agent_startup(args) -> None:
         logger.debug("shell-hook registration failed at CLI startup", exc_info=True)
 
 
-def _apply_safe_mode(args) -> None:
-    if not getattr(args, "safe_mode", False):
-        return
-    os.environ["HERMES_SAFE_MODE"] = "1"
-    os.environ["HERMES_IGNORE_USER_CONFIG"] = "1"
-    os.environ["HERMES_IGNORE_RULES"] = "1"
-
-
-def _apply_user_config_bypass(args) -> None:
-    """Apply the explicit config bypass before any startup config reads."""
-    if getattr(args, "ignore_user_config", False):
-        os.environ["HERMES_IGNORE_USER_CONFIG"] = "1"
-
-
 def _guard_noninteractive_user_config(args) -> None:
     """Fail closed before a non-interactive invocation initializes providers."""
     if getattr(args, "_noninteractive_config_validated", False):
@@ -2663,6 +2651,7 @@ def _run_oneshot_from_args(args) -> None:
 
     Bypasses cli.py entirely; the transport launcher never returns.
     """
+    _apply_append_system_prompt(args)
     from hermes_cli.gateway_chat_startup import launch_gateway_chat
     sys.exit(launch_gateway_chat(args))
 

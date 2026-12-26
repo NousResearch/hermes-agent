@@ -28,9 +28,9 @@ def _make_runner() -> GatewayRunner:
     return runner
 
 
-def _source() -> SessionSource:
+def _source(platform=Platform.TELEGRAM) -> SessionSource:
     return SessionSource(
-        platform=Platform.TELEGRAM,
+        platform=platform,
         chat_id="123",
         chat_name="DM",
         chat_type="private",
@@ -249,3 +249,69 @@ def test_compaction_keeps_the_request_not_a_long_quoted_cron_report():
     assert _authored_request_text(row) == request
     snapshot = ContextCompressor._latest_user_task_snapshot([{"role": "user", "content": row}])
     assert request in (snapshot or "")
+
+
+@pytest.mark.asyncio
+async def test_reply_target_note_is_platform_neutral_without_quoted_text():
+    """A reply target whose quoted text is absent gets a platform-neutral pointer."""
+    source = _source(platform=Platform.SIGNAL)
+    event = MessageEvent(text="Follow up", source=source, reply_to_message_id="14303")
+
+    result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert result == "[Reply target message_id: 14303]\n\nFollow up"
+
+
+@pytest.mark.asyncio
+async def test_quoted_reply_uses_replying_prefix_without_extra_note():
+    """Quoted text present: the existing `[Replying to:` path runs, no second note."""
+    source = _source(platform=Platform.SIGNAL)
+    event = MessageEvent(
+        text="Follow up", source=source, reply_to_message_id="14303", reply_to_text="Earlier quoted words",
+    )
+
+    result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert result == '[Replying to: "Earlier quoted words"]\n\nFollow up'
+
+
+@pytest.mark.asyncio
+async def test_slack_thread_root_is_not_treated_as_explicit_reply():
+    source = _source(platform=Platform.SLACK)
+    event = MessageEvent(
+        text="one more detail", source=source, reply_to_message_id="1000.0",
+        reply_to_context_explicit=False,
+    )
+
+    result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert result == "one more detail"
+
+
+@pytest.mark.asyncio
+async def test_telegram_topic_root_is_not_treated_as_explicit_reply():
+    source = _source(platform=Platform.TELEGRAM)
+    event = MessageEvent(
+        text="hello", source=source, reply_to_message_id="73",
+        reply_to_context_explicit=False,
+    )
+
+    result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert result == "hello"
+
+
+@pytest.mark.asyncio
+async def test_discord_missing_quote_keeps_reply_target_with_triggering_note(monkeypatch):
+    monkeypatch.setattr("gateway.session._discord_tools_loaded", lambda: True)
+    source = _source(platform=Platform.DISCORD)
+    event = MessageEvent(
+        text="follow up", source=source, message_id="2000", reply_to_message_id="1000",
+    )
+
+    result = await _make_runner()._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert result == (
+        "[Triggering message id: `2000` — use as `message_id` for reply/react/pin via the discord tools.]\n\n"
+        "[Reply target message_id: 1000]\n\nfollow up"
+    )

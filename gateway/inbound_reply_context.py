@@ -96,3 +96,52 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
         )
     who = " your previous message" if own_message else ""
     return f'[Replying to{who}: "{reply_text}"]'
+
+
+def discord_triggering_note(message_id: Any) -> str:
+    """Model-facing routing note for a Discord turn."""
+    return (
+        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
+        f"via the discord tools.]"
+    )
+
+
+def prepend_inbound_reply_context(event: Any, source: Any, message_text: str) -> str:
+    """Prepend the reply-to pointer, then the Discord triggering-message note (outermost)."""
+    from gateway.config import Platform
+
+    # Adapters can mark routing anchors that are not explicit user replies, such as a Slack
+    # thread root or a Telegram topic root. Those IDs already arrive through channel context.
+    reply_is_explicit = getattr(event, "reply_to_context_explicit", True)
+    discord_note = False
+    if (
+        source is not None
+        and getattr(source, "platform", None) == Platform.DISCORD
+        and getattr(event, "message_id", None)
+    ):
+        from gateway.session import _discord_tools_loaded as _disc_tools_loaded
+        discord_note = _disc_tools_loaded()
+    if (
+        getattr(event, "reply_to_message_id", None)
+        and not getattr(event, "reply_to_text", None)
+        and reply_is_explicit
+    ):
+        # Keep the volatile target on this turn, never in the cached system prompt.
+        message_text = f"[Reply target message_id: {event.reply_to_message_id}]\n\n{message_text}"
+    if getattr(event, "reply_to_text", None) and getattr(event, "reply_to_message_id", None):
+        # Always inject the reply-to pointer even when the quoted text is already in history:
+        # it's disambiguation (*which* prior message), not deduplication.
+        # Adapters resolve the original message (or the user's native partial quote).
+        # A preview here silently loses later list items and code; keep that context intact.
+        reply_text = event.reply_to_text
+        own = bool(getattr(event, "reply_to_is_own_message", False))
+        replied_to = (source.platform, source.chat_id, event.reply_to_message_id)
+        message_text = f"{reply_pointer(str(reply_text), own_message=own, replied_to=replied_to)}\n\n{message_text}"
+
+    # Discord: the triggering message id goes on the per-turn user message, never the cached
+    # system prompt — it changes every turn and would bust the agent-cache signature. It is
+    # the OUTERMOST prefix so strip_discord_triggering_note can peel exactly it off the
+    # persisted transcript row without touching the reply pointer.
+    if discord_note:
+        message_text = f"{discord_triggering_note(event.message_id)}\n\n{message_text}"
+    return message_text

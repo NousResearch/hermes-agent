@@ -199,7 +199,7 @@ class HostedRoomRuntime:
         self._ambiguous_rooms: dict[str, float] = {}
         self._unavailable_route_retries: dict[tuple[str, str], dict[str, float]] = {}
         self._deferred_retries: dict[tuple[str, str], dict[str, Any]] = {}
-        self._stop_fences: dict[str, tuple[int, int]] = {}
+        self._stop_fences: dict[str, tuple[int, int, dict[str, int]]] = {}
         self._blocked_rooms: set[str] = set()
         self._status_lock, self._current_tasks = threading.Lock(), {}
         self._room_schedule_cursor, self._cycles = 0, 0
@@ -366,15 +366,16 @@ class HostedRoomRuntime:
             raise inspection.history_error  # running the turn again could answer it twice
         return self._requeue(state.requeue_indeterminate_task, task, lease, identity.room_id)
 
-    def _stopped_through_seq(self, room_id: str) -> int:
-        """Seq of the room's latest durable user Stop, read incrementally from its log.
+    def _room_log_state(self, room_id: str) -> tuple[int, dict[str, int]]:
+        """Latest durable user Stop and newest user-message seq by thread, read incrementally.
 
-        The per-room cache stores (fence, scanned-through seq): a later call reads only the
-        events appended since, so a room with a deferred turn pays the full scan once.
+        The per-room cache stores (fence, scanned-through seq, thread heads): a later call reads
+        only the events appended since, so a room with a deferred turn pays the full scan once.
         """
         with self._status_lock:
             cached = self._stop_fences.get(room_id)
-        fence, seen = cached if cached is not None else (0, 0)
+        fence, seen, heads = cached if cached is not None else (0, 0, {})
+        heads = dict(heads)
         while True:
             page = hosted_rooms.read_events(
                 self.store, placement=self.placement, room_id=room_id, since_seq=seen,
@@ -382,6 +383,10 @@ class HostedRoomRuntime:
             for event in page["events"]:
                 if event["kind"] == _STOP_FENCE_EVENT:
                     fence = max(fence, int(event["seq"]))
+                elif event["kind"] == "message.user":
+                    thread_id = (event.get("payload") or {}).get("thread_id")
+                    if isinstance(thread_id, str):
+                        heads[thread_id] = max(heads.get(thread_id, 0), int(event["seq"]))
             # Advance by the page's own cursor, never by latest_seq: skipping the pages in
             # between would hide a Stop recorded beyond the first page.
             cursor = int(page["cursor"])
@@ -394,8 +399,28 @@ class HostedRoomRuntime:
             current = self._stop_fences.get(room_id)
             if current is not None:
                 fence = max(fence, int(current[0]))  # keep a Stop recorded locally meanwhile
-            self._stop_fences[room_id] = (fence, seen)
-        return fence
+                for thread_id, seq in current[2].items():
+                    heads[thread_id] = max(heads.get(thread_id, 0), int(seq))
+            self._stop_fences[room_id] = (fence, seen, heads)
+        return fence, heads
+
+    def _stopped_through_seq(self, room_id: str) -> int:
+        """Seq of the room's latest durable user Stop, read incrementally from its log."""
+        return self._room_log_state(room_id)[0]
+
+    def _superseded_by_newer_user_message(self, room_id: str, task: Mapping[str, Any]) -> bool:
+        """Whether a later user message in the same thread makes this deferred turn stale.
+
+        Retrying it would answer an older request after the user already moved the thread on.
+        An unreadable room log errs toward leaving the turn deferred.
+        """
+        try:
+            _, heads = self._room_log_state(room_id)
+        except Exception as exc:  # health: allow BLE001 -- an unreadable log retries nothing
+            self._record_error(f"could not read the user messages of room {room_id}: {exc}")
+            return True
+        source_seq = int(task["payload"]["source_event_seq"])
+        return heads.get(task["identity"].thread_id, 0) > source_seq
 
     def _behind_stop_fence(self, room_id: str, task: Mapping[str, Any]) -> bool:
         """Whether the turn's source message is at or behind the room's durable Stop fence.
@@ -413,8 +438,8 @@ class HostedRoomRuntime:
     def _remember_local_stop_fence(self, room_id: str, source_seq: int) -> None:
         """Keep this turn out of automatic retry even if the durable Stop write failed."""
         with self._status_lock:
-            fence, seen = self._stop_fences.get(room_id, (0, 0))
-            self._stop_fences[room_id] = (max(fence, source_seq), seen)
+            fence, seen, heads = self._stop_fences.get(room_id, (0, 0, {}))
+            self._stop_fences[room_id] = (max(fence, source_seq), seen, heads)
 
     def _record_deferred_stop(self, room_id: str, task: Mapping[str, Any], cancel_id: str) -> None:
         """Record an unconfirmed Stop of a deferred turn as the room's durable Stop fence.
@@ -466,6 +491,8 @@ class HostedRoomRuntime:
         if (self._behind_stop_fence(task["identity"].room_id, task) if fence is None
                 else int(task["payload"]["source_event_seq"]) <= fence):
             return False
+        if self._superseded_by_newer_user_message(task["identity"].room_id, task):
+            return False
         key = (task["identity"].room_id, task["identity"].task_id)
         generation = int(task["execution_generation"])
         now = self.clock()
@@ -490,7 +517,10 @@ class HostedRoomRuntime:
 
         A turn deferred with no live task would otherwise wait for an explicit Retry.
         Replaying it keeps the same generations: a local turn is requeued, and a peer
-        turn replays admission under the idempotency key it already owns.
+        turn replays admission under the idempotency key it already owns. Attempts back
+        off exponentially from ``unavailable_retry_min_seconds`` up to
+        ``unavailable_retry_max_seconds``. Only this automatic path enforces a durable
+        Stop fence on a turn reopened by the retry; an explicit Retry may revive it.
         """
         room_id = binding.room_id
         deferred = self._tasks(binding, "deferred")
@@ -508,7 +538,9 @@ class HostedRoomRuntime:
             return
         eligible = [
             task for task in deferred
-            if _auto_retryable_deferred(task) and int(task["payload"]["source_event_seq"]) > fence]
+            if _auto_retryable_deferred(task)
+            and int(task["payload"]["source_event_seq"]) > fence
+            and not self._superseded_by_newer_user_message(room_id, task)]
         live = {(task["identity"].task_id, int(task["execution_generation"])) for task in eligible}
         with self._status_lock:
             for key in [k for k, v in self._deferred_retries.items()
@@ -523,7 +555,7 @@ class HostedRoomRuntime:
         key = (room_id, task["identity"].task_id)
         lease = self._renew_lease_if_needed(lease)
         try:
-            self._retry_deferred(binding, task, lease)
+            self._retry_deferred(binding, task, lease, enforce_stop_fence=True)
         except StaleLeaseError:
             raise
         except StaleTaskError:
@@ -531,7 +563,7 @@ class HostedRoomRuntime:
             with self._status_lock:
                 self._deferred_retries.pop(key, None)
             return
-        except Exception as exc:  # noqa: BLE001 -- an unreachable member leaves the turn deferred
+        except Exception as exc:  # health: allow BLE001 -- an unreachable member leaves the turn deferred
             with self._status_lock:
                 retry = self._deferred_retries.get(key)
                 previous = float(retry["delay"]) if retry is not None else self.unavailable_retry_min_seconds
@@ -561,10 +593,33 @@ class HostedRoomRuntime:
                     "execution_generation": int(retry["execution_generation"]), "delay": delay,
                     "next_attempt_at": self.clock() + delay}
 
+    def _cancel_retried_turn_behind_stop(
+        self, room_id: str, task: Mapping[str, Any]
+    ) -> dict[str, Any] | None:
+        """Cancel a just-reopened retry when a Stop landed while its admission replayed."""
+        try:
+            fence = self._stopped_through_seq(room_id)
+        except Exception as exc:  # health: allow BLE001 -- an unreadable fence cannot confirm the Stop
+            self._record_error(f"could not read the stop fence of room {room_id}: {exc}")
+            return None
+        if int(task["payload"]["source_event_seq"]) > fence:
+            return None
+        try:
+            return self.cancel(task["identity"], cancel_id=f"stop-fence:{fence}")
+        except Exception as exc:  # health: allow BLE001 -- Stop stays pending for the next pass
+            self._record_error(f"could not stop retried task {task['identity'].task_id}: {exc}")
+            return None
+
     def _retry_deferred(
-        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease
+        self, binding: HostedRoomBinding, task: Mapping[str, Any], lease: DriverLease,
+        *, enforce_stop_fence: bool = False,
     ) -> dict[str, Any]:
-        """Retry a deferred turn without minting a new generation a peer may already have run."""
+        """Retry a deferred turn without minting a new generation a peer may already have run.
+
+        ``enforce_stop_fence`` is set only by the automatic retry: a Stop pressed while its
+        admission replayed must cancel the reopened turn. An explicit Retry may revive a turn
+        already behind a Stop fence, so it leaves that fence unenforced.
+        """
         room_id = task["identity"].room_id
         if not self._remote(task):
             if (settled := self.settle_lost_attempt_for_retry(binding, task)) is not None:
@@ -579,6 +634,14 @@ class HostedRoomRuntime:
         # Admission replay can outlast the lease; recheck ownership before reopening this attempt.
         lease = self._ensure_lease(binding)
         reopened = self._fenced(state.reopen_deferred_task, None, task, lease)
+        # A Stop pressed while the member's admission was being replayed had no run receipt yet,
+        # so stop_room could only record the room's fence. The peer now owns this generation:
+        # enforce that fence on the reopened turn instead of leaving it running unattended.
+        stopped = (
+            self._cancel_retried_turn_behind_stop(room_id, reopened) if enforce_stop_fence else None)
+        if stopped is not None:
+            self.wakeup()
+            return stopped
         try:
             inspection = self._inspect_recovery_session(binding, reopened)
         except (RuntimeError, ValueError, OSError) as exc:

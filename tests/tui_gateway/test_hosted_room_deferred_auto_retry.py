@@ -101,6 +101,35 @@ def test_retryable_deferred_turn_retries_after_backoff_and_settles(tmp_path: Pat
         handle.close()
 
 
+def test_deferred_turn_superseded_by_newer_user_message_is_not_retried(tmp_path: Path):
+    handle = open_persistence(profile_scope(home=tmp_path / ".hermes"))
+    try:
+        store = handle
+        _create_room(store)
+        now = [100.0]
+        identity = _identity("task-superseded")
+        rpc = FakeSessionRPC()
+        runtime = _deferred_task(store, now, identity, rpc=rpc)
+        for event_id in ("user-old", "user-newer"):
+            hosted_rooms.append_event(
+                store, placement="profile", room_id=ROOM_ID, event_id=event_id,
+                kind="message.user", actor={"kind": "user", "id": "test"},
+                payload={"text": event_id, "thread_id": identity.thread_id},
+                authority_gateway_id=BINDING.gateway_id,
+                authority_epoch=BINDING.authority_epoch,
+            )
+        row = state.get_task(store, identity, placement="profile")
+        assert runtime._superseded_by_newer_user_message(ROOM_ID, row) is True
+        assert runtime.deferred_retry_due(row, claim=True) is False
+
+        now[0] = 111.0  # past the retry deadline, but the thread has a newer request
+        runtime._process_room(BINDING)
+        assert state.get_task(store, identity, placement="profile")["status"] == "deferred"
+        assert not [call for call in rpc.calls if call[0] == "submit"]
+    finally:
+        handle.close()
+
+
 def test_deferred_retry_backoff_is_exponential_and_capped(tmp_path: Path, monkeypatch):
     handle = open_persistence(profile_scope(home=tmp_path / ".hermes"))
     try:
@@ -114,11 +143,11 @@ def test_deferred_retry_backoff_is_exponential_and_capped(tmp_path: Path, monkey
         attempts: list[float] = []
         fail = [True]
 
-        def flaky(binding, task, lease):
+        def flaky(binding, task, lease, **kwargs):
             attempts.append(now[0])
             if fail[0]:
                 raise RuntimeError("member route unreachable")
-            return retry(binding, task, lease)
+            return retry(binding, task, lease, **kwargs)
 
         monkeypatch.setattr(runtime, "_retry_deferred", flaky)
         for moment in (111.0, 114.0, 115.0, 120.0, 123.0):
@@ -498,10 +527,10 @@ def test_a_stuck_deferred_turn_does_not_starve_another(tmp_path: Path, monkeypat
         now[0] = 145.0
         retry = runtime._retry_deferred
 
-        def unreachable(binding, task, lease):
+        def unreachable(binding, task, lease, **kwargs):
             if task["identity"].task_id == stuck.task_id:
                 raise RuntimeError("member route unreachable")
-            return retry(binding, task, lease)
+            return retry(binding, task, lease, **kwargs)
 
         monkeypatch.setattr(runtime, "_retry_deferred", unreachable)
         runtime._process_room(BINDING)
@@ -590,7 +619,7 @@ def test_prepare_room_wakeup_does_not_spin_worker_behind_indeterminate(tmp_path:
         poll = runtime.poll_interval_seconds
         runtime.start()
         started = time.monotonic()
-        time.sleep(1.0)
+        time.sleep(1.0)  # health: allow HX013 -- this test measures poll-loop wake frequency in wall time
         runtime.stop(timeout=5.0)
         wall = time.monotonic() - started
         cycles = runtime.status()["cycles"]
@@ -613,7 +642,7 @@ def test_deferred_wakeup_claim_rearms_after_a_delay_and_is_not_lost(tmp_path: Pa
         _create_room(store)
         now = [100.0]
         rpc = FakeSessionRPC()
-        runtime, a, b = _deferred_turn_behind_indeterminate(store, now, rpc)
+        runtime, a, _ = _deferred_turn_behind_indeterminate(store, now, rpc)
         row_a = state.get_task(store, a, placement="profile")
         assert runtime.deferred_retry_due(row_a, claim=True) is False  # arms now + 2s
         now[0] += 2

@@ -1156,6 +1156,25 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
 })
 
+// The rail polls while the agent may be committing in the same repository, and git rewrites the
+// index only under index.lock. Status and diff each refresh a stat-dirty index in their own way.
+test('automatic rail and review reads never rewrite the index', async () => {
+  const dir = makeRepo()
+  const index = path.join(dir, '.git', 'index')
+  const stale = new Date(Date.now() - 3_600_000)
+
+  fs.utimesSync(path.join(dir, 'tracked.txt'), stale, stale)
+  const before = fs.readFileSync(index)
+
+  assert.equal((await repoStatus(dir, 'git'))?.changed, 0)
+  assert.deepEqual((await reviewList(dir, 'uncommitted', null, 'git')).files, [])
+  assert.deepEqual(fs.readFileSync(index), before)
+
+  // Control: a plain `git diff` on the same tree rewrites it, even with optional locks off.
+  execFileSync('git', ['diff', '--numstat'], { cwd: dir, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } })
+  assert.notDeepEqual(fs.readFileSync(index), before)
+})
+
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
   const dir = makeRepo()
 

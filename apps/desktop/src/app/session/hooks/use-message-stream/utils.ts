@@ -220,6 +220,14 @@ export const STREAM_DELTA_FLUSH_MS = 40
 // still visibly updates at least ~4x per second no matter the load.
 export const MAX_STREAM_FLUSH_GAP_MS = 250
 
+// Coalescing floor for streaming sessions that are NOT currently visible in
+// any foreground pane or consumed by voice. Without this, 10+ background
+// sessions flush at the 40ms foreground cadence, cloning the global
+// `$sessionStates` atom, re-running `sessionStateCache.prune()`, and waking
+// subscribers dozens of times per second for text nobody is looking at.
+// Turn/tool/completion boundaries and tab switches still flush immediately.
+export const BACKGROUND_SESSION_FLUSH_MS = 1_000
+
 /**
  * Minimum gap before the next assistant-text flush.
  *

@@ -220,3 +220,26 @@ def test_finished_program_is_unchanged(window):
     result = call(LIVE % ("", ""))
     assert result["ok"] is True and result["output"] == ["value 0", "value 1", "value 2"]
     assert "partial_output" not in result and window.clicks == 3
+
+
+SINGLE = {
+    "click": {"action": "click", "coordinate": [1, 1], "capture_after": True},
+    "wait": {"action": "wait", "seconds": 0, "capture_after": True},
+    "batch": {"action": "run_steps", "steps": [{"action": "click", "coordinate": [1, 1]}], "capture_after": True},
+    "exact capture": {"action": "capture", "mode": "ax", "pid": 41, "window_id": 12},
+    "app capture": {"action": "capture", "mode": "ax", "app": "Records"},
+}
+
+
+@pytest.mark.parametrize("drift", ["never", "after the frame", "while the frame is taken"])
+@pytest.mark.parametrize("action", SINGLE.values(), ids=SINGLE)
+def test_program_checks_the_title_behind_any_frame(window, action, drift):
+    """The frame may come from outside ``program``. Its window must still be the one shown when the next program runs."""
+    if drift == "while the frame is taken":
+        window.on[f"capture {window.captures + 1}"] = rename(window)
+    assert "error" not in json.loads(tool.handle_computer_use(action, session_id=SESSION))
+    if drift == "after the frame":
+        rename(window)()
+    before = window.clicks
+    result = call("click(1,1)")
+    assert (result["ok"], window.clicks - before) == ((True, 1) if drift == "never" else (False, 0))

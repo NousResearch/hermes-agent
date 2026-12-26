@@ -710,7 +710,23 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
-def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
+def _windows_before_frame(backend, args: dict[str, Any]) -> list[dict]:
+    """The window list a frame's title check rests on. Read first: a tab changed before the frame then stops the next
+    program, while a later read would vouch for a page the model never saw."""
+    if not isinstance(getattr(backend, "notebook", None), Notebook):
+        return []
+    # health: allow PLC0415 -- a Notebook backend has loaded this module already; computer_use import stays light
+    from tools.computer_use.cua_backend_capture import _FULL_SCREEN_SENTINELS
+    if not args.get("window_id") and str(args.get("app") or "").strip().lower() in _FULL_SCREEN_SENTINELS:
+        return []  # that lane works where listing hangs, and gives no input target
+    try:
+        return observation.inventory(backend)
+    except Exception as exc:  # health: allow BLE001 -- an exact capture must still work where listing does not
+        logger.warning("window list before capture failed: %s", type(exc).__name__)
+        return []
+
+
+def _do_capture(backend, action, args, fence=lambda: None, session_id=None, windows=None, **_):
     app = args.get("app")
     if isinstance(getattr(backend, "notebook", None), Notebook):
         previous = backend._last_target
@@ -720,10 +736,13 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
         backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
+    if windows is None:
+        windows = _windows_before_frame(backend, args)
+        fence()
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
-    _remember_capture(backend, cap)
+    _remember_capture(backend, cap, windows)
     return _capture_response(cap, session_id=session_id)
 
 def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str, Any]:
@@ -748,14 +767,17 @@ def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str,
 _NOTEBOOK_ROWS = 2000
 
 
-def _remember_capture(backend, cap: CaptureResult) -> None:
-    """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes."""
+def _remember_capture(backend, cap: CaptureResult, windows: Optional[list[dict]] = None) -> None:
+    """Keep the same redacted, bounded control descriptions and indices the model saw, never image bytes. ``windows``
+    was read before the frame; without it the next program has no title to compare and skips its stale check."""
     book = getattr(backend, "notebook", None)
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
     book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
+    if windows is not None:
+        book.windows = windows
 
 
 def _sequence_target_error(backend, args, target):
@@ -851,7 +873,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         options = {**(target or {}), "mode": _capture_after_mode()}
         if window:
             options["app"] = window.get("app")
-        response = _do_capture(backend, "capture", options, fence, session_id)
+        response = _do_capture(backend, "capture", options, fence, session_id, windows=windows)
         fence()
         if not book.target or (target and target != book.target):
             return _observation_failure(backend, report, "No matching window capture" + (
@@ -1061,8 +1083,7 @@ def _live_ax(backend, target, anchor, fence):
         if backend._last_target != target or not cap.elements:
             backend._clear_active_target()
             raise ValueError("No fresh AX rows on the original window")
-    _remember_capture(backend, cap)
-    book.windows = windows
+    _remember_capture(backend, cap, windows)
     return book.target
 
 
@@ -1627,6 +1648,9 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
+    bound = bound or _input_target(backend)  # a failed listing clears the live target too
+    windows = _windows_before_frame(backend, {})
+    fence()
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
@@ -1643,7 +1667,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         logger.warning("follow-up capture failed: %s", e)
         return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
-    _remember_capture(backend, cap)
+    _remember_capture(backend, cap, windows)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.

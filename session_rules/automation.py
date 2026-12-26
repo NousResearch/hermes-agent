@@ -203,7 +203,7 @@ class LoopState:
 
     prompt: str
     status: str = "active"            # active | paused | done | cleared
-    mode: str = "interval"            # interval | self_paced
+    mode: str = "interval"            # interval | self_paced | calendar
     interval_seconds: float = 0.0     # fixed cadence (mode == "interval")
     current_delay: float = 0.0        # live cadence (self-paced backoff)
     times: int = 0                    # user cap (--times N); 0 = none
@@ -228,6 +228,9 @@ class LoopState:
     queued_turn: str = ""
     # Set in the /heartbeat form (``--later --forever``): ticks deliver as quietly as heartbeats did.
     quiet: bool = False
+    # Calendar mode: the cron expression the next wake is computed from (profile timezone) and how the user wrote it.
+    schedule: str = ""
+    schedule_label: str = ""
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)

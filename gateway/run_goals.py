@@ -669,8 +669,9 @@ class GatewayGoalsMixin:
         await self._run_in_executor_with_context(release)
 
     def _loop_queues_behind_busy(self, state: Any) -> bool:
-        """An interval loop (not a slash-command loop) queues behind a busy reply under a session authority."""
-        return (state.mode == "interval" and not state.prompt.lstrip().startswith("/")
+        """A clock-driven loop (interval or calendar, not a slash-command loop) queues behind a busy reply under a
+        session authority."""
+        return (state.mode in ("interval", "calendar") and not state.prompt.lstrip().startswith("/")
                 and getattr(self, "session_authority", None) is not None)
 
     def _loop_route_source(self, route: dict, profile: Optional[str]) -> tuple[Any, Optional[str]]:

@@ -123,6 +123,8 @@ def _safe_loop_snapshot(state, *, deferred_by_goal: bool) -> dict | None:
         snapshot["paused_reason"] = state.paused_reason
     if state.last_stop_reason:
         snapshot["last_stop_reason"] = state.last_stop_reason
+    if state.mode == "calendar":
+        snapshot["schedule"] = state.schedule_label or state.schedule
     return snapshot
 
 

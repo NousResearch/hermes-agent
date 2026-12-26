@@ -228,13 +228,12 @@ def _fallback_suffix(agent, shown_model: str) -> str:
     return t("gateway.shared.fallback_model_suffix", primary=primary) if primary else ""
 
 
-def _context_compressor_lines(agent, snapshot, used: int) -> list[str]:
+def _context_compressor_lines(agent, snapshot, used: int, mark: str) -> list[str]:
     """/context full view: auto-compression threshold/headroom, compression count + last savings,
     and cumulative throughput (labelled as throughput, NOT context size). Every compaction figure is
     the agent's ``ContextSnapshot``; *used* is what the gauge above showed (the snapshot's reading, or
     the SessionStore's figure while the agent has none)."""
     lines: list[str] = []
-    mark = _snapshot_mark(snapshot)
     threshold = snapshot.threshold_tokens
     threshold_pct = f"{snapshot.threshold_percent * 100:.0f}"
     # Awaiting the first reading after a compaction, 0 used would read as full headroom: no threshold line.
@@ -349,6 +348,11 @@ class GatewayStatusCommandsMixin:
             resolved = await self._resolve_route_context(source, model_name, route)
             if resolved is not None and resolved.context_source != "default":
                 context_total = _int_value(resolved.context_length)
+        stored = 0
+        if not context_used:
+            history = await _quiet(lambda: self.async_session_store.load_transcript(  # ty: ignore[missing-attribute]
+                session_entry.session_id))
+            context_used = stored = await self._stored_context_tokens(session_entry.session_id, history)
 
         fields = build_status_fields(
             session_entry.session_id, None, session_row, title=title, model=model_name, provider=provider_name,
@@ -366,7 +370,7 @@ class GatewayStatusCommandsMixin:
             lines.append(t("gateway.status.model_provider", model=fields["model"], provider=fields["provider"]) + fallback)
         elif fields["model"]:
             lines.append(t("gateway.status.model", model=fields["model"]) + fallback)
-        mark = _snapshot_mark(snapshot)
+        mark = "~" if stored else _snapshot_mark(snapshot)
         if context_total:
             from agent.compaction.context_accounting import agent_context_suffix  # (pinned) / (fallback) for the agent's own window
             from_snapshot = snapshot is not None and snapshot.context_window == context_total
@@ -521,7 +525,8 @@ class GatewayStatusCommandsMixin:
 
         Gauge, auto-compression threshold/headroom, compression count + last savings, and cumulative
         throughput (labelled as throughput, NOT context size). Resolution: running agent -> cached
-        agent -> SessionStore/SessionDB metadata -> transcript estimate. ``all`` adds listings.
+        agent -> SessionStore/SessionDB metadata -> stored usage anchor -> transcript estimate.
+        ``all`` adds listings.
         """
         source = event.source
         session_entry = await read_session_entry(self.async_session_store, source)
@@ -538,9 +543,18 @@ class GatewayStatusCommandsMixin:
         if snapshot is not None and snapshot.awaiting_real_usage and context_length > 0:
             lines = [t("gateway.context.header"), "", t("gateway.context.model", model=model_name or "?"),
                      t("gateway.context.window", total=_fmt(context_length)) + window_suffix, ""]
-            lines += _context_compressor_lines(agent, snapshot, used)
+            lines += _context_compressor_lines(agent, snapshot, used, mark)
             breakdown = await asyncio.to_thread(self._context_breakdown_block, agent, source, expanded) if agent else []
             return "\n".join(lines + (["", *breakdown] if breakdown else []))
+        history = []
+        if used <= 0 or context_length <= 0:
+            try:
+                history = await self.async_session_store.load_transcript(session_entry.session_id)
+            except TranscriptReadError:
+                return history_unreadable()
+            if used <= 0:
+                used = await self._stored_context_tokens(session_entry.session_id, history)
+                mark = "~"  # messages after the stored count are estimated
         # Gauge path: preserve the provenance of the selected occupancy figure.
         if used > 0 and context_length > 0:
             # The snapshot's percent when the gauge shows its own reading; a stored or resolved figure is priced here.
@@ -557,7 +571,7 @@ class GatewayStatusCommandsMixin:
                 "",
             ]
             # Full view — compression / throughput need the live agent.
-            lines += _context_compressor_lines(agent, snapshot, used) if snapshot is not None else [
+            lines += _context_compressor_lines(agent, snapshot, used, mark) if snapshot is not None else [
                 t("gateway.context.detail_after_first")]
             # Per-category estimated breakdown (+ optional expanded listings). Same chars/4 engine
             # the desktop popover and /usage use; plain text (monospace isn't guaranteed on
@@ -565,10 +579,6 @@ class GatewayStatusCommandsMixin:
             breakdown = await asyncio.to_thread(self._context_breakdown_block, agent, source, expanded) if agent else []
             return "\n".join(lines + ([""] + breakdown if breakdown else []))
         # Last resort: rough estimate from transcript
-        try:
-            history = await self.async_session_store.load_transcript(session_entry.session_id)
-        except TranscriptReadError:
-            return history_unreadable()
         if not history:
             return t("gateway.context.no_data")
         approx, count = _transcript_estimate(history)
@@ -577,6 +587,14 @@ class GatewayStatusCommandsMixin:
             t("gateway.context.estimated", count=_fmt(approx), messages=count),
             t("gateway.context.detail_after_first"),
         ])
+
+    async def _stored_context_tokens(self, session_id: str, history: list | None) -> int:
+        """The provider count stored on the session row, for a session whose agent is gone or has made no
+        call (hygiene's fallback too); 0 when there is none or *history* no longer holds the messages it priced."""
+        from agent.compaction.usage_anchor import persisted_anchor_tokens
+        store = getattr(self, "persistence", None)
+        return await _quiet(lambda: asyncio.to_thread(
+            persisted_anchor_tokens, store, session_id, history, persistence=store)) or 0
 
     async def _resolve_context_figures(self, agent, snapshot, session_entry, source):
         """``(used, context_length, model_name, window_suffix)`` for /context: used = the agent's
@@ -770,7 +788,7 @@ class GatewayStatusCommandsMixin:
                 lines += [""] + breakdown_lines
             return _with_account_blocks(lines)
 
-        # No agent at all -- rough count from session history
+        # No agent, or none that made a call -- stored count, else a rough one from session history
         session_entry = await read_session_entry(self.async_session_store, source)
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
@@ -778,6 +796,7 @@ class GatewayStatusCommandsMixin:
             return history_unreadable()
         if history:
             approx, count = _transcript_estimate(history)
+            approx = await self._stored_context_tokens(session_entry.session_id, history) or approx
             return _with_account_blocks([
                 t("gateway.usage.header_session_info"),
                 t("gateway.usage.label_messages", count=count),

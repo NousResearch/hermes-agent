@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
+import { SAVED_STATE_REFUSED } from './backend-start-failure'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
@@ -227,8 +228,9 @@ async function reensureDuringRestart(
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
     const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
+    const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
-    if (last || restartWait || replaced) {return { result, payload }}
+    if (last || restartWait || replaced || refused) {return { result, payload }}
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([done, new Promise(resolve => { timer = setTimeout(resolve, STALE_RESTART_POLL_MS) })])
     clearTimeout(timer)

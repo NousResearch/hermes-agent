@@ -229,7 +229,7 @@ export const zhOverrides = {
       bundledReinstallHint: '捆绑安装无法从应用内部自修复——重新安装 Hermes Desktop 以恢复其后端。',
       reinstallApp: '重新安装 Hermes Desktop',
       savedStateGuide: '打开恢复指南',
-      savedStateHint: '这通常发生在换回旧版本之后。请重新安装较新的版本，或按照指南恢复更新前的对话。',
+      savedStateHint: '如果你最近换回了旧版 Hermes，请重新安装较新的版本。否则，请按照指南恢复更新前的对话。',
       remoteSignInHint: signInLabel =>
         `先退出已保存的远程浏览器会话，然后打开${signInLabel}。也可以使用本地网关切换到随应用提供的后端。`,
       signOutAndSignIn: '退出并重新登录',

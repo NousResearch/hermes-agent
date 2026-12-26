@@ -70,7 +70,7 @@ export const frBoot = {
       repairHint: "La réparation relance l'installateur et peut prendre quelques minutes sur une machine neuve.",
       savedStateGuide: 'Ouvrir le guide de récupération',
       savedStateHint:
-        "Cela arrive généralement après un retour à une version plus ancienne. Réinstallez la version plus récente, ou suivez le guide pour restaurer vos conversations d'avant la mise à jour.",
+        "Si vous êtes récemment revenu à une version plus ancienne de Hermes, réinstallez la plus récente. Sinon, suivez le guide pour restaurer vos conversations d'avant la mise à jour.",
       remoteSignInHint: signInLabel =>
         `Déconnecte la session navigateur distante enregistrée, puis ouvre ${signInLabel}. Utilisez le gateway local pour passer au backend intégré.`,
       signOutAndSignIn: 'Se déconnecter et se reconnecter',

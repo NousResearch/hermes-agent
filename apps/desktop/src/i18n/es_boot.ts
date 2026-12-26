@@ -68,7 +68,7 @@ export const esBoot = {
       repairHint: 'La reparación vuelve a ejecutar el instalador y puede tardar unos minutos en una máquina nueva.',
       savedStateGuide: 'Abrir la guía de recuperación',
       savedStateHint:
-        'Suele ocurrir al pasar a una versión anterior. Vuelve a instalar la versión más reciente o sigue la guía para restaurar tus chats de antes de la actualización.',
+        'Si hace poco pasaste a una versión anterior de Hermes, vuelve a instalar la más reciente. Si no, sigue la guía para restaurar tus chats de antes de la actualización.',
       remoteSignInHint: signInLabel =>
         `Cierra la sesión guardada del navegador remoto y abre ${signInLabel}. Usa el gateway local para cambiar al backend incluido.`,
       signOutAndSignIn: 'Cerrar sesión e iniciar sesión',

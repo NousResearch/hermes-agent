@@ -53,7 +53,7 @@ export const zhHantBoot = {
       openLogs: '開啟記錄',
       repairHint: '修復會重新執行安裝程式，在新機器上可能需要幾分鐘。',
       savedStateGuide: '開啟復原指南',
-      savedStateHint: '這通常發生在換回舊版本之後。請重新安裝較新的版本，或依照指南還原更新前的對話。',
+      savedStateHint: '如果你最近換回了舊版 Hermes，請重新安裝較新的版本。否則，請依照指南還原更新前的對話。',
       remoteSignInHint: signInLabel =>
         `先登出已儲存的遠端瀏覽器工作階段，然後開啟${signInLabel}。使用本機閘道可切換至內建後端。`,
       signOutAndSignIn: '登出並重新登入',

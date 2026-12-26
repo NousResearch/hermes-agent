@@ -75,7 +75,7 @@ export const enBoot = {
       reinstallApp: 'Reinstall the app',
       savedStateGuide: 'Open recovery guide',
       savedStateHint:
-        'This usually happens after moving to an older version. Install the newer version again, or use the guide to restore your chats from before the update.',
+        'If you recently moved to an older version of Hermes, install the newer one again. Otherwise, use the guide to restore your chats from before the update.',
       remoteSignInHint: signInLabel =>
         `Signs out of the saved remote browser session, then opens ${signInLabel}. Use local gateway to switch to the bundled backend instead.`,
       signOutAndSignIn: 'Sign out & sign in',

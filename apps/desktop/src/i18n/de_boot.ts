@@ -71,7 +71,7 @@ export const deBoot = {
         'Die Reparatur führt den Installer erneut aus und kann auf einem frischen Computer ein paar Minuten dauern.',
       savedStateGuide: 'Anleitung zur Wiederherstellung öffnen',
       savedStateHint:
-        'Das passiert meist nach dem Wechsel zu einer älteren Version. Installieren Sie die neuere Version wieder oder stellen Sie Ihre Chats mit der Anleitung auf den Stand vor dem Update zurück.',
+        'Wenn Sie kürzlich zu einer älteren Version von Hermes gewechselt sind, installieren Sie die neuere wieder. Andernfalls stellen Sie Ihre Chats mit der Anleitung auf den Stand vor dem Update zurück.',
       remoteSignInHint: signInLabel =>
         `Meldet Sie von der gespeicherten Remote-Browser-Session ab und öffnet dann ${signInLabel}. Verwenden Sie das lokale Gateway, um stattdessen zum integrierten Backend zu wechseln.`,
       signOutAndSignIn: 'Abmelden & anmelden',

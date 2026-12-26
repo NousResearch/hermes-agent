@@ -1,14 +1,14 @@
 name: aniwaffle
 title: Aniwaffle
 repo: https://github.com/NaryaAI/hermes-aniwaffle
-sha: 9f83b912fd7951590f973f01cd19bb406960efd3
+sha: ffdc9a734118254568a6db5092af59ca97960037
 description: "Aniwaffle text-to-speech as a Hermes voice provider (tts.provider: aniwaffle): Japanese-first, anime-style voices that also speak English and act on inline emotion (<happy>…</happy>), delivery (<whispering>…</whispering>) and sound ([laughing]) tags. Voice mode streams each sentence as PCM over a WebSocket; whole replies are written as WAV, which Hermes delivers as Opus voice notes when ffmpeg is installed. Text is cleaned before it is sent, so a mistyped tag does not leave a reply silent. Voice, model, base URL and sample rate are configurable. No new Python dependencies. Disclosure — sends the text being spoken, the voice ID, the model and your ANIWAFFLE_API_KEY (Authorization: Bearer) to aniwaffle.com, or to the https base_url you set; speech is billed to the key's Aniwaffle workspace, and Aniwaffle can keep generated audio in the workspace's history; generated audio is written to Hermes's audio cache; list_voices() reads the workspace's voice list from the same host; the text and the key are not logged; no tools, hooks or middleware, no shell commands or background processes, no telemetry."
 maintainer: NaryaAI
 tier: community
 category: voice
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/NaryaAI/hermes-aniwaffle#readme
-version: "0.1.0"
+version: "0.1.1"
 readme: true
 platforms: []
 known_issues:

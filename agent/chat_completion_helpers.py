@@ -24,7 +24,7 @@ from hermes_scope import carry as _context_thread_target
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterable, Optional
 
 from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
@@ -375,6 +375,8 @@ def _payload_chars(value: Any, image_cost: int) -> int:
     """``len(str(value))`` with image content parts priced at ``image_cost`` tokens each."""
     if value is None:
         return 0
+    if type(value) is str:
+        return len(value)
     if isinstance(value, dict):
         part_type = value.get("type")
         # JSON-Schema nodes may hold a sub-schema (``properties.type``) or a multi-type list
@@ -389,27 +391,25 @@ def _payload_chars(value: Any, image_cost: int) -> int:
     return len(str(value))
 
 
-def estimate_request_context_tokens(api_payload: Any) -> int:
-    """Cheap char/4 context estimate for the stale-call detectors. Handles both wire shapes so Codex turns don't
-    report ~0 tokens: list -> Chat ``messages``; dict with ``messages`` (+``tools``); dict with ``input`` (Responses
-    API, +``instructions``/``tools``); any other dict -> sum of its values. Images cost their learned price."""
+def estimate_request_context_tokens(api_payload: Any, *, nested_messages: Iterable[Any] = ()) -> int:
+    """Estimate Chat, Responses or raw inputs at chars/4, pricing images separately.
+    List inputs may stream an additional nested messages list with its usual per-row overhead."""
     from agent.image_token_cost import current_image_token_cost
-
     image_cost = current_image_token_cost()
 
     def _chars(value: Any) -> int:
         return _payload_chars(value, image_cost)
 
     if isinstance(api_payload, list):
-        return sum(_chars(item) for item in api_payload) // 4
+        total = sum(_chars(item) for item in api_payload)
+        for row in nested_messages:
+            total += _chars(row) + 2
+        return total // 4
     if not isinstance(api_payload, dict):
         return _chars(api_payload) // 4
     messages = api_payload.get("messages")
     if isinstance(messages, list):
-        total_chars = sum(_chars(item) for item in messages)
-        if "tools" in api_payload:
-            total_chars += _chars(api_payload.get("tools"))
-        return total_chars // 4
+        return (sum(_chars(item) for item in messages) + _chars(api_payload.get("tools"))) // 4
     if "input" in api_payload:
         return sum(_chars(api_payload.get(k)) for k in ("input", "instructions", "tools")) // 4
     return sum(_chars(value) for value in api_payload.values()) // 4

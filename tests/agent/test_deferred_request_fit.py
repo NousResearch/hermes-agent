@@ -19,6 +19,52 @@ def _fit_agent(window, stale_reserve=None):
     )
 
 
+def test_fit_counts_local_replay_aliases_once_without_changing_the_request():
+    from agent.message_sanitization import apply_reasoning_content_policy, route_reasoning_carriers
+
+    agent = _fit_agent(1000)
+    text = "thinking" * 300
+    reply = {"role": "assistant", "content": "answer"}
+    carriers = route_reasoning_carriers("custom", "http://127.0.0.1:8080/v1")
+    apply_reasoning_content_policy(dict(reply, reasoning_content=text), reply, False, carriers)
+    payload = {"messages": [*_USER, reply], "max_tokens": 100}
+
+    assert deferred_request_fits(agent, payload, 100)
+    assert reply["reasoning"] == reply["reasoning_content"] == text
+    assert not deferred_request_fits(agent, payload, 901)
+    assert not deferred_request_fits(agent, dict(payload, max_tokens=500), 100)
+    different = dict(reply, reasoning="distinct" * 300)
+    assert not deferred_request_fits(agent, dict(payload, extra_body={"messages": [different]}), 100)
+
+
+def test_streamed_fit_matches_materialized_request_at_exact_limit():
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+
+    rows = [{"role": "assistant", "reasoning_content": "thought", "content": "ok"}] * 37
+    replay = [dict(row, reasoning="thought") for row in rows]
+    tools = [{"name": "lookup", "description": "abc"}]
+    payload = {"messages": replay, "tools": tools, "max_tokens": 100}
+    limit = estimate_request_context_tokens([rows, tools]) + 100
+    assert deferred_request_fits(_fit_agent(limit), payload, 0)
+    assert not deferred_request_fits(_fit_agent(limit - 1), payload, 0)
+    assert payload["messages"] is replay and all("reasoning" in row for row in replay)
+    assert estimate_request_context_tokens([replay, tools]) > limit - 100
+
+
+def test_fit_refusal_logs_only_counts(caplog):
+    agent = _fit_agent(1000, stale_reserve=800)
+    payload = {"messages": [{"role": "user", "content": "private-canary"}],
+               "max_tokens": 500, "extra_body": {"max_tokens": 100}}
+    with caplog.at_level("INFO", logger="agent.conversation_loop"), patch(
+        "agent.chat_completion_helpers.estimate_request_context_tokens", return_value=700
+    ):
+        assert deferred_request_fits(agent, payload, 900)
+        assert "pressure=" not in caplog.text
+        assert not deferred_request_fits(agent, payload, 901)
+    assert "pressure=901 wire=700 reserve=100" in caplog.text
+    assert "private-canary" not in caplog.text
+
+
 def test_fresh_fit_after_tools_and_route_change():
     agent = _fit_agent(1000)
     payload = {"messages": _USER, "max_tokens": 100}
@@ -116,6 +162,7 @@ def test_guarded_turn_defers_before_any_send_effect(fits):
         _assert_sent(run)
     else:
         _assert_deferred_before_send(run)
+        assert "already running" in run.result["final_response"]
 
 
 @pytest.mark.parametrize("marker", [_marker(active=False), _marker(session_id="other"), None])

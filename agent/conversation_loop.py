@@ -1162,11 +1162,17 @@ def _partial_turn_result(
 
 
 def _compression_deferred_result(agent, messages: list[dict], api_call_count: int, reason: str = "lock") -> dict[str, Any]:
-    """Soft turn result for a transiently-deferred compression. Both reasons must end as
+    """Soft turn result for a transiently-deferred compression. All reasons must end as
     ``compression_deferred``, never ``compression_exhausted`` — the gateway wipes the
     session on exhaustion (#9893/#35809). ``failed`` stays False; the turn persists."""
     session = agent.session_id or "none"
-    if reason == "transient_block":
+    if reason == "prepared":
+        logger.info("turn deferred: prepared compression request failed the context fit check (session=%s)", session)
+        _final = (
+            "The request may exceed the context window before the prepared compression summary is applied. "
+            "Please retry in a moment."
+        )
+    elif reason == "transient_block":
         block = getattr(agent, "_compression_blocked_transient", None)
         logger.info(
             "turn deferred: compression transiently blocked (%s) (session=%s) — not counting as "

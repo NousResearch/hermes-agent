@@ -460,6 +460,11 @@ class GatewaySessionCommandsMixin:
         (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
+        if origin.platform == Platform.LOCAL and current.platform == Platform.LOCAL:
+            # Local sessions key on their own session id as chat_id, so another local session can
+            # never share it; same OS account (user_id) is the same owner.
+            cur_uid, org_uid = _sattr(current, "user_id"), _sattr(origin, "user_id")
+            return bool(cur_uid) and cur_uid == org_uid
         if origin.platform != current.platform or origin.chat_id != current.chat_id:
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
@@ -537,6 +542,12 @@ class GatewaySessionCommandsMixin:
         caller_uid = _sattr(source, "user_id")
         if not caller_uid:
             return False
+        if caller_src == Platform.LOCAL.value and str(row_src or "") == Platform.LOCAL.value:
+            # Local sessions (CLI/TUI) key every session as its own chat_id (= the session id), so
+            # two local sessions never share one. The OS account is the only owner: compare the
+            # user_id, and fail closed when the row carries none.
+            row_uid = str(row.get("user_id") or "")
+            return bool(row_uid) and row_uid == caller_uid
         row_thread = str(row.get("thread_id") or "")
         caller_dm = _telegram_private_chat_owner(source.platform, _sattr(source, "chat_type"),
                                                  _sattr(source, "chat_id"), caller_uid)
@@ -1253,17 +1264,21 @@ class GatewaySessionCommandsMixin:
         cross_origin = allow_all and self._resume_caller_is_admin(source)
         scope_notice = t("gateway.sessions.all_requires_admin") if allow_all and not cross_origin else None
         current_entry = await self.async_session_store.get_or_create_session(source)
+        # Local sessions key their session_key by the session id (chat_id == session id), so the
+        # lane filter would only ever return the caller's current session; the row's user_id
+        # check in _resume_row_visible narrows the listing to what /resume <id> accepts.
+        local_origin = source.platform == Platform.LOCAL
         rows = await asyncio.to_thread(
             query_session_listing, store, persistence=store,
             source=source.platform.value if source.platform else None,
-            session_key=None if cross_origin else session_key,
+            session_key=None if cross_origin or local_origin else session_key,
             current_session_id=current_entry.session_id, include_current_session=True,
             include_all_sources=cross_origin, include_unnamed=include_unnamed,
             search_query=search_query, order_by_last_active=True,
             # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
             # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
             # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
-            limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
+            limit=50 if search_query or local_origin else 10, exclude_sources=["tool", "cron"])
         if not cross_origin:
             rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
         return rows[:10], cross_origin, scope_notice

@@ -216,6 +216,6 @@ def cmd_show(name: str) -> None:
         values = ", ".join(map(str, events)) if isinstance(events, list) else events
         console.print(f"[dim]{label}:[/dim]", _literal(values) if events else "[dim](none)[/dim]")
     from hermes_cli.plugins_settings.cli import collect_fields
-    if dir_path and (fields := collect_fields(key, Path(dir_path), manifest)):
+    if dir_path and (fields := collect_fields(key, Path(dir_path), manifest, run_plugin_code=False)):
         console.print(f"[dim]Settings:[/dim] {len(fields)} — edit with", _literal(f"hermes plugins config {pname}", "bold"))
     console.print()

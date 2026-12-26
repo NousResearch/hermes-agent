@@ -1668,9 +1668,13 @@ def _plugin_rows_in_snapshot() -> list[dict]:
     out = []
     active = pc._category_active_names()
     owned_tools = _plugin_tool_ownership()
-    entries = pc._discover_all_plugins()
+    entries = sorted(pc._discover_all_plugins())
     keys = {entry[5] for entry in entries}
-    for name, version, desc, source, _dir, key in sorted(entries):
+    # Manifest ``config_schema`` + current values: the Plugins hub renders these as a form. Built for the
+    # whole list in one call so every plugin's ``choices_from`` shares one time budget.
+    settings = _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields_many(
+        [(key, Path(str(_dir)) if _dir else None) for *_, _dir, key in entries])
+    for (name, version, desc, source, _dir, key), settings_schema in zip(entries, settings, strict=True):
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
         status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
@@ -1686,8 +1690,7 @@ def _plugin_rows_in_snapshot() -> list[dict]:
             "source": source, "status": status, "portable": portable,
             "install_dir": str(_dir_path) if _dir_path else "",
             "has_desktop_half": bool(_dir_path and _tools_mod("hermes_cli.desktop_plugin_halves").desktop_source(_dir_path)),
-            # Manifest ``config_schema`` + current values: the Plugins hub renders these as a form.
-            "settings_schema": _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields(key, _dir_path),
+            "settings_schema": settings_schema,
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),

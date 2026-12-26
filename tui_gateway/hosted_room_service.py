@@ -38,7 +38,7 @@ from tui_gateway.hosted_room_peer_transport import (
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, EventCursorConflictError, HostedPlacement, HostedTaskIdentity,
     InvalidTaskTransitionError, OwedRevokesFullError, PolicySnapshot, RoomConflictError, RoomStopPendingError,
-    grant_digest)
+    SHOWN_TASK_STATUSES, grant_digest)
 from persistence_assembly import Persistence, store_location
 
 _HOSTED_ROOM_IDLE_FALLBACK_SECONDS = 5.0
@@ -228,6 +228,9 @@ class HostedRoomService:
         self.peer_route_lock = threading.Lock()
         self._disbanding_rooms: set[str] = set()
         self._prepare_stalls = prepare_stall.PrepareStallTracker()
+        # Rooms whose last full prepare found no actionable task, keyed to the log/roster/authority state
+        # they were prepared for: an idle poll skips snapshot, publication and planning until one moves (#175524).
+        self._idle_rooms: dict[str, tuple[int, int, int]] = {}
         self._router_calls = router_call.RouterCalls(self.store, self.placement)
         try:
             self._load_stored_links()
@@ -792,9 +795,25 @@ class HostedRoomService:
                 "discussion_event_id": decision.discussion_event_id},
             authority_gateway_id=gateway_id, authority_epoch=epoch)
 
+    @staticmethod
+    def _room_idle_signature(room: Mapping[str, Any]) -> tuple[int, int, int]:
+        return int(room["latest_seq"]), int(room.get("revision") or 0), int(room.get("authority_epoch") or 0)
+
+    def _has_actionable_tasks(self, room_id: str) -> bool:
+        """Whether the room has any task whose state can still need a prepare pass (one count query)."""
+        counts, _ = driver.room_task_summary(
+            self.store, placement=self.placement, room_id=room_id, statuses=())
+        return any(counts.get(status, 0) for status in SHOWN_TASK_STATUSES)
+
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
             room = self._room(binding.room_id)
+            signature = self._room_idle_signature(room)
+            actionable = self._has_actionable_tasks(binding.room_id)
+            if not actionable and self._idle_rooms.get(binding.room_id) == signature:
+                return
+            self._idle_rooms.pop(binding.room_id, None)
+            route_started = False
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
             try:
                 changed = self._publish_terminal_tasks(room)
@@ -847,6 +866,13 @@ class HostedRoomService:
                 self._append_room_status(room, decision)
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
+                route_started = True
+            # Cache only a pass that neither prepared an actionable task nor raced another room write:
+            # a concurrent event must reach the next pass, and a pending router answer re-plans then.
+            if not actionable and not route_started and not self._has_actionable_tasks(binding.room_id):
+                final_signature = self._room_idle_signature(self._room(binding.room_id))
+                if final_signature == signature:
+                    self._idle_rooms[binding.room_id] = signature
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { savedResumeLastSession } from '@/app/contrib/hooks/use-resume-last-session'
 import { connectionScopeSuffix } from '@/lib/connection-scoped'
 
 import { $connectionsRegistry } from './connection-registry-state'
+import { savedResumeLastSession } from './resume-last-session'
 import { setConnection } from './session'
 import { dropTilesForProfile, migrateTilesForProfile } from './session-states'
 

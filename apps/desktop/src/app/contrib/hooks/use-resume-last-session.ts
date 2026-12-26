@@ -6,10 +6,8 @@ import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { peekConfigReadOrigin } from '@/hermes'
 import type { ConnectionScopeDescriptor } from '@/lib/connection-scoped'
 import { normalizeProfileKey } from '@/store/profile'
-import { savedResumeLastSession, writeResumeLastSession } from '@/store/resume-last-session'
+import { writeResumeLastSession } from '@/store/resume-last-session'
 import { $connection } from '@/store/session'
-
-export { savedResumeLastSession }
 
 function originMatchesConnection(
   originConnectionId: string | undefined,

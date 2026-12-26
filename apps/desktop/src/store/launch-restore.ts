@@ -1,10 +1,9 @@
 import { atom } from 'nanostores'
 
-import { savedResumeLastSession } from '@/app/contrib/hooks/use-resume-last-session'
-
 import { getLastFocusedChat } from './last-focused-chat'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from './remote-launch'
+import { savedResumeLastSession } from './resume-last-session'
 import { getRememberedSessionId } from './session'
 import { isMainWindow, launchesOnThisMachine } from './windows'
 

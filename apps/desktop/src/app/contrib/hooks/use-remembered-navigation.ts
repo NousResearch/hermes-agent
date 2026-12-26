@@ -16,6 +16,7 @@ import {
 import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
 import { normalizeProfileKey } from '@/store/profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
+import { savedResumeLastSession } from '@/store/resume-last-session'
 import {
   $sessionResumeRequest,
   $sessions,
@@ -48,7 +49,6 @@ import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionR
 import { showReopenedChat } from '../../session/hooks/use-saved-chat-preview'
 
 import { resolveRememberedSessionId } from './remembered-session'
-import { savedResumeLastSession } from './use-resume-last-session'
 
 /**
  * Cold-start restore and persistence of where the window was: the startup agent's

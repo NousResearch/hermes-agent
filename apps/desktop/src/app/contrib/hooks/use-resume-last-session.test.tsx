@@ -8,9 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { bindConfigReadOrigin, setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { $activeGatewayProfile } from '@/store/profile'
+import { savedResumeLastSession } from '@/store/resume-last-session'
 import { setConnection } from '@/store/session'
 
-import { savedResumeLastSession, useResumeLastSession } from './use-resume-last-session'
+import { useResumeLastSession } from './use-resume-last-session'
 
 const createWrapper = () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })

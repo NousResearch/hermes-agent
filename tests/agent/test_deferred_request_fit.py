@@ -19,6 +19,29 @@ def _fit_agent(window, stale_reserve=None):
     )
 
 
+@pytest.mark.parametrize("provider, base_url", [
+    ("custom", "http://127.0.0.1:8080/v1"), ("openrouter", "https://openrouter.ai/api/v1"),
+])
+def test_fit_counts_replayed_reasoning_once_without_changing_the_request(provider, base_url):
+    from agent.message_sanitization import apply_reasoning_content_policy, route_reasoning_carriers
+
+    agent = _fit_agent(1000)
+    text = "thinking" * 300
+    reply = {"role": "assistant", "content": "answer",
+             "reasoning_details": [{"type": "reasoning.text", "text": text, "index": 0}]}
+    apply_reasoning_content_policy(
+        dict(reply, reasoning_content=text), reply, False, route_reasoning_carriers(provider, base_url))
+    payload = {"messages": [*_USER, reply], "max_tokens": 100}
+    before = repr(payload)
+
+    assert reply["reasoning"] == reply["reasoning_content"] == text
+    assert deferred_request_fits(agent, payload, 100)
+    assert repr(payload) == before
+    assert not deferred_request_fits(agent, payload, 901)
+    different = dict(reply, reasoning="distinct" * 300)
+    assert not deferred_request_fits(agent, {"messages": [different], "max_tokens": 100}, 100)
+
+
 def test_fresh_fit_after_tools_and_route_change():
     agent = _fit_agent(1000)
     payload = {"messages": _USER, "max_tokens": 100}
@@ -116,6 +139,7 @@ def test_guarded_turn_defers_before_any_send_effect(fits):
         _assert_sent(run)
     else:
         _assert_deferred_before_send(run)
+        assert "already running" in run.result["final_response"]
 
 
 @pytest.mark.parametrize("marker", [_marker(active=False), _marker(session_id="other"), None])

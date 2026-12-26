@@ -341,6 +341,39 @@ def _observed_turn_persist_message(run_message, override, live_text):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
 
+
+def _resolve_runtime_footer_metadata(agent, user_config: dict | None, platform_key: str) -> dict:
+    """Resolve footer usage while the turn's routed profile scope is active.
+
+    The API credential is used only to key/schedule the background usage fetch;
+    it is deliberately not returned in the result consumed by the footer renderer.
+    """
+    from gateway.runtime_footer import resolve_footer_config
+    from gateway.runtime_footer_usage import get_cached
+    from hermes_constants import get_hermes_home
+
+    footer_config = resolve_footer_config(user_config, platform_key)
+    fields = set(footer_config.get("fields") or ())
+    needs_usage = footer_config.get("enabled") and bool(fields & {"account", "quota"})
+    provider = getattr(agent, "provider", None) if agent is not None else None
+    base_url = getattr(agent, "base_url", None) if agent is not None else None
+    api_key = getattr(agent, "api_key", None) if agent is not None else None
+    account_usage = None
+    if needs_usage and provider:
+        account_usage = get_cached(
+            provider,
+            base_url=base_url,
+            api_key=api_key,
+            hermes_home=str(get_hermes_home()),
+        )
+    return {
+        "provider": provider,
+        "base_url": base_url,
+        "account_usage": account_usage,
+        "footer_config": footer_config,
+    }
+
+
 def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refused: bool) -> None:
     """Rewrite an Anthropic auth failure when a Keychain size refusal blocked refresh during this turn."""
     if not (refused and isinstance(result, dict) and result.get("failed")):
@@ -1796,6 +1829,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # what the in-process one-shot took straight from `run_conversation`.
             **{key: result.get(key) for key in _LEDGER_PASSTHROUGH_KEYS if key in result},
         }
+        footer_metadata = _resolve_runtime_footer_metadata(
+            agent,
+            ctx.user_config,
+            platform_key,
+        )
+        footer_metadata["reasoning_effort"] = (
+            getattr(runner, "_reasoning_config", {}) or {}
+        ).get("effort")
         compacted_in_place, effective_session_id, history_offset = self._sync_session_after_run(agent_history)
         # failure_reason must survive the empty-response path too (TUI billing, transient-failure
         # persistence). compression_deferred (soft lock-contention defer) is distinct from
@@ -1823,6 +1864,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # stored receipt cuts there instead of re-guessing from text (multimodal or rewritten input + a nudge).
             **{key: result[key] for key in ("current_turn_user_idx", "current_turn_message_uid", "current_turn_message_uids") if key in result},
             **usage,
+            **footer_metadata,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }
         previewed = result.get("response_previewed", False)

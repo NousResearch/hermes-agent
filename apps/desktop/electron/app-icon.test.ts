@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
-import { appIconCandidates, decodingFileProbe, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+import { appIconCandidates, createAppIconResolver, decodingFileProbe, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 
 // Regression: a packaged app.asar can contain a TRUNCATED apple-touch-icon.png
 // (interrupted electron-builder run, partial copy). Electron's
@@ -112,4 +112,64 @@ test('shouldOverrideDockIcon never applies off macOS (there is no dock)', () => 
     assert.equal(shouldOverrideDockIcon({ platform, isPackaged: false }), false)
     assert.equal(shouldOverrideDockIcon({ platform, isPackaged: true }), false)
   }
+})
+
+// Every window used to decode the same PNG synchronously inside
+// `new BrowserWindow({ icon: path })`. One resolver per process decodes once and
+// every later window reuses the NativeImage.
+test('createAppIconResolver decodes the resolved path once across windows', () => {
+  let probes = 0
+  let decodes = 0
+  const icons = createAppIconResolver(
+    ['/packaged/undecodable.png', '/packaged/dist/apple-touch-icon.png'],
+    candidate => {
+      probes += 1
+
+      return candidate === '/packaged/dist/apple-touch-icon.png'
+    },
+    candidate => {
+      decodes += 1
+
+      return { file: candidate } as never
+    }
+  )
+
+  const first = icons.image()
+
+  assert.deepEqual(first, { file: '/packaged/dist/apple-touch-icon.png' })
+  assert.equal(icons.image(), first)
+  assert.equal(icons.image(), first)
+  assert.equal(decodes, 1)
+  // The ladder is probed once too: the second window does no work at all.
+  assert.equal(probes, 2)
+})
+
+test('createAppIconResolver keeps the path API and skips decoding until an image is asked for', () => {
+  let decodes = 0
+  const icons = createAppIconResolver(
+    ['/a.png'],
+    () => true,
+    candidate => {
+      decodes += 1
+
+      return { file: candidate } as never
+    }
+  )
+
+  assert.equal(icons.path(), '/a.png')
+  assert.equal(decodes, 0)
+  assert.equal(icons.path(), '/a.png')
+  assert.equal(decodes, 0)
+})
+
+test('createAppIconResolver decodes nothing when every candidate fails', () => {
+  let decodes = 0
+  const icons = createAppIconResolver(['/a.png'], () => false, () => {
+    decodes += 1
+
+    return {} as never
+  })
+
+  assert.equal(icons.image(), undefined)
+  assert.equal(decodes, 0)
 })

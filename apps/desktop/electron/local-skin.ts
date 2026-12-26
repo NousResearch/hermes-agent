@@ -158,24 +158,25 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
   }
 }
 
-/**
- * Return the configured local skin as a small renderer-safe payload. The
- * renderer never gets arbitrary file paths or config contents, and a broken
- * local config simply leaves the normal desktop theme in place.
- */
 /** A profile home's `config.yaml` as a record; null when missing, too large or not a mapping. */
 export function readLocalConfigRecord(home: string): UnknownRecord | null {
   return parseRecord(readText(path.join(home, 'config.yaml'), MAX_CONFIG_BYTES))
 }
 
-export function readLocalDisplaySkin(hermesHome: string, profile: null | string): HermesSkin | null {
+/** A display skin plus the YAML file it was read from (null for built-ins and refused links). */
+interface LocalDisplaySkin {
+  skin: HermesSkin | null
+  skinPath: null | string
+}
+
+function readLocalSkinDefinition(hermesHome: string, profile: null | string): LocalDisplaySkin {
   const home = localSkinHome(hermesHome, profile)
   const config = readLocalConfigRecord(home)
   const display = config && isRecord(config.display) ? config.display : null
   const configuredName = text(display?.skin)
 
   if (!configuredName || !SKIN_FILE_NAME_RE.test(configuredName)) {
-    return null
+    return { skin: null, skinPath: null }
   }
 
   // Built-ins do not have a local YAML file. The renderer already owns those
@@ -188,47 +189,97 @@ export function readLocalDisplaySkin(hermesHome: string, profile: null | string)
     const realFile = fs.realpathSync(filePath)
 
     // Do not turn a symlink in skins/ into a generic file-reading bridge for
-    // renderer code. Custom skins are direct children of the local skins root.
+    // renderer code. Custom skins are direct children of the local skin root:
     if (path.dirname(realFile) !== realRoot) {
-      return { name: configuredName }
+      return { skin: { name: configuredName }, skinPath: filePath }
     }
   } catch {
-    return { name: configuredName }
+    return { skin: { name: configuredName }, skinPath: filePath }
   }
 
-  return skinFromFile(filePath, configuredName) ?? { name: configuredName }
+  return { skin: skinFromFile(filePath, configuredName) ?? { name: configuredName }, skinPath: filePath }
+}
+
+export function readLocalDisplaySkin(hermesHome: string, profile: null | string): HermesSkin | null {
+  return readLocalSkinDefinition(hermesHome, profile).skin
 }
 
 /** The one small payload preload needs for a window's first theme paint. */
+export interface LocalSkinPayload {
+  profile: string
+  skin: HermesSkin
+}
+
 export function readLocalSkinPayload(
   hermesHome: string,
   routedProfile: null | string | undefined,
   fallbackProfile: null | string | undefined
-): { profile: string; skin: HermesSkin } | null {
+): LocalSkinPayload | null {
   const profile = localSkinProfileKey(routedProfile ?? fallbackProfile)
   const skin = readLocalDisplaySkin(hermesHome, profile)
 
   return skin ? { profile, skin } : null
 }
 
-interface LocalSkinIpcMain {
-  on(channel: string, listener: (event: { returnValue: unknown; sender: { id: number } }) => void): void
+/** A file's mtime, or null when it is missing / not a regular file. */
+function fileMtimeMs(filePath: string): null | number {
+  try {
+    const stat = fs.statSync(filePath)
+
+    return stat.isFile() ? stat.mtimeMs : null
+  } catch {
+    return null
+  }
+}
+
+interface LocalSkinCacheEntry {
+  configMtimeMs: null | number
+  payload: LocalSkinPayload | null
+  skinMtimeMs: null | number
+  skinPath: null | string
 }
 
 /**
- * The preload reads this small, sanitized payload synchronously so the renderer
- * can register the local skin before its first theme paint. It stays independent
- * of the selected gateway, which can be an offline remote primary. The window
- * route is more specific than the global next-launch preference: a peer can be
- * booting another profile while that preference changes.
+ * The boot payload reader every window's preload shares.
+ *
+ * Parsing the profile's `config.yaml` and skin YAML is synchronous main-thread
+ * work, and every secondary window (session, HUD, Quick Entry, popout, pet
+ * overlay, wake indicator) asked for the same files. Each profile home's
+ * payload is memoized on (config mtime, skin path, skin mtime): a plain window
+ * open costs two stats, and a write to either file invalidates the entry because
+ * its mtime moves. The cache is keyed by profile home, so a window for another
+ * profile never reads the previous profile's skin.
  */
-export function registerLocalSkinIpc(
-  ipcMain: LocalSkinIpcMain,
-  hermesHome: string,
-  windowProfile: (senderId: number) => null | string | undefined,
-  primaryProfile: () => null | string | undefined
-): void {
-  ipcMain.on('hermes:skin:local', event => {
-    event.returnValue = readLocalSkinPayload(hermesHome, windowProfile(event.sender.id), primaryProfile())
-  })
+export function createLocalSkinPayloadReader(
+  hermesHome: string
+): (routedProfile: null | string | undefined, fallbackProfile: null | string | undefined) => LocalSkinPayload | null {
+  const cached = new Map<string, LocalSkinCacheEntry>()
+
+  return (routedProfile, fallbackProfile) => {
+    const profile = localSkinProfileKey(routedProfile ?? fallbackProfile)
+    const home = localSkinHome(hermesHome, profile)
+    const key = `${profile}\u0000${home}`
+    const configMtimeMs = fileMtimeMs(path.join(home, 'config.yaml'))
+    const entry = cached.get(key)
+
+    if (
+      entry &&
+      entry.configMtimeMs === configMtimeMs &&
+      (entry.skinPath === null || fileMtimeMs(entry.skinPath) === entry.skinMtimeMs)
+    ) {
+      return entry.payload
+    }
+
+    const { skin, skinPath } = readLocalSkinDefinition(hermesHome, profile)
+    const payload = skin ? { profile, skin } : null
+
+    cached.set(key, {
+      configMtimeMs,
+      payload,
+      skinMtimeMs: skinPath === null ? null : fileMtimeMs(skinPath),
+      skinPath
+    })
+
+    return payload
+  }
 }

@@ -125,6 +125,16 @@ export function resolveHudWindowing(platform: string, env: NodeJS.ProcessEnv, ar
   }
 }
 
+/** The live process's windowing model; platform, env and argv are the real ones. */
+export function processHudWindowing(): HudWindowing {
+  return resolveHudWindowing(process.platform, process.env, process.argv)
+}
+
+/** The renderer-safe slice for the preload's boot facts (see boot-facts.ts). */
+export function currentHudWindowingView(): HudWindowingView {
+  return hudWindowingView(processHudWindowing())
+}
+
 export function hudWindowingView(windowing: HudWindowing): HudWindowingView {
   return {
     clientPlacement: windowing.clientPlacement,

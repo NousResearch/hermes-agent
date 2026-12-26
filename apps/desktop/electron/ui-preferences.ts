@@ -336,52 +336,126 @@ export function writeUiPreferences(file: string, write: UiPreferencesWrite): Pro
 
 interface IpcMainLike {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void
-  on(channel: string, listener: (event: { returnValue: unknown }, ...args: unknown[]) => void): void
 }
+
+/** The file watcher seam; production watches the file's parent dir (see
+ *  watch-storm-breaker) so macOS never blocks on a watcher close. */
+export type UiPreferencesWatcher = (file: string, onChange: () => void) => () => void
 
 export interface UiPreferencesIpcDeps {
   ipcMain: IpcMainLike
   hermesHome: string
-  /** Every app window's webContents; changes are pushed to all of them. */
+  /** Every window's webContents; changes are pushed to all of them. */
   broadcast: (snapshot: UiPreferencesSnapshot) => void
+  watchFile?: UiPreferencesWatcher
+}
+
+export interface UiPreferencesIpcHandle {
+  dispose: () => void
+  /** The snapshot the next window's boot facts serve; kept live by writes and the stat watcher. */
+  snapshot: () => null | UiPreferencesSnapshot
 }
 
 /**
- * `hermes:ui-preferences:*` — the renderer's only door to the store: a
- * synchronous first-paint snapshot, a read, and a validated per-key write. A
- * write made here, or by the Webapp's Python process on this machine (seen by
- * a cheap stat poll), is pushed to every window so open ones follow live.
+ * `hermes:ui-preferences:*` — the renderer's only door to the store: a read
+ * and a validated per-key write, plus the snapshot every window's preload
+ * carries into its first paint (see boot-facts.ts). A write made here, or by
+ * the Webapp's Python process on this machine (seen by a cheap stat poll), is
+ * pushed to every window so open ones follow live.
+ *
+ * The file is parsed once and kept in memory: every window open used to read
+ * and `JSON.parse` the whole store synchronously on the main thread right
+ * before its first paint. `current` is replaced by every write and by the
+ * watcher, so a window still sees changes made while it was closed or by the
+ * Webapp (within the poll interval, as before).
  */
-export function registerUiPreferencesIpc({ ipcMain, hermesHome, broadcast }: UiPreferencesIpcDeps): () => void {
+export function registerUiPreferencesIpc({
+  ipcMain,
+  hermesHome,
+  broadcast,
+  watchFile = (target, onChange) => watchFileInParentDir(target, onChange, { pollMs: WATCH_POLL_INTERVAL_MS })
+}: UiPreferencesIpcDeps): UiPreferencesIpcHandle {
   const file = uiPreferencesPath(uiPreferencesRoot(hermesHome))
 
   const stamp = (snapshot: null | UiPreferencesSnapshot) =>
     snapshot ? `${snapshot.generation ?? ''}:${snapshot.revision}:${snapshot.exists}` : null
 
-  let last = stamp(tryReadUiPreferences(file))
+  let current = tryReadUiPreferences(file)
+  let lastStamp = stamp(current)
+  let disposed = false
+
+  const isStaleRevision = (candidate: UiPreferencesSnapshot): boolean =>
+    current !== null &&
+    candidate.exists &&
+    current.exists &&
+    candidate.generation === current.generation &&
+    candidate.revision < current.revision
+
+  const adopt = (candidate: null | UiPreferencesSnapshot): boolean => {
+    if (candidate && isStaleRevision(candidate)) {
+      return false
+    }
+
+    current = candidate
+
+    return true
+  }
 
   const publish = (snapshot: null | UiPreferencesSnapshot) => {
     const next = stamp(snapshot)
 
-    if (snapshot && next !== last) {
-      last = next
+    if (snapshot && next !== lastStamp) {
+      lastStamp = next
       broadcast(snapshot)
     }
   }
 
-  ipcMain.on('hermes:ui-preferences:snapshot', event => {
-    event.returnValue = tryReadUiPreferences(file)
+  ipcMain.handle('hermes:ui-preferences:read', () => {
+    const snapshot = readUiPreferences(file)
+
+    adopt(snapshot)
+
+    return snapshot
   })
-  ipcMain.handle('hermes:ui-preferences:read', () => readUiPreferences(file))
   ipcMain.handle('hermes:ui-preferences:write', async (_event, payload) => {
     const snapshot = await writeUiPreferences(file, parseUiPreferencesWrite(payload))
 
-    publish(snapshot)
+    if (adopt(snapshot)) {
+      publish(snapshot)
+    }
 
     return snapshot
   })
 
-  const onStat = () => publish(tryReadUiPreferences(file))
+  const onStat = () => {
+    const next = tryReadUiPreferences(file)
 
-  return watchFileInParentDir(file, onStat, { pollMs: WATCH_POLL_INTERVAL_MS })
+    if (adopt(next)) {
+      publish(next)
+    }
+  }
+
+  const unwatch = watchFile(file, onStat)
+
+  return {
+    dispose: () => {
+      disposed = true
+      unwatch()
+    },
+    snapshot: () => {
+      if (disposed) {
+        return tryReadUiPreferences(file)
+      }
+
+      if (current === null) {
+        const retried = tryReadUiPreferences(file)
+
+        if (retried && adopt(retried)) {
+          publish(retried)
+        }
+      }
+
+      return current
+    }
+  }
 }

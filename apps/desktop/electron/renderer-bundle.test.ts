@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import { test } from 'vitest'
 
 import {
+  createRendererIndexCache,
+  createRendererIndexWalker,
   missingRendererAssets,
   parseLazyChunkRefs,
   parseModuleAssetRefs,
@@ -275,4 +279,159 @@ test('missingRendererAssets: walks transitive map-deps without looping on cycles
   })
 
   assert.deepEqual(missingRendererAssets(INDEX_PATH, deps), ['assets/level-two-bbb.js'])
+})
+
+// Every window open used to re-walk the whole renderer generation (read
+// renderer-manifest.json plus every chunk) synchronously on the main thread.
+// Boot validates once; secondary windows reuse that path until something
+// re-checks the disk on purpose.
+test('createRendererIndexCache walks once and reuses the validated generation', () => {
+  let walks = 0
+  const cache = createRendererIndexCache(() => {
+    walks += 1
+
+    return { index: '/dist/index.html', missing: [] }
+  })
+
+  assert.equal(cache.resolve(), '/dist/index.html')
+  assert.equal(cache.resolve(), '/dist/index.html')
+  assert.equal(cache.resolve(), '/dist/index.html')
+  assert.equal(walks, 1)
+})
+
+test('createRendererIndexCache.fresh re-reads the disk and caches the new generation', () => {
+  let generation = 'a'
+  const cache = createRendererIndexCache(() => ({ index: `/dist/${generation}/index.html`, missing: [] }))
+
+  assert.equal(cache.resolve(), '/dist/a/index.html')
+
+  generation = 'b'
+
+  assert.equal(cache.fresh().index, '/dist/b/index.html')
+  assert.equal(cache.resolve(), '/dist/b/index.html')
+})
+
+test('a torn walk is never cached, so a repaired bundle heals the next open', () => {
+  let torn = true
+  let walks = 0
+  const cache = createRendererIndexCache(() => {
+    walks += 1
+
+    return torn ? { index: '/dist/torn/index.html', missing: ['assets/lazy.js'] } : { index: '/dist/ok/index.html', missing: [] }
+  })
+
+  assert.deepEqual(cache.fresh(), { index: '/dist/torn/index.html', missing: ['assets/lazy.js'] })
+  // Not memoized: resolve() must look again and find the repaired generation.
+  torn = false
+  assert.equal(cache.resolve(), '/dist/ok/index.html')
+  assert.equal(cache.resolve(), '/dist/ok/index.html')
+  assert.equal(walks, 2)
+})
+
+test('a fresh walk that turns torn drops the previously validated path', () => {
+  let torn = false
+  const cache = createRendererIndexCache(() => (torn ? { index: '/dist/new/index.html', missing: ['index.js'] } : { index: '/old/index.html', missing: [] }))
+
+  assert.equal(cache.resolve(), '/old/index.html')
+
+  torn = true
+
+  assert.equal(cache.fresh().missing.length, 1)
+  // The memo is gone: the next window resolves from disk again rather than
+  // loading a path the recovery walk just called incomplete.
+  torn = false
+  assert.equal(cache.resolve(), '/old/index.html')
+})
+
+function writeRendererCopy(dir: string, name: string, complete: boolean): string {
+  const copy = path.join(dir, name)
+
+  fs.mkdirSync(path.join(copy, 'assets'), { recursive: true })
+  fs.writeFileSync(path.join(copy, 'index.html'), '<script type="module" src="/assets/entry.js"></script>')
+
+  if (complete) {
+    fs.writeFileSync(path.join(copy, 'assets', 'entry.js'), 'export const x = 1\n')
+  }
+
+  return path.join(copy, 'index.html')
+}
+
+test('createRendererIndexWalker picks the first complete copy and logs the torn ones', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-walker-'))
+
+  try {
+    const torn = writeRendererCopy(dir, 'torn', false)
+    const ok = writeRendererCopy(dir, 'ok', true)
+    const logs: string[] = []
+
+    const resolution = createRendererIndexWalker({ candidates: () => [torn, ok], log: message => logs.push(message) })()
+
+    assert.equal(resolution.index, ok)
+    assert.deepEqual(resolution.missing, [])
+    assert.equal(logs.length, 1)
+    assert.match(logs[0], /skipping torn renderer bundle/)
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
+})
+
+test('createRendererIndexWalker falls back to the first copy when every one is torn', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-walker-'))
+
+  try {
+    const first = writeRendererCopy(dir, 'first', false)
+    const second = writeRendererCopy(dir, 'second', false)
+    const logs: string[] = []
+
+    const resolution = createRendererIndexWalker({ candidates: () => [first, second], log: message => logs.push(message) })()
+
+    // The first copy loads (better than a blank window) with ITS missing list.
+    assert.equal(resolution.index, first)
+    assert.deepEqual(resolution.missing, ['/assets/entry.js'])
+    assert.equal(logs.length, 3)
+    assert.match(logs.at(-1)!, /every renderer bundle is incomplete/)
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
+})
+
+test('createRendererIndexWalker reports a missing renderer bundle with the tried paths', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-walker-'))
+  const absent = [path.join(dir, 'a', 'index.html'), path.join(dir, 'b', 'index.html')]
+  const logs: string[] = []
+
+  try {
+    const resolution = createRendererIndexWalker({ candidates: () => absent, log: message => logs.push(message) })()
+
+    assert.equal(resolution.index, absent[0])
+    assert.deepEqual(resolution.missing, [])
+    assert.equal(logs.length, 1)
+    assert.match(logs[0], /index\.html not found/)
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
+})
+
+test('createRendererIndexCache does not memoize an absent bundle when nothing is on disk yet', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-walker-absent-'))
+  const first = path.join(dir, 'a', 'index.html')
+  const second = path.join(dir, 'b', 'index.html')
+
+  try {
+    const cache = createRendererIndexCache(
+      createRendererIndexWalker({ candidates: () => [first, second], log: () => undefined })
+    )
+
+    const initial = cache.fresh()
+
+    assert.equal(initial.index, first)
+    assert.equal(initial.present, false)
+
+    // Later, a complete bundle lands in the second candidate: resolve() must
+    // re-walk and discover it instead of returning the non-existent first path.
+    writeRendererCopy(dir, 'b', true)
+    assert.equal(cache.resolve(), second)
+  } finally {
+    fs.rmSync(dir, { force: true, recursive: true })
+  }
 })

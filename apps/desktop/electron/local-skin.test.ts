@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { test } from 'vitest'
 
-import { localSkinHome, readLocalDisplaySkin, readLocalSkinPayload } from './local-skin'
+import { createLocalSkinPayloadReader, localSkinHome, readLocalDisplaySkin, readLocalSkinPayload } from './local-skin'
 
 function makeHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-local-skin-'))
@@ -142,6 +142,131 @@ test('handles alias-heavy YAML without expanding exponentially', () => {
 
     fs.writeFileSync(path.join(home, 'config.yaml'), aliasHeavy)
     assert.deepEqual(readLocalDisplaySkin(home, null), { name: 'mono' })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// Every secondary window open used to re-read and re-parse this profile's
+// config.yaml and skin YAML synchronously on the main thread. The reader
+// memoizes on (profile, config mtime, skin path, skin mtime): a plain window
+// open costs two stats, and any write to either file invalidates the entry.
+test('reuses the boot payload while the config and skin are unchanged', () => {
+  const home = makeHome()
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: neon\n')
+    fs.writeFileSync(path.join(home, 'skins', 'neon.yaml'), 'name: neon\ncolors:\n  ui_accent: "#ff33aa"\n')
+
+    const read = createLocalSkinPayloadReader(home)
+    const first = read(null, null)
+
+    assert.equal(first?.skin.name, 'neon')
+    // Same object: the second window did not parse either YAML again.
+    assert.equal(read(undefined, null), first)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('invalidates the boot payload when the skin file is rewritten', () => {
+  const home = makeHome()
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: neon\n')
+    const skinFile = path.join(home, 'skins', 'neon.yaml')
+    fs.writeFileSync(skinFile, 'name: neon\ncolors:\n  ui_accent: "#ff33aa"\n')
+
+    const read = createLocalSkinPayloadReader(home)
+    const first = read(null, null)
+
+    fs.writeFileSync(skinFile, 'name: neon\ncolors:\n  ui_accent: "#00ff00"\n')
+    // Filesystems with coarse mtimes can land both writes in one tick; the
+    // key is the mtime, so pin a visibly newer one like a later save would.
+    fs.utimesSync(skinFile, new Date(), new Date(Date.now() + 5_000))
+
+    const second = read(null, null)
+
+    assert.notEqual(second, first)
+    assert.equal(second?.skin.colors?.ui_accent, '#00ff00')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('invalidates the boot payload when config.yaml points at another skin', () => {
+  const home = makeHome()
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    const configFile = path.join(home, 'config.yaml')
+    fs.writeFileSync(configFile, 'display:\n  skin: neon\n')
+    fs.writeFileSync(path.join(home, 'skins', 'neon.yaml'), 'name: neon\ncolors:\n  ui_accent: "#ff33aa"\n')
+    fs.writeFileSync(path.join(home, 'skins', 'mono.yaml'), 'name: mono\n')
+
+    const read = createLocalSkinPayloadReader(home)
+
+    assert.equal(read(null, null)?.skin.name, 'neon')
+
+    fs.writeFileSync(configFile, 'display:\n  skin: mono\n')
+    fs.utimesSync(configFile, new Date(), new Date(Date.now() + 5_000))
+
+    assert.equal(read(null, null)?.skin.name, 'mono')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('does not reuse one profile skin for another profile', () => {
+  const home = makeHome()
+  const profileHome = localSkinHome(home, 'research')
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.mkdirSync(path.join(profileHome, 'skins'), { recursive: true })
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: root\n')
+    fs.writeFileSync(path.join(home, 'skins', 'root.yaml'), 'name: root\n')
+    fs.writeFileSync(path.join(profileHome, 'config.yaml'), 'display:\n  skin: research\n')
+    fs.writeFileSync(path.join(profileHome, 'skins', 'research.yaml'), 'name: research\n')
+
+    const read = createLocalSkinPayloadReader(home)
+    const root = read(null, null)
+
+    assert.equal(read(null, null), root)
+
+    const profile = read('research', 'default')
+
+    assert.equal(profile?.profile, 'research')
+    assert.equal(profile?.skin.name, 'research')
+    assert.equal(read(null, null), root)
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test('invalidates the boot payload when a configured skin file is created later', () => {
+  const home = makeHome()
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.writeFileSync(path.join(home, 'config.yaml'), 'display:\n  skin: neon\n')
+
+    const read = createLocalSkinPayloadReader(home)
+    const missing = read(null, null)
+
+    assert.deepEqual(missing, { profile: 'default', skin: { name: 'neon' } })
+    // Still absent and config untouched: served from cache.
+    assert.equal(read(null, null), missing)
+
+    // Creating skins/neon.yaml without touching config.yaml must invalidate.
+    fs.writeFileSync(path.join(home, 'skins', 'neon.yaml'), 'name: neon\ncolors:\n  ui_accent: "#ff33aa"\n')
+
+    const created = read(null, null)
+
+    assert.notEqual(created, missing)
+    assert.equal(created?.skin.colors?.ui_accent, '#ff33aa')
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

@@ -86,7 +86,7 @@ export interface LaunchFacts extends FeatureFlags {
   remoteLaunch: null | RemoteLaunchTarget
 }
 
-/** What `hermes:feature-flags` answers each window's preload before its first paint. */
+/** The launch facts preload publishes before the renderer's first paint (see boot-facts.ts). */
 export function resolveLaunchFacts(
   input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
 ): LaunchFacts {

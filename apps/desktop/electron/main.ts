@@ -32,7 +32,6 @@ import {
   webContents as electronWebContents,
   globalShortcut,
   ipcMain,
-  type IpcMainEvent,
   type IpcMainInvokeEvent,
   Menu,
   type MenuItemConstructorOptions,
@@ -63,7 +62,7 @@ import {
   withRetry
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
-import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
+import { appIconCandidates, createAppIconResolver, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
   appVersionInfo,
@@ -112,6 +111,7 @@ import {
   shouldLatchSshClientFailure,
   sshClientFailedError
 } from './backend-start-failure'
+import { registerBootFactsIpc } from './boot-facts'
 import { describeBootstrapFailure } from './bootstrap-failure-copy'
 import {
   detectRemoteDisplay,
@@ -299,7 +299,7 @@ import {
   tuiResumeArgs
 } from './external-terminal'
 import { f12ShortcutDecision, toF12KeyboardEventPayload } from './f12-shortcut'
-import { resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
+import { type LaunchFacts, resolveLaunchFacts, sshGatewayAttachEnabled } from './feature-flags'
 import {
   installFindShortcut,
   installFoundInPageForwarder,
@@ -364,7 +364,7 @@ import { applyHudElectronOverlay, promoteHudOverlay } from './hud-overlay'
 import { snapHudBounds } from './hud-snap'
 import { createHudSnapShortcut } from './hud-snap-shortcut'
 import { buildHudWindowUrl } from './hud-url'
-import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { currentHudWindowingView, linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
@@ -398,7 +398,7 @@ import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
-import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
+import { createLocalSkinPayloadReader, localSkinProfileKey } from './local-skin'
 import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
 import type { MacApplicationsGuardResult } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
@@ -610,7 +610,7 @@ import {
   resolveRemoteRequestHeaders
 } from './remote-ws-headers'
 import { enableRendererAccessibility } from './renderer-accessibility'
-import { missingRendererAssets, presentRendererIndexes } from './renderer-bundle'
+import { createRendererIndexCache, createRendererIndexWalker } from './renderer-bundle'
 import { applyLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
 import { loadRendererLoadErrorPage } from './renderer-load-error-page'
 import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './renderer-log'
@@ -1470,6 +1470,11 @@ const APP_ICON_PATHS = appIconCandidates({
   resourcesPath: process.resourcesPath,
   unpackedPathFor
 })
+
+// One resolve + decode for the whole process: every window used to decode the
+// same PNG synchronously on the main thread when `new BrowserWindow({ icon })`
+// took the path.
+const appIcons = createAppIconResolver(APP_ICON_PATHS)
 
 interface TitleBarThemeState { background?: string | null; mode?: string | null }; let rendererTitleBarTheme: TitleBarThemeState | null = null
 
@@ -4442,101 +4447,39 @@ function resolveWebDist() {
   return fallback
 }
 
-// Same resolution as resolveRendererIndex, but also hands back the missing
-// asset list already computed for the copy it chose. The primary-window path
-// needs BOTH, and re-deriving the list means walking the whole renderer
-// generation a second time: missingRendererAssets follows index.html's
-// modulepreload refs and then every chunk's inline __vite__mapDeps table, so
-// on a release build it reads ~28 MiB across ~160 files synchronously on the
-// main thread — measured ~49 ms per walk, twice before loadWindowUrl().
-// Callers that only need the path keep using resolveRendererIndex below.
-function resolveRendererIndexWithMissing(): { index: string; missing: string[] } {
-  const asarIndex = path.join(APP_ROOT, 'dist', 'index.html')
-  const webDistIndex = path.join(resolveWebDist(), 'index.html')
+// The renderer generation walk (renderer-bundle.ts) hands back the missing
+// asset list for the copy it chose, so the primary window does not walk twice.
+const walkRendererIndex = createRendererIndexWalker({
+  candidates: () => {
+    const asarIndex = path.join(APP_ROOT, 'dist', 'index.html')
+    const webDistIndex = path.join(resolveWebDist(), 'index.html')
 
-  // A packaged build ships dist/ twice: inside app.asar AND — because
-  // asarUnpack lists dist/** — beside it in app.asar.unpacked. Prefer the
-  // unpacked tree, matching the resolveWebDist()/unpackedPathFor precedent:
-  // it is the copy the embedded dashboard serves and the copy a repair
-  // rewrites, while pointing the window at the asar-internal index.html is
-  // exactly how lazy chunks end up fetched from a path that cannot serve
-  // them (#93479). Every window loader shares this resolver (main, overlay,
-  // quick), so the ordering fix covers all of them. Dev is unchanged:
-  // unpackedPathFor is a no-op outside an asar, so both candidates collapse
-  // to APP_ROOT/dist and the original order is preserved.
-  const candidates = IS_PACKAGED ? [webDistIndex, asarIndex] : [asarIndex, webDistIndex]
-  const present = presentRendererIndexes(candidates)
+    return IS_PACKAGED ? [webDistIndex, asarIndex] : [asarIndex, webDistIndex]
+  },
+  log: rememberLog
+})
 
-  // index.html and the hashed chunks it names are one generation. An update
-  // that replaces only one of the two shipped copies (app.asar vs
-  // app.asar.unpacked) leaves a TORN copy: the window loads, then dies on the
-  // first lazy import with "Failed to fetch dynamically imported module" and
-  // every restart reloads the same torn copy. Prefer a copy whose modules are
-  // all present, so the intact generation heals the boot by itself.
-  // Remember the FIRST candidate's list: if every copy turns out to be torn we
-  // load present[0], and its list is already in hand — recomputing it there
-  // would reintroduce the very second walk this function exists to avoid.
-  let firstMissing: string[] | null = null
+// Secondary windows (session, browser popout, instance, HUD, Quick Entry, pet
+// overlay, wake indicator) reuse the generation the boot path validated: the
+// walk reads renderer-manifest.json and every chunk of the generation, so
+// re-deriving it per window open blocked the main thread for tens of
+// milliseconds. Recovery paths that must look at the disk again (reload,
+// did-fail-load) call `rendererIndexCache.fresh()`.
+const rendererIndexCache = createRendererIndexCache(walkRendererIndex)
 
-  for (const candidate of present) {
-    const missing = missingRendererAssets(candidate)
-
-    if (missing.length === 0) {
-      return { index: candidate, missing: [] }
-    }
-
-    if (firstMissing === null) {
-      firstMissing = missing
-    }
-
-    rememberLog(
-      `[renderer] skipping torn renderer bundle at ${candidate}: ` +
-        `${missing.length} module file(s) named by index.html are missing ` +
-        `(${missing.slice(0, 3).join(', ')}${missing.length > 3 ? ', …' : ''})`
-    )
-  }
-
-  if (present.length > 0) {
-    // Every copy is torn. Load the first one anyway — the boundary's error is
-    // still better than a blank window — but say what is wrong and how to fix
-    // it, because no amount of restarting repairs a torn bundle.
-    rememberLog(
-      `[renderer] every renderer bundle is incomplete (${present.join(', ')}). ` +
-        `The last update replaced the app while its files were locked. ` +
-        `Repair with: hermes desktop --force-build`
-    )
-
-    // present[0]'s own list, captured on the first loop iteration — never the
-    // last candidate's, which would describe a bundle we are not loading.
-    return { index: present[0], missing: firstMissing ?? [] }
-  }
-
-  // Nothing on disk. A packaged build with no renderer bundle blank-pages with
-  // a bare ERR_FILE_NOT_FOUND and no clue why (see #39484). Surface the cause
-  // and the fix before Electron loads the missing file.
-  rememberLog(
-    `[renderer] index.html not found — the desktop app was packaged without a ` +
-      `renderer bundle. Tried: ${candidates.join(', ')}. ` +
-      `Rebuild with: hermes desktop --force-build`
-  )
-
-  return { index: candidates[0], missing: [] }
-}
-
-// Path-only accessor: unchanged behaviour for the window loaders that do not
-// need the torn-asset list.
+// Path-only accessor for the window loaders that do not need the torn-asset list.
 function resolveRendererIndex() {
-  return resolveRendererIndexWithMissing().index
+  return rendererIndexCache.resolve()
 }
 
-// The index.html copies resolveRendererIndexWithMissing picks from, minus its asset walk.
+// The index.html copies walkRendererIndex picks from, minus its asset walk.
 const appEntry = () => ({
   devServer: DEV_SERVER,
   rendererIndexes: [path.join(APP_ROOT, 'dist', 'index.html'), path.join(resolveWebDist(), 'index.html')]
 })
 
 function resolvePrimaryRenderer(bootRenderer?: { index: string; missing: string[] } | null) {
-  return bootRenderer !== undefined ? bootRenderer : DEV_SERVER ? null : resolveRendererIndexWithMissing()
+  return bootRenderer !== undefined ? bootRenderer : DEV_SERVER ? null : rendererIndexCache.fresh()
 }
 
 // True when `dir` lives inside the packaged app bundle / install tree.
@@ -5842,7 +5785,16 @@ function getAppIconPath() {
   // packaged app.asar previously crashed createWindow mid-session). Missing
   // every candidate is fine — the window then uses the platform default icon.
   try {
-    return resolveAppIcon(APP_ICON_PATHS)
+    return appIcons.path()
+  } catch {
+    return undefined
+  }
+}
+
+/** The already-decoded icon every window factory passes to BrowserWindow. */
+function getAppIcon() {
+  try {
+    return appIcons.image()
   } catch {
     return undefined
   }
@@ -11182,7 +11134,7 @@ function spawnSecondaryWindow({
   profile,
   watch
 }: { connectionId?: null | string; sessionId?: string; profile?: null | string; watch?: boolean } = {}) {
-  const icon = getAppIconPath()
+  const icon = getAppIcon()
 
   const win = new BrowserWindow({
     width: SESSION_WINDOW_MIN_WIDTH,
@@ -11280,7 +11232,7 @@ function notifyBrowserPopoutClosed(tabId) {
 }
 
 function spawnBrowserWindow(tabId) {
-  const icon = getAppIconPath()
+  const icon = getAppIcon()
 
   const win = new BrowserWindow({
     width: BROWSER_WINDOW_WIDTH,
@@ -11389,7 +11341,7 @@ function createInstanceWindow(
   )
 
   validateDesktopProfileRoute(route)
-  const icon = getAppIconPath()
+  const icon = getAppIcon()
 
   const win = new BrowserWindow({
     ...nextInstanceBounds(source),
@@ -12463,7 +12415,7 @@ function closeQuickEntryWindow() {
 }
 
 function createWindow(bootRenderer?: { index: string; missing: string[] } | null) {
-  const icon = getAppIconPath()
+  const icon = getAppIcon()
   const savedWindowState = readWindowState()
   mainWindow = new BrowserWindow({
     ...computeWindowOptions(
@@ -12747,7 +12699,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             errorCode: details?.exitCode,
             errorDescription: 'The desktop renderer crashed repeatedly (Windows STATUS_STACK_BUFFER_OVERRUN / 0xC0000409). GPU fallback could not recover the window.',
             repairHint: 'hermes desktop --force-build',
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            reloadUrl: DEV_SERVER || pathToFileURL(rendererIndexCache.fresh().index).toString()
           }) }
 
           return
@@ -12804,7 +12756,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             url: details?.url,
             errorDescription: 'The desktop renderer failed to load repeatedly after the update.',
             repairHint: 'hermes desktop --force-build',
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            reloadUrl: DEV_SERVER || pathToFileURL(rendererIndexCache.fresh().index).toString()
           }) }
       },
       // #116472: the OS/Chromium can kill a renderer while the window is live (memory
@@ -12824,7 +12776,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
             title: 'Hermes desktop UI was terminated',
             errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            reloadUrl: DEV_SERVER || pathToFileURL(rendererIndexCache.fresh().index).toString()
           }) }
       }
     },
@@ -15487,26 +15439,24 @@ app.on('quit', () => {
   quitFinalization.cancel()
 })
 
-// Answered synchronously so preload can publish the verdict before the
-// renderer's first script — see the note there on why it cannot decide this
-// itself. Registered at module scope, which runs long before any window.
-ipcMain.on('hermes:translucency:support', event => {
-  event.returnValue = { glass: GLASS_SUPPORTED, translucency: TRANSLUCENCY_SUPPORTED }
-})
-
-// Feature-flag facts the renderer needs before first paint (same sendSync
-// pattern as translucency). Resolved in feature-flags.ts from the launch
+// Feature-flag facts every window's preload needs before first paint (carried
+// with the rest by boot-facts.ts). Resolved in feature-flags.ts from the launch
 // argv and the artifact's channel: `--local` (from `hermes desktop --local`
 // or directly on Hermes.exe, a shortcut edit) gates the local-models GUI on
 // stable builds, and canary builds get the same surfaces by default. Launch
 // flags survive self-relaunches because collectRelaunchArgs only strips
 // internal flags.
-ipcMain.on('hermes:feature-flags', (event: IpcMainEvent): void => {
-  const isMainSender = !mainWindow || mainWindow.isDestroyed() || event.sender.id === mainWindow.webContents.id
-  const isRemote = Boolean(windowConnectionRoutes.get(event.sender.id) || primaryBackendIsRemote())
-  const remoteLaunch = !isMainSender || windowConnectionRoutes.get(event.sender.id) || !primaryBackendIsRemote() ? null : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), registry: readAvailableConnections(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptSecret: decryptDesktopSecret })
-  event.returnValue = resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
-})
+function launchFactsForSender(senderId: number): LaunchFacts {
+  const routed = windowConnectionRoutes.get(senderId)
+  const isMainSender = !mainWindow || mainWindow.isDestroyed() || senderId === mainWindow.webContents.id
+  const isRemote = Boolean(routed || primaryBackendIsRemote())
+  const remoteLaunch =
+    !isMainSender || routed || !primaryBackendIsRemote()
+      ? null
+      : resolveRemoteLaunchTarget({ profile: primaryProfileKey(), config: readDesktopConnectionConfig(), env: { token: process.env.HERMES_DESKTOP_REMOTE_TOKEN, url: process.env.HERMES_DESKTOP_REMOTE_URL }, registry: readAvailableConnections(), normalizeBaseUrl: normalizeRemoteBaseUrl, loadNativeTokens: _loadNativeTokens, decryptSecret: decryptDesktopSecret })
+
+  return resolveLaunchFacts({ argv: process.argv, canary: resolveUpdaterChannelFromStamp() === 'canary', localProfile: isRemote ? null : profileBeforeConnect({ hermesHome: HERMES_HOME, profile: readActiveDesktopProfile() }, primaryProfileKey()), packaged: app.isPackaged, remoteLaunch })
+}
 
 ipcMain.on('hermes:translucency', (_event, payload) => {
   const next = normalizeTranslucency(payload, GLASS_SUPPORTED)
@@ -15870,12 +15820,23 @@ ipcMain.on('hermes:logs:renderer-error', (_event, report) => {
   scheduleDesktopLogFlush()
 })
 
-// Pre-paint payloads the preload reads synchronously: the local skin, and this
-// machine's shared UI preferences (#145213) — see local-skin.ts, ui-preferences.ts.
-registerLocalSkinIpc(ipcMain, HERMES_HOME, id => windowConnectionRoutes.get(id)?.profile, primaryProfileKey)
-registerMachineUiPreferences(HERMES_HOME, snapshot => {
+// One synchronous pre-paint payload per window (see boot-facts.ts): launch
+// facts, HUD windowing, local skin, translucency support and this machine's
+// shared UI preferences (#145213) in a single blocking IPC round-trip. The
+// skin reader and the preferences snapshot are process-lifetime memories, so
+// opening a second window parses neither YAML nor the prefs JSON again.
+const windowLocalSkin = createLocalSkinPayloadReader(HERMES_HOME)
+const machineUiPreferences = registerMachineUiPreferences(HERMES_HOME, snapshot => {
   adoptShellPreference(snapshot.values)
   windowChrome.applyPreferences(snapshot.values)
+})
+
+registerBootFactsIpc(ipcMain, {
+  featureFlags: launchFactsForSender,
+  hud: currentHudWindowingView,
+  localSkin: senderId => windowLocalSkin(windowConnectionRoutes.get(senderId)?.profile, primaryProfileKey()),
+  translucency: () => ({ glass: GLASS_SUPPORTED, translucency: TRANSLUCENCY_SUPPORTED }),
+  uiPreferences: machineUiPreferences.snapshot
 })
 // Another writer (the Webapp) changed the shared list: same teardown as a local save/remove.
 gatewayConnectionsStore.watch({
@@ -16748,7 +16709,7 @@ app.whenReady().then(async () => {
   // it without the renderer visiting Settings. A failed registration is logged
   // here and surfaced in Settings via the IPC state (never silent).
   applyQuickEntrySettings(readQuickEntrySettings())
-  const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
+  const bootRenderer = DEV_SERVER ? null : rendererIndexCache.fresh()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
   installCommandScreenshot({ rendererUrl: bootRendererUrl })
   installHudModifierTap({

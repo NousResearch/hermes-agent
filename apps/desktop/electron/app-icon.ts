@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { nativeImage } from 'electron'
+import { nativeImage, type NativeImage } from 'electron'
 
 /**
  * Validate that a candidate app-icon file exists and decodes as an image.
@@ -60,6 +60,68 @@ export function resolveAppIcon(
   }
 
   return undefined
+}
+
+/** Decode a validated candidate into the image a native API takes. */
+export type IconDecoder = (filePath: string) => NativeImage
+
+export interface AppIconResolver {
+  /** The first candidate that exists AND decodes; resolved once per process. */
+  path: () => string | undefined
+  /** The decoded image for `path()`, decoded once per path and reused. */
+  image: () => NativeImage | undefined
+}
+
+/**
+ * Resolve and decode the app icon once for the process.
+ *
+ * Window factories used to hand the resolved *path* to
+ * `new BrowserWindow({ icon })`, which re-reads and re-decodes the PNG on the
+ * main thread for every primary, session, browser-popout and instance window.
+ * Pass the returned `NativeImage` instead: the decode happens on first use and
+ * later windows reuse it. `image()` is keyed by the resolved path, so a dock
+ * override resolving a different file never shares the wrong bitmap.
+ */
+export function createAppIconResolver(
+  candidates: readonly string[],
+  probe: IconProbe = decodingFileProbe,
+  decode: IconDecoder = filePath => nativeImage.createFromPath(filePath)
+): AppIconResolver {
+  let resolvedPath: string | undefined
+  let probed = false
+  const decoded = new Map<string, NativeImage>()
+
+  const pathOf = (): string | undefined => {
+    if (!probed) {
+      resolvedPath = resolveAppIcon(candidates, probe)
+      probed = true
+    }
+
+    return resolvedPath
+  }
+
+  return {
+    image: () => {
+      const filePath = pathOf()
+
+      if (!filePath) {
+        return undefined
+      }
+
+      const known = decoded.get(filePath)
+
+      if (known) {
+        return known
+      }
+
+      const image = decode(filePath)
+
+      decoded.set(filePath, image)
+
+      return image
+    },
+    path: pathOf
+  }
 }
 
 /**

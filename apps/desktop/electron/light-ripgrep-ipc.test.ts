@@ -20,7 +20,7 @@ vi.mock('electron', () => ({
   ipcRenderer: {
     invoke: host.invoke,
     on: vi.fn(),
-    sendSync: (channel: string) => (channel === 'hermes:feature-flags' ? { remoteOnlyBackend: host.light } : {})
+    sendSync: (channel: string) => (channel === 'hermes:boot-facts' ? { featureFlags: { remoteOnlyBackend: host.light } } : {})
   },
   webFrame: {},
   webUtils: {}

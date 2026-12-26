@@ -8,7 +8,14 @@ import { promisify } from 'node:util'
 import { afterEach, test } from 'vitest'
 
 import { resolveDesktopHermesHome } from './data-paths'
-import { readUiPreferences, uiPreferencesPath, uiPreferencesRoot, writeUiPreferences } from './ui-preferences'
+import {
+  readUiPreferences,
+  registerUiPreferencesIpc,
+  uiPreferencesPath,
+  uiPreferencesRoot,
+  type UiPreferencesSnapshot,
+  writeUiPreferences
+} from './ui-preferences'
 
 // Native Desktop (this module) and the Webapp's Python server must land on ONE
 // file and merge into it without losing each other's keys (#145213).
@@ -284,4 +291,144 @@ test('list rebase handles large catalog lists in linear time while preserving or
   assert.equal(result.includes('p::mine-added'), true)
   assert.equal(result.length, n + 1)
   assert.ok(elapsedMs < 3000, `expected linear list rebase (<3000ms for n=${n}), took ${elapsedMs.toFixed(1)}ms`)
+})
+
+// Every window open used to read + `JSON.parse` the store synchronously on the
+// main thread for its preload's first paint. Main now keeps one parsed snapshot
+// and replaces it on its own writes and when the stat watcher sees a change.
+test('serves one cached snapshot until a write or the watcher replaces it', async () => {
+  const root = scratchHome()
+  const file = uiPreferencesPath(root)
+
+  await writeUiPreferences(file, { values: { 'hermes.desktop.mode': 'dark' } })
+
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
+  const watchers: Array<() => void> = []
+  const broadcasts: UiPreferencesSnapshot[] = []
+
+  const handle = registerUiPreferencesIpc({
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener)
+      }
+    },
+    hermesHome: root,
+    broadcast: snapshot => broadcasts.push(snapshot),
+    watchFile: (_file, onChange) => {
+      watchers.push(onChange)
+
+      return () => undefined
+    }
+  })
+
+  try {
+    const initial = handle.snapshot()
+
+    assert.equal(initial?.values['hermes.desktop.mode'], 'dark')
+    // Identity: a second window reuses the parsed store instead of reading it.
+    assert.equal(handle.snapshot(), initial)
+
+    const write = handlers.get('hermes:ui-preferences:write')!
+
+    const written = (await write({}, { values: { 'hermes.desktop.mode': 'light' } })) as UiPreferencesSnapshot
+
+    assert.equal(handle.snapshot(), written)
+    assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
+
+    // Another writer (the Webapp) landed on disk: open windows keep the cached
+    // copy until the stat watcher notices, exactly like the old broadcast path.
+    await writeUiPreferences(file, { values: { 'hermes.desktop.mode': 'system' } })
+
+    assert.equal(handle.snapshot(), written)
+
+    watchers.at(-1)!()
+
+    assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'system')
+    assert.equal(broadcasts.at(-1)?.values['hermes.desktop.mode'], 'system')
+  } finally {
+    handle.dispose()
+  }
+})
+
+test('a missing store reads as an empty snapshot rather than throwing', () => {
+  const root = scratchHome()
+
+  const handle = registerUiPreferencesIpc({
+    ipcMain: { handle: () => undefined },
+    hermesHome: root,
+    broadcast: () => undefined,
+    watchFile: () => () => undefined
+  })
+
+  try {
+    // Same shape the old per-window IPC read returned: no store, no values.
+    assert.deepEqual(handle.snapshot(), { exists: false, revision: 0, values: {} })
+  } finally {
+    handle.dispose()
+  }
+})
+
+test('recovers from a transient null read, ignores stale same-generation rollbacks, and reads fresh after dispose', async () => {
+  const root = scratchHome()
+  const file = uiPreferencesPath(root)
+
+  await writeUiPreferences(file, { values: { 'hermes.desktop.mode': 'dark' } })
+
+  const watchers: Array<() => void> = []
+  const broadcasts: UiPreferencesSnapshot[] = []
+
+  const handle = registerUiPreferencesIpc({
+    ipcMain: { handle: () => undefined },
+    hermesHome: root,
+    broadcast: snapshot => broadcasts.push(snapshot),
+    watchFile: (_file, onChange) => {
+      watchers.push(onChange)
+
+      return () => undefined
+    }
+  })
+
+  const saved = fs.readFileSync(file, 'utf8')
+
+  // Simulate a transient unreadable file (EISDIR) during an onStat poll so
+  // tryReadUiPreferences returns null.
+  fs.rmSync(file)
+  fs.mkdirSync(file)
+  watchers.at(-1)!()
+
+  // Restore valid store without another stat event: snapshot() must recover.
+  fs.rmdirSync(file)
+  fs.writeFileSync(file, saved)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'dark')
+
+  // Advance on-disk store to revision 5, then verify a stale rev 3 of the same
+  // generation cannot roll back the cached snapshot.
+  const parsed = JSON.parse(saved) as { generation?: string; revision: number; values: Record<string, string> }
+  const generation = parsed.generation ?? 'gen-1'
+
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ ...parsed, generation, revision: 5, values: { 'hermes.desktop.mode': 'light' } })
+  )
+  watchers.at(-1)!()
+  assert.equal(handle.snapshot()?.revision, 5)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
+
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ ...parsed, generation, revision: 3, values: { 'hermes.desktop.mode': 'dark' } })
+  )
+  watchers.at(-1)!()
+  assert.equal(handle.snapshot()?.revision, 5)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
+  assert.equal(broadcasts.at(-1)?.revision, 5)
+
+  // After dispose(), snapshot() reads fresh from disk instead of freezing.
+  handle.dispose()
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ ...parsed, generation, revision: 6, values: { 'hermes.desktop.mode': 'system' } })
+  )
+  assert.equal(handle.snapshot()?.revision, 6)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'system')
 })

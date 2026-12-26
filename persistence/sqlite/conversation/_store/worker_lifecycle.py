@@ -3,10 +3,10 @@
 
 import json
 import time
+from persistence.conversation.sessions import path_text
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
-from persistence.sqlite.conversation._store.sql_common import path_text
 
 
 def insert_session_row_in_transaction(

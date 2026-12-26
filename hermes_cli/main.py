@@ -1053,7 +1053,7 @@ def _resolve_workspace_key() -> Optional[str]:
         cwd = os.getcwd()
     except Exception:
         return os.path.abspath(top) if top else None
-    from persistence.sqlite.conversation._store.sql_common import repo_root_text
+    from persistence.conversation.sessions import repo_root_text
     return os.path.abspath(top) if repo_root_text(cwd, top) else cwd
 
 

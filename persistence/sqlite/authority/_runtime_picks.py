@@ -95,7 +95,7 @@ def workspace_in_transaction(holder, conn, session_id, payload, prepared):
     the sidebar groups by the row's cwd/git identity, which a move REPLACES (main's update_session_cwd
     with replace_git_meta), never merges."""
     from ..conversation._store.local import local_conversation_ids
-    from ..conversation._store.sql_common import path_text, repo_root_text
+    from persistence.conversation.sessions import path_text, repo_root_text
     snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
     cwd, git = prepared['policy']['cwd'], prepared['git']
     rows = list(dict.fromkeys([*local_conversation_ids(conn, session_id), snapshot['target']]))

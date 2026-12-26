@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-from hermes_cli.main import _resolve_last_session
+import os
+import subprocess
+
+import pytest
+
+from hermes_cli.main import _resolve_last_session, _resolve_workspace_key
 
 
 def test_search_sessions_exposes_last_active_column(tmp_path, monkeypatch):
@@ -103,3 +108,15 @@ def test_resolve_last_session_cli_continues_a_oneshot(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.main.get_hermes_home", lambda: tmp_path)
     assert _resolve_last_session("cli") == "oneshot_run"
     assert _resolve_last_session("tui") == "tui_chat"
+
+
+@pytest.mark.platforms("linux")
+def test_continue_from_a_subfolder_that_is_not_utf8_keeps_its_repo(tmp_path, monkeypatch):
+    legacy = os.fsdecode('заказ'.encode('cp1251'))
+    for repo, key in ((tmp_path / 'repo', 'root'), (tmp_path / legacy, 'folder')):
+        sub = repo / legacy
+        os.makedirs(sub)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, stdin=subprocess.DEVNULL)
+        monkeypatch.chdir(sub)
+        # The root's own name decodes: it is the key. Lossily decoded, it would also name another repo.
+        assert _resolve_workspace_key() == str(repo if key == 'root' else sub)

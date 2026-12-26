@@ -102,7 +102,7 @@ def _row_cwd(policy):
         request = {}
     value = request.get('row_cwd') if isinstance(request, dict) else None
     cwd = policy['cwd'] if not isinstance(value, str) else (value or None)
-    from ..conversation._store.sql_common import path_text
+    from persistence.conversation.sessions import path_text
     return path_text(cwd)
 
 

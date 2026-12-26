@@ -321,7 +321,10 @@ async def test_standalone_send_defaults_to_local_daemon(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["rejected", "connect_error", "timeout", "closed_after_write"])
+@pytest.mark.parametrize(
+    "case",
+    ["rejected", "connect_error", "timeout", "closed_after_write", "send_error", "empty_reply", "missing_url"],
+)
 async def test_standalone_send_reports_delivery_outcome(monkeypatch, case):
     import websockets
     from gateway.platforms._shared import delivery_state
@@ -329,7 +332,7 @@ async def test_standalone_send_reports_delivery_outcome(monkeypatch, case):
     monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
     monkeypatch.setattr(_simplex, "_SEND_REPLY_TIMEOUT", 0.05)
     pconfig = MagicMock()
-    pconfig.extra = {}
+    pconfig.extra = {"ws_url": ""} if case == "missing_url" else {}
 
     class DummyWs:
         def __init__(self):
@@ -344,13 +347,17 @@ async def test_standalone_send_reports_delivery_outcome(monkeypatch, case):
             return None
 
         async def send(self, payload):
+            if case == "send_error":
+                raise RuntimeError("broken pipe")
             self.corr_id = json.loads(payload)["corrId"]
 
         async def recv(self):
             if case == "timeout":
-                await asyncio.sleep(0.5)
+                await asyncio.Event().wait()
             if case == "closed_after_write":
                 raise RuntimeError("socket closed")
+            if case == "empty_reply":
+                return json.dumps({"corrId": self.corr_id, "resp": None})
             return json.dumps({
                 "corrId": self.corr_id,
                 "resp": {
@@ -368,12 +375,49 @@ async def test_standalone_send_reports_delivery_outcome(monkeypatch, case):
         assert delivery_state(result) == "none"
         assert "contactNotReady" in result["error"]
         assert "Alice Secret" not in result["error"]
-    elif case == "connect_error":
+    elif case in ("connect_error", "missing_url"):
         assert result.get("retryable") is True
         assert delivery_state(result) == "none"
     else:
         assert result["delivery"] == "uncertain"
         assert delivery_state(result) == "uncertain"
+
+
+@pytest.mark.asyncio
+async def test_standalone_send_skips_noise_and_accepts_reply_without_item_id(monkeypatch):
+    monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
+    pconfig = MagicMock()
+    pconfig.extra = {}
+
+    class DummyWs:
+        def __init__(self):
+            self.corr_id = ""
+            self.frames: list[str] = []
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def send(self, payload):
+            self.corr_id = json.loads(payload)["corrId"]
+            self.frames = [
+                "not-json",
+                json.dumps("hello"),
+                json.dumps([1, 2]),
+                json.dumps(None),
+                json.dumps({"corrId": "other", "resp": {"type": "chatCmdError"}}),
+                json.dumps({"corrId": self.corr_id, "resp": {"type": "newChatItems", "chatItems": []}}),
+            ]
+
+        async def recv(self):
+            return self.frames.pop(0)
+
+    import websockets
+    monkeypatch.setattr(websockets, "connect", lambda url, **kwargs: DummyWs())
+    result = await _standalone_send(pconfig, "42", "hello")
+    assert result == {"success": True, "platform": "simplex", "chat_id": "42"}
 
 
 @pytest.mark.asyncio

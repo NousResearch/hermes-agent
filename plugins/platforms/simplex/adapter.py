@@ -965,7 +965,12 @@ async def _standalone_send(
                     continue
                 if not isinstance(evt, dict) or evt.get("corrId") != corr_id:
                     continue
-                resp = evt.get("resp") if isinstance(evt.get("resp"), dict) else evt
+                if isinstance(evt.get("resp"), dict):
+                    resp = evt["resp"]
+                elif isinstance(evt.get("type"), str):
+                    resp = evt
+                else:
+                    return {**send_error("SimpleX send returned unexpected reply"), "delivery": "uncertain"}
                 if resp.get("type") == "chatCmdError":
                     return {
                         **send_error(f"SimpleX send rejected: {_error_summary(resp)}"),
@@ -981,7 +986,7 @@ async def _standalone_send(
         desc = describe_proxy_error(e, env_proxy_for_redaction(ws_url)) or e  # websockets reads *_PROXY
         if not sent:
             return send_error(f"SimpleX send failed: {desc}", nothing_sent=True)
-        return {**send_error(f"SimpleX send failed after write: {desc}"), "delivery": "uncertain"}
+        return {**send_error(f"SimpleX send failed while or after writing: {desc}"), "delivery": "uncertain"}
 
 
 _SETUP_PROMPTS = (

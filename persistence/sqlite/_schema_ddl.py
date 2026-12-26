@@ -644,6 +644,15 @@ BEGIN
 END;
 CREATE INDEX IF NOT EXISTS idx_messages_session_active
     ON messages(session_id, active, timestamp);
+-- Covering index for the prompt-cache generation count
+-- (persistence/sqlite/conversation/_store/usage.py _ARCHIVED_ROWS_SQL):
+-- SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 0 AND compacted = 1.
+-- Without it SQLite seeks through idx_messages_session_active and fetches every inactive
+-- row from the table to test `compacted` (#163987). Partial on purpose: on a store that already
+-- has sqlite_stat1, a new index without a stats row steals every (session_id, active) lookup.
+CREATE INDEX IF NOT EXISTS idx_messages_session_archived
+    ON messages(session_id, active, compacted)
+    WHERE active = 0 AND compacted = 1;
 CREATE INDEX IF NOT EXISTS idx_messages_display_page
     ON messages(session_id, display_order, active DESC, id DESC)
     WHERE active = 1 OR compacted = 1;

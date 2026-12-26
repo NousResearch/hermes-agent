@@ -6,14 +6,13 @@ import os
 import stat
 from urllib.parse import urlsplit
 
+from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
 
 MAX_BYTES = 512 * 1024
 
 
 def _grants():
-    from hermes_cli.config import load_config_readonly
-
     return load_config_readonly().get("preview_uploads", {})
 
 

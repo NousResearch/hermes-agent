@@ -663,9 +663,11 @@ preview_uploads:
     selector: 'input[type="file"]#resume'
 ```
 
-Open that exact HTTPS URL (including any query and fragment) and request
-`drive_preview(action="upload", upload="sample")`. Use only trusted pages: **any script on the
-page can read the file as soon as it is selected**. The grant is reusable across sessions in that
+Use the exact HTTPS URL reported by `desktop_preview` after navigation, including any query,
+fragment and trailing slash. Browser normalization differences fail closed. Request
+`drive_preview(action="upload", upload="sample")` only on trusted pages: **page scripts can
+read the bytes when the attachment script runs, even before file selection succeeds**.
+The grant is reusable across sessions in that
 profile until removed. Remove the entry or staged file to revoke it. Do not stage secrets or use
 signed URLs. File bytes travel over the Desktop gateway connection; use a trusted backend and client.
 

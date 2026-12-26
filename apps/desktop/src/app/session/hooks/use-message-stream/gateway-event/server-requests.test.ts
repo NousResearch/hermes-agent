@@ -501,6 +501,21 @@ describe('preview pop-out forwarding', () => {
     expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ acted: 'elements', success: true })
   })
 
+  it('forwards a resolved attachment to the active preview without changing its target', async () => {
+    const upload = {
+      data: 'JVBERg==',
+      mime: 'application/pdf',
+      name: 'sample.pdf',
+      selector: '#resume',
+      url: 'https://example.org/job'
+    }
+    requestPopoutPreviewAct.mockResolvedValue({ acted: 'upload', success: true })
+    const { respond } = deliver('preview.act', { action: 'upload', session_id: 'session-a', upload }, 'session-a')
+
+    await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1), { timeout: 30_000 })
+    expect(requestPopoutPreviewAct).toHaveBeenCalledWith(expect.objectContaining({ kind: 'upload', upload }), sessionAOwner)
+  })
+
   it('runs the act locally when this window has a live surface', async () => {
     hasLivePreviewSurface.mockReturnValue(true)
 

@@ -358,6 +358,16 @@ class PreviewVaultOperation(Params):
     expression: str | None = None
 
 
+class PreviewUpload(Params):
+    """Resolved attachment for the renderer, not a model-supplied path."""
+
+    name: str
+    mime: str
+    url: str
+    selector: str
+    data: str
+
+
 class PreviewActRequestParams(ServerRequestParams):
     """``tools/drive_preview_tool.py`` and ``tools/annotate_preview_tool.py`` field sets."""
 
@@ -373,6 +383,7 @@ class PreviewActRequestParams(ServerRequestParams):
     max: int | None = None
     allow_shortcut: bool | None = None
     vault: PreviewVaultOperation | None = None
+    upload: PreviewUpload | None = None
 
 
 server_request("preview.act", params=PreviewActRequestParams, result=ValueResult,

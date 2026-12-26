@@ -12,6 +12,7 @@ from typing import Callable, Optional
 
 from tools.desktop_ui import passthrough_json
 from tools.browser_vault_preview import redact_preview_result
+from tools.preview_upload import resolve_upload
 from tools.registry import registry, tool_error
 
 ACTIONS = ("upload", "elements", "click", "hover", "type", "scroll", "press", "strobe", "back", "forward", "reload")
@@ -52,7 +53,6 @@ def drive_preview_tool(
         return tool_error("amount and max must be integers.")
     try:
         if verb == "upload":
-            from tools.preview_upload import resolve_upload
             if not isinstance(upload, str) or not upload or any(val is not None for _, val in fields[1:]):
                 return tool_error("upload takes only a configured upload alias, not a path or target.")
             try:

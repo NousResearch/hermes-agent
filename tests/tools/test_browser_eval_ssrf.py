@@ -183,6 +183,104 @@ def test_raw_cdp_metadata_floor_reads_scheme_relative_urls(cdp_guard):
 
 
 @pytest.mark.parametrize("local_backend", [False, True])
+@pytest.mark.parametrize("comment", [
+    "//# sourceURL=app.js",
+    "1 //# sourceURL=app.js",
+    "//# sourceMappingURL=app.js.map",
+    "//#region",
+    "//@ sourceURL=app.js",
+    "//@ sourceMappingURL=app.js.map",
+    "//@ts-ignore",
+    "/// comment",
+    "///# pragma",
+    "//? query",
+    "//... ellipsis",
+    "//; semicolon",
+])
+def test_empty_scheme_relative_authority_allows_js_comments(cdp_guard, comment):
+    calls = (
+        ("Runtime.evaluate", {"expression": f"{comment}\n1"}),
+        ("Runtime.callFunctionOn", {"functionDeclaration": f"function() {{\n{comment}\n}}"}),
+        ("Page.addScriptToEvaluateOnNewDocument", {"source": comment}),
+    )
+    for method, params in calls:
+        assert cdp_guard(method=method, params=params) is None, method
+
+
+@pytest.mark.parametrize("literal", ["//#", "//?", "///", "//", "//@", "///#", "//...", "//;"])
+def test_empty_scheme_relative_authority_has_no_metadata_target(literal):
+    from tools.browser_url_policy import literal_targets_metadata, url_literals
+
+    assert (url_literals(literal, protocol_relative=True), literal_targets_metadata(literal)) == ([], False)
+
+
+@pytest.mark.parametrize("local_backend", [False, True])
+@pytest.mark.parametrize("source", [
+    "//169.254.169.254/latest/meta-data/",
+    "///169.254.169.254/latest/",
+    r"\\169.254.169.254\latest",
+    "//0xa9fea9fe/latest/",
+    "//metadata.google.internal/computeMetadata/v1/",
+    "//@169.254.169.254/",
+    "//.;)@169.254.169.254/",
+    "//# sourceURL=http://169.254.169.254/a.js",
+    "//# sourceMappingURL=//169.254.169.254/a.map",
+    "//#sourceURL=http://169.254.169.254/a.js",
+    "//#sourceMappingURL=http://169.254.169.254/a.map",
+    "//#sourceURL=//169.254.169.254/a.js",
+    "//#sourceURL=///169.254.169.254/a.js",
+    r"//#sourceURL=\\169.254.169.254/a.js",
+    "//#http://169.254.169.254/",
+    "///#sourceURL=http://169.254.169.254/a.js",
+    "//?next=http://169.254.169.254/",
+    "//?next=//169.254.169.254/",
+    "//foo@#http://169.254.169.254/",
+    "//foo@?http://169.254.169.254/",
+    "//foo@//169.254.169.254/",
+    "//.;)@http://169.254.169.254/",
+    "//#x=1;fetch(http://169.254.169.254/)",
+    "//\x01169.254.169.254",
+    "//\x01@",
+    "//a\x01@",
+    "//#\x01",
+    "//?\x01",
+])
+def test_empty_scheme_relative_authority_filter_keeps_metadata_floor(cdp_guard, source):
+    verdict = cdp_guard(method="Page.addScriptToEvaluateOnNewDocument", params={"source": source})
+    assert verdict is not None and "cloud metadata" in verdict
+
+
+@pytest.mark.parametrize("local_backend", [False, True])
+def test_hostless_scheme_relative_prefix_keeps_embedded_private_url(cdp_guard, local_backend):
+    verdict = cdp_guard(
+        method="Page.addScriptToEvaluateOnNewDocument",
+        params={"source": "//#sourceURL=http://127.0.0.1:8080/a.js"},
+    )
+    assert (verdict is None) == local_backend
+
+
+@pytest.mark.parametrize("literal", ["//\x01@", "//a\x01@", "//#\x01", "//?\x01"])
+def test_empty_scheme_relative_authority_with_control_char_stays_blocked(literal):
+    from tools.browser_url_policy import literal_targets_metadata, url_literals
+
+    assert url_literals(literal, protocol_relative=True) == [literal]
+    assert literal_targets_metadata(literal) is True
+
+
+@pytest.mark.parametrize("local_backend", [False, True])
+def test_raw_cdp_resource_url_checks_scheme_relative_authority(cdp_guard):
+    method = "Network.loadNetworkResource"
+    metadata = cdp_guard(method=method, params={"frameId": "F", "url": "//169.254.169.254/latest/"})
+    assert metadata is not None and "cloud metadata" in metadata
+    embedded = cdp_guard(method=method, params={"frameId": "F", "url": "//#sourceURL=http://169.254.169.254/a.js"})
+    assert embedded is not None and "cloud metadata" in embedded
+    control = cdp_guard(method=method, params={"frameId": "F", "url": "//\x01@"})
+    assert control is not None and "cloud metadata" in control
+    hostless = cdp_guard(method=method, params={"frameId": "F", "url": "//#"})
+    assert hostless is None or "cloud metadata" not in hostless
+
+
+@pytest.mark.parametrize("local_backend", [False, True])
 def test_raw_cdp_reads_the_host_after_userinfo(cdp_guard, local_backend):
     """``)``, ``]``, ``<`` and ``>`` are legal in userinfo, so ``http://x)@169.254.169.254/`` goes to the
     metadata host: a literal cut at one of them inside its authority is also read past the last ``@``."""

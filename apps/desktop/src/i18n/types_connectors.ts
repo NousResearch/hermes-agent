@@ -68,6 +68,13 @@ export interface ConnectorCardTranslations {
     none: string
     account: (name: string) => string
   }
+  /** The Watch card (`manage_connections` watch). Its buttons and title come from the backend. */
+  watchCard: {
+    /** Another agent already watches the same thing. */
+    alreadyOn: (agent: string) => string
+    started: string
+    failed: string
+  }
   grantCard: GrantCardTranslations
 }
 

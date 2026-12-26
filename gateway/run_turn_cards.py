@@ -28,7 +28,8 @@ def dismiss_cards(session_key: str) -> None:
 
 class MessagingCards:
     def draws(self, card_type):
-        return card_type != "connect"
+        """Only cards that are answered on their page. A Watch card is answered by a press, which proves nothing here."""
+        return card_type not in ("connect", "watch")
 
     def __init__(self, turn):
         self._turn = turn

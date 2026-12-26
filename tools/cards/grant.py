@@ -34,7 +34,7 @@ def _view(data: GrantData) -> CardView:
         title=f"{data.app} access",
         detail=data.reason,
         facts=[CardFact(label="Access", value=access_label(data.permissions))],
-        actions=[CardAction(id="allow", label="Allow", role="primary"),
+        actions=[CardAction(id="allow", label="Allow", role="primary", kind="open_url"),
                  CardAction(id="not_now", label="Not now", role="decline")],
         link=CardLink(label="Review in Nous Portal", url=data.approve_url),
     )

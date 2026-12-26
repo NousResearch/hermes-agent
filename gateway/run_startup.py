@@ -1547,6 +1547,8 @@ class GatewayStartupMixin:
             )
         self._spawn_supervised(self._hosted_room_worker_watcher, "hosted_room_worker")
         self._start_loop_heartbeat_task()
+        from gateway.events_client import app_events_watcher
+        self._spawn_supervised(lambda: app_events_watcher(self), "app_events")  # ty: ignore[missing-attribute, invalid-argument-type]  # GatewayRunner mixin
         from gateway.run_heartbeat_restore import restore_heartbeat_watches
         self._start_heartbeat_poller()  # Keep retrying even when the first scan is empty.
         await restore_heartbeat_watches(self)

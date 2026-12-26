@@ -59,6 +59,9 @@ class CardAction(CardModel):
     id: str
     label: str
     role: Literal["primary", "secondary", "decline"]
+    # What a press does, the same on every surface: "submit" sends the answer. "open_url" opens the card's link first,
+    # because the person answers on that page, and then sends the answer so that the card looks there.
+    kind: Literal["submit", "open_url"] = "submit"
     # The fields this action submits; None submits them all. A card with several rows answers one at a time.
     fields: list[str] | None = None
 
@@ -84,6 +87,8 @@ class CardView(CardModel):
         known = {field.id for field in self.fields}
         if any(not known.issuperset(action.fields or ()) for action in self.actions):
             raise ValueError("an action submits a field the card does not have")
+        if self.link is None and any(action.kind == "open_url" for action in self.actions):
+            raise ValueError("an action opens the card's link, and the card has none")
         return self
 
 

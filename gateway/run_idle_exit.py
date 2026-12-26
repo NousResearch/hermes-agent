@@ -166,6 +166,12 @@ def _store_gates_busy(homes) -> str | None:
     return None
 
 
+def _watching() -> str | None:
+    """Holds an idle exit, after which nothing would receive events. Not a restart: events wait for it."""
+    from gateway.run_idle_gates import app_watched
+    return "an app is watched" if app_watched() else None
+
+
 def _attaching(runner) -> bool:
     tickets = getattr(runner, "session_ticket_store", None)
     return tickets is not None and tickets.outstanding()
@@ -206,7 +212,7 @@ def busy_reason(runner, *, window: float, count_clients: bool = True) -> str | N
         from gateway.run_sessions_only import runner_sessions_only
         return (_messaging_busy(runner) or _ledger_busy(runner) or _profile_start_busy(runner)
                 or _cron_busy(() if runner_sessions_only(runner) else homes) or _kanban_busy()
-                or _store_gates_busy(homes))
+                or _store_gates_busy(homes) or (_watching() if count_clients else None))
     except Exception as exc:
         from storage_user_copy import error_type_name
         logger.debug("idle-exit probe failed; staying up", exc_info=True)

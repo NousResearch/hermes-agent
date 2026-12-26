@@ -71,6 +71,14 @@ def profile_has_pending_handoff(profile_home: Path) -> bool:
     return _gate(profile_home, lambda store: store.coordination.has_pending_handoffs())
 
 
+def app_watched() -> bool:
+    """Whether an event in a connected app may wake this gateway. One answer for every profile: they share the inbox."""
+    from tools.connectors.event_inbox import event_inbox, inbox_path
+
+    path = inbox_path()
+    return path.exists() and bool(event_inbox(path).watches())
+
+
 async def off_loop_gate(runner: object, probe: Callable[[], bool]) -> bool:
     """Run a sync gate through the runner's executor hop. Runners without one (bare test stand-ins
     for the handoff watcher) keep the historical always-enter behaviour."""

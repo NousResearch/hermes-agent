@@ -13557,6 +13557,15 @@
             "title": "Role",
             "type": "string"
           },
+          "kind": {
+            "default": "submit",
+            "enum": [
+              "submit",
+              "open_url"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "fields": {
             "anyOf": [
               {
@@ -13770,7 +13779,8 @@
             "discriminator": {
               "mapping": {
                 "connect": "#/components/schemas/ConnectCard",
-                "grant": "#/components/schemas/GrantCard"
+                "grant": "#/components/schemas/GrantCard",
+                "watch": "#/components/schemas/WatchCard"
               },
               "propertyName": "type"
             },
@@ -13780,6 +13790,9 @@
               },
               {
                 "$ref": "#/components/schemas/GrantCard"
+              },
+              {
+                "$ref": "#/components/schemas/WatchCard"
               }
             ],
             "title": "Card"
@@ -13860,7 +13873,8 @@
             "discriminator": {
               "mapping": {
                 "connect": "#/components/schemas/ConnectCard",
-                "grant": "#/components/schemas/GrantCard"
+                "grant": "#/components/schemas/GrantCard",
+                "watch": "#/components/schemas/WatchCard"
               },
               "propertyName": "type"
             },
@@ -13870,6 +13884,9 @@
               },
               {
                 "$ref": "#/components/schemas/GrantCard"
+              },
+              {
+                "$ref": "#/components/schemas/WatchCard"
               }
             ],
             "title": "Card"
@@ -56890,6 +56907,85 @@
           "reason"
         ],
         "title": "WakeUnheardPhrase",
+        "type": "object"
+      },
+      "WatchCard": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "watch",
+            "title": "Type",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/WatchData"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "WatchCard",
+        "type": "object"
+      },
+      "WatchData": {
+        "additionalProperties": false,
+        "properties": {
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "what": {
+            "title": "What",
+            "type": "string"
+          },
+          "elsewhere": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WatchedElsewhere"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "connector",
+          "app",
+          "account",
+          "what"
+        ],
+        "title": "WatchData",
+        "type": "object"
+      },
+      "WatchedElsewhere": {
+        "additionalProperties": false,
+        "description": "Another agent of the person that already watches the same thing. ``movable`` when this Hermes can end that watch:\nit is one of its own profiles. An agent on another machine only ends its own.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "movable": {
+            "title": "Movable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "agent",
+          "movable"
+        ],
+        "title": "WatchedElsewhere",
         "type": "object"
       },
       "WorkerAdoption": {

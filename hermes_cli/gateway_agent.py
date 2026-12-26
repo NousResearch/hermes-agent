@@ -1869,14 +1869,14 @@ class _NotDrawnHere(Exception):
 
 
 def card_reply(callback, params, say) -> dict:
-    """A ``card`` request on the clarify panel: its words, its link and its buttons. Picking the main button of a
-    card with a link opens that page, where the person answers; the card stays until the outcome is known there.
+    """A ``card`` request on the clarify panel: its words, its link and its buttons. An ``open_url`` button opens the
+    link, where the person answers; the card stays until the outcome is known there.
     Typed words go to ``say``. Raises when no panel answered; one that Ctrl+C closed stopped the turn, which is
     not the person saying no."""
     from tools.cards.model import CardView
     from tools.cards.text import card_text
     view = CardView.model_validate(params["view"])
-    actions = {(view.link.label if view.link and action.role == "primary" else action.label): action
+    actions = {(view.link.label if view.link and action.kind == "open_url" else action.label): action
                for action in view.actions}
     # The gateway ends the card at its deadline; the panel outlasts it so that end is the one that counts.
     timeout = max(0, int(params["deadline_at"] - time.time())) + _CARD_PANEL_GRACE_SECONDS
@@ -1890,7 +1890,7 @@ def card_reply(callback, params, say) -> dict:
         say(answer)
         return {"rev": params["rev"], "action": None}
     picked = actions[answer]
-    if picked.role == "primary" and view.link is not None:
+    if picked.kind == "open_url" and view.link is not None:
         open_browser(view.link.url)  # with no browser here, the card comes back and shows its link
     return {"rev": params["rev"], "action": picked.id}
 

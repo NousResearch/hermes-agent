@@ -51,7 +51,8 @@ def clean_attachment_filename(name: object) -> str:
 # "process_notification": a background process's completion, watch match or liveness tick.
 # "delegation_result": an async delegation's result re-entering its parent session.
 # "kanban_wake": a Kanban card's terminal event waking the session subscribed to it.
-TURN_ORIGINS = frozenset({"process_notification", "delegation_result", "kanban_wake"})
+# "app_event": something happened in an app the session watches. The text comes from outside.
+TURN_ORIGINS = frozenset({"process_notification", "delegation_result", "kanban_wake", "app_event"})
 
 
 class MessageType(Enum):

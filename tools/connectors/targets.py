@@ -13,7 +13,7 @@ from hermes_cli.mcp_config import validate_mcp_server_entry
 
 logger = logging.getLogger(__name__)
 
-CONNECTOR_ACTIONS = ("display", "status", "connect", "reconnect", "rename", "request_access")
+CONNECTOR_ACTIONS = ("display", "status", "connect", "reconnect", "rename", "request_access", "watch", "unwatch", "watches")
 MCP_ACTIONS = ("install", "enable", "disable", "remove", "authorize")
 ALL_ACTIONS = CONNECTOR_ACTIONS + MCP_ACTIONS
 
@@ -453,6 +453,8 @@ def validate_action(action: str, managed: list[HostedTarget], mcp: list[McpTarge
         )
     if action == "request_access" and (len(managed) != 1 or managed[0].alias):
         return "request_access takes one connector slug (e.g. [\"gmail\"]); the user picks the account."
+    if action == "watch" and len(managed) != 1:
+        return "watch takes one connector (e.g. [\"github\"]), with an 'alias' when there are several accounts."
     return _validate_accounts(action, managed)
 
 

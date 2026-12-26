@@ -17,6 +17,7 @@ from tools.connectors.grants import PERMISSIONS, permissions_from, request_acces
 from tools.connectors.managed import run_managed_action
 from tools.connectors.mcp import run_mcp_operation
 from tools.connectors.mcp_ops import build_mcp_status_rows
+from tools.connectors.watches import list_watches, start_watch, stop_watch
 from tools.connectors.targets import (
     ALIAS_PATTERN,
     ALL_ACTIONS,
@@ -31,6 +32,7 @@ from tools.connectors.targets import (
     status_query_matches,
     validate_action,
 )
+from gateway.session_context import get_session_env
 from tools.registry import registry, tool_error
 
 
@@ -147,6 +149,11 @@ def manage_connections(
             client_redirect_uri=client_redirect_uri,
         )
 
+    if action in _WATCH_ACTIONS:
+        if connectors_available is not None and not connectors_available():
+            return tool_error("Connectors are not available in this session.")
+        return _WATCH_ACTIONS[action](args, managed, card_channel, tool_call_id)
+
     if action == "request_access":
         if connectors_available is not None and not connectors_available():
             return tool_error("Connectors are not available in this session.")
@@ -167,6 +174,22 @@ def manage_connections(
     )
 
 
+def _watch(args: dict[str, Any], managed: list[HostedTarget], card_channel: Optional[Callable[[], Optional[CardChannel]]],
+           tool_call_id: Optional[str]) -> str:
+    if not gateway_config.connector_allowed(managed[0].name):
+        return tool_error(f"{managed[0].name} is turned off for this agent. Only the user can turn it on "
+                          "for this agent, in its Connections settings.")
+    return start_watch(managed[0], args.get("watch"), session_key=get_session_env("HERMES_SESSION_KEY", ""),
+                       card_channel=card_channel, tool_call_id=tool_call_id)
+
+
+_WATCH_ACTIONS: dict[str, Callable[..., str]] = {
+    "watch": _watch,
+    "unwatch": lambda args, *_context: stop_watch(args.get("watch_id")),
+    "watches": lambda *_context: list_watches(),
+}
+
+
 MANAGE_CONNECTIONS_GUIDANCE = (
     "If the current agent already has this connector's tools, use them without offering setup. When a "
     "task clearly needs one disconnected app (for example Gmail), call 'connect' directly so the Connect "
@@ -183,7 +206,9 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
         "Action 'status' inspects hosted connectors (Nous Portal) and plain MCP servers (every install; cached; "
         "supports kind/state/query). "
         "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only), request_access "
-        "(a connector call was refused because this agent has no access to the app: ask the user for it). "
+        "(a connector call was refused because this agent has no access to the app: ask the user for it), "
+        "watch (events in an app wake this conversation; start with a broad rule, and call it again to change the rule), "
+        "watches (list), unwatch. "
         "Plain MCP actions (require mcp:true): install (add/update HTTP/OAuth or stdio server; pass url or "
         "command/args/cwd/headers/env/env_keys/auth; list secrets in env_keys and reference ${VAR} — never raw "
         "tokens or mcp-remote), enable, disable, remove, authorize. Plugin MCP servers are not modified here. "
@@ -198,7 +223,7 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
                 "enum": list(ALL_ACTIONS),
                 "description": (
                     "status checks hosted connectors and/or plain MCP servers; connect, reconnect, display, "
-                    "rename and request_access take hosted slugs; install, enable, disable, remove and authorize take mcp:true targets."
+                    "rename, request_access and watch take hosted slugs; install, enable, disable, remove and authorize take mcp:true targets."
                 ),
                 "default": "status",
             },
@@ -304,6 +329,23 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "description": "request_access only: one short line the user reads on the card.",
             },
+            "watch": {
+                "type": "object",
+                "description": (
+                    "watch only. rule: {field, op: eq|in|lt|gt|contains|prefix|suffix, value}, {all|any: [rules]}, "
+                    "{not: rule}, {became: rule} or {added: list field, where: rule}; fields are dotted paths into the "
+                    "event. No rule = every event. became and added need item_field, the path of the item's id."
+                ),
+                "properties": {
+                    "trigger": {"type": "string", "description": "The app's trigger, e.g. GITHUB_ISSUE_ADDED_EVENT."},
+                    "what": {"type": "string", "description": "What to watch for, as one short line the user reads."},
+                    "config": {"type": "object", "description": "The trigger's own settings."},
+                    "rule": {"type": "object"},
+                    "item_field": {"type": "string"},
+                },
+                "required": ["trigger", "what"],
+            },
+            "watch_id": {"type": "string", "description": "unwatch only: from action watches."},
         },
         "required": [],
     },

@@ -220,8 +220,9 @@ def _milliseconds_as_seconds(raw: Any) -> Optional[float]:
 def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, Any]] = None) -> ToolGatewayError:
     """Parse every gateway error envelope without raising on a malformed body.
 
-    Three envelope shapes exist: ``{error: {code, message}}`` on most routes, ``{error: "<code>"}``
-    on the account routes, and a flat ``{code, message, requestId, retryAfterMs}`` on a 429."""
+    Four envelope shapes exist: ``{error: {code, message}}`` on most routes, ``{error: "<code>"}``
+    on the account routes, the same with a more exact ``code`` and a ``detail`` on the watch and events
+    routes, and a flat ``{code, message, requestId, retryAfterMs}`` on a 429."""
     code = f"HTTP_{status}"
     message = ""
     request_id = None
@@ -231,7 +232,8 @@ def parse_gateway_error(status: int, body: Any, headers: Optional[Mapping[str, A
             code = str(envelope.get("code") or code)
             message = str(envelope.get("message") or "")
         elif isinstance(envelope, str) and envelope:
-            code = envelope
+            code = str(body.get("code") or envelope)
+            message = str(body.get("detail") or "")
         elif body.get("code"):
             code = str(body["code"])
             message = str(body.get("message") or "")

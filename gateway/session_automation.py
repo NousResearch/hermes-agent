@@ -599,7 +599,7 @@ def snapshot_automation(authority, adapter, event, identity):
 # process-registry ``producer_identity``, or a Kanban ``route_wake_identity``) names the turn's ``turn_origin()``.
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
-                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
+                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake', 'app-event': 'app_event'}
 
 
 def _identity_origin(descriptor):
@@ -829,7 +829,7 @@ async def admit_automation(authority, adapter, event, identity, replaces=None, f
                                after=partial(authority._schedule_admitted, ref), refused=refused)
 
 
-_ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})
+_ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick', 'app-event'})
 
 
 def route_owner_lock(runner, session_id):

@@ -548,7 +548,9 @@ def logged_input(context_id: str, input_id: str) -> bool:
 def _log_entries(context_id: str) -> list[dict]:
     """Every entry of the context's log ([] when absent); raises when an existing log cannot be read."""
     try:
-        lines = _conv_path(context_id).read_text(encoding="utf-8-sig").splitlines()
+        # "\n" only: rows are written with ``ensure_ascii=False``, and ``str.splitlines`` would also cut
+        # a message at U+2028/U+2029/U+0085 and drop both halves.
+        lines = _conv_path(context_id).read_text(encoding="utf-8-sig").split("\n")
     except FileNotFoundError:
         return []
     out: list[dict] = []

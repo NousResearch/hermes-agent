@@ -20,6 +20,10 @@ and ``delegate_task``'s live-control surface (children are joined inside the cal
 list/steer/stop never has a running child to reach). It also skips the session auto-title call: one-shot
 sessions are hidden from every picker, so the title is never shown, and the call is a second paid request
 (a second CLI spawn on a process provider).
+
+An install whose one-shot runs ARE a longer-lived identity (an orchestrator that resumes the same session
+once per wake) opts back into learning with ``auxiliary.background_review.oneshot_learning``: skill_manage
+stays and the post-turn review runs in the gateway, which outlives the client.
 """
 from __future__ import annotations
 
@@ -43,13 +47,37 @@ def is_single_query_session() -> bool:
     else:
         policy = active_policy()
         if policy is not None:
-            return policy.source == "oneshot"
+            if policy.source == "oneshot":
+                return True
+            return _finite_learning_turn()
     try:
         from gateway.session_context import get_session_env
     except Exception:
         import os
         get_session_env = os.environ.get
     return str(get_session_env("HERMES_SINGLE_QUERY_SESSION", "") or "") == "1"
+
+
+def _finite_learning_turn() -> bool:
+    """A finite gateway admission (``chat -q`` under any ``--source``, e.g. an orchestrator's ``tool``
+    runs) on an install that opted into ``oneshot_learning``: the run is one turn of a longer-lived
+    identity, so it is reviewed like the in-process one-shot it replaced. Off by default, so a plain
+    finite turn keeps the session-scoped answer."""
+    from gateway.session_finite import finite_turn_required
+    if finite_turn_required() is not True:
+        return False
+    from agent.background_review import oneshot_learning_enabled
+    return oneshot_learning_enabled()
+
+
+def oneshot_learning() -> bool:
+    """A one-shot session whose install opted into learning (``auxiliary.background_review.oneshot_learning``):
+    the run is one turn of a longer-lived identity (an orchestrator resuming the same session per wake),
+    so ``skill_manage`` stays available for the post-turn review."""
+    if not is_single_query_session():
+        return False
+    from agent.background_review import oneshot_learning_enabled
+    return oneshot_learning_enabled()
 
 
 ONESHOT_SKILLS_LOAD_GUIDANCE = (
@@ -78,3 +106,21 @@ def oneshot_tool_schemas(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if (tool.get("function") or {}).get("name") == "delegate_task" else tool
         for tool in tools
     ]
+
+
+# Same economy, but the session continues on a later run: a skill that was wrong may be fixed.
+ONESHOT_LEARNING_SKILLS_LOAD_GUIDANCE = (
+    "## Skills\n"
+    "Scan the skills below and load one with skill_view(name) only when it carries domain knowledge you lack "
+    "for THIS task (an API, a tool's commands, a project's conventions). Do not load general process skills "
+    "(testing, debugging, review methodology) for work you already know how to do. If a skill you loaded had "
+    "wrong commands or missing steps, fix it with skill_manage(action='patch'); a review after this run "
+    "handles anything else worth keeping.\n"
+)
+
+
+def oneshot_skills_guidance() -> str:
+    """The one-shot ## Skills header for this session, or ``""`` when the session is not one-shot."""
+    if not is_single_query_session():
+        return ""
+    return ONESHOT_LEARNING_SKILLS_LOAD_GUIDANCE if oneshot_learning() else ONESHOT_SKILLS_LOAD_GUIDANCE

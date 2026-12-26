@@ -490,6 +490,31 @@ auxiliary:
 With `enabled: false`, automatic post-turn forks do not spawn; manual
 `/refine` still works, with or without focus text.
 
+### Reviewing one-shot runs (`oneshot_learning`)
+
+A `hermes chat -q` run gets no automatic review: most one-shot runs have no later session to learn for. If yours do (an orchestrator that resumes the same session once per task, or a worker that keeps its profile across runs), opt in:
+
+```yaml
+auxiliary:
+  background_review:
+    oneshot_learning: true       # default: false
+    oneshot_min_tool_calls: 10   # review only a run with at least this many tool calls (default: the skill nudge interval)
+```
+
+The review runs in the gateway after the answer is delivered, so the client does not wait for it. With `-Q` the review summary goes to `agent.log`, never to stdout. `enabled: false` still switches every automatic review off.
+
+### A standing focus for automatic reviews (`focus`)
+
+`/refine <instructions>` points one review at what you care about. `focus` does the same for every automatic review:
+
+```yaml
+auxiliary:
+  background_review:
+    focus: "Note which step of a recurring workflow was slow, and patch its skill with a faster method."
+```
+
+It is appended after the review instructions, so the replayed conversation and its prompt cache do not change. An explicit `/refine` focus replaces it for that review. Default: empty.
+
 ### Capping review cost (`max_input_tokens`)
 
 The review loop replays the conversation on every provider request it makes,

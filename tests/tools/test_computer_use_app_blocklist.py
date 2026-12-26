@@ -43,6 +43,25 @@ def test_sensitive_default_blocks_both_paths_without_overblocking(cu_config):
     assert _reject_unsafe("click", {"element": 1}) is None  # no app= → no explicit-path denial
 
 
+@pytest.mark.parametrize("name", ["KeePass2", "LedgerLive", "Ledger Wallet", "Trader Workstation", "Passwords"])
+def test_builtin_list_covers_real_app_names(cu_config, name):
+    cu_config()
+    assert app_blocklist.blocked_app_match(name)
+
+
+def test_non_latin_names_can_be_blocked(cu_config):
+    cu_config(blocked_apps=["招商银行", "Cr\u00e9dit"])
+    assert app_blocklist.blocked_app_match("招商银行") == "招商银行"
+    assert app_blocklist.blocked_app_match("Cre\u0301dit Mutuel")  # decomposed
+    assert app_blocklist.blocked_app_match("微信") is None
+
+
+def test_plain_string_is_a_list_of_one(cu_config):
+    cu_config(blocked_apps="My Bank", unblocked_apps="kraken")
+    assert app_blocklist.blocked_app_match("My Bank") == "My Bank"
+    assert app_blocklist.blocked_app_match("Kraken") is None
+
+
 def test_config_knobs_extend_exempt_and_disable(cu_config):
     # blocked_apps extends; matching is case/punctuation-insensitive token sequence.
     cu_config(blocked_apps=["My Bank"])
@@ -116,6 +135,14 @@ def test_exact_capture_of_other_windows_still_works(driver):
     driver.listing.update(windows=[], apps=[])  # discovery down
     driver.capture(pid=400, window_id=40, app="Kate")
     assert driver._last_target == {"pid": 400, "window_id": 40}
+
+
+def test_failed_lookup_is_retried_on_the_next_exact_capture(driver):
+    driver.listing.update(windows=[], apps=[])  # discovery down
+    driver.capture(pid=200, window_id=20)
+    driver.listing.update(windows=_WINDOWS, apps=_APPS)
+    with pytest.raises(app_blocklist.AppBlocked):
+        driver.capture(pid=200, window_id=20)
 
 
 def test_refusal_reaches_the_agent_as_app_blocked(driver, monkeypatch):

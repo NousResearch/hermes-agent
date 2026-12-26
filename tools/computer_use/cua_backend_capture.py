@@ -175,7 +175,7 @@ class _CaptureMixin:
         from tools.computer_use import cua_backend as _cb  # health: allow PLC0415 -- cua_backend imports this mixin before defining sandbox_mcp_invocation
         return type(self._session) is _cb._CuaDriverSession and _cb.sandbox_mcp_invocation() is None
 
-    # (pid, window_id) -> the app name the driver gave that window ("" once looked up without finding one).
+    # (pid, window_id) -> the app name the driver gave that window.
     _window_apps: dict[tuple[int, int], str] = {}  # replaced, never mutated in place
 
     if TYPE_CHECKING:
@@ -258,7 +258,7 @@ class _CaptureMixin:
             with contextlib.suppress(Exception):
                 title = next((w["title"] for w in self.list_windows() if (w["pid"], w["window_id"]) == pair), "")
         names = [known] if (known := name or self._window_apps.get(pair, "")) else []
-        if not names and (not exact or pair not in self._window_apps):  # X11 can list a window without its app
+        if not names:  # X11 can list a window without its app
             with contextlib.suppress(Exception):
                 names = [str(app[key]) for app in self.list_apps() if _positive_int(app.get("pid")) == pair[0]
                          for key in _APP_NAME_KEYS if app.get(key)]
@@ -266,7 +266,8 @@ class _CaptureMixin:
             if (refusal := app_blocklist.denial(candidate, "app of the selected window")) is not None:
                 self._clear_active_target()
                 raise app_blocklist.AppBlocked(refusal)
-        self._window_apps = {**self._window_apps, pair: names[0] if names else ""}
+        if names:  # an app still unknown is looked up again next time: discovery may only have been down
+            self._window_apps = {**self._window_apps, pair: names[0]}
 
     def _match_windows_for_app(self, windows: list[dict[str, Any]], app: str) -> list[dict[str, Any]]:
         """Resolve ``app=``: exact window names, then exact list_apps aliases (Linux ``list_windows`` can

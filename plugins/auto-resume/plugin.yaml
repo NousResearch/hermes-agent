@@ -1,0 +1,7 @@
+name: auto-resume
+version: 1.0.0
+description: "Resume a session by itself when its usage limit resets. /autoresume on schedules a one-shot cron job at the reset time whenever a turn in that session stops on a limit."
+author: "NousResearch"
+provides_hooks:
+  - api_request_error
+  - on_session_end

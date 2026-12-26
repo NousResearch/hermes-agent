@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 
 import { test } from 'vitest'
 
+import { buildRemoteUpdateObservationCommand, buildWindowsManagedUpdateLaunch } from './managed-ssh-update'
 import {
   assertWindowsRemoteInstallUpdateClear,
   atomicWindowsSpawnCommand,
@@ -562,7 +563,17 @@ test('every Windows remote command fits the cmd.exe 8191-char limit (#106716)', 
 
   await probeWindowsRemote(ssh, longExplicit)
   await assertWindowsRemoteInstallUpdateClear(ssh, longHome, `${longHome}\\python.exe`)
+  const target = {
+    ssh,
+    platform: 'Windows' as const,
+    hermesHome: longHome,
+    hermesPath: longExplicit,
+    pythonPath: `${longHome}\\python.exe`
+  }
+  const correlation = crypto.randomUUID()
   commands.push(
+    buildRemoteUpdateObservationCommand(target, correlation),
+    buildWindowsManagedUpdateLaunch(target, correlation),
     atomicWindowsSpawnCommand(
       { hermesHome: longHome, python: `${longHome}\\python.exe` },
       {
@@ -585,7 +596,7 @@ test('every Windows remote command fits the cmd.exe 8191-char limit (#106716)', 
     buildWindowsInteractiveCommand(longHome)
   )
 
-  assert.ok(commands.length >= 5)
+  assert.ok(commands.length >= 7)
 
   for (const command of commands) {
     assert.ok(

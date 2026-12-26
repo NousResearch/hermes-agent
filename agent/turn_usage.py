@@ -547,7 +547,7 @@ def record_response_usage(
         calibrate_from_usage(agent, messages, context_prompt_tokens or aggregator_usage.prompt_tokens)
         _new_anchor = capture_usage_anchor(
             context_prompt_tokens or aggregator_usage.prompt_tokens, aggregator_usage.output_tokens, messages,
-            previous=getattr(agent, "_usage_anchor", None),
+            previous=agent._usage_anchor,
         )
         if _new_anchor is not None:
             set_usage_anchor(agent, _new_anchor, turn_base=api_call_count == 1)

@@ -213,6 +213,24 @@ def refresh_local_runtime() -> bool:
         return False
 
 
+def _idle_unload_seconds(section: dict) -> float:
+    """``local_runtime.model_idle_unload_after_seconds``: seconds a loaded model may sit idle
+    before it is unloaded. <= 0 disables idle unloading; a missing or invalid value keeps the
+    supervisor default."""
+    from hermes_cli.local_runtime.supervisor import DEFAULT_IDLE_UNLOAD_S
+
+    default = DEFAULT_IDLE_UNLOAD_S
+    raw = section.get("model_idle_unload_after_seconds", default)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = float("nan")
+    if value != value or isinstance(raw, bool):  # NaN or a bool masquerading as a number
+        logger.warning("invalid local_runtime.model_idle_unload_after_seconds=%r; using %ds", raw, default)
+        return float(default)
+    return value
+
+
 def _admitted_models_max(mdir: Path, configured: int, engine_tag: str | None = None) -> int:
     """Residency cap to hand the router: derived from the hardware budget, ``models_max`` as a ceiling.
 
@@ -475,7 +493,8 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,
-                                        port=int(section.get("port", 0)) or None)
+                                        port=int(section.get("port", 0)) or None,
+                                        idle_unload_s=_idle_unload_seconds(section))
             try:
                 sup.start()
             except Exception:

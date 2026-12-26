@@ -170,7 +170,7 @@ script or tool in this repository, so the commands below also work without
 | Recipe | Runs |
 |---|---|
 | `just setup` | `setup-hermes.sh --runtime-only --test-environment` (PowerShell: `setup-hermes.ps1 -RuntimeOnly`) |
-| `just check` | `scripts/check`, every blocking lint check; `just check --only health` selects checks |
+| `just check` | `scripts/check`, every blocking lint check, on what the diff against `origin/main` can affect (`--full`: the whole tree); `just check --only health` selects checks |
 | `just fix` | the pinned ruff with `--fix`, then `pnpm -r fix` |
 | `just test <paths>` | `scripts/run_tests.sh <paths>`; refuses to start without a path, even with flags |
 | `just test-all` | the full Python suite |
@@ -982,6 +982,32 @@ Hermes has terminal access. Security matters.
 - **Test on all platforms** if your change touches file paths, process management, or shell commands
 
 If your PR affects security, note it explicitly in the description.
+
+### Revoking a published skill
+
+`hermes_cli/data/revoked-skills.json` lists the skills Hermes refuses to install, update or load. A merge to
+`main` publishes it to installed clients. Add an entry in a reviewed PR:
+
+```json
+{"repo": "owner/name", "reason": "Short, factual, shown to users.", "action": "What to do if it ran.", "date": "2026-12-23"}
+{"hash": "sha256:0123456789abcdef", "reason": "Short, factual, shown to users.", "date": "2026-12-23"}
+```
+
+- `repo` covers every skill from that GitHub repository, through any registry and in any letter case. Use it
+  when the owner or the whole repository is malicious.
+- `hash` covers one exact version. It is the `content_hash` that `skills/.hub/lock.json` records at install, and
+  one changed byte gives a different hash. ClawHub, LobeHub and other skills with no GitHub repository can only be
+  listed this way.
+- An entry never matches on a skill's name. The reason may link a public report.
+- `action` is optional. Write full sentences saying what someone who already has the skill must do, for example change
+  their passwords from a clean device. Hermes shows it only for an installed skill, before the removal command, and
+  never when it refuses an install, because then nothing ran. Set it whenever the skill could have run harmful code:
+  removing the skill does not undo that.
+- To withdraw an entry, delete it. Online clients pick that up only after they also update Hermes, because the
+  copy shipped with their version still applies.
+
+`node --test apps/docs/tests/validate-feeds.test.mjs` and `tests/tools/test_skill_revocation.py` check the file.
+Do not install a listed skill to compute its hash; take the hash from a report or an isolated machine.
 
 ### Dependency pinning policy (supply chain hardening)
 

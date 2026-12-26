@@ -1032,6 +1032,8 @@ export function useVoiceConversation({
         }
 
         if (await intoRunningTurn(transcript, midTurn, live)) {
+          // The words joined the running turn, so its reply is still to be said.
+          bargedRef.current = false
           owedRef.current.aside = true
           holdForAside()
           takeVoicePlaybackInterrupted()
@@ -1272,7 +1274,14 @@ export function useVoiceConversation({
     }
 
     arm()
-  }, [ackGate, listener, pendingResponse, submitCapturedUtterance, voiceCopy.bargeInUnavailable, voiceCopy.microphoneFailed])
+  }, [
+    ackGate,
+    listener,
+    pendingResponse,
+    submitCapturedUtterance,
+    voiceCopy.bargeInUnavailable,
+    voiceCopy.microphoneFailed
+  ])
 
   // `voice.barge_in` flipping off MID-TURN disarms the live monitor too: the
   // gate above only covers creation, so a config refresh that says barge-in is

@@ -1176,6 +1176,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 |---|---|---|---|
 | `--portal-radius-tray-count` | `6px` | ″ | The tray's own steps (HADESK-1076): the unread count's 6px rounded rectangle and the 8px card badge tile. The notice card itself takes the 10px sheet-card step. |
 | `--portal-radius-tray-badge` | `8px` | ″ |  |
+| `--portal-radius-tray-qr` | `8px` | ″ | The mobile app card's QR tile: the tray's one white square. |
 | `--portal-radius-chip` | `2px` | ″ | Chips, counts, segments, tags (877:4186). |
 | `--portal-radius-control` | `3px` | ″ | Buttons, inputs, selects, checkboxes, keycaps, chrome buttons, page-panel rows (1036:7409). |
 | `--portal-radius-card` | `4px` | ″ | Cards, tables, banners, menus (1036:7576, 878:6044). |
@@ -1185,6 +1186,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-radius-floating` | `8px` | ″ | Popovers, dialogs, choice tiles (616:1685). |
 | `--portal-radius-panel` | `9px` | ″ | The outer top corner of panels, the stage and the composer (906:19804). |
 | `--portal-radius-composer` | `0.75rem` | ″ | The redesigned composer's one rounded rectangle (HADESK-378). |
+| `--portal-radius-connector-card` | `1rem` | ″ | Chat in-transcript connector and catalog-install cards (HADESK-1188): the quiet 16px surface the card's rows sit on; the rows carry the dividers, not the card. |
 | `--portal-radius-composer-control` | `0.625rem` | ″ | The composer's 36px icon buttons — plus, mic, ×, ■, Mute, … (HADESK-378, Yuna's 10px). |
 | `--portal-radius-frame` | `15px` | ″ | The workspace frame: the one card the chat sidebar and the stage (or a page's nav and body) sit in, inset from the window (Content 16292:14463). Global Settings' cards round the same (Card 16292:16456). |
 | `--portal-radius-settings-card` | `var(--portal-radius-frame)` | ″ |  |

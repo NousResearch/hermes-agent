@@ -43,6 +43,7 @@ import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   $browserPages,
   $dockedVisiblePreviewTabs,
+  $offscreenPreviewOpen,
   $poppedBrowserTabIds,
   $previewReveal,
   $previewTabs,
@@ -432,6 +433,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Browser's pane leaves the docked tree for good.
   source: $dockedVisiblePreviewTabs,
   retain: retainHiddenPreview,
+  offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,

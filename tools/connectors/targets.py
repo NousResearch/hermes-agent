@@ -252,6 +252,33 @@ def _is_mcp_remote_segment(segment: str) -> bool:
     return segment.lower().split("@", 1)[0] == "mcp-remote"
 
 
+_QUERY_SEPARATORS = re.compile(r"[\s_-]+")
+
+
+def status_query_matches(query: Optional[str], *fields: str) -> bool:
+    """True when ``query`` matches any one of ``fields``, ignoring case, spaces, ``-`` and ``_``.
+
+    Every word of the query must appear in the same field with its separators removed, so
+    ``google drive`` finds ``googledrive`` and ``onedrive`` finds ``one_drive``. Fields are
+    checked one at a time: words never match across two fields. A query made only of
+    separators falls back to a literal substring match.
+    """
+    if not query:
+        return True
+    needle = query.lower()
+    tokens = [t for t in _QUERY_SEPARATORS.split(needle) if t]
+    for field in fields:
+        haystack = field.lower()
+        if not tokens:
+            if needle in haystack:
+                return True
+            continue
+        squashed = _QUERY_SEPARATORS.sub("", haystack)
+        if all(t in squashed for t in tokens):
+            return True
+    return False
+
+
 def _is_mcp_remote_token(token: str) -> bool:
     """True when one argv token names mcp-remote: the bare package (``mcp-remote@1``), a bin path, a
     ``github:owner/mcp-remote`` spec, or a script inside the package (``node_modules/mcp-remote/...``).

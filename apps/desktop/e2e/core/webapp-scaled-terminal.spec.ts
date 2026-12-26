@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 let server: ViteDevServer
@@ -41,8 +43,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}webapp-scaled-terminal-test`
-  browser = await chromium.launch({
-    executablePath: process.env.HERMES_E2E_CHROMIUM || undefined,
+  browser = await launchCoreChromium({
     // Enable SwiftShader WebGL in headless runs so xterm mounts @xterm/addon-webgl
     // instead of silently falling back to the DOM renderer and masking gl.viewport drift.
     args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-webgl', '--ignore-gpu-blocklist']

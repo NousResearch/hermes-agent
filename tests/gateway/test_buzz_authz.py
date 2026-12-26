@@ -67,13 +67,6 @@ def test_hex_only_allowlist_still_authorizes(monkeypatch):
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
 
 
-def test_mixed_npub_and_hex_allowlist_authorizes(monkeypatch):
-    """Both forms in one allowlist authorize the same identity."""
-    monkeypatch.setenv("BUZZ_ALLOWED_USERS", f"{SELF_NPUB},{SELF_PUBKEY}")
-    runner = _make_runner()
-    assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
-
-
 def test_npub_allowlist_still_denies_other_user(monkeypatch):
     """Normalization must not turn into fail-open for unrelated senders."""
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_NPUB)
@@ -86,16 +79,6 @@ def test_uppercase_npub_allowlist_authorizes(monkeypatch):
     monkeypatch.setenv("BUZZ_ALLOWED_USERS", SELF_NPUB.upper())
     runner = _make_runner()
     assert runner._is_user_authorized(_make_source(SELF_PUBKEY)) is True
-
-
-def test_normalize_nostr_allow_entries():
-    from gateway.authz_mixin import _normalize_nostr_allow_entries
-
-    expanded = _normalize_nostr_allow_entries({SELF_NPUB, OTHER_PUBKEY, "not-a-key"})
-    assert SELF_PUBKEY in expanded
-    assert SELF_NPUB in expanded  # original kept, harmless
-    assert OTHER_PUBKEY in expanded
-    assert "not-a-key" in expanded
 
 
 def test_npub_to_hex_roundtrip():

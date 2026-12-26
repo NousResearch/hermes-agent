@@ -8,8 +8,8 @@ from __future__ import annotations
 from typing import Any, Iterable, Literal, Mapping
 
 from persistence.authority.admissions import (
-    ANY_HEAD, AdmissionRecord, AdmissionWait, CapturedResult, AdmissionGate, ClaimedAdmission, TurnBoundary, check_batch,
-    check_return_batch, merged_wait, raise_gate, steer_replayed, wait_values, wait_view)
+    ANY_HEAD, AdmissionRecord, AdmissionWait, CapturedResult, AdmissionGate, ClaimedAdmission, SteerTransfers,
+    TurnBoundary, check_batch, check_return_batch, merged_wait, raise_gate, steer_replayed, wait_values, wait_view)
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -96,7 +96,7 @@ class AdmissionWritesMixin:
             return rows.record(row)
 
     def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: str, result: Mapping[str, Any] | None = None,
-               transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
+               transfers: SteerTransfers | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         if outcome not in ("completed", "interrupted", "rejected", "failed"):
             raise AuthorityRefusal("invalid_params")
         state = self._state()
@@ -203,7 +203,7 @@ class AdmissionWritesMixin:
             state.require_epoch(staged.authority, epoch)
             return rows.requeue_transfer(staged.authority, admission_id, epoch, generation)
 
-    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> str:
+    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> str:
         state = self._state()
         with state.transaction() as staged:
             authority = staged.authority

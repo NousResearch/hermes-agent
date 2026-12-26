@@ -1,12 +1,68 @@
 import assert from 'node:assert/strict'
+import type * as ChildProcessAPI from 'node:child_process'
+import path from 'node:path'
 
-import { test } from 'vitest'
+import { afterEach, test, vi } from 'vitest'
 
 import type { runAppInstallerChecker } from '../appinstaller-checker'
 import { ensureLocalGateway, primaryGatewayLaunch } from '../local-gateway'
+import { closeGatewayTicketBridges, mintGatewayTicketWithPython } from '../local-gateway-python'
 
 import { packageUpdateGateways } from './package-update-gateways'
 import { packageGatewayPauseRecord } from './relaunch-waiter'
+
+const ticketHelpers = vi.hoisted((): ChildProcessAPI.ChildProcess[] => [])
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof ChildProcessAPI>()
+
+  return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    const child = actual.spawn(...args)
+
+    if (Array.isArray(args[1]) && args[1][0] === '-P') { ticketHelpers.push(child) }
+
+    return child
+  } }
+})
+
+afterEach(() => {
+  closeGatewayTicketBridges()
+  ticketHelpers.length = 0
+})
+
+test('the app stops its own ticket helper before the pause waits for the package to be released', async (): Promise<void> => {
+  // The helper runs the payload's python.exe from inside the package, so the pause counts it as
+  // background work. Only this app can stop it, and it answers every later ticket until it does.
+  const root = path.resolve(import.meta.dirname, '../../../..')
+
+  const mint = () => mintGatewayTicketWithPython(
+    { command: process.env.HERMES_TEST_PYTHON || 'python3', env: { PYTHONPATH: root } }, root,
+    { profile_id: path.join(root, 'no-such-home'), instance_id: 'owner', runtime_protocol: 1, control_home: null }, 'native-http')
+
+  const running = () => ticketHelpers.filter(helper => !helper.killed && helper.exitCode === null).length
+
+  // No gateway serves this home, so the mint is refused by a helper that stays up for the next one.
+  await assert.rejects(mint())
+  assert.equal(running(), 1)
+
+  let runningAtPause: number | undefined
+
+  const run = (async () => {
+    runningAtPause = running()
+
+    return { code: 0, stdout: JSON.stringify({ gateways: [], all_exited: runningAtPause === 0 }) }
+  }) as unknown as typeof runAppInstallerChecker
+
+  await packageUpdateGateways({
+    python: 'python.exe', pythonPath: 'payload', env: {}, hermesHome: 'home', ownerPid: 77,
+    log: () => {}, run, record: 'pause.json', waitForExitSeconds: 60,
+    // A reconnect that is still dialing while the backends stop asks for one more ticket.
+    teardown: async () => { await assert.rejects(mint()) },
+    restore: async () => {}
+  }).teardown()
+
+  assert.equal(runningAtPause, 0)
+})
 
 test('the package update pauses its gateways after the app backends stop, and a failed update cancels the pause first', async (): Promise<void> => {
   const events: string[] = []

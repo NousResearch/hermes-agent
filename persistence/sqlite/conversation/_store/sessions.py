@@ -698,13 +698,17 @@ def update_session_meta(
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
     """Store the full assembled system prompt snapshot."""
-    def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
-        _delete_unreferenced_system_prompts(conn)
-    holder._execute_write(_do)
+    holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
+
+
+def _update_system_prompt_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
+) -> None:
+    conn.execute(
+        "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
+        (holder._store_system_prompt(conn, system_prompt), session_id),
+    )
+    _delete_unreferenced_system_prompts(conn)
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -849,10 +853,10 @@ def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]
 
 
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
-    """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
+    """Picker/identity columns only: skips ``get_session``'s prompt/tool JOIN and usage flush (turn-path reads)."""
     row = holder._read_one(
-        "SELECT id, source, title, started_at, ended_at, message_count, model, hidden, archived "
-        "FROM sessions WHERE id = ?",
+        "SELECT id, source, title, started_at, ended_at, end_reason, parent_session_id, message_count, model, "
+        "hidden, archived FROM sessions WHERE id = ?",
         (session_id,),
     )
     return dict(row) if row else None
@@ -910,26 +914,6 @@ def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> in
                SET profile_name = ?
              WHERE profile_name IS NULL OR TRIM(profile_name) = ''""",
         (stamp,),
-    ) or 0)
-
-
-def backfill_acp_session_cwd(holder: StoreHolder) -> int:
-    """Promote ``model_config.cwd`` into the cwd column for ACP rows lacking one.
-
-    ACP sessions minted before the adapter populated the column still carry
-    their workspace inside ``model_config``, written by the same adapter that
-    knew the real directory — so this is a record being promoted, not a guess.
-    Only fills NULL/empty; an explicit column value always wins. Returns the
-    number of rows changed.
-    """
-    return int(holder._write_rowcount(
-        """UPDATE sessions
-                  SET cwd = json_extract(model_config, '$.cwd')
-                WHERE source = 'acp'
-                  AND COALESCE(cwd, '') = ''
-                  AND json_valid(model_config)
-                  AND COALESCE(json_extract(model_config, '$.cwd'), '') != ''""",
-        (),
     ) or 0)
 
 

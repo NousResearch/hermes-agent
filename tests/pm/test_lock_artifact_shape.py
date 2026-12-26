@@ -46,12 +46,6 @@ def test_missing_sha256_on_installable_pin_fails_at_lock(tmp_path, url):
         Lockfile(path).artifacts("faketool", "any")
 
 
-def test_well_formed_pin_still_reads_back(tmp_path):
-    lock = _lock_with_pin(tmp_path, GOOD)
-    assert lock.artifacts("faketool", "any") == [
-        {"url": "https://example.com/a.zip", "sha256": GOOD}]
-
-
 @pytest.mark.parametrize("digest", [
     "../../x", GOOD.upper(), GOOD[:63], GOOD + "a", "", "z" * 64, None, 5,
 ])

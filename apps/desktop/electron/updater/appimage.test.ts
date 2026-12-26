@@ -45,6 +45,13 @@ function fixture(overrides: Partial<AppImageStrategyDeps> = {}) {
     beforeInstall: vi.fn(async () => {
       events.push('stop')
     }),
+    verifyStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.99.1',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     onInstallFailure: vi.fn(async () => {
       events.push('restore')
     }),
@@ -140,6 +147,104 @@ describe('AppImage strategy', () => {
     expect(await strategy.apply()).toEqual({ ok: true, bundled: true, handedOff: true, mechanism: 'electron-updater' })
     expect(events).toEqual(['check', 'stop', 'install'])
     expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('is ready to restart only once the update is unpacked, and unpacks it once', async () => {
+    let unpacked = (): void => undefined
+    const unpackDownload = vi.fn(() => new Promise<void>(resolve => (unpacked = resolve)))
+    const { deps, strategy, events } = fixture({ unpackDownload })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValue(['/cache/Hermes-0.99.1.AppImage'])
+
+    const preparing = strategy.prepare()
+    await vi.waitFor(() => expect(unpackDownload).toHaveBeenCalledWith('/cache/Hermes-0.99.1.AppImage'))
+    expect(strategy.preparedVersion()).toBeUndefined()
+    expect((await strategy.check()).prestageStatus).toBeUndefined()
+
+    // Clicking now waits for the unpack instead of restarting into another one.
+    const applying = strategy.apply()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(events).not.toContain('stop')
+    expect(deps.emitProgress).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'prepare' }))
+
+    unpacked()
+    expect(await preparing).toEqual({ version: '0.99.1' })
+    expect(await applying).toMatchObject({ ok: true, handedOff: true })
+    expect(events.slice(-2)).toEqual(['stop', 'install'])
+    expect(unpackDownload).toHaveBeenCalledTimes(1)
+  })
+
+  it('unpacks while the running version still works when nothing was prepared ahead', async () => {
+    const { deps, strategy, events } = fixture({
+      unpackDownload: vi.fn(async () => {
+        events.push('unpack')
+      })
+    })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValue(['/cache/Hermes-0.99.1.AppImage'])
+
+    await strategy.apply()
+
+    expect(events).toEqual(['check', 'unpack', 'stop', 'install'])
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'prepare',
+      message: 'Unpacking the update.',
+      percent: null
+    })
+  })
+
+  it('blocks before teardown and install when saved-state compatibility fails (incompatible, unverified, or omitted)', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_upgrade',
+      reason: 'default (incompatible_upgrade: retired_feat)',
+      explanation: { message: 'Hermes kept your install', detail: 'detail' },
+      blockedProfiles: []
+    }
+    const { strategy, events, deps } = fixture({ verifyStateCompat: vi.fn(async () => blocked) })
+    vi.mocked(deps.updater.downloadUpdate).mockImplementationOnce(async () => {
+      events.push('download')
+
+      return ['/cache/Hermes-0.99.1.AppImage']
+    })
+
+    const result = await strategy.apply()
+    expect(result).toMatchObject({
+      ok: false,
+      mechanism: 'electron-updater',
+      error: 'incompatible_saved_state',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(result.message).toContain('retired_feat')
+    expect(deps.verifyStateCompat).toHaveBeenCalledWith(['/cache/Hermes-0.99.1.AppImage'])
+    expect(events).toEqual(['check', 'download'])
+
+    // Missing verifier fails closed without stopping the running backend.
+    const omitted = fixture({ verifyStateCompat: undefined })
+    const omittedRes = await omitted.strategy.apply()
+    expect(omittedRes).toMatchObject({
+      ok: false,
+      error: 'state_compat_unverified',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(omitted.events).toEqual(['check', 'download'])
+
+    // Throwing verifier fails closed and drops stale prepared entry when cached file is gone.
+    const throwing = fixture({
+      verifyStateCompat: vi.fn(async () => {
+        throw new Error('probe crashed')
+      })
+    })
+    vi.mocked(throwing.deps.updater.downloadUpdate).mockImplementationOnce(async () => {
+      throwing.events.push('download')
+
+      return ['/nonexistent/Hermes-0.99.1.AppImage']
+    })
+    await throwing.strategy.prepare()
+    expect(throwing.strategy.preparedVersion()).toBe('0.99.1')
+    const throwRes = await throwing.strategy.apply()
+    expect(throwRes).toMatchObject({ ok: false, error: 'state_compat_unverified' })
+    expect(throwing.strategy.preparedVersion()).toBeUndefined()
+    expect(throwing.events).toEqual(['check', 'download', 'check'])
   })
 })
 

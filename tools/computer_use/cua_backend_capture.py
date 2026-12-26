@@ -9,10 +9,12 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
+from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
@@ -143,6 +145,19 @@ def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
 
 def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WINDOW_NAMES) -> bool:
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
+
+
+def _wait_receipt(out: dict[str, Any]) -> Optional[bool]:
+    """Only an explicit unsupported/refused result can switch to the legacy check."""
+    result = out.get("structuredContent")
+    receipt = result.get("steps") if isinstance(result, dict) else None
+    if receipt is None and isinstance(result, dict) and result.get("code") in ("not_allowed", "unsupported"):
+        return None
+    if out.get("isError") is True and not receipt:
+        raise RuntimeError(out.get("data") or "cua-driver run_steps failed")
+    return (isinstance(result, dict) and out.get("isError") is not True and isinstance(receipt, list) and len(receipt) == 1
+            and isinstance(receipt[0], dict) and receipt[0].get("tool") == "wait_for"
+            and result.get("ok") is True and receipt[0].get("ok") is True)
 
 
 class _CaptureMixin:
@@ -333,11 +348,28 @@ class _CaptureMixin:
                 and all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
                 and all(accepts("get_window_state", k, v) for k, v in read.items()))
 
+    def _native_wait(self, pid: int, window_id: int, label: str) -> Optional[bool]:
+        """None means no event wait was available. Never retry an uncertain outcome."""
+        args = {"session": self._session_id, "pid": pid, "window_id": window_id,
+                "steps": [{"wait_for": {"name": label, "timeout_ms": 1500}}]}
+        if not self._session.supports_event_wait(args):
+            return None
+        with self._disarming():
+            out = self._session.call_tool("run_steps", args)
+            return _wait_receipt(out)
+
     def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
-        """Wait on this window only. A substring hit wakes us; it is never an input target."""
-        out = self._call_capture_tool("verify_state", self._wait_args(pid, window_id, label))
-        result = out.get("structuredContent")
-        if not isinstance(result, dict) or result.get("status") != "satisfied" or result.get("stable") is not True:
+        """A wake is not a target. Only an unsupported check may fall back, within one budget."""
+        args = self._wait_args(pid, window_id, label)
+        started = time.monotonic()
+        satisfied = self._native_wait(pid, window_id, label)
+        if satisfied is None:
+            args["timeout_ms"] -= int((time.monotonic() - started) * 1000)
+            if args["timeout_ms"] > 0:
+                out = self._call_capture_tool("verify_state", args)
+                result = out.get("structuredContent")
+                satisfied = isinstance(result, dict) and result.get("status") == "satisfied" and result.get("stable") is True
+        if not satisfied:
             self._clear_active_target()
             raise ValueError("Control not confirmed before refresh; inspect the current window")
 

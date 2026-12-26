@@ -186,6 +186,32 @@ class TestContinuationCeilingWedge:
         assert "second turn partial" in result2["final_response"]
         assert "and the rest." in result2["final_response"]
 
+    def test_second_output_limit_cut_asks_for_a_short_finish(self, loop_agent):
+        """Asking for "the rest" on every attempt invites another full-length
+        answer, which hits the same limit until the attempts run out."""
+        from session_rules.turns import is_runtime_user_text
+        from tests.agent.test_run_agent import _mock_response
+
+        create = loop_agent.client.chat.completions.create
+        create.side_effect = [
+            _mock_response(content="Chapter one. ", finish_reason=FINISH_REASON_LENGTH),
+            _mock_response(content="Chapter two. ", finish_reason=FINISH_REASON_LENGTH),
+            _mock_response(content="The end.", finish_reason="stop"),
+        ]
+        result = _run(loop_agent, "write me a long report")
+
+        first, second = (call.kwargs["messages"][-1] for call in create.call_args_list[1:])
+        assert first["role"] == second["role"] == "user"
+        assert "Continue exactly where you left off" in first["content"]
+        assert "Continue exactly where you left off" not in second["content"]
+        assert "short closing answer" in second["content"]
+        # Compaction must not mistake the nudge for something the user typed.
+        assert is_runtime_user_text(second["content"])
+        # Text that already arrived stays in the reply.
+        assert result["completed"] is True
+        for part in ("Chapter one.", "Chapter two.", "The end."):
+            assert part in result["final_response"]
+
 
 class TestTruncatedPartJoining:
     """#78577 — parts joined with no separator glued text together."""

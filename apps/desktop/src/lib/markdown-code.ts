@@ -242,6 +242,12 @@ export function shikiLanguageForFilename(path: string | undefined): string {
   return SHIKI_LANGUAGE_BY_EXTENSION[filenameExtToken(path)] || ''
 }
 
+/** Prose files (`.txt`, Markdown, anything without a grammar) soft-wrap in the
+ *  file preview and its editor; code keeps its line shape and scrolls sideways. */
+export function wrapsLongLines(language: string): boolean {
+  return ['', 'markdown', 'mdx', 'text'].includes(language)
+}
+
 function proseLineCount(body: string): number {
   return body.split('\n').filter(line => {
     const trimmed = line.trim()

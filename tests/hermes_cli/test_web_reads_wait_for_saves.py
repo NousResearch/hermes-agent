@@ -201,6 +201,19 @@ def test_a_skill_edit_its_scan_rejects_is_never_shown(client, pool, pause, monke
     assert "kept" in str(seen) and "rejected" not in str(seen)
 
 
+def test_a_skill_keeps_its_name_while_a_rename_is_rejected(client, pool, pause, monkeypatch):
+    from tools import skill_manager_tool
+    skill = get_hermes_home() / "skills" / "folder" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    text = "---\nname: {}\ndescription: d\n---\nbody\n"
+    skill.write_text(text.format("demo"), encoding="utf-8")
+    pause(skill_manager_tool, "_security_scan_skill", result="Security scan blocked this skill")
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(  # asserts a 200, not a 404
+        "/api/skills/content", json={"name": "demo", "content": text.format("other")}), "/api/skills/content?name=demo")
+    assert saved.status_code == 400
+    assert seen["content"] == text.format("demo")
+
+
 def test_reads_run_together_and_a_save_waits_for_them(pool):
     gate, together, leave = SaveGate(), threading.Barrier(2), threading.Event()
     order = []

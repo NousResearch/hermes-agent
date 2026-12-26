@@ -612,11 +612,11 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 async def get_skill_content(name: str, profile: Optional[str] = None, path: Optional[str] = None):
     """Raw SKILL.md text for the dashboard editor."""
     def _read():
-        skill_dir = _resolve_managed_skill(name, path)
-        if skill_dir is None:
-            raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
-        skill_md = skill_dir / "SKILL.md"
-        with SAVE_GATE.read():  # not an edit its security scan is about to undo
+        with SAVE_GATE.read():  # not an edit (a rename included) its security scan is about to undo
+            skill_dir = _resolve_managed_skill(name, path)
+            if skill_dir is None:
+                raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
+            skill_md = skill_dir / "SKILL.md"
             if not skill_md.exists():
                 raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
             try:

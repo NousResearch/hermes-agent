@@ -19,6 +19,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from gateway.session_context import bound_session_key
 from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
@@ -169,18 +170,25 @@ def _workspace_volume_taken() -> bool:
     return _container_mount_taken(specs, "/workspace")
 
 
-def _task_workspace_roots(task_id: str) -> list[Path]:
-    """Use the same mount source and sandbox directory as this task's Docker terminal."""
-    from gateway.platforms.base import _resolve_path
-    from terminal_backends.environment import get_sandbox_dir
-    from terminal_backends.path_utils import sanitize_task_id_for_path
-    from tools.terminal_tool import _resolve_config_cwd, _resolve_container_task_id, _resolve_task_host_cwd
+def _task_cwd_mount(task_id: str | None) -> list[Path]:
+    """The host dir this task's Docker terminal binds as its cwd, or nothing."""
+    from tools.terminal_tool import _resolve_config_cwd, _resolve_task_host_cwd
 
     _, launch_cwd = _resolve_config_cwd("docker", True)
     source = _resolve_task_host_cwd({
         "env_type": "docker", "docker_mount_cwd_to_workspace": True, "host_cwd": launch_cwd,
     }, task_id)
-    if source and (mounted := _mounted_workspace_cwd(source)):
+    return _mounted_workspace_cwd(source) if source else []
+
+
+def _task_workspace_roots(task_id: str) -> list[Path]:
+    """Use the same mount source and sandbox directory as this task's Docker terminal."""
+    from gateway.platforms.base import _resolve_path
+    from terminal_backends.environment import get_sandbox_dir
+    from terminal_backends.path_utils import sanitize_task_id_for_path
+    from tools.terminal_tool import _resolve_container_task_id
+
+    if mounted := _task_cwd_mount(task_id):
         return mounted
     name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
     try:
@@ -232,17 +240,44 @@ def _default_docker_workspace_host_roots(
     return roots
 
 
+def _bridge_terminal_env() -> None:
+    """In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
+    TERMINAL_* env yet; the bridge is idempotent."""
+    with contextlib.suppress(Exception):
+        from tools.terminal_tool import _ensure_terminal_env_bridged
+        _ensure_terminal_env_bridged()
+
+
+def sandbox_host_roots(
+    session_key: str = "", terminal_task_id: str | None = None, card_workspace: str = "",
+) -> list[Path] | None:
+    """Host folders shared with an agent whose terminal is sandboxed: the ``browser_exec`` workspaces
+    (that tool runs on this host) and Docker's mounts. None when the terminal runs on this host.
+    ``card_workspace`` is a kanban card's folder, the cwd its worker's container mounted."""
+    from gateway.platforms.base import _credential_home_roots, _docker_env_active, _resolve_path
+    from terminal_backends.credential_files import _skill_dir_roots
+
+    _bridge_terminal_env()
+    tenv, _persistent = _scope()
+    if tenv("TERMINAL_ENV", "").strip().lower() in ("", "local"):
+        return None
+    roots = [home / "cache" / "browser-use" / "workspace" for home in _credential_home_roots()]
+    if _docker_env_active():
+        roots += [host for host, _ in docker_media_mounts(Path("/workspace"), session_key or bound_session_key(), "", "", terminal_task_id)]
+        roots += [host for host, _ in _skill_dir_roots("")]
+        if _cwd_mount_enabled():  # bound beside a volume that owns /workspace, too
+            roots += _task_cwd_mount(terminal_task_id or bound_terminal_task())
+            roots += _mounted_workspace_cwd(card_workspace) if card_workspace else []
+    return [root for host in roots if (root := _resolve_path(host)) is not None]
+
+
 def docker_media_mounts(
     candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
 ) -> list[tuple[Path, Path]]:
     """Explicit and inferred host-to-container mounts, in lookup order."""
     from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
 
-    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
-    # TERMINAL_* env yet; the bridge is idempotent.
-    with contextlib.suppress(Exception):
-        from tools.terminal_tool import _ensure_terminal_env_bridged
-        _ensure_terminal_env_bridged()
+    _bridge_terminal_env()
     mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
     mounted = {c.as_posix() for _, c in mounts}
     # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.

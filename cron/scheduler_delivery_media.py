@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
+import functools
 from pathlib import Path
+
+from terminal_backends.terminal_scope import bind_terminal_task
 
 # Audio routing is centralized in gateway.platforms.base.should_send_media_as_audio().
 _VIDEO_EXTS = frozenset({'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'})
 _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
+
+
+def delivers_as_run(deliver):
+    """Deliver as the job run's terminal task (``_CronRunScope.task_id``), so a file is judged by the
+    folders that run's sandbox mounted. The run's own binding ended with it."""
+    @functools.wraps(deliver)
+    def bound(job, *args, **kwargs):
+        with bind_terminal_task(f"cron:{job.get('id')}:{job.get('execution_id')}"):
+            return deliver(job, *args, **kwargs)
+    return bound
 
 
 def _send_media_via_adapter(

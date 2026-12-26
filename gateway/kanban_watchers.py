@@ -26,6 +26,7 @@ from gateway.kanban_watchers_common import (
     logger,
 )
 from gateway.kanban_watchers_notifier import _KanbanNotification, _notifier_collect
+from gateway.media_policy import report_refused_attachments
 from gateway.kanban_watchers_dispatcher import (
     _KanbanDispatcher,
     _log_spawn_results,
@@ -183,7 +184,10 @@ class GatewayKanbanWatchersMixin:
             return
 
         from gateway.platforms.base import BasePlatformAdapter
-        candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
+        dropped: list[dict] = []
+        candidates = BasePlatformAdapter.filter_local_delivery_paths(
+            candidates, dropped=dropped, card_workspace=getattr(task, "workspace_path", None) or "")
+        await report_refused_attachments(adapter, chat_id, dropped, metadata)
         if not candidates:
             return
 

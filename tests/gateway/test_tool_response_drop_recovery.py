@@ -153,7 +153,7 @@ class TestRecoveryDoesNotLeakMediaFragments:
         monkeypatch.setattr(
             type(adapter),
             "filter_media_delivery_paths",
-            staticmethod(lambda m, session_key="": []),
+            staticmethod(lambda m, **_kw: []),
         )
 
         event = _make_event(Platform.DISCORD)

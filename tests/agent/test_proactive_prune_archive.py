@@ -217,11 +217,13 @@ def _use_home(monkeypatch, path):
     return path
 
 
+@pytest.mark.platforms("any")
 def test_archive_list_resolves_the_display_home_once_and_follows_a_home_change(tmp_path, monkeypatch):
     import hermes_constants
     from tools.results import ARCHIVE_LIST_HEADING, archive_list_for_summary
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
     real, calls = hermes_constants.display_hermes_home, []
     monkeypatch.setattr(hermes_constants, "display_hermes_home", lambda *a: calls.append(1) or real(*a))
@@ -234,11 +236,13 @@ def test_archive_list_resolves_the_display_home_once_and_follows_a_home_change(t
         assert len(calls) == 1  # not once per archive
 
 
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("inside_user_home", [True, False])
 def test_each_write_names_the_home_it_was_saved_in(tmp_path, monkeypatch, inside_user_home):
     from tools.results import write_pruned_original
 
     monkeypatch.setenv("HOME", str(tmp_path if inside_user_home else tmp_path / "user"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path if inside_user_home else tmp_path / "user"))
     monkeypatch.setenv("TERMINAL_ENV", "local")
     for folder in ("one", "two", "one"):
         home = _use_home(monkeypatch, tmp_path / folder)
@@ -248,11 +252,13 @@ def test_each_write_names_the_home_it_was_saved_in(tmp_path, monkeypatch, inside
         assert Path(os.path.expanduser(stub_path)).read_text() == f"body {folder}"
 
 
+@pytest.mark.platforms("any")
 def test_a_home_switched_right_after_the_save_does_not_lose_the_pointer(tmp_path, monkeypatch):
     """A host that swaps HERMES_HOME in the process env between turns can do so while another thread archives."""
     from tools import results
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
     _use_home(monkeypatch, tmp_path / "one")
     real = results._write_to_spillover

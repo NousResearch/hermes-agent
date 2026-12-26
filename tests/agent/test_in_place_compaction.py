@@ -10,13 +10,12 @@ exactly as before.
 """
 
 import os
-import tempfile
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
+from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -63,12 +62,11 @@ def _seed(db, sid, title, n=8):
 
 
 class TestInPlaceCompaction:
-    def test_in_place_keeps_same_session_id(self):
+    def test_in_place_keeps_same_session_id(self, tmp_path):
         """In-place mode: id unchanged, no child row, no rename, history kept."""
         from agent.conversation_compression import compress_context
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_120000_aaaaaa"
             _seed(db, sid, "my-research")
             agent = _make_agent(db, sid, in_place=True)
@@ -130,13 +128,12 @@ class TestInPlaceCompaction:
             assert len(compressed) == 2
 
 
-    def test_rotation_still_preflushes(self):
+    def test_rotation_still_preflushes(self, tmp_path):
         """Rotation MUST pre-flush so current-turn messages survive in the
         preserved old (parent) session before it is ended (#47202)."""
         from agent.conversation_compression import compress_context
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             _seed(db, "rot_flush", "f")
             agent = _make_agent(db, "rot_flush", in_place=False)
             calls = {"n": 0}
@@ -151,14 +148,13 @@ class TestInPlaceCompaction:
 
 
 class TestRotationFallbackWhenFlagOff:
-    def test_rotation_when_flag_off(self):
+    def test_rotation_when_flag_off(self, tmp_path):
         """Rotation is now the OPT-OUT fallback (default flipped to in-place in
         #38763). With in_place=False explicitly set, legacy rotation is
         unchanged — forks a renamed continuation session."""
         from agent.conversation_compression import compress_context
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_130000_bbbbbb"
             _seed(db, sid, "my-research")
             agent = _make_agent(db, sid, in_place=False)
@@ -203,11 +199,10 @@ class TestInPlaceAntiGrowthGuard:
     hygiene "compressed" 426 -> 426 msgs, ~379,216 -> ~687,888 tokens and
     durably persisted the growth."""
 
-    def test_in_place_refuses_growing_compression(self):
+    def test_in_place_refuses_growing_compression(self, tmp_path):
         from agent.conversation_compression import compress_context
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_antigrow"
             _seed(db, sid, "grow")
             agent = _make_agent(db, sid, in_place=True)
@@ -305,13 +300,12 @@ class TestInPlaceAntiGrowthGuard:
         assert agent.context_compressor.get_active_compression_failure_cooldown()
         assert agent_interface(agent).coordination.get_compression_lock_holder(session_id=sid) is None
 
-    def test_in_place_salvages_near_break_even_growth(self):
+    def test_in_place_salvages_near_break_even_growth(self, tmp_path):
         """Fat retained tool output + todo state should be salvaged and committed."""
         from agent.conversation_compression import compress_context
         from agent.model_metadata import estimate_messages_tokens_rough
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260819_salvage"
             _seed(db, sid, "salvage")
             agent = _make_agent(db, sid, in_place=True)
@@ -368,10 +362,9 @@ class TestCompactedTurnsStaySearchable:
     rewind/undo rows (active=0, compacted=0) must stay hidden. The two share
     the active flag but are distinguished by the compacted flag."""
 
-    def test_compacted_turns_found_by_default_search(self):
+    def test_compacted_turns_found_by_default_search(self, tmp_path):
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_search"
             seed_session(db, sid, "cli", model="test/model")
             for r, c in [
@@ -402,12 +395,11 @@ class TestCompactedTurnsStaySearchable:
             # Live context still excludes them.
             assert len(conversation(db, sid)) == 2
 
-    def test_rewound_turns_stay_hidden(self):
+    def test_rewound_turns_stay_hidden(self, tmp_path):
         """Rewind/undo (active=0, compacted=0) must NOT leak into default
         search — the distinction the compacted flag preserves."""
 
-        with tempfile.TemporaryDirectory() as tmp:
-            db = storage_handle(Path(tmp))
+        with open_persistence(profile_scope(home=tmp_path)) as db:
             sid = "20260619_undo"
             seed_session(db, sid, "cli", model="test/model")
             seed_messages(db, sid, {"role": "user", "content": "ZEBRAWORD remember this"},

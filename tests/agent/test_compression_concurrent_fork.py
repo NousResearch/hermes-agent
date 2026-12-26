@@ -1848,6 +1848,8 @@ def test_hard_stop_waits_for_commit_already_admitted(tmp_path: Path) -> None:
     agent = _build_agent_with_db(db, session_id)
     agent.compression_in_place = True
     agent._cached_system_prompt = "sys"
+    # Keep workspace Git and environment probes out of the wait for commit admission.
+    agent._build_system_prompt = MagicMock(return_value="sys")
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     commit_started = threading.Event()
     allow_commit = threading.Event()
@@ -1890,9 +1892,7 @@ def test_hard_stop_waits_for_commit_already_admitted(tmp_path: Path) -> None:
     assert not compression.is_alive()
     assert not stop.is_alive()
     assert stop_returned.is_set()
-    assert compression_result["value"][0][0]["content"] == (
-        "[CONTEXT COMPACTION] summary"
-    )
+    assert compression_result["value"][0][0]["content"] == "[CONTEXT COMPACTION] summary"
     assert agent._hard_interrupt_requested.is_set()
     assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
 

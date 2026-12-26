@@ -89,6 +89,7 @@ def test_a_single_line_txt_archive_reads_back_completely(home):
     assert "".join(seen) == body
 
 
+@pytest.mark.platforms("any")
 def test_an_archive_whose_bytes_differ_on_disk_is_discarded(home):
     """Same size, different bytes: a size check passes it, the byte comparison does not."""
     from tools import results as trs
@@ -97,7 +98,7 @@ def test_an_archive_whose_bytes_differ_on_disk_is_discarded(home):
 
     def corrupt(path):
         data = real_read(path)
-        return data[:-1] + b"?" if "cache/pruned" in str(path) else data
+        return data[:-1] + b"?" if "cache/pruned" in path.as_posix() else data
 
     with patch.object(Path, "read_bytes", corrupt):
         assert trs.write_pruned_original("exact body " * 50, "s1", "terminal", "call_1") is None

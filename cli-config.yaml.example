@@ -446,6 +446,13 @@ kanban:
 #   - Gateway/messaging/cron: Uses terminal.cwd here; legacy .env cwd values are deprecated
 cron:
   catch_up_missed: true  # False skips past-grace recurring misses after planned downtime.
+  # Narrow, default-OFF pause delegation for trusted plugins running inside a specific cron job.
+  # Maps exact authenticated caller job IDs to distinct exact target job IDs that caller may pause
+  # via the scoped-pause plugin API without enabling cron.allow_agent_scheduling. Always quote
+  # job IDs in YAML (all-digit or hex-scientific IDs parse as numbers if unquoted and fail closed):
+  # scoped_pause_targets:
+  #   "auditor-job-id":
+  #     - "temporary-poll-job-id"
 
 terminal:
   backend: "local"

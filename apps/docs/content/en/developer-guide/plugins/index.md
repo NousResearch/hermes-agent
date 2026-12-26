@@ -2759,6 +2759,65 @@ def register(ctx):
     ctx.register_hook("post_llm_call", on_post_llm_call)
 ```
 
+#### Scoped compare-and-pause for an explicitly allowed cron target
+
+Trusted plugins that audit a temporary poll job from a recurring cron job can pause that specific
+target without enabling `cron.allow_agent_scheduling`, when the operator explicitly allows the pair
+in `cron.scoped_pause_targets` (`{caller_job_id: [target_job_id, ...]}`):
+
+- `ctx.cron_scoped_pause_targets()` / `scoped_pause_targets()` returns the exact target IDs
+  authorized for the currently executing cron job in this profile, or `()` outside an authenticated
+  cron run, inside a delegated child, on profile mismatch, or when the policy is unset, unreadable,
+  or malformed.
+- `ctx.inspect_scoped_cron_pause_target(target_job_id)` / `inspect_scoped_pause_target(target_job_id)`
+  returns a frozen `ScopedPauseTargetSnapshot` (containing only sanitized, secret-free metadata and
+  an opaque `revision` hash — never prompts, names, scripts, delivery targets, chat IDs, errors, or
+  secrets), or `None` if no job with that exact ID exists.
+- `ctx.pause_scoped_cron_target(target_job_id, expected_revision=..., reason=...)` /
+  `pause_scoped_cron_target(target_job_id, expected_revision=..., reason=...)` acquires the target's
+  fire fence and store lock, re-reads the exact ID repair-free, and pauses the job **only** when it
+  is not running, claimed, mid-dispatch, terminal, or ambiguous, and its stored `revision` still
+  matches `expected_revision`. It never cancels an active run and never grants any other scheduling
+  action. Authority is scoped per caller cron job ID (not per plugin ID), and job IDs in
+  `cron.scoped_pause_targets` must be quoted exact strings (no `${VAR}` expansion). Failures raise
+  `ScopedPauseDeniedError` (subclass of `PermissionError`, with `.reason`) or
+  `ScopedPauseConflictError` (subclass of `RuntimeError`, with `.reason`), preserved across
+  `plugins.isolation: host`; passing a non-string `reason` raises `ValueError`.
+
+Completion assessment belongs in your trusted plugin code — never rely on silence, elapsed age, or
+a merge event alone. Always capture a snapshot before checking positive objective and required
+delivery evidence, then pass that exact `snapshot.revision` to `pause_scoped_cron_target` so any
+concurrent edit, replacement, or newly started run aborts the pause cleanly:
+
+```python
+from cron.plugin_api import ScopedPauseConflictError, ScopedPauseDeniedError
+
+def register(ctx):
+    def audit_and_pause_if_complete(**kwargs):
+        for target_id in ctx.cron_scoped_pause_targets():
+            snap = ctx.inspect_scoped_cron_pause_target(target_id)
+            if snap is None or snap.active or snap.state != "scheduled":
+                continue
+            # Require positive completion evidence and verified required delivery in trusted code
+            # (never pause on silence, age, or merge alone).
+            if not (
+                snap.last_status == "ok"
+                and not snap.last_delivery_unverified
+                and verify_positive_objective_and_delivery(target_id, snap)
+            ):
+                continue
+            try:
+                ctx.pause_scoped_cron_target(
+                    target_id,
+                    expected_revision=snap.revision,
+                    reason="Objective and required delivery verified.",
+                )
+            except (ScopedPauseDeniedError, ScopedPauseConflictError):
+                pass  # policy changed, target edited/replaced, or a run started concurrently
+
+    ctx.register_hook("post_llm_call", audit_and_pause_if_complete)
+```
+
 ### Reconcile an agent's platforms in a running gateway [#reconcile-a-profiles-platforms-in-a-running-gateway]
 
 After your plugin changes an agent's platform setup (a dashboard route that pairs or unpairs a device, for example), `hermes_cli.gateway_platform_live.reconcile_running_gateway_platforms(profile_name, home, *, timeout=15.0)` asks the running gateway that serves the agent to start, restart or stop that agent's adapters now instead of at its next restart. It is what the dashboard's messaging save and `hermes config set` call. `profile_name` is the agent's name (`"default"` for the default agent) and `home` its Hermes home, as a `str` or `Path` (`~` and environment variables are expanded and a relative path is made absolute). An agent that a multiplexing gateway serves is reconciled through that gateway, whichever agent hosts it; any other agent through its own. It returns the gateway's answer as a dict (`changed`, `started`, `restarted`, `stopped`, `pending`, `platforms` and related keys), or `None` when no gateway answered or the gateway is too old to know the request. It never raises for an absent gateway. `timeout` is the socket timeout for each operation on the control socket, not a total wall-clock cap: a gateway that answers slowly in pieces, plus the lookup of a multiplexing gateway before the request, can take longer. Call it from a worker thread in async code.

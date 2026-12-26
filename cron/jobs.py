@@ -316,27 +316,27 @@ def _jobs_lock():
         # shrink-merge parse when the file provably hasn't changed. Reset on entry/exit so stale
         # stamps from unlocked loads or prior sections can never suppress a needed merge.
         # See #80703.
-        _jobs_lock_state.load_stamp = None
+        _jobs_lock_state.load_stamp, _jobs_lock_state.cross_process = None, False
         lock_fd = None
         try:
             try:
                 ensure_dirs()
                 lock_fd = open(_jobs_lock_file(), "a+", encoding="utf-8-sig")
                 lock_fd.seek(0)
-                if _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS) is False:
+                acquired = _acquire_flock(lock_fd, _JOBS_LOCK_TIMEOUT_SECONDS)
+                if acquired is False:
                     logger.error(
-                        "Timed out after %.0fs waiting for the cron "
-                        "jobs lock (%s) — another process is holding "
-                        "it. Proceeding with in-process locking only "
-                        "so the scheduler stays alive (#60703).",
+                        "Timed out after %.0fs waiting for the cron jobs lock (%s) — another process is holding it. "
+                        "Proceeding with in-process locking only so the scheduler stays alive (#60703).",
                         _JOBS_LOCK_TIMEOUT_SECONDS, _jobs_lock_file())
                     with contextlib.suppress(OSError):
                         lock_fd.close()
                     lock_fd = None
+                else:
+                    _jobs_lock_state.cross_process = bool(acquired)
             except OSError as e:
                 # A locking failure must never take down cron writes — in-process lock still held.
-                logger.warning("jobs.json cross-process lock unavailable (%s); "
-                               "proceeding with in-process lock only", e)
+                logger.warning("jobs.json cross-process lock unavailable (%s); proceeding with in-process lock only", e)
             try:
                 yield
             finally:
@@ -344,7 +344,7 @@ def _jobs_lock():
                     _release_flock(lock_fd)
         finally:
             _jobs_lock_state.depth = 0
-            _jobs_lock_state.load_stamp = None
+            _jobs_lock_state.load_stamp, _jobs_lock_state.cross_process = None, False
 
 
 @contextlib.contextmanager

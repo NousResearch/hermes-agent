@@ -27,5 +27,19 @@ export const enPersonalities: PersonalitiesTranslations = {
   deleteTitle: name => `Delete the ${name} personality?`,
   deleteDescription: 'If it is selected, new chats go back to no personality.',
   deleteUnsupported:
-    'This agent can’t delete personalities from here: its Hermes is older, or a package manager manages its config. Remove the entry where its config is kept.'
+    'This agent can’t delete personalities from here: its Hermes is older, or a package manager manages its config. Remove the entry where its config is kept.',
+  responseStyle: {
+    title: 'Response style',
+    scope: p => `Applies to ${p} · new chats only`,
+    reset: 'Reset',
+    resetLabel: 'Reset response style to default',
+    updateRequired: 'Update Hermes to use response styles. This version saves them but does not apply them to chats.',
+    levels: { less: 'Less', default: 'Default', more: 'More' },
+    traits: {
+      warmth: { label: 'Warmth', hint: 'How friendly and personal replies sound' },
+      enthusiasm: { label: 'Enthusiasm', hint: 'How much energy and excitement replies show' },
+      formatting: { label: 'Formatting', hint: 'How much replies use headings and lists' },
+      emoji: { label: 'Emoji', hint: 'How often replies use emoji' }
+    }
+  }
 }

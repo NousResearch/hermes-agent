@@ -953,6 +953,7 @@ function ConfigSettingsInner({
           enumOptions={enumOptionsFor(key, getNested(config, key), config)}
           onConfigChange={updateConfig}
           profile={hostScope()}
+          profileName={scopeProfile}
           schema={field}
           schemaKey={key}
           value={configFieldValue(config, key)}

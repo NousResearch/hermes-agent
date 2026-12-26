@@ -29,4 +29,19 @@ export interface PersonalitiesTranslations {
   deleteDescription: string
   /** Shown instead of a working Delete when the agent's backend cannot remove a config entry. */
   deleteUnsupported: string
+  /** The Response style controls under the picker (`display.response_style.*`). */
+  responseStyle: ResponseStyleTranslations
+}
+
+export interface ResponseStyleTranslations {
+  title: string
+  /** Names the profile the controls write to; they reach new chats only. */
+  scope: (profile: string) => string
+  reset: string
+  /** Accessible name of the reset button (its visible text is just `reset`). */
+  resetLabel: string
+  /** Shown instead of the controls when the runtime does not apply response styles. */
+  updateRequired: string
+  levels: { less: string; default: string; more: string }
+  traits: Record<'warmth' | 'enthusiasm' | 'formatting' | 'emoji', { label: string; hint: string }>
 }

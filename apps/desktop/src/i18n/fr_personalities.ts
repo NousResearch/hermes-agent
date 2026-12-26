@@ -28,5 +28,19 @@ export const frPersonalities: PersonalitiesTranslations = {
   deleteTitle: name => `Supprimer la personnalité ${name} ?`,
   deleteDescription: 'Si elle est sélectionnée, les nouvelles discussions repartent sans personnalité.',
   deleteUnsupported:
-    'Cet agent ne peut pas supprimer de personnalités ici : son Hermes est plus ancien, ou un gestionnaire de paquets gère sa configuration. Retirez l’entrée là où sa configuration est conservée.'
+    'Cet agent ne peut pas supprimer de personnalités ici : son Hermes est plus ancien, ou un gestionnaire de paquets gère sa configuration. Retirez l’entrée là où sa configuration est conservée.',
+  responseStyle: {
+    title: 'Style de réponse',
+    scope: p => `S’applique à ${p} · nouvelles discussions uniquement`,
+    reset: 'Réinitialiser',
+    resetLabel: 'Rétablir le style de réponse par défaut',
+    updateRequired: 'Mettez à jour Hermes pour utiliser les styles de réponse. Cette version les enregistre sans les appliquer aux discussions.',
+    levels: { less: 'Moins', default: 'Par défaut', more: 'Plus' },
+    traits: {
+      warmth: { label: 'Chaleur', hint: 'Le ton amical et personnel des réponses' },
+      enthusiasm: { label: 'Enthousiasme', hint: 'L’énergie et l’enthousiasme des réponses' },
+      formatting: { label: 'Mise en forme', hint: 'L’usage des titres et des listes dans les réponses' },
+      emoji: { label: 'Emoji', hint: 'La fréquence des emoji dans les réponses' }
+    }
+  }
 }

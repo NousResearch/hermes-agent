@@ -40,6 +40,100 @@ def _make_agent(**overrides):
     return SimpleNamespace(**base)
 
 
+def test_profile_style_choices_match_desktop_after_loading_config(tmp_path, monkeypatch):
+    from agent.agent_init import _apply_display_config
+    from hermes_cli.config import load_config
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "display:\n  response_style:\n    warmth: more\n    enthusiasm: LESS\n"
+        "    formatting: ' more '\n    emoji: ' LESS '\n", encoding="utf-8",
+    )
+    agent = _make_agent(skip_context_files=True)
+    _apply_display_config(agent, load_config(), "cli")
+    assert agent._response_style == (
+        "Response style: Use a warmer tone. Be more understated. Use more headings and lists. Use fewer emoji."
+    )
+
+
+def test_cold_rebuild_uses_saved_style_before_any_turn(tmp_path):
+    from agent.agent_init import _apply_display_config
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
+
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        old = _make_agent(skip_context_files=True)
+        _apply_display_config(old, {"display": {"response_style": {"emoji": "less"}}}, "cli")
+        saved = build_system_prompt_parts(old)["volatile"]
+        handle.sessions.create(NewSession(session_id=SessionId("style-cold"), source="cli", system_prompt=saved))
+        agent = _make_agent(skip_context_files=True, session_id="style-cold", _session_db=handle,
+                            persistence=handle)
+        _apply_display_config(agent, {"display": {"response_style": {"emoji": "more"}}}, "cli")
+        assert old._response_style in build_system_prompt_parts(agent)["volatile"]
+    finally:
+        handle.close()
+
+
+def test_new_chat_on_reused_agent_resolves_current_profile_once(tmp_path, monkeypatch):
+    from run_agent import AIAgent
+    from tests.agent.test_session_reset_fix import _make_minimal_agent
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    path.write_text("display:\n  response_style:\n    emoji: more\n", encoding="utf-8")
+    agent = _make_minimal_agent()
+    vars(agent)["_response_style"] = "Response style: Use fewer emoji."
+    AIAgent.reset_session_state(agent)
+    fresh = _make_agent(skip_context_files=True, **vars(agent))
+    assert "Response style: Use more emoji." in build_system_prompt_parts(fresh)["volatile"]
+    path.write_text("display: {}\n", encoding="utf-8")
+    assert "Response style: Use more emoji." in build_system_prompt_parts(fresh)["volatile"]
+
+
+def test_response_style_is_independent_of_personality_and_frozen_on_resume():
+    from agent.agent_init import _apply_display_config
+    from agent.system_prompt import restore_response_style
+    from hermes_cli.personality import resolve_ephemeral_system_prompt
+
+    cfg: dict = {"display": {"personality": "editor"}, "personalities": {"editor": "Keep the  double space."}}
+    agent = _make_agent(skip_context_files=True)
+    _apply_display_config(agent, cfg, "cli")
+    before = build_system_prompt_parts(agent)
+    assert agent._response_style == ""
+    traits = {"emoji": "less", "warmth": "default", "formatting": ["more"], "enthusiasm": "custom text"}
+    cfg["display"]["response_style"] = traits
+    fresh = _make_agent(skip_context_files=True)
+    _apply_display_config(fresh, cfg, "cli")
+    styled = build_system_prompt_parts(fresh)
+    assert styled["stable"] == before["stable"]
+    assert "Response style: Use fewer emoji." in styled["volatile"]
+    assert "custom text" not in styled["volatile"]
+    assert resolve_ephemeral_system_prompt(cfg) == "Keep the  double space."
+    assert agent._response_style == ""
+    traits["emoji"] = "default"
+    _apply_display_config(agent, cfg, "cli")
+    assert agent._response_style == ""
+    assert restore_response_style(styled["volatile"]) == fresh._response_style
+    assert restore_response_style(before["volatile"]) == ""
+    assert restore_response_style("Response style: arbitrary text") == ""
+
+
+def test_styled_prompt_keeps_the_identity_trailer_readable():
+    """The style paragraph must not displace the identity trailer that rebuild checks read."""
+    from agent.agent_init import _apply_display_config
+    from agent.surface_switch import identity_line_value
+    from agent.system_prompt import restore_response_style
+
+    agent = _make_agent(skip_context_files=True, model="m-1", provider="p-1", platform="discord")
+    _apply_display_config(agent, {"display": {"response_style": {"emoji": "less", "warmth": "more"}}}, "discord")
+    prompt = build_system_prompt(agent)
+    assert agent._response_style in prompt
+    assert [identity_line_value(prompt, label) for label in ("Model", "Provider", "Platform")] == ["m-1", "p-1", "discord"]
+    assert restore_response_style(prompt) == agent._response_style
+
+
 def _captured_context_cwd(agent):
     """The cwd build_system_prompt_parts hands to build_context_files_prompt."""
     captured = {}

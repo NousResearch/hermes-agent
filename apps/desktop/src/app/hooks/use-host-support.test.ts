@@ -20,8 +20,14 @@ const statusWith = (fields: Partial<StatusResponse>) => fields as StatusResponse
 describe('hostSupportFromStatus', () => {
   it('keeps every control for an older backend or a status that has not answered', () => {
     for (const status of [undefined, null, {}, { version: '0.1' }]) {
-      // Except a removal: a backend that does not name `config_unset` keeps what it is asked to drop.
-      expect(hostSupportFromStatus(status)).toEqual({ configFile: true, configUnset: [], realBrowserProfile: true })
+      // Except a removal: a backend that does not name `config_unset` keeps what it is asked to drop,
+      // and response styles: one that does not name `response_style_traits` saves them unapplied.
+      expect(hostSupportFromStatus(status)).toEqual({
+        configFile: true,
+        configUnset: [],
+        realBrowserProfile: true,
+        responseStyleTraits: []
+      })
     }
   })
 
@@ -29,12 +35,14 @@ describe('hostSupportFromStatus', () => {
     expect(hostSupportFromStatus({ config_file_tooling: false, real_browser_profile: true })).toEqual({
       configFile: false,
       configUnset: [],
-      realBrowserProfile: true
+      realBrowserProfile: true,
+      responseStyleTraits: []
     })
     expect(hostSupportFromStatus({ config_file_tooling: true, real_browser_profile: false })).toEqual({
       configFile: true,
       configUnset: [],
-      realBrowserProfile: false
+      realBrowserProfile: false,
+      responseStyleTraits: []
     })
   })
 })

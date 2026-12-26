@@ -90,6 +90,18 @@ def test_status_advertises_which_blocks_can_be_unset(client):
     assert body["config_unset"] == ["personalities", "agent.personalities"]
 
 
+def test_status_advertises_the_response_style_traits_the_prompt_applies(client):
+    """A client offers a style control only where this runtime turns it into prompt text: each
+    advertised trait must change a new chat's prompt, and every trait the prompt knows is listed."""
+    from agent.system_prompt import response_style
+
+    c, _ = client
+    traits = c.get("/api/status").json()["response_style_traits"]
+    assert traits == ["warmth", "enthusiasm", "formatting", "emoji"]
+    for trait in traits:
+        assert response_style({trait: "less"}) and response_style({trait: "more"})
+
+
 def _effective(path):
     """The config the runtime loads next, read back from disk (not the PUT response)."""
     config_mod._LOAD_CONFIG_CACHE.clear()

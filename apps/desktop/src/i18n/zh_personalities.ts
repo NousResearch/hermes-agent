@@ -27,5 +27,19 @@ export const zhPersonalities: PersonalitiesTranslations = {
   deleteTitle: name => `删除个性 ${name}？`,
   deleteDescription: '如果它已被选中，新对话将恢复为无个性。',
   deleteUnsupported:
-    '此智能体无法在这里删除个性：它的 Hermes 版本较旧，或其配置由包管理器管理。请在保存其配置的位置移除该条目。'
+    '此智能体无法在这里删除个性：它的 Hermes 版本较旧，或其配置由包管理器管理。请在保存其配置的位置移除该条目。',
+  responseStyle: {
+    title: '回复风格',
+    scope: p => `应用于 ${p} · 仅限新对话`,
+    reset: '重置',
+    resetLabel: '将回复风格重置为默认',
+    updateRequired: '请更新 Hermes 以使用回复风格。此版本会保存设置，但不会应用到对话。',
+    levels: { less: '更少', default: '默认', more: '更多' },
+    traits: {
+      warmth: { label: '亲和力', hint: '回复听起来有多友好、多亲切' },
+      enthusiasm: { label: '热情', hint: '回复表现出的活力与热情' },
+      formatting: { label: '格式', hint: '回复使用标题和列表的程度' },
+      emoji: { label: '表情符号', hint: '回复使用表情符号的频率' }
+    }
+  }
 }

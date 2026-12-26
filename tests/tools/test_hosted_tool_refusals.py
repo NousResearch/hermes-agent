@@ -112,6 +112,14 @@ def test_an_mcp_stdio_server_is_not_started_on_the_host(no_spawn):
     assert no_spawn == []
 
 
+def test_an_mcp_headers_command_does_not_run_on_the_host(no_spawn):
+    from tools.mcp.header_command import HeadersCommandError, run_headers_command
+
+    with bind_state(A), pytest.raises(HeadersCommandError, match="hosted agent"):
+        run_headers_command("remote", ["mint-token"])
+    assert no_spawn == []
+
+
 def test_media_delivery_never_attaches_a_host_file(tmp_path):
     from gateway.platforms.base import validate_media_delivery_path
 

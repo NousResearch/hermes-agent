@@ -571,6 +571,7 @@ async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(mo
 
     def _fresh_adapter():
         adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"}))
+        adapter._ws_ready.set()
         monkeypatch.setattr(adapter, "_ws_listener", _idle)
         monkeypatch.setattr(adapter, "_health_monitor", _idle)
         return adapter

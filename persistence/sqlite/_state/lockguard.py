@@ -111,8 +111,56 @@ def _identity(path: str) -> Optional[Identity]:
     return (st.st_dev, st.st_ino)
 
 
-def own_descriptors() -> Optional[list[tuple[int, Identity]]]:
-    """Every ``(fd, (st_dev, st_ino))`` this process holds; None when the fd table is unreadable."""
+_DELETED_SUFFIX = " (deleted)"
+
+
+def _fd_link_matches(fd_dir: str, fd: int, candidate_paths: set[str]) -> bool:
+    """True when ``<fd_dir>/<fd>`` names one of *candidate_paths*; True when the link itself
+    cannot be read (an exotic fd keeps the full-scan behaviour instead of being guessed away).
+
+    ``readlink`` on an fd link is answered by the kernel from the open file description and
+    never touches the backing filesystem, so a stalled FUSE metadata request on an unrelated
+    descriptor (#176294) cannot delay the scan: callers that know which paths they are looking
+    for filter here FIRST and let ``fstat`` run only on the candidates. A `` (deleted)`` suffix
+    is tolerated: the descriptor may still belong to the file whose path was replaced.
+
+    The filter only bites where the kernel resolves fd links at all. Linux does
+    (``/proc/self/fd``, and ``/dev/fd`` when it is the same procfs), so this is a Linux-only
+    speed-up in practice: on macOS/BSD ``readlink("/dev/fd/<n>")`` raises EINVAL, every fd takes
+    the unreadable-link branch below, and the scan degrades to the old full ``fstat`` sweep —
+    conservative, unchanged from before this filter, and no descriptor is ever skipped."""
+    try:
+        target = os.readlink(f"{fd_dir}/{fd}")
+    except OSError:
+        return True
+    target = target.removesuffix(_DELETED_SUFFIX)
+    return target in candidate_paths
+
+
+def _candidate_paths(db_path) -> set[str]:
+    """The path spellings of a descriptor that may belong to ``db_path``: the file itself and
+    its ``-shm``, plus each resolved spelling. The kernel's fd link reports the RESOLVED path,
+    so a symlinked directory component would otherwise miss the real descriptors; ``realpath``
+    costs stats on the database's own paths, which ``_guard_ranges`` already takes. Unrelated
+    files are never resolved — only these two paths are."""
+    base = os.fspath(db_path)
+    paths = {base, base + "-shm"}
+    for path in (base, base + "-shm"):
+        paths.add(os.path.realpath(path))
+    return paths
+
+
+def own_descriptors(candidate_paths: Optional[set[str]] = None) -> Optional[list[tuple[int, Identity]]]:
+    """Every ``(fd, (st_dev, st_ino))`` this process holds; None when the fd table is unreadable.
+
+    With *candidate_paths* — the path spellings of the files being searched for — descriptors
+    whose fd link names none of them are skipped WITHOUT ``fstat`` (see :func:`_fd_link_matches`,
+    #176294: one slow ``fstat`` on an unrelated SSHFS descriptor used to hold the writer mutex
+    for the whole scan). Without candidates every descriptor is ``fstat``ed, as before. The
+    filtering needs a kernel that resolves fd links, so in practice it is a Linux-only speed-up:
+    where ``readlink`` on the fd link raises (macOS/BSD ``/dev/fd``) every descriptor keeps the
+    old full-scan ``fstat``, unchanged from before this filter.
+    """
     for fd_dir in ("/proc/self/fd", "/dev/fd"):
         try:
             names = os.listdir(fd_dir)
@@ -123,6 +171,8 @@ def own_descriptors() -> Optional[list[tuple[int, Identity]]]:
             if not name.isdigit():
                 continue
             fd = int(name)
+            if candidate_paths is not None and not _fd_link_matches(fd_dir, fd, candidate_paths):
+                continue
             try:
                 st = os.fstat(fd)
             except OSError:
@@ -132,10 +182,10 @@ def own_descriptors() -> Optional[list[tuple[int, Identity]]]:
     return None
 
 
-def _own_fds_for(identities: set[Identity]):
+def _own_fds_for(identities: set[Identity], candidate_paths: Optional[set[str]] = None):
     """Yield ``(fd, identity)`` for every descriptor of this process on one of *identities*
     (SQLite's own connection descriptors; the cached header-probe fd too, harmless)."""
-    for fd, ident in own_descriptors() or ():
+    for fd, ident in own_descriptors(candidate_paths) or ():
         if ident in identities:
             yield fd, ident
 
@@ -159,9 +209,10 @@ def hold(db_path, held: Optional[Held] = None) -> Held:
     if not supported():
         return held
     ranges = _guard_ranges(db_path)
+    candidates = _candidate_paths(db_path)
     try:
         with _LOCK:
-            for fd, ident in _own_fds_for(set(ranges)):
+            for fd, ident in _own_fds_for(set(ranges), candidates):
                 start, length = ranges[ident]
                 if _ofd_lock(fd, _F_RDLCK, start, length) and ident not in held:
                     held[ident] = ranges[ident]
@@ -171,7 +222,7 @@ def hold(db_path, held: Optional[Held] = None) -> Held:
     return held
 
 
-def release(held: Held) -> None:
+def release(held: Held, db_path=None) -> None:
     """Drop this handle's claim. The last handle on an inode unlocks the range on every descriptor
     still referencing it. Call BEFORE the handle's own close so SQLite's close-time reset sees only
     real holders: a sibling process's intact locks still refuse the unlink, and a true last close
@@ -180,7 +231,12 @@ def release(held: Held) -> None:
     The OFD copy is swapped back for the POSIX lock SQLite believes it still holds (a stray close
     cancelled the real one): unlocked outright, the still-open connection would let a sibling's
     close take EXCLUSIVE and unlink ``-wal``/``-shm`` under it before its own close runs. SQLite's
-    close upgrades or drops that process-owned lock itself, so a true last close is unaffected."""
+    close upgrades or drops that process-owned lock itself, so a true last close is unaffected.
+
+    *db_path* narrows the descriptor scan the same way :func:`hold` does (#176294): when given,
+    only descriptors whose fd link names that database or its ``-shm`` are ``fstat``ed. Without
+    it the scan covers every descriptor, as before.
+    """
     if not supported() or not held:
         return
     with _LOCK:
@@ -195,8 +251,9 @@ def release(held: Held) -> None:
         held.clear()
         if not to_unlock:
             return
+        candidates = _candidate_paths(db_path) if db_path is not None else None
         try:
-            for fd, ident in _own_fds_for(set(to_unlock)):
+            for fd, ident in _own_fds_for(set(to_unlock), candidates):
                 start, length = to_unlock[ident]
                 _ofd_lock(fd, _F_RDLCK, start, length, cmd=_F_SETLK)  # never refused: our OFD lock excludes writers
                 _ofd_lock(fd, _F_UNLCK, start, length)

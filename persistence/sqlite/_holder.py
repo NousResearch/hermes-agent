@@ -1624,7 +1624,7 @@ class StoreHolder:
                         self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
                     except Exception as exc:  # health: allow BLE001 -- a failed checkpoint at close is logged and the close goes on
                         logger.debug("WAL checkpoint (PASSIVE) at close failed: %s", exc)
-                _lockguard.release(self._wal_lock_guard)  # before the close: see release()
+                _lockguard.release(self._wal_lock_guard, self.db_path)  # before the close: see release()
                 if retire_without_close:
                     self._pin_connection(self._conn)
                     self._conn = None

@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -101,3 +102,44 @@ def test_closing_writer_stays_guarded_until_sqlite_closes(tmp_path, monkeypatch)
     assert in_gap["shm"] == shm, "a sibling's close unlinked -shm under the closing writer"
     assert not os.path.exists(f"{path}-wal"), "the true last close must still end the generation"
     assert _foreign_exclusive_ok(str(path)) and not lg._HANDLES
+
+
+def test_slow_fstat_on_unrelated_fd_does_not_block_the_writer(tmp_path, monkeypatch):
+    """#176294: the guard scan fstat'ed EVERY descriptor of the process before it filtered, so one
+    stalled fstat on an unrelated (SSHFS) fd held the writer mutex for the whole scan and another
+    conversation timed out with WriterMutexTimeout while a checkpoint ran. The scan now readlink-
+    filters first: the unrelated descriptor is never fstat'ed, and the write proceeds within
+    patience while the checkpoint thread is still running."""
+    pin_wal(monkeypatch)
+    db = make_db(tmp_path / "state.db", "s", "seed")
+    require_wal(db)
+    with (tmp_path / "other").open("wb") as other:
+        hit, resume = threading.Event(), threading.Event()
+        real_fstat = os.fstat
+
+        def slow_fstat(fd):
+            if threading.current_thread() is cp and fd == other.fileno():
+                hit.set()
+                resume.wait(5)
+            return real_fstat(fd)
+
+        def write():
+            db._execute_write(
+                lambda c: c.execute("INSERT INTO probe VALUES (1)").rowcount, patience_s=0.25)
+
+        cp = threading.Thread(target=db._try_wal_checkpoint)
+        db._execute_write(lambda c: c.execute("CREATE TABLE probe(n)"))
+        write()
+        monkeypatch.setattr(os, "fstat", slow_fstat)
+        cp.start()
+        try:
+            # Unfixed: the scan fstats the unrelated fd and stalls while holding the writer mutex,
+            # so this write times out. Fixed: the scan skips the descriptor before any fstat and
+            # the write proceeds. Either way the checkpoint must finish and leave the guard intact.
+            hit.wait(0.5)
+            write()  # must not raise WriterMutexTimeout
+        finally:
+            resume.set()
+            cp.join()
+        assert db._wal_lock_guard, "the checkpoint's guard refresh dropped the guard"
+    db.close()

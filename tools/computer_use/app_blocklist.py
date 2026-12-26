@@ -4,9 +4,9 @@ Matching is token-sequence based, not substring: an app name and a pattern are b
 non-alphanumeric runs and a pattern matches only as a consecutive token subsequence. So the default
 pattern ``kraken`` blocks the Kraken trading app ("Kraken", "Kraken Pro") but never GitKraken (one
 token, ``gitkraken``), and ``ledger live`` blocks "Ledger Live" without touching a "Ledger" spreadsheet.
-The denial happens in tool.py before any approval prompt or backend call, like the hard-blocked key
-combos, and like those it governs the computer_use surface only (the terminal is a separate,
-separately-approved surface).
+tool.py checks the requested ``app=`` before any approval prompt or backend call; the backend then checks the
+window it resolved (an alias, an exact pid/window_id or the frontmost one) before reading, raising or arming it.
+This governs the computer_use surface only (the terminal is a separate, separately-approved surface).
 
 Config (config.yaml, ``computer_use``):
 - ``blocked_apps``: list of extra patterns to deny (same token matching).
@@ -91,3 +91,7 @@ def denial(app_name: Any, where: str) -> Optional[str]:
                        "hint": "Sensitive apps (trading, crypto wallets, password managers) are denied by "
                                "default; computer_use.blocked_apps / unblocked_apps in config.yaml adjust the "
                                "list. Do not work around this via another app — ask the user."})
+
+
+class AppBlocked(Exception):
+    """The window a call resolved to belongs to a blocklisted app. ``str()`` is the JSON refusal."""

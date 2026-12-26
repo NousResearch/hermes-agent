@@ -1336,6 +1336,7 @@ class TestCaptureAppFilterNoMatch:
         backend._session.call_tool.side_effect = [
             {"data": "", "images": [], "isError": False,
              "structuredContent": {"windows": windows}},
+            {"data": "", "images": [], "isError": False, "structuredContent": {"apps": []}},  # names the window
             {"data": "✅ Chrome — 0 elements\n", "images": [], "isError": False,
              "structuredContent": None},
         ]
@@ -1344,7 +1345,6 @@ class TestCaptureAppFilterNoMatch:
 
         assert backend._active_pid == 200
         assert backend._active_window_id == 2
-
 
     def test_capture_transport_exception_disarms_prior_target(self):
         from tools.computer_use.cua_backend import CuaDriverBackend

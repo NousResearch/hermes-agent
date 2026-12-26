@@ -733,6 +733,26 @@ class GatewayGoalsMixin:
             event._heartbeat_session_id = sid  # heartbeat's quiet delivery (no typing, chrome or notices)
         return event
 
+    async def _loop_claim_still_valid(self, sid: str, claim: Optional[str], mgr: Any) -> bool:
+        """After an async authorization wait, verify the loop still owns *claim* and is not paused."""
+        from agent.estop import check_paused
+        from hermes_cli.loops import LoopManager
+
+        paused = check_paused("loop", logger)
+        if not claim and not paused:
+            return True
+
+        def _recheck() -> bool:
+            fresh = LoopManager(session_id=sid)
+            if claim and not fresh.owns_tick(claim):
+                return False
+            if paused:
+                (fresh if claim else mgr).abandon_tick(keep_due=True)
+                return False
+            return True
+
+        return bool(await cast("GatewayRunner", self)._run_in_executor_with_context(_recheck))
+
     async def _loop_wakeup_fire_one(
         self, sid: str, state: Any, now: float, warned_no_route: set, profile: Optional[str] = None,
     ) -> None:
@@ -822,6 +842,8 @@ class GatewayGoalsMixin:
                     return
                 if not await self._authorize_source_prepared(source, lambda: self._revived_sender_authorized(source, "loop", sid)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     mgr.abandon_tick()  # nothing ran; re-checked when the next interval is due
+                    return
+                if not await self._loop_claim_still_valid(sid, claim, mgr):
                     return
                 # A slash tick is completed below while its command's turn is only spawned: its claim is
                 # released by then, so the turn carries the empty one (the guard passes it, and its own

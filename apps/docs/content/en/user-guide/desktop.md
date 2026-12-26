@@ -421,7 +421,7 @@ A real terminal lives in the right sidebar, next to the file browser:
 
 **Per-machine terminals.** Each terminal tab runs on the machine it was opened on, and keeps running there
 when you pick another machine in Sessions. **New terminal** (**+** on the terminal rail) opens on the
-machine picked in Sessions. When an SSH machine is registered, the chevron under **+** (or a
+machine picked in Sessions, in the folder of the chat in front. When an SSH machine is registered, the chevron under **+** (or a
 right-click on **+**) opens one on **This device** or any SSH machine, so several hosts can be open
 side by side. A tab shows its machine as a small glyph on its rail square and in its tooltip
 (`zsh · NAS`); This device tabs are labeled only once tabs run on more than one host. URL/token and

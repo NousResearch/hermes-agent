@@ -85,18 +85,29 @@ def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
     return _parse_hooks_block(cfg.get("hooks")) if isinstance(cfg, dict) else []
 
 
+def hook_config_problems(hooks_cfg: Any) -> list[str]:
+    """What is wrong with a ``hooks:`` block, in words: an entry that will not run, or runs differently
+    than written. The runtime only logs these, so a mistyped guard hook looks installed."""
+    problems: list[str] = []
+    specs, _ = _parse_hooks(hooks_cfg, lambda msg, *args: problems.append(msg % args))
+    problems.extend(f"hooks.{s.event}: matcher {s.matcher!r} is not a valid regex, so it only matches a tool with exactly that name"
+                    for s in specs if s.matcher and s.compiled_matcher is None)
+    return problems
+
+
 def _parse_hooks_block(hooks_cfg: Any) -> list[ShellHookSpec]:
     """Normalise ``hooks:`` into specs; malformed entries warn-and-skip, never raise."""
     return _parse_hooks(hooks_cfg)[0]
 
 
-def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
+def _parse_hooks(hooks_cfg: Any, report: Callable[..., None] = logger.warning) -> tuple[list[ShellHookSpec], bool]:
     """``(specs, complete)``: ``complete`` is False when an entry was dropped as malformed (a typo
     must not read as a deliberate removal); an absent or empty ``hooks:`` is complete."""
     from hermes_cli.plugins import SHELL_UNSUPPORTED_HOOKS, VALID_HOOKS
     if hooks_cfg is None:
         return [], True
     if not isinstance(hooks_cfg, dict):
+        report("hooks: must map event names to lists of hooks; got %s", type(hooks_cfg).__name__)
         return [], False
     specs: list[ShellHookSpec] = []
     complete = True
@@ -104,34 +115,35 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
         if event_name in ("output_spill", "outbound"):  # reserved non-event sub-sections under `hooks:`
             continue
         if event_name in SHELL_UNSUPPORTED_HOOKS:  # _parse_response has no channel for these directives — refuse loudly
-            logger.warning("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
-                           "so this registration is refused rather than silently ignored", event_name)
+            report("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
+                   "so this registration is refused rather than silently ignored", event_name)
             continue  # well-formed and deliberate: refused, but not a typo that should suspend removal
         if event_name not in VALID_HOOKS:
             suggestion = difflib.get_close_matches(str(event_name), VALID_HOOKS, n=1, cutoff=0.6)
             if suggestion:
-                logger.warning("unknown hook event %r in hooks: config — did you mean %r?", event_name, suggestion[0])
+                report("unknown hook event %r in hooks: config — did you mean %r?", event_name, suggestion[0])
             else:
-                logger.warning("unknown hook event %r in hooks: config (valid: %s)", event_name, ", ".join(sorted(VALID_HOOKS)))
+                report("unknown hook event %r in hooks: config (valid: %s)", event_name, ", ".join(sorted(VALID_HOOKS)))
             complete = False
             continue
         if entries is None:
             continue
         if not isinstance(entries, list):
-            logger.warning("hooks.%s must be a list of hook definitions; got %s", event_name, type(entries).__name__)
+            report("hooks.%s must be a list of hook definitions; got %s", event_name, type(entries).__name__)
             complete = False
             continue
-        parsed = [_parse_single_entry(event_name, i, raw) for i, raw in enumerate(entries)]
+        parsed = [_parse_single_entry(event_name, i, raw, report) for i, raw in enumerate(entries)]
         complete = complete and None not in parsed
         specs.extend(spec for spec in parsed if isinstance(spec, ShellHookSpec))
     return specs, complete
 
 
-def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookSpec | EntryRefused]:
+def _parse_single_entry(event: str, index: int, raw: Any, report: Callable[..., None] = logger.warning,
+                        ) -> Optional[ShellHookSpec | EntryRefused]:
     """The entry's spec; None when malformed (a typo: removal stays suspended), ``EntryRefused``
     when well-formed but refused on purpose (nothing to suspend)."""
     def warn(msg: str, *args: Any) -> None:
-        logger.warning("hooks.%s[%d]" + msg, event, index, *args)
+        report("hooks.%s[%d]" + msg, event, index, *args)
 
     if not isinstance(raw, dict):
         warn(" must be a mapping with a 'command' key; got %s", type(raw).__name__)

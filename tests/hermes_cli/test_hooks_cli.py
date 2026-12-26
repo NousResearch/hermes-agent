@@ -202,6 +202,12 @@ class TestHooksDoctor:
         assert "skipped JSON smoke test" in out
 
 
+def test_doctor_counts_an_entry_it_could_not_read():
+    with patch("hermes_cli.config.load_config", return_value={"hooks": {"pre_tool_cal": [{"command": "/bin/true"}]}}):
+        out = _run(SimpleNamespace(hooks_action="doctor"))
+    assert "did you mean 'pre_tool_call'" in out and "1 issue(s) found" in out
+
+
 def test_print_run_result_shows_decision_for_error_and_timeout():
     """A failing hook's decision must be printed, not hidden by early returns (#115968).
 

@@ -58,6 +58,17 @@ def _validate_timezone(config: dict[str, Any], issues: list[ConfigIssue]) -> Non
         _issue(issues, "error", f"timezone {name!r} is not a valid IANA zone name", hint)
 
 
+def _validate_hooks(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
+    """A mistyped ``hooks:`` entry is dropped with a log line, so a guard hook can look installed and never run."""
+    if not config.get("hooks"):
+        return
+    from agent.shell_hooks import hook_config_problems  # late: only configs that use hooks pay for it
+    for problem in hook_config_problems(config["hooks"]):
+        _issue(issues, "warning", problem,
+               "Fix the entry under hooks: in config.yaml, then check it with `hermes hooks doctor`. "
+               "An entry Hermes cannot read does not run.")
+
+
 def _container_slots() -> dict[str, str]:
     """Dotted key -> ``"list"``/``"mapping"`` for every slot the schema fixes to a container:
     ``DEFAULT_CONFIG`` (sections included) plus the known-container table for roots it omits."""

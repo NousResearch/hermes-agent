@@ -7,6 +7,7 @@ restart must not repeat gates, inference or the firing scheduler's bookkeeping t
 import asyncio
 from datetime import timedelta
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -623,3 +624,246 @@ def test_an_admitted_identity_is_never_gated_again(owner, monkeypatch):
     edited = owner_prepared(owner_run, dict(job, script='gate.py'), None)
     assert edited['monitor_ok'] and edited['prerun_script'] is None
     assert owner_prepared(owner_run, dict(job, monitor_script='other.py'), None)['monitor_ok'] is False
+
+
+def test_stale_suppressed_fires_are_reaped_with_their_receipts(owner, monkeypatch):
+    """A suppressed fire that ended past the retry horizon is deleted by the owner's suppressed cron
+    reap, its creation receipt and API binding retired with it, so N such fires leave 0 receipts; a
+    fire that ran, and a suppressed fire that ended inside the horizon, stay."""
+    from cron import scheduler_pregate
+    from persistence.sqlite.conversation._store.local import API_BINDING_PREFIX
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            suppressed = [await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+                          for _ in range(3)]
+            ran = await _fire(owner, authority, db, jobs['real'], agent=True)
+            recent = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            young = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            aged = [row['target_session_id'] for row in (*suppressed, ran)]
+            with raw_holder(db)._read_ctx() as conn:
+                ran_receipt = conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                           (policy_key() + ran['target_session_id'],)).fetchone()[0]
+
+            def age(conn):
+                # Past RETRY_HORIZON_S (7 days) from ended_at; ``recent`` ended only 2 days ago.
+                for sid, days in [(sid, 8) for sid in aged] + [(recent['target_session_id'], 2)]:
+                    conn.execute('UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                                 'ended_at=ended_at-? WHERE id=?', (days * 86400,) * 3 + (sid,))
+            raw_holder(db)._execute_write(age)
+            reaped = await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
+                                             media_root=str(owner.home / 'media'))
+            assert sorted(reaped) == sorted(row['target_session_id'] for row in suppressed)
+            with raw_holder(db)._read_ctx() as conn:
+                for row in suppressed:
+                    sid = row['target_session_id']
+                    assert db.sessions.get(sid) is None
+                    for key in (policy_key() + sid, API_BINDING_PREFIX + sid):
+                        assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (key,)).fetchone() is None
+                assert conn.execute('SELECT value FROM state_meta WHERE key=?',
+                                    (policy_key() + ran['target_session_id'],)).fetchone()[0] == ran_receipt
+            assert db.sessions.get(ran['target_session_id']).end_reason != 'cron_suppressed'
+            assert db.sessions.get(young['target_session_id']) is not None
+            assert db.sessions.get(recent['target_session_id']) is not None
+            # Only the kept fires' receipts remain: the run and the two suppressed fires inside the horizon.
+            assert _counts(owner.home, db)['receipts'] == 3
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_suppressed_cron_reap_reclaims_its_tombstones_past_the_horizon(owner, monkeypatch):
+    """The reap's deletion tombstones (terminal admission, identity pointer, compacted result, sweep
+    marker) are reclaimed by a later reap pass once retired past the retry horizon, even a pass that
+    deletes nothing, so auto_prune is not needed to bound them; a user delete's marker and a live
+    fire's admission and result stay."""
+    from cron import scheduler_pregate
+    from persistence.sqlite.conversation._store.retirement import RETIRED_PREFIX
+    from persistence.sqlite.conversation._store.terminal import ADMISSION_PREFIX, RESULT_PREFIX, identity_key
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    jobs = _jobs(owner.home)
+    media = str(owner.home / 'media')
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            live = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            sid = row['target_session_id']
+            tombstones = (ADMISSION_PREFIX + row['admission_id'], RESULT_PREFIX + row['admission_id'],
+                          identity_key(row['principal_id'], sid, row['request_id']), RETIRED_PREFIX + sid)
+            fence = RETIRED_PREFIX + 'user-deleted'
+            month_ago = time.time() - 30 * 86400
+            db.state_meta.set(fence, json.dumps({'retired_at': month_ago}))
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                'UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                'ended_at=ended_at-? WHERE id=?', (8 * 86400,) * 3 + (sid,)))
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions, media_root=media) == (sid,)
+
+            def present():
+                with raw_holder(db)._read_ctx() as conn:
+                    return {key for key in (*tombstones, fence, RESULT_PREFIX + live['admission_id'])
+                            if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (key,)).fetchone()}
+            assert present() == {*tombstones, fence, RESULT_PREFIX + live['admission_id']}
+
+            def backdate(conn):  # the reap's tombstones were retired 8 days ago
+                conn.execute("UPDATE state_meta SET value=json_set(value, '$.retired_at', ?) "
+                             "WHERE json_valid(value) AND json_extract(value, '$.retired_at') IS NOT NULL "
+                             "AND key != ?", (time.time() - 8 * 86400, fence))
+            raw_holder(db)._execute_write(backdate)
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions, media_root=media) == ()
+            assert present() == {fence, RESULT_PREFIX + live['admission_id']}
+            assert [r['admission_id'] for r in _admissions(db)] == [live['admission_id']]
+            assert db.sessions.get(live['target_session_id']) is not None
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_suppressed_fire_swept_past_the_age_floor_still_retries_and_recovers(owner, monkeypatch):
+    """A sweep 25 h after a suppressed fire (inside RETRY_HORIZON_S) keeps its row
+    and receipt, so exact submit retry, recover and reconcile_pending still resolve it (#155300)."""
+    from cron import scheduler_pregate
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    jobs = _jobs(owner.home)
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            row = await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True)
+            sid = row['target_session_id']
+            raw_holder(db)._execute_write(lambda conn: conn.execute(
+                'UPDATE sessions SET started_at=started_at-25*3600, last_activity_at=last_activity_at-25*3600, '
+                'ended_at=ended_at-25*3600 WHERE id=?', (sid,)))
+            reaped = await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
+                                             media_root=str(owner.home / 'media'))
+            assert sid not in reaped
+            assert db.sessions.get(sid) is not None
+            with raw_holder(db)._read_ctx() as conn:
+                assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (policy_key() + sid,)).fetchone()
+            await _retry(owner, authority, db, jobs['gate'], row)
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_gateway_housekeeping_reaps_suppressed_fires_with_auto_prune_off(owner, monkeypatch):
+    """The gateway's state.db housekeeping reaps a suppressed fire past the retry horizon on a default
+    config (``sessions.auto_prune`` off) and leaves every real conversation alone; the reap runs at
+    most once per 24 h per store."""
+    from cron import scheduler_pregate
+    from gateway.run import _housekeeping_state_db_maintenance
+    from hermes_cli.config import load_config
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222).
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    jobs = _jobs(owner.home)
+    assert not (load_config().get('sessions') or {}).get('auto_prune')
+    day = 86400
+
+    def age(conn, sid, days):
+        conn.execute('UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                     'ended_at=ended_at-? WHERE id=?', (days * day,) * 3 + (sid,))
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+
+        def rewind():  # move the throttle stamp 25 h back
+            db.state_meta.set('last_suppressed_cron_reap', str(time.time() - 25 * 3600))
+
+        try:
+            old, later = [(await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True))['target_session_id']
+                          for _ in range(2)]
+            ran = (await _fire(owner, authority, db, jobs['real'], agent=True))['target_session_id']
+            recent = (await _fire(owner, authority, db, jobs['gate'], script='gate', suppressed=True, fallback=True))['target_session_id']
+            stamp = time.time() - 200 * day  # past auto_prune's 90-day retention, were it on
+            db.maintenance.import_sessions([{
+                'id': 'old-chat', 'source': 'telegram', 'started_at': stamp, 'ended_at': stamp + 60,
+                'end_reason': 'user_exit', 'model': 'm', 'title': 'old chat',
+                'messages': [{'role': 'user', 'content': 'hi', 'timestamp': stamp},
+                             {'role': 'assistant', 'content': 'hello', 'timestamp': stamp + 1}]}])
+            raw_holder(db)._execute_write(lambda conn: [age(conn, sid, days) for sid, days in
+                                                        ((old, 8), (ran, 8), (recent, 2))])
+            # The runner's startup maintenance already ran the reap (nothing old then) and stamped it.
+            assert db.state_meta.get('last_suppressed_cron_reap')
+            transcripts = {sid: owner.home / 'sessions' / f'{sid}.jsonl' for sid in (old, recent)}
+            for path in transcripts.values():
+                path.write_text('{}\n', encoding='utf-8')
+            rewind()
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(old) is None
+            assert not transcripts[old].exists() and transcripts[recent].exists()
+            with raw_holder(db)._read_ctx() as conn:
+                assert conn.execute('SELECT 1 FROM state_meta WHERE key=?', (policy_key() + old,)).fetchone() is None
+            for sid in (later, ran, recent, 'old-chat'):
+                assert db.sessions.get(sid) is not None, sid
+            # Throttled: inside 24 h a second pass does no work even once another fire qualifies.
+            raw_holder(db)._execute_write(lambda conn: age(conn, later, 8))
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(later) is not None
+            rewind()
+            await asyncio.to_thread(_housekeeping_state_db_maintenance)
+            assert db.sessions.get(later) is None
+            for sid in (ran, recent, 'old-chat'):
+                assert db.sessions.get(sid) is not None, sid
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())
+
+
+def test_gateway_housekeeping_never_creates_an_unused_profiles_store(tmp_path, monkeypatch):
+    """Housekeeping on a profile that has no state.db yet (an unused multiplexed secondary) must not create one."""
+    from gateway.run import _housekeeping_state_db_maintenance
+    home = tmp_path / 'unused'
+    home.mkdir()
+    (home / 'config.yaml').write_text('model:\n  provider: custom\n', encoding='utf-8')
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    _housekeeping_state_db_maintenance()
+    assert not (home / 'state.db').exists()
+
+
+def test_suppressed_fire_filed_into_the_inbox_survives_the_reap(owner, monkeypatch):
+    """A monitor source failure ends its fire cron_suppressed before any agent exists, and its failure
+    notice is filed into the Inbox on that message-less row: the reap keeps it, unread, past the
+    retry horizon, while a gated fire of the same age goes."""
+    from cron import jobs, scheduler, scheduler_pregate
+    from gateway.session_inbox import _list
+    # The admitted-then-suppressed path an owner without the pre-admission gate still takes (#140222);
+    # with the pre-gate active, a broken monitor_script returns before admission and creates no row.
+    monkeypatch.setattr(scheduler_pregate, 'pregate_and_submit', _ungated_submit)
+    gated = _jobs(owner.home)['gate']
+    _script(owner.home, 'broken.py', 'raise SystemExit(3)')
+    broken = jobs.create_job(prompt='summarise the change', name='broken monitor', monitor_script='broken.py',
+                             schedule='every 1h', deliver='inbox', model='fake-model')
+
+    async def probe():
+        _, authority, db = await _serve(owner.home)
+        try:
+            prior = {r['admission_id'] for r in _admissions(db)}
+            _make_due(broken['id'])
+            assert await asyncio.to_thread(scheduler.tick, verbose=False) == 1
+            await _settled(authority)
+            await asyncio.to_thread(scheduler.drain_delivery_queue, {}, None)  # the housekeeping drain
+            filed = next(r for r in _admissions(db) if r['admission_id'] not in prior)['target_session_id']
+            assert db.sessions.get(filed).end_reason == 'cron_suppressed'
+            assert [(i['session_id'], i['unread']) for i in _list(db, 50)['items']] == [(filed, True)]
+            plain = (await _fire(owner, authority, db, gated, script='gate', suppressed=True, fallback=True))['target_session_id']
+            raw_holder(db)._execute_write(lambda conn: conn.executemany(
+                'UPDATE sessions SET started_at=started_at-?, last_activity_at=last_activity_at-?, '
+                'ended_at=ended_at-? WHERE id=?', [(8 * 86400,) * 3 + (sid,) for sid in (filed, plain)]))
+            assert await asyncio.to_thread(db.maintenance.prune_suppressed_cron_sessions,
+                                           media_root=str(owner.home / 'media')) == (plain,)
+            assert [(i['session_id'], i['unread']) for i in _list(db, 50)['items']] == [(filed, True)]
+        finally:
+            _stop(authority, db)
+
+    asyncio.run(probe())

@@ -131,6 +131,54 @@ class TestVacuum:
         assert result["vacuumed"] is True
         assert vacuum_calls == [True]
 
+    def test_auto_maintenance_counts_extra_freed_toward_vacuum(self, db, store, admin, monkeypatch, caplog):
+        """Rows freed earlier in the same housekeeping pass still unlock the VACUUM gates."""
+        import logging
+
+        monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(0))
+        monkeypatch.setattr(store.maintenance, "prune_stale_open_empty_sessions", lambda **_kwargs: ())
+        monkeypatch.setattr(store.maintenance, "sweep_orphaned_sessions", lambda **_kwargs: ())
+        ratio = 0.5
+        freelist_calls = []
+        vacuum_calls = []
+        monkeypatch.setattr(admin, "freelist_ratio", lambda: freelist_calls.append(True) or ratio)
+        monkeypatch.setattr(admin, "vacuum", lambda: vacuum_calls.append(True))
+
+        # No rows freed (including extra_freed=0): VACUUM is never considered.
+        idle = _maintain(store, admin, min_interval_hours=0, extra_freed=0)
+        assert idle == {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0, "vacuumed": False}
+        assert freelist_calls == [] and vacuum_calls == []
+
+        # Below freelist ratio threshold: considered, not vacuumed.
+        ratio = 0.10
+        dense = _maintain(store, admin, min_interval_hours=0, extra_freed=3)
+        assert dense == {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0,
+                         "vacuumed": False, "freelist_ratio": 0.10}
+        assert vacuum_calls == []
+
+        # Above threshold, but inside min_vacuum_interval_days: skipped.
+        ratio = 0.50
+        db.set_meta("last_vacuum", str(time.time()))
+        recent = _maintain(store, admin, min_interval_hours=0, min_vacuum_interval_days=30, extra_freed=3)
+        assert recent["vacuumed"] is False and "freelist_ratio" not in recent
+        assert vacuum_calls == []
+
+        # Above threshold and due: VACUUM runs and logs with no extra keys added to the result dict.
+        db.set_meta("last_vacuum", "")
+        with caplog.at_level(logging.INFO, logger="hermes_state"):
+            due = _maintain(store, admin, min_interval_hours=0, min_vacuum_interval_days=30, extra_freed=3)
+        assert due == {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0,
+                       "vacuumed": True, "freelist_ratio": 0.50}
+        assert vacuum_calls == [True]
+        assert db.get_meta("last_vacuum") is not None
+        assert "+ VACUUM" in caplog.text
+
+        # A negative extra_freed is clamped to 0 and never cancels rows pruned in this pass.
+        db.set_meta("last_vacuum", "")
+        monkeypatch.setattr(store.maintenance, "prune_sessions", lambda **_kwargs: PruneResult(1))
+        clamped = _maintain(store, admin, min_interval_hours=0, min_vacuum_interval_days=30, extra_freed=-5)
+        assert clamped["vacuumed"] is True and vacuum_calls == [True, True]
+
     def test_freelist_ratio_reads_real_pragmas(self, db, admin):
         """Real-DB check: freeing most of the file pushes the ratio past the gate."""
         from session_retention import AUTO_VACUUM_MIN_FREELIST_RATIO
@@ -292,3 +340,55 @@ class TestAutoMaintenance:
         assert not (sessions_dir / "request_dump_old1_001.json").exists()
         # Active session's transcript is untouched
         assert (sessions_dir / "new.jsonl").exists()
+
+    def test_gateway_housekeeping_vacuums_after_suppressed_cron_reap_frees_pages(self, tmp_path, monkeypatch):
+        """With auto_prune + vacuum_after_prune enabled, rows freed by the suppressed cron reap still trigger VACUUM."""
+        from gateway.run import _housekeeping_state_db_maintenance
+        from persistence import SessionId
+        from persistence.sqlite.admin import SQLiteStoreAdmin
+        from persistence_assembly import open_persistence, profile_scope
+
+        home = tmp_path / "gw-home"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            "sessions:\n  auto_prune: true\n  vacuum_after_prune: true\n"
+            "  retention_days: 90\n  min_interval_hours: 24\n  min_vacuum_interval_days: 30\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        old = time.time() - 100 * 86400
+        now = time.time()
+        payloads = [{
+            "id": "keep", "source": "cli", "started_at": now, "ended_at": None, "end_reason": None,
+            "model": "model-a", "messages": [{"role": "user", "content": "hi", "timestamp": now}],
+        }] + [{
+            "id": f"sup-{i}", "source": "cron", "started_at": old, "ended_at": old + 1,
+            "end_reason": "cron_suppressed", "model": "model-a", "title": f"suppressed-{i}",
+            "model_config": {"pad": "x" * 16000}, "messages": [],
+        } for i in range(40)]
+        store = open_persistence(profile_scope(), eager=True)
+        try:
+            assert store.maintenance.import_sessions(payloads).imported == len(payloads)
+        finally:
+            store.close()
+
+        vacuum_calls = []
+        real_vacuum = SQLiteStoreAdmin.vacuum
+
+        def spy_vacuum(admin_self):
+            vacuum_calls.append(True)
+            return real_vacuum(admin_self)
+
+        monkeypatch.setattr(SQLiteStoreAdmin, "vacuum", spy_vacuum)
+        _housekeeping_state_db_maintenance()
+
+        store = open_persistence(profile_scope(), eager=True)
+        try:
+            assert store.sessions.get(SessionId("sup-0")) is None
+            assert store.sessions.get(SessionId("keep")) is not None
+            assert store.state_meta.get("last_suppressed_cron_reap") is not None
+            assert store.state_meta.get("last_auto_prune") is not None
+            assert store.state_meta.get("last_vacuum") is not None
+            assert vacuum_calls == [True]
+        finally:
+            store.close()

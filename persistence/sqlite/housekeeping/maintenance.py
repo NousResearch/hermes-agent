@@ -21,18 +21,19 @@ from pathlib import Path
 from collections.abc import Collection, Mapping
 from typing import Optional
 
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
 from persistence.core.errors import ExportTooLarge
 from persistence.core.identity import SessionId
 from persistence.housekeeping.maintenance import (
-    SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
+    CRON_SUPPRESSED_END_REASON, SESSION_CHANGE_JOURNAL, SESSION_PROJECTION_FIELDS,
     STALE_OPEN_EMPTY_MIN_AGE, STALE_OPEN_EMPTY_SOURCES,
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
 )
 
 from .._backend import SQLiteStore, register_repository, translated
-from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
+from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS, _sql_json_extract
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
@@ -482,36 +483,57 @@ class SQLiteSessionMaintenance(SessionPortability):
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
         srcs = STALE_OPEN_EMPTY_SOURCES
+        return self._reap_empty(
+            f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
+            f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
+            f"AND {_sql_session_last_active('sessions')} < ?",
+            (*srcs, cutoff, cutoff), media_root, label="prune_stale_open_empty_sessions",
+        )
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        # A suppressed fire's row and receipt serve exact cron retry/recover until the retry horizon. A pre-agent
+        # failure ends cron_suppressed too, and its notice filed into the Inbox (cron/inbox.py) lives on the row.
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(
+            f"source = 'cron' AND end_reason = ? AND ended_at IS NOT NULL AND ended_at < ? "
+            f"AND {_sql_json_extract('model_config', '$.cron_inbox')} IS NULL "
+            f"AND {_not_pinned_sql('sessions')} "
+            "AND NOT EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = sessions.id)",
+            (CRON_SUPPRESSED_END_REASON, retry_cutoff), media_root,
+            label="prune_suppressed_cron_sessions", reclaim_tombstones=True,
+        )
+
+    def _reap_empty(self, where: str, params: tuple, media_root: str, *, label: str,
+                    reclaim_tombstones: bool = False) -> tuple[SessionId, ...]:
+        """Delete the message-less rows *where* selects, in bounded write batches, under the write guards and ``retire_prunable``.
+        With *reclaim_tombstones* the cleanup write also runs ``prune_retired_tombstones`` even when nothing was deleted."""
         removed_ids: list[str] = []
         with _prune_progress(removed_ids), translated():
             holder = self._store.holder()
-            stale_predicate = (
-                f"ended_at IS NULL AND {_not_pinned_sql('sessions')} AND title IS NULL "
-                f"AND source IN ({_placeholders(srcs)}) AND started_at < ? "
-                f"AND {_sql_session_last_active('sessions')} < ? "
+            predicate = (
+                f"({where}) "
                 "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
             )
-            stale_params = (*srcs, cutoff, cutoff)
             with holder._read_ctx() as rconn:
                 candidate_ids = [r[0] for r in rconn.execute(
-                    f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params
+                    f"SELECT id FROM sessions WHERE {predicate}", params
                 ).fetchall()]
                 parents = _continuation_parents(rconn, candidate_ids)
                 conversations = _local_conversations(rconn)[0] if candidate_ids else {}
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
                     def _do_batch(conn, _batch=batch):
-                        still_stale = _select_matching_ids(
+                        still_matching = _select_matching_ids(
                             conn, _batch,
-                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {stale_predicate}",
-                            stale_params,
+                            f"SELECT id FROM sessions WHERE id IN ({{ph}}) AND {predicate}",
+                            params,
                         )
-                        if not still_stale:
+                        if not still_matching:
                             return []
                         # A live turn lease or compression lock means a process is acting in the row right
                         # now; retire_prunable then skips any row whose ledger holds work (one busy row
                         # cannot abort the sweep) and fences reset/compression conversations whole.
-                        ids = [sid for sid in still_stale if not _write_guards_reject(holder, conn, sid)]
+                        ids = [sid for sid in still_matching if not _write_guards_reject(holder, conn, sid)]
                         retired = retire_prunable(conn, ids, media_root=media_root)
                         if not retired:
                             return []
@@ -524,14 +546,22 @@ class SQLiteSessionMaintenance(SessionPortability):
             except sqlite3.OperationalError as exc:
                 if not removed_ids or not is_sqlite_lock_error(exc):
                     raise
-                logger.warning("prune_stale_open_empty_sessions stopped early after %d committed deletes", len(removed_ids))
-            if removed_ids:
+                logger.warning("%s stopped early after %d committed deletes", label, len(removed_ids))
+            if removed_ids or reclaim_tombstones:
+                def _do_cleanup(conn):
+                    if reclaim_tombstones:
+                        prune_retired_tombstones(conn)
+                    # A previous pass may have committed its last delete but not this cleanup.
+                    _delete_unreferenced_system_prompts(conn)
                 try:
-                    holder._execute_write(_delete_unreferenced_system_prompts)
+                    holder._execute_write(_do_cleanup)
                 except sqlite3.OperationalError as exc:
-                    if not is_sqlite_lock_error(exc):
+                    if not removed_ids or not is_sqlite_lock_error(exc):
                         raise
-                    logger.warning("prune_stale_open_empty_sessions deferred prompt cleanup after %d deletes", len(removed_ids))
+                    if reclaim_tombstones:
+                        logger.warning("%s deferred post-delete cleanup after %d committed deletes", label, len(removed_ids))
+                    else:
+                        logger.warning("%s deferred prompt cleanup after %d deletes", label, len(removed_ids))
         return tuple(SessionId(sid) for sid in removed_ids)
 
     def sweep_orphaned_sessions(

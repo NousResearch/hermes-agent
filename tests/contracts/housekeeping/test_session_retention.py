@@ -218,6 +218,133 @@ def test_run_auto_archive_gates_on_the_interval_and_never_raises(backend, scope_
     assert events == []
 
 
+# ── run_suppressed_cron_reap ──────────────────────────────────────────────────
+
+
+def test_run_suppressed_cron_reap_cleans_up_before_stamping_and_survives_stamp_failure(
+    backend, scope_a, sessions_dir, monkeypatch, caplog,
+):
+    store = backend.open(scope_a)
+    real_set = store.state_meta.set
+    events: list = []
+    fail_stamp = False
+
+    def record_cleanup(_store, _home, removed_ids, *, reason, sessions_dir=None, **_kw):
+        assert reason == "prune" and sessions_dir is not None
+        events.append(("cleanup", tuple(removed_ids)))
+
+    def record_set(key, value):
+        events.append(("set", key))
+        if fail_stamp and key == "last_suppressed_cron_reap":
+            raise RuntimeError("stamp boom")
+        return real_set(key, value)
+
+    monkeypatch.setattr(session_retention, "after_sessions_removed", record_cleanup)
+    monkeypatch.setattr(store.state_meta, "set", record_set)
+    monkeypatch.setattr(store.maintenance, "prune_suppressed_cron_sessions", lambda **_kw: (SessionId("s-1"),))
+    caplog.set_level(logging.WARNING, logger="hermes_state")
+
+    assert session_retention.run_suppressed_cron_reap(
+        store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+    ) == (SessionId("s-1"),)
+    # CONTRACT: cleanup runs before the throttle stamp so a failed stamp cannot strand deleted rows' files.
+    assert events == [("cleanup", (SessionId("s-1"),)), ("set", "last_suppressed_cron_reap")]
+
+    real_set("last_suppressed_cron_reap", "")
+    events.clear()
+    fail_stamp = True
+    monkeypatch.setattr(store.maintenance, "prune_suppressed_cron_sessions", lambda **_kw: (SessionId("s-2"),))
+
+    # CONTRACT: a stamp write failure never raises, never skips cleanup, and still returns the reaped ids.
+    assert session_retention.run_suppressed_cron_reap(
+        store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+    ) == (SessionId("s-2"),)
+    assert events == [("cleanup", (SessionId("s-2"),)), ("set", "last_suppressed_cron_reap")]
+    assert any("stamp boom" in msg for level, msg in _messages(caplog) if level == "WARNING")
+
+
+def test_run_suppressed_cron_reap_stamps_and_returns_ids_when_cleanup_fails(
+    backend, scope_a, sessions_dir, monkeypatch, caplog,
+):
+    store = backend.open(scope_a)
+    monkeypatch.setattr(store.maintenance, "prune_suppressed_cron_sessions", lambda **_kw: (SessionId("s-1"),))
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("cleanup boom")
+
+    monkeypatch.setattr(session_retention, "after_sessions_removed", boom)
+    caplog.set_level(logging.WARNING, logger="hermes_state")
+
+    # CONTRACT: cleanup error after a completed prune is isolated from the throttle stamp and return value.
+    assert session_retention.run_suppressed_cron_reap(
+        store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+    ) == (SessionId("s-1"),)
+    assert store.state_meta.get("last_suppressed_cron_reap") is not None
+    assert any("cleanup boom" in msg for level, msg in _messages(caplog) if level == "WARNING")
+
+
+def test_run_suppressed_cron_reap_cleans_committed_ids_without_stamping_on_partial_failure(
+    backend, scope_a, sessions_dir, monkeypatch, caplog,
+):
+    store = backend.open(scope_a)
+    cleaned: list = []
+
+    def fail_mid_batch(**_kw):
+        exc = RuntimeError("disk full")
+        exc.committed_ids = (SessionId("s-1"),)
+        raise exc
+
+    monkeypatch.setattr(store.maintenance, "prune_suppressed_cron_sessions", fail_mid_batch)
+    monkeypatch.setattr(
+        session_retention, "after_sessions_removed",
+        lambda _store, _home, ids, **kw: cleaned.append((tuple(ids), kw["reason"], kw["sessions_dir"])),
+    )
+    caplog.set_level(logging.WARNING, logger="hermes_state")
+
+    # CONTRACT: partial failure finishes cleanup for committed batches, returns them, and skips the throttle stamp.
+    assert session_retention.run_suppressed_cron_reap(
+        store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+    ) == (SessionId("s-1"),)
+    assert cleaned == [((SessionId("s-1"),), "prune", sessions_dir)]
+    assert store.state_meta.get("last_suppressed_cron_reap") is None
+    assert any("disk full" in msg for level, msg in _messages(caplog) if level == "WARNING")
+
+    # CONTRACT: a throttle-state read failure is also swallowed and returns ().
+    def fail_get(_key):
+        raise RuntimeError("meta down")
+
+    monkeypatch.setattr(store.state_meta, "get", fail_get)
+    assert session_retention.run_suppressed_cron_reap(
+        store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+    ) == ()
+
+
+def test_run_suppressed_cron_reap_cleans_committed_ids_on_interrupt_and_reraises(
+    backend, scope_a, sessions_dir, monkeypatch,
+):
+    store = backend.open(scope_a)
+    cleaned: list = []
+    interrupt = KeyboardInterrupt()
+    interrupt.committed_ids = (SessionId("s-1"),)
+
+    def interrupted(**_kw):
+        raise interrupt
+
+    monkeypatch.setattr(store.maintenance, "prune_suppressed_cron_sessions", interrupted)
+    monkeypatch.setattr(
+        session_retention, "after_sessions_removed",
+        lambda _store, _home, ids, **_kw: cleaned.append(tuple(ids)),
+    )
+
+    with pytest.raises(KeyboardInterrupt) as caught:
+        session_retention.run_suppressed_cron_reap(
+            store, store_home=scope_a.profile_dir, media_root=MEDIA_ROOT, sessions_dir=sessions_dir,
+        )
+    assert caught.value is interrupt
+    assert cleaned == [(SessionId("s-1"),)]
+    assert store.state_meta.get("last_suppressed_cron_reap") is None
+
+
 # ── run_auto_prune_and_vacuum ─────────────────────────────────────────────────
 
 

@@ -19,9 +19,11 @@ from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
+from persistence.authority.vocabulary import RETRY_HORIZON_S
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptRow, TranscriptView
-from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord
+from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, SessionLineageKind, SessionRecord, parse_model_config
 from persistence.housekeeping.maintenance import (
+    CRON_SUPPRESSED_END_REASON,
     GHOST_SESSION_MIN_AGE,
     GHOST_SESSION_SOURCE,
     IMPORT_MAX_SESSIONS,
@@ -62,6 +64,45 @@ _MESSAGE_PASSTHROUGH = (
     "token_count", "display_kind", "api_content", "message_uid", "tool_call_uid", "reasoning_details", "codex_reasoning_items", "codex_message_items",
 )
 _DAY = 86400.0
+
+
+def _is_expired_timestamp(value: Any, cutoff: float) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value < cutoff
+
+
+def _prune_retired_tombstones(
+    staged_scope: dict[str, Any],
+    staged_authority: dict[str, Any],
+    *,
+    older_than: float = RETRY_HORIZON_S,
+) -> None:
+    """Mirror SQLite's ``prune_retired_tombstones`` on one staged transaction."""
+    from ..authority.admissions_rows import _identity_key, _result_key
+    from ..gateway.routing import ROUTE_FENCE_PREFIX, _fence_expired  # routing imports sessions, which imports this module
+
+    now = time.time()
+    cutoff = now - older_than
+    meta = staged_authority["meta"]
+    for key, value in list(meta.items()):
+        if not (isinstance(key, tuple) and key and key[0] in ("terminal_admission", "terminal_worker")):
+            continue
+        if not isinstance(value, dict):
+            continue
+        if value.get("retired_at") is None:
+            value["retired_at"] = now
+        elif _is_expired_timestamp(value["retired_at"], cutoff):
+            meta.pop(key, None)
+            if key[0] == "terminal_admission":
+                meta.pop(_result_key(value["admission_id"]), None)
+                meta.pop(_identity_key(value["principal_id"], value["target_session_id"], value["request_id"]), None)
+    retired = staged_authority["retired"]
+    for sid, marker in list(retired.items()):
+        if isinstance(marker, dict) and marker.get("expires") and _is_expired_timestamp(marker.get("retired_at"), cutoff):
+            del retired[sid]
+    state_meta = staged_scope.get("state_meta", {})
+    for key, value in list(state_meta.items()):
+        if isinstance(key, str) and key.startswith(ROUTE_FENCE_PREFIX) and _fence_expired(value, cutoff):
+            del state_meta[key]
 
 
 def newest_imported_timestamp(backend: InMemoryBackend, scope: ProfileScope, session_id: str) -> Optional[datetime]:
@@ -387,15 +428,30 @@ class InMemoryMaintenance:
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
         cutoff = time.time() - STALE_OPEN_EMPTY_MIN_AGE.total_seconds()
+        return self._reap_empty(lambda sid, row, parents: (
+            row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES and row["title"] is None
+            and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff), media_root)
+
+    def prune_suppressed_cron_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
+        retry_cutoff = time.time() - RETRY_HORIZON_S
+        return self._reap_empty(lambda sid, row, parents: (
+            row["source"] == "cron" and row.get("end_reason") == CRON_SUPPRESSED_END_REASON
+            and row["ended_at"] is not None and row["ended_at"].timestamp() < retry_cutoff
+            and parse_model_config(row.get("model_config")).get("cron_inbox") is None
+            and sid not in parents), media_root, reclaim_tombstones=True)
+
+    def _reap_empty(self, selects: Callable[[str, dict, set], bool], media_root: str, *,
+                    reclaim_tombstones: bool = False) -> tuple[SessionId, ...]:
+        """Delete the message-less, unpinned, unguarded rows *selects* (id, row, parent ids) picks, as SQLite's ``_reap_empty``."""
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
         tail = self._pinned_tail()
         with authority_state(self._backend, self._scope).transaction() as staged:
+            rows = staged.scope.get("sessions", {})
+            parents = {row["parent_session_id"] for row in rows.values()}
             candidates = [
-                sid for sid, row in staged.scope.get("sessions", {}).items()
-                if row["ended_at"] is None and row["source"] in STALE_OPEN_EMPTY_SOURCES
-                and row["title"] is None and not (row.get("pinned") or sid in tail)
-                and row["started_at"].timestamp() < cutoff and self._recency(row) < cutoff
+                sid for sid, row in rows.items()
+                if selects(sid, row, parents) and not (row.get("pinned") or sid in tail)
                 and not (sid in transcripts and transcripts[sid].rows)
                 and not self._guarded(sid)
             ]
@@ -407,10 +463,12 @@ class InMemoryMaintenance:
                 if chosen.issuperset(whole := sessions._local_conversation_ids(self._scope, sid))
                 and all(sessions._ledger_idle(staged.authority, x) for x in whole)
             ]
-            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root)
+            sessions._retire_staged(staged.scope, staged.authority, doomed, media_root, expiring=doomed)
             for row in staged.scope.get("sessions", {}).values():
                 if row["parent_session_id"] in doomed:
                     row["parent_session_id"] = None
+            if reclaim_tombstones:
+                _prune_retired_tombstones(staged.scope, staged.authority)
         return tuple(SessionId(sid) for sid in doomed)
 
     # ── orphan sweep ──────────────────────────────────────────────────────

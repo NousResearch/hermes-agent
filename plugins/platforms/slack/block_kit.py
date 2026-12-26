@@ -29,7 +29,7 @@ adapter state — so it is trivially unit-testable.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from gateway.platforms.helpers import MD_LINK_LABEL, unescape_md_link_label
 
@@ -90,9 +90,10 @@ _SLACK_LINK_RE = re.compile(
 _SLACK_MENTION_RE = re.compile(
     r"<(@[A-Z0-9]+|#[A-Z0-9]+|!subteam\^[A-Z0-9]+|!(?:here|channel|everyone))(?:\|[^>]*)?>"
 )
-_BOLD_RE = re.compile(r"(?:\*\*|__)(.+?)(?:\*\*|__)")
-_ITALIC_RE = re.compile(r"(?<![\*_])(?:\*|_)(?![\*_\s])(.+?)(?<![\*_\s])(?:\*|_)(?![\*_])")
-_STRIKE_RE = re.compile(r"~~(.+?)~~")
+_HEADER_ATOM = "\ufffc"
+_HEADER_LITERAL_RE = re.compile(rf"(?:{_SLACK_MENTION_RE.pattern})|{_HEADER_ATOM}")
+# Match whole runs only. Underscores inside identifiers are never delimiters.
+_EMPHASIS_RE = re.compile(r"(?<!_)_{1,3}(?!_)|(?<!\*)\*{1,3}(?!\*)|(?<!~)~~(?!~)")
 # rich_text ``text`` elements are literal: a ``:tada:`` shortcode that mrkdwn would render
 # stays as colons unless emitted as an ``emoji`` element. Needs a letter and a non-word
 # boundary on both sides so ``10:30:45`` and ``pkg:mod:fn`` are left alone.
@@ -120,14 +121,66 @@ def _mention_element(body: str) -> Optional[dict[str, Any]]:
     return None
 
 
-def _inline_elements(text: str) -> list[dict[str, Any]]:
+def _emphasis_spans(text: str) -> Iterator[tuple[str, dict[str, bool]]]:
+    # Pair matching runs before emitting anything so unmatched markers stay
+    # literal. At most one opener per delimiter can be pending; avoid repeated
+    # suffix searches (and recursion) on long runs of unmatched markup.
+    pending: dict[str, int] = {}
+    paired: set[int] = set()
+    for match in _EMPHASIS_RE.finditer(text):
+        marker = match.group()
+        left = text[match.start() - 1] if match.start() else " "
+        right = text[match.end()] if match.end() < len(text) else " "
+        underscore = marker.startswith("_")
+        if marker in pending and not left.isspace() and not (underscore and right.isalnum()):
+            start = pending[marker]
+            paired.update((start, match.start()))
+            # An unclosed inner marker cannot cross this closing delimiter.
+            pending = {key: i for key, i in pending.items() if i < start}
+        elif not right.isspace() and not (underscore and left.isalnum()):
+            pending[marker] = match.start()
+
+    active: set[str] = set()
+    pos = 0
+    for match in _EMPHASIS_RE.finditer(text):
+        if match.start() not in paired:
+            continue
+        if pos < match.start():
+            yield text[pos:match.start()], _emphasis_style(active)
+        active.symmetric_difference_update({match.group()})
+        pos = match.end()
+    if pos < len(text):
+        yield text[pos:], _emphasis_style(active)
+
+
+def _emphasis_style(active: set[str]) -> dict[str, bool]:
+    style = {}
+    if active & {"**", "__", "***", "___"}:
+        style["bold"] = True
+    if active & {"*", "_", "***", "___"}:
+        style["italic"] = True
+    if "~~" in active:
+        style["strike"] = True
+    return style
+
+
+def _inline_elements(text: str, *, plain_text: bool = False) -> list[dict[str, Any]]:
     """Parse a run of inline markdown into rich_text section child elements.
     Produces ``text`` elements (optionally styled bold/italic/strike/code) and ``link`` elements.
     Unmatched markup is emitted verbatim as plain text, so this never loses characters."""
     elements: list[dict[str, Any]] = []
 
-    # Shortcodes are stashed behind placeholders before any other pass: the italic regex
-    # would otherwise claim ``_check_`` inside ``:white_check_mark:``. Link text gets the
+    # A header can wrap emphasis around opaque code, links and mentions.
+    # Protect their visible text until the delimiters have been paired. Literal
+    # occurrences of the placeholder are protected in the same order.
+    header_parts: list[str] = []
+    header_atoms: list[str] = []
+
+    def _protect(value: str) -> str:
+        header_atoms.append(value)
+        return _HEADER_ATOM
+
+    # Stash shortcodes before parsing emphasis. Link text and headers get the
     # literal back; everything else emits an ``emoji`` element.
     emoji_names: list[str] = []
 
@@ -164,17 +217,24 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
         _emit_literal(s[pos:], style)
 
     # Tokenize by the highest-priority markers first using a single scan.
-    # We recursively split on code, then links, then emphasis to keep spans
+    # We split on code, then links, then emphasis to keep spans
     # from overlapping incorrectly.
     def walk(s: str, style: dict[str, bool]) -> None:
         pos = 0
         # inline code is opaque — no nested styling
         for m in _INLINE_CODE_RE.finditer(s):
             _walk_links(s[pos : m.start()], style)
-            emit_text(m.group(1), {**style, "code": True})
+            if plain_text:
+                header_parts.append(_protect(m.group(1)))
+            else:
+                emit_text(m.group(1), {**style, "code": True})
             pos = m.end()
         _walk_links(s[pos:], style)
+
     def _emit_link(url: str, text: str, style: dict[str, bool]) -> None:
+        if plain_text:
+            header_parts.append(_protect(text))
+            return
         link_el: dict[str, Any] = {"type": "link", "url": _literal(url), "text": _literal(text)}
         if style:
             link_el["style"] = dict(style)
@@ -193,7 +253,8 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
         # (works in section/mrkdwn; was literal in lists/quotes/table cells).
         # Mention labels are dropped from the element anyway; strip them first
         # so a label like |dev_ops_alerts is not split by the italic regex.
-        s = _SLACK_MENTION_RE.sub(lambda m: f"<{m.group(1)}>", s)
+        if not plain_text:
+            s = _SLACK_MENTION_RE.sub(lambda m: f"<{m.group(1)}>", s)
         pos = 0
         for m in _SLACK_LINK_RE.finditer(s):
             _walk_emphasis(s[pos : m.start()], style)
@@ -201,19 +262,15 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
             _emit_link(url, m.group(2) or url, style)
             pos = m.end()
         _walk_emphasis(s[pos:], style)
+
     def _walk_emphasis(s: str, style: dict[str, bool]) -> None:
-        if not s:
+        if plain_text:
+            header_parts.append(_HEADER_LITERAL_RE.sub(lambda m: _protect(m.group()), s))
             return
-        # Try bold, then strike, then italic, recursing into the inner span.
-        for rx, key in ((_BOLD_RE, "bold"), (_STRIKE_RE, "strike"), (_ITALIC_RE, "italic")):
-            m = rx.search(s)
-            if m:
-                _walk_emphasis(s[: m.start()], style)
-                inner_style = dict(style)
-                inner_style[key] = True
-                _walk_emphasis(m.group(1), inner_style)
-                _walk_emphasis(s[m.end() :], style)
-                return
+        for span, emphasis in _emphasis_spans(s):
+            _walk_mentions(span, {**style, **emphasis})
+
+    def _walk_mentions(s: str, style: dict[str, bool]) -> None:
         # Base case: split on mention tokens at the leaf so emphasis spans
         # wrapping a mention are kept intact, while mentions themselves
         # remain unstyled (Slack rejects styled mention elements).
@@ -227,7 +284,13 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
                 emit_text(m.group(0), dict(style) if style else None)
             pos = m.end()
         emit_text(s[pos:], dict(style) if style else None)
+
     walk(text, {})
+    if plain_text:
+        visible = "".join(span for span, _ in _emphasis_spans("".join(header_parts)))
+        atoms = iter(header_atoms)
+        clean = re.sub(_HEADER_ATOM, lambda _: next(atoms), visible)
+        return [{"type": "text", "text": _literal(clean)}]
     return elements or [{"type": "text", "text": _literal(text)}]
 
 
@@ -250,9 +313,8 @@ def _nonempty_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _header_block(text: str) -> Optional[Block]:
-    # header blocks are plain_text only, 150 char cap.
-    clean = re.sub(r"[*_~`]", "", text).strip()
-    if not clean:
+    clean = _inline_elements(text, plain_text=True)[0]["text"].strip()
+    if not re.sub(r"[*_~`]", "", clean).strip():
         # Emphasis-/whitespace-only header (e.g. "# ***" or "#   ") reduces to
         # empty; Slack rejects an empty plain_text with invalid_blocks. Skip it
         # (caller drops None) rather than poison the whole payload.

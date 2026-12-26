@@ -50,7 +50,7 @@ import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-st
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
+import { type Rect, windowControlsDragOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
 import {
   hiddenPaneProps,
@@ -113,7 +113,7 @@ import { usePanelTitlebar } from './panel-titlebar'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
-import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
+import { useZoneFrameAttrs, useZoneWindowControls, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
 
@@ -667,7 +667,7 @@ function beginOrTapTabDrag(params: {
   }
 }
 
-function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
+function WindowControlsDragSpacer({ overlap }: { overlap: Rect | null }) {
   const drag = windowControlsDragOverlap(overlap)
 
   return drag ? (
@@ -809,7 +809,6 @@ export function TreeGroup({
   const dragging = useStore($treeDragging)
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
-  const wcOverlap = useWindowControlsOverlap(ref, !topEdge)
   const edges = { left: leftEdge, right: rightEdge, top: topEdge }
   const hiddenPanes = useStore($hiddenTreePanes)
   const narrow = useStore($narrowViewport)
@@ -939,6 +938,7 @@ export function TreeGroup({
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+  const { controlsOverlapEnd, wcOverlap } = useZoneWindowControls(ref, { portal, topEdge, verticalCollapse })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
@@ -1024,7 +1024,7 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal })}
+      {...useZoneFrameAttrs({ active, activeId, controlsOverlapEnd, edges, headerVisible, isEmpty, portal })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the
@@ -1033,7 +1033,7 @@ export function TreeGroup({
       onContextMenuCapture={e => noteMenuHit(e.target)}
       onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
-      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
+      style={zoneFrameStyle({ controlsOverlapEnd, portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
       <WindowControlsDragSpacer overlap={wcOverlap} />
 

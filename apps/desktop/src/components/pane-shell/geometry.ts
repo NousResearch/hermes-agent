@@ -13,6 +13,7 @@
 
 import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
+import { PORTAL_CHAT_BAR_HEIGHT, PORTAL_WORKSPACE_INSET_TOP, windowControlsBottom } from '@/app/shell/titlebar'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { browserUiScale, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { $paneStates } from '@/store/panes'
@@ -53,6 +54,13 @@ const CONTROLS_BAND_HEIGHT = 34
 /** Width of the macOS traffic-light cluster measured from the buttons' x. */
 const MACOS_LIGHTS_WIDTH = 58
 const MACOS_FALLBACK_BUTTON_X = 12
+/** Fallback Portal self-drawn cluster geometry ratios (rem basis, matching portal-shell.css). */
+const PORTAL_CONTROL_BUTTON_COUNT = 3
+const PORTAL_CONTROL_BUTTON_REM = 2.875
+const PORTAL_INSET_REM = 0.375
+const PORTAL_FRAME_STROKE_PX = 1
+const PORTAL_CHAT_BAR_REM = 3
+const DEFAULT_ROOT_FONT_PX = 16
 
 interface ConnectionLike {
   windowButtonPosition?: { x: number; y: number } | null
@@ -212,6 +220,7 @@ function sameRect(a: Rect | null, b: Rect | null) {
 // chrome — republishing once on release is visually identical.
 let sashDragDepth = 0
 let onSashDragEnd: null | (() => void) = null
+const sashDragEndListeners = new Set<() => void>()
 
 export function beginSashDrag() {
   sashDragDepth += 1
@@ -222,6 +231,10 @@ export function endSashDrag() {
 
   if (sashDragDepth === 0) {
     onSashDragEnd?.()
+
+    for (const listener of sashDragEndListeners) {
+      listener()
+    }
   }
 }
 
@@ -345,12 +358,88 @@ export function publishWorkspaceGeometry(): () => void {
 }
 
 /**
+ * Live viewport rect for the window controls. In the redesign with self-drawn
+ * controls (Windows/Linux/WSLg), the DOM cluster is seated inside the workspace
+ * frame (6px inset + 1px stroke, spanning the 3rem chat bar), so prefer its
+ * measured rect and fall back to the rem-scaled portal formula when unmeasured.
+ */
+function resolveWindowControlsRect(
+  fallback: Rect | null,
+  portal: boolean,
+  cluster: HTMLElement | null
+): Rect | null {
+  if (!portal || !fallback || !windowControlsAreCustom($connection.get())) {
+    return fallback
+  }
+
+  if (cluster) {
+    const r = cluster.getBoundingClientRect()
+
+    if (r.width > 0 && r.height > 0) {
+      return { x: r.x, y: r.y, width: r.width, height: r.height }
+    }
+  }
+
+  const rootPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || DEFAULT_ROOT_FONT_PX
+  const clusterWidth = PORTAL_CONTROL_BUTTON_COUNT * PORTAL_CONTROL_BUTTON_REM * rootPx
+  const inset = PORTAL_INSET_REM * rootPx + PORTAL_FRAME_STROKE_PX
+  const clusterHeight =
+    rootPx === DEFAULT_ROOT_FONT_PX
+      ? windowControlsBottom({ customControls: true, nativeTop: 0 }) - (PORTAL_WORKSPACE_INSET_TOP + PORTAL_FRAME_STROKE_PX)
+      : PORTAL_CHAT_BAR_REM * rootPx
+
+  return {
+    x: window.innerWidth - inset - clusterWidth,
+    y: inset,
+    width: clusterWidth,
+    height: Math.max(clusterHeight, PORTAL_CHAT_BAR_HEIGHT * (rootPx / DEFAULT_ROOT_FONT_PX))
+  }
+}
+
+function collectOverlapTargets(el: HTMLElement, cluster: HTMLElement | null): Set<Element> {
+  const targets = new Set<Element>([el])
+  const parentSplit = el.parentElement?.parentElement
+
+  if (parentSplit?.hasAttribute('data-tree-split')) {
+    for (const child of parentSplit.children) {
+      targets.add(child)
+    }
+  }
+
+  if (cluster) {
+    targets.add(cluster)
+  }
+
+  return targets
+}
+
+function syncObservedTargets(ro: ResizeObserver, observed: Set<Element>, next: Set<Element>) {
+  for (const target of observed) {
+    if (!next.has(target)) {
+      ro.unobserve(target)
+      observed.delete(target)
+    }
+  }
+
+  for (const target of next) {
+    if (!observed.has(target)) {
+      ro.observe(target)
+      observed.add(target)
+    }
+  }
+}
+
+/**
  * Intersects an element's live viewport rect with the native window-controls
  * rect. Returns the overlap in ELEMENT-LOCAL coordinates (null when clear), so
  * the consumer can reserve the space and paint a drag strip without knowing
  * anything about platform, fullscreen state, or layout position.
  */
-export function useWindowControlsOverlap(ref: RefObject<HTMLElement | null>, enabled = true): Rect | null {
+export function useWindowControlsOverlap(
+  ref: RefObject<HTMLElement | null>,
+  enabled = true,
+  portal = false
+): Rect | null {
   const controls = useWindowControlsRect()
   const [overlap, setOverlap] = useState<Rect | null>(null)
 
@@ -363,28 +452,72 @@ export function useWindowControlsOverlap(ref: RefObject<HTMLElement | null>, ena
       return
     }
 
-    const update = () => {
-      const r = el.getBoundingClientRect()
-      const hit = intersect(controls, { x: r.x, y: r.y, width: r.width, height: r.height })
+    let frame = 0
+    let cluster: HTMLElement | null = null
+    const observed = new Set<Element>()
+    const ro = new ResizeObserver(update)
+
+    const resolveCluster = () => {
+      if (!portal) {
+        cluster = null
+      } else if (!cluster?.isConnected) {
+        cluster = document.querySelector<HTMLElement>('[data-window-controls]')
+      }
+
+      return cluster
+    }
+
+    const syncTargets = () => {
+      syncObservedTargets(ro, observed, collectOverlapTargets(el, resolveCluster()))
+    }
+
+    function update() {
+      const targetControls = resolveWindowControlsRect(controls, portal, resolveCluster())
+
+      if (!targetControls) {
+        setOverlap(null)
+
+        return
+      }
+
+      const r = el!.getBoundingClientRect()
+      const hit = intersect(targetControls, { x: r.x, y: r.y, width: r.width, height: r.height })
       const local = hit ? { x: hit.x - r.x, y: hit.y - r.y, width: hit.width, height: hit.height } : null
 
       setOverlap(prev => (sameRect(prev, local) ? prev : local))
     }
 
+    const scheduleSyncAndUpdate = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        syncTargets()
+        update()
+      })
+    }
+
+    // Sibling ResizeObserver entries already cover same-split sash drags live;
+    // skip per-frame $layoutTree churn until the drag releases.
+    const onTreeChange = () => {
+      if (!sashDragging()) {
+        scheduleSyncAndUpdate()
+      }
+    }
+
+    syncTargets()
     update()
 
-    // Size changes fire the observer; cross-window moves fire `resize`. A pane
-    // shifted only by a sibling's resize re-measures on its own grid reflow
-    // (its track width changes), so this covers the shell's real cases.
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
+    const unsubTree = $layoutTree.listen(onTreeChange)
+    sashDragEndListeners.add(scheduleSyncAndUpdate)
     window.addEventListener('resize', update)
 
     return () => {
+      cancelAnimationFrame(frame)
+      unsubTree()
+      sashDragEndListeners.delete(scheduleSyncAndUpdate)
       ro.disconnect()
       window.removeEventListener('resize', update)
     }
-  }, [controls, enabled, ref])
+  }, [controls, enabled, portal, ref])
 
   return overlap
 }

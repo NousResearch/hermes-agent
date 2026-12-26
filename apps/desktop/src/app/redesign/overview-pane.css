@@ -54,8 +54,16 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-panel-floating-tools {
+:root[data-shell='portal']
+  [data-tree-group][data-window-top][data-window-end]:not([data-window-controls-overlap])
+  > .portal-panel-floating-tools {
   inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+}
+
+:root[data-shell='portal']
+  [data-tree-group][data-window-top][data-window-controls-overlap='end']
+  > .portal-panel-floating-tools {
+  inset-inline-end: max(0.75rem, calc(var(--zone-window-controls-end, 0px) + 0.5rem));
 }
 
 .portal-overview-inner {

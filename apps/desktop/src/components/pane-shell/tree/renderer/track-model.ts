@@ -284,12 +284,19 @@ export function allFixedAbsorberIndex(
   return -1
 }
 
-export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: TrackContext): string | null {
+export function fixedTrackSize(
+  node: LayoutNode,
+  axis: 'row' | 'column',
+  ctx: TrackContext,
+  parentAxis?: 'row' | 'column'
+): string | null {
   if (node.type === 'group') {
     // Ancestor splits must size a minimized zone as its strip, not as its
     // panes' declared widths — otherwise the outer track keeps reserving the
     // full sidebar width and the collapsed rail floats in a dead column.
-    if (node.minimized) {
+    // Along the cross axis (e.g. a group minimized inside a column, measured
+    // on row), it renders a horizontal header bar rather than a narrow rail.
+    if (node.minimized && (parentAxis === undefined || parentAxis === axis)) {
       return MINIMIZED_TRACK
     }
 
@@ -339,7 +346,7 @@ export function fixedTrackSize(node: LayoutNode, axis: 'row' | 'column', ctx: Tr
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
-  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx))
+  const sizes = visible.map(child => fixedTrackSize(child, axis, ctx, node.orientation))
 
   if (node.orientation === axis) {
     if (sizes.length === 0 || sizes.some(size => size === null)) {
@@ -408,10 +415,11 @@ export function edgeFixedZone(
   node: LayoutNode,
   edge: 'start' | 'end',
   axis: 'row' | 'column',
-  ctx: TrackContext
+  ctx: TrackContext,
+  parentAxis?: 'row' | 'column'
 ): GroupNode | null {
   if (node.type === 'group') {
-    return fixedTrackSize(node, axis, ctx) !== null ? node : null
+    return fixedTrackSize(node, axis, ctx, parentAxis) !== null ? node : null
   }
 
   const visible = node.children.filter(child => !subtreeGone(child, ctx))
@@ -419,12 +427,12 @@ export function edgeFixedZone(
   if (node.orientation === axis) {
     const child = edge === 'start' ? visible[0] : visible[visible.length - 1]
 
-    return child ? edgeFixedZone(child, edge, axis, ctx) : null
+    return child ? edgeFixedZone(child, edge, axis, ctx, node.orientation) : null
   }
 
   // Cross-axis: every child touches the edge — the first fixed one owns it.
   for (const child of visible) {
-    const zone = edgeFixedZone(child, edge, axis, ctx)
+    const zone = edgeFixedZone(child, edge, axis, ctx, node.orientation)
 
     if (zone) {
       return zone

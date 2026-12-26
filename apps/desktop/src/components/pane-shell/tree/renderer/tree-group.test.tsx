@@ -807,8 +807,8 @@ describe('window-controls overlap drag spacer', () => {
 
     const zone = mountZone()
     expect(zone.querySelector('[data-window-controls-drag]')).toBeNull()
-    // The reservation still shifts layout out of the cluster's band (unchanged behavior).
-    expect(zone.style.paddingTop).toBe('34px')
+    // The reservation shifts layout below Portal's self-drawn cluster (6px inset + 1px stroke + 48px bar).
+    expect(zone.style.paddingTop).toBe('55px')
   })
 
   it('keeps the drag spacer under native macOS traffic lights', () => {

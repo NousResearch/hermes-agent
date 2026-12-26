@@ -1,9 +1,9 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, RefObject } from 'react'
 
 import type { Contribution } from '@/contrib/types'
 import { useRootAttribute } from '@/lib/root-attribute'
 
-import type { Rect } from '../../geometry'
+import { type Rect, useWindowControlsOverlap, useWindowControlsRect } from '../../geometry'
 
 import { paneChrome } from './track-model'
 
@@ -17,6 +17,7 @@ export interface ZoneEdges {
 interface ZoneFrameAttrsInput {
   active: Contribution | undefined
   activeId: string
+  controlsOverlapEnd?: boolean
   edges: ZoneEdges
   headerVisible: boolean
   isEmpty: boolean
@@ -25,7 +26,15 @@ interface ZoneFrameAttrsInput {
 }
 
 /** The zone root's data attributes: what shell chrome and panes read about this zone. */
-export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal }: ZoneFrameAttrsInput) {
+export function zoneFrameAttrs({
+  active,
+  activeId,
+  controlsOverlapEnd,
+  edges,
+  headerVisible,
+  isEmpty,
+  portal
+}: ZoneFrameAttrsInput) {
   const shared = {
     'data-window-top': edges.top || undefined,
     // Advertises the visible tab strip so panes can drop their own
@@ -39,6 +48,9 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
 
   return {
     ...shared,
+    // Set on every top zone whose box intersects trailing window controls, so
+    // narrow right-edge minimized strips never starve a wider neighbor's guard.
+    'data-window-controls-overlap': controlsOverlapEnd ? 'end' : undefined,
     // Window edges, so shell chrome can round only the outer corners of the panel row.
     'data-window-end': edges.right || undefined,
     'data-window-start': edges.left || undefined,
@@ -60,7 +72,31 @@ export function useZoneFrameAttrs(input: ZoneFrameAttrsInput) {
   return zoneFrameAttrs(input)
 }
 
+interface ZoneWindowControlsInput {
+  portal: boolean
+  topEdge: boolean
+  verticalCollapse: boolean
+}
+
+/** Window-controls overlap measurement for a zone root. On Portal top edges,
+ *  non-minimized zones reserve inline-end clearance for trailing controls while
+ *  minimized vertical rails shift down below controls on either side. */
+export function useZoneWindowControls(
+  ref: RefObject<HTMLElement | null>,
+  { portal, topEdge, verticalCollapse }: ZoneWindowControlsInput
+): { controlsOverlapEnd: boolean; wcOverlap: null | Rect } {
+  const controlsRect = useWindowControlsRect()
+  const wcOverlap = useWindowControlsOverlap(ref, portal || !topEdge, portal)
+  const controlsAtEnd = Boolean(controlsRect && controlsRect.x > 0)
+
+  return {
+    controlsOverlapEnd: portal && topEdge && !verticalCollapse && Boolean(wcOverlap) && controlsAtEnd,
+    wcOverlap
+  }
+}
+
 interface ZoneFrameStyleInput {
+  controlsOverlapEnd?: boolean
   portal: boolean
   titlebarHeight: number
   topEdge: boolean
@@ -69,16 +105,19 @@ interface ZoneFrameStyleInput {
 }
 
 /** Clear the native window controls a zone sits under. The redesign has no band across the window:
- *  its panels start at the workspace frame's top edge, so a top zone exposes a zero band. */
+ *  its panels start at the workspace frame's top edge, so a top zone exposes a zero band and
+ *  reserves inline-end clearance in its header rather than pushing the whole frame down. A
+ *  minimized vertical rail shifts down below any controls it intersects. */
 export function zoneFrameStyle({
+  controlsOverlapEnd = false,
   portal,
   titlebarHeight,
   topEdge,
   verticalCollapse,
   wcOverlap
 }: ZoneFrameStyleInput): CSSProperties | undefined {
-  if (wcOverlap) {
-    return { paddingTop: wcOverlap.y + wcOverlap.height }
+  if (wcOverlap && !(portal && topEdge && !verticalCollapse)) {
+    return { paddingTop: Math.max(verticalCollapse && topEdge ? titlebarHeight : 0, wcOverlap.y + wcOverlap.height) }
   }
 
   if (!topEdge) {
@@ -89,5 +128,16 @@ export function zoneFrameStyle({
     return { paddingTop: titlebarHeight }
   }
 
-  return portal ? ({ '--zone-band-height': '0px' } as CSSProperties) : undefined
+  if (!portal) {
+    return undefined
+  }
+
+  if (wcOverlap && controlsOverlapEnd) {
+    return {
+      '--zone-band-height': '0px',
+      '--zone-window-controls-end': `${Math.ceil(wcOverlap.width)}px`
+    } as CSSProperties
+  }
+
+  return { '--zone-band-height': '0px' } as CSSProperties
 }

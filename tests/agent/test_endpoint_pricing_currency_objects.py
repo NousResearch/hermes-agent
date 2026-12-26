@@ -141,3 +141,32 @@ class TestNumericStrings:
 
     def test_non_numeric_usd_string_is_skipped(self):
         assert _extract_pricing({"input": {"usd": "n/a"}}) == {}
+
+
+class TestArrayAliasesBesideRealPricing:
+    """Aliases that are arrays (a sibling ``modalities`` object) must not shadow real rates.
+
+    Vercel AI Gateway ships ``modalities.input = ["text", "image", "pdf"]`` next to a
+    ``pricing`` block whose ``input``/``output`` are real rates. The alias scan returns the
+    first nested dict that yields *any* price, so an array-named alias has to be skipped
+    rather than accepted-and-coerced, or the modalities dict could win the scan and price
+    the model at nothing.
+    """
+
+    def test_an_array_beside_pricing_does_not_shadow_the_rates(self):
+        # Trimmed from a live Vercel AI Gateway /models row.
+        entry = {
+            "id": "deepseek/deepseek-v4.1-flash",
+            "modalities": {"input": ["text", "image", "pdf"], "output": ["text"]},
+            "pricing": {
+                "input": "0.0000003",
+                "output": "0.0000012",
+                "input_cache_read": "0.000000007",
+            },
+        }
+
+        pricing = _extract_pricing(entry)
+
+        assert abs(float(pricing["prompt"]) - 3e-07) < 1e-18
+        assert abs(float(pricing["completion"]) - 1.2e-06) < 1e-18
+        assert abs(float(pricing["cache_read"]) - 7e-09) < 1e-18

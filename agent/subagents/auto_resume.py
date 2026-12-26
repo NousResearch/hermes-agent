@@ -30,10 +30,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+from pathlib import Path
 import time
 from typing import Any, Callable, Optional
 
 from agent.subagents.resumable import AUTO_AT, AUTO_ON_BOOT
+from utils.files import file_signature
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -196,6 +198,21 @@ def _note(ledger, sid: str, *, state: Optional[str], note: str, from_states=("re
                                 unstarted_claim=unstarted_claim)
 
 
+_OWES_ABSENT: dict[str, tuple] = {}
+
+
+def _db_sig(profile_dir: Path) -> tuple:
+    sig = []
+    for name in ("state.db", "state.db-wal"):
+        try:
+            st = (profile_dir / name).stat()
+        except OSError:
+            sig.append(None)
+        else:
+            sig.append(file_signature(st))
+    return tuple(sig)
+
+
 def _owes_any() -> bool:
     """With auto_resume off: does this profile's store hold a record still owed its one report? One read per tick,
     so an idle disabled tick never writes (or creates) the store."""
@@ -204,9 +221,19 @@ def _owes_any() -> bool:
     scope = _db()
     if not store_exists(scope):
         return False
+    key = str(scope.profile_dir)
+    sig = _db_sig(scope.profile_dir)
+    cached = _OWES_ABSENT.get(key)
+    if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
+        return False
     try:
         with open_persistence_reader(scope.profile_dir) as store:
-            return store.coordination.has_owed_subagents()
+            owes = store.coordination.has_owed_subagents()
+        if owes:
+            _OWES_ABSENT.pop(key, None)
+        else:
+            _OWES_ABSENT[key] = (sig, time.monotonic())
+        return owes
     except PersistenceError:  # unreadable here: the settle pass's writer decides (and logs)
         return True
 

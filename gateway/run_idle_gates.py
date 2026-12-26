@@ -12,7 +12,22 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from utils.files import file_signature
+
 logger = logging.getLogger("gateway.run")
+
+
+def state_db_signature(home: Path) -> tuple:
+    """Cheap state.db/WAL change detector."""
+    sig = []
+    for name in ("state.db", "state.db-wal"):
+        try:
+            st = (Path(home) / name).stat()
+        except OSError:
+            sig.append(None)
+        else:
+            sig.append(file_signature(st))
+    return tuple(sig)
 
 
 def _profile_session_db_probe(profile_home: Path) -> Optional[Any]:

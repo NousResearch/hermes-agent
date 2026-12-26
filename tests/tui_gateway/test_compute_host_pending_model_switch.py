@@ -78,3 +78,41 @@ def test_compute_host_turn_done_clears_pending_switch_on_success(monkeypatch):
         assert session["pending_model_switch"]["raw"] == "anthropic/claude-sonnet-4.6"
     finally:
         server._sessions.pop("sid-done", None)
+
+
+def test_compute_host_turn_frame_carries_explicit_reasoning_reset():
+    session = _session(_compute_host_active=True,
+                       create_reasoning_override={"enabled": False})
+    server._sessions["sid-auto"] = session
+    try:
+        response = server.handle_request(
+            {"id": "1", "method": "config.set",
+             "params": {"session_id": "sid-auto", "key": "reasoning",
+                        "value": "auto", "scope": "session"}})
+        assert response["result"]["value"] == "auto"
+        frame = server._compute_host_turn_frame("r1", "sid-auto", session, "hello")
+        assert isinstance(frame["reasoning_reset"], str)
+        assert frame["reasoning_reset"] == session["reasoning_reset"]
+        assert frame["reasoning_config_override"] is None
+    finally:
+        server._sessions.pop("sid-auto", None)
+
+
+def test_reasoning_reset_ack_only_clears_matching_request(monkeypatch):
+    monkeypatch.setattr(server, "_emit", lambda *a, **k: None)
+    session = _session(running=True, reasoning_reset="new-reset")
+    server._sessions["sid-reset-ack"] = session
+    try:
+        for ack in (None, "old-reset"):
+            server._on_compute_host_turn_done(
+                "r1", "sid-reset-ack", session,
+                {"type": "turn.end", "reasoning_reset_applied": ack,
+                 "session_info_emitted": True})
+            assert session["reasoning_reset"] == "new-reset"
+        server._on_compute_host_turn_done(
+            "r2", "sid-reset-ack", session,
+            {"type": "turn.end", "reasoning_reset_applied": "new-reset",
+             "session_info_emitted": True})
+        assert "reasoning_reset" not in session
+    finally:
+        server._sessions.pop("sid-reset-ack", None)

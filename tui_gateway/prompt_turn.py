@@ -784,6 +784,13 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
+    if reset_id := session.pop("reasoning_reset", None):
+        session.pop("create_reasoning_override", None)
+        session["reasoning_inherit"] = True
+        agent.reasoning_config = _load_reasoning_config(agent.model)
+        _persist_live_session_runtime(session)
+        _emit_session_info(sid, session)
+        session["reasoning_reset_applied"] = reset_id
     _sync_agent_daybreak(agent)
     # Snapshot after the model sync: a deferred switch's history mutation belongs to this turn.
     with session["history_lock"]:

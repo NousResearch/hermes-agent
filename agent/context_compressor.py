@@ -35,7 +35,7 @@ from agent.compaction.context_compressor_durable import DurableStateMixin
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
 from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
-from agent.context_compressor_prune import (
+from agent.compaction.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
     ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )

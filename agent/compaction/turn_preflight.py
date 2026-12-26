@@ -25,7 +25,7 @@ from agent.compaction.prepared_compaction import defer_for_running_prepared
 from agent.turn_context import (
     _review_fork_first_request_pending, compose_multimodal_context_part, timed_out_request_fits_window,
 )
-from agent.turn_context_compaction import (
+from agent.compaction.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
@@ -575,7 +575,7 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
     install the re-priced anchors, let the engine roll back a speculative seed and credit its real readings by
     the provider count the anchor lost (the gap kept), and move the interrupted-turn display snapshot along so
     a Stop before any response cannot restore a pre-projection count."""
-    from agent.context_compressor_prune import ProactivePruneMixin
+    from agent.compaction.context_compressor_prune import ProactivePruneMixin
     from agent.usage_anchor import set_usage_anchor
 
     credit = 0

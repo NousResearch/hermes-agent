@@ -12,7 +12,7 @@ from typing import Any
 
 from agent.message_metadata import append_message
 from agent.turn_context import _compression_warrants_another_preflight_pass
-from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
 logger = logging.getLogger("agent.conversation_loop")
 

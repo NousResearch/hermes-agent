@@ -526,7 +526,7 @@ def _project_before_summary(
     pressure handed over; an anchored reading already carries the provider gap and prefill/ephemeral. External
     memory prefetch also lands after compaction, at an unknown size: with a memory manager, summarize as before."""
     from agent.model_metadata import estimate_tokens_rough
-    from agent.turn_preflight import _project_instead_of_summary, _prune_hook
+    from agent.compaction.turn_preflight import _project_instead_of_summary, _prune_hook
 
     if _prune_hook(compressor, explicit_accept=True) is None or agent._memory_manager:
         return False

@@ -20,7 +20,7 @@ def run_proactive_prune(
 ) -> list[dict[str, Any]]:
     """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
     the read dedup resets on a commit. Returns the list the loop continues with."""
-    from agent.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
 
     return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
                                         effective_task_id=effective_task_id)
@@ -79,7 +79,7 @@ def route_change_offload(
         return RouteOffloadVerdict("fallthrough", messages)
     agent._route_offload_checked = seen
     from agent import turn_context as _tc
-    from agent.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
 
     tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
     pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,

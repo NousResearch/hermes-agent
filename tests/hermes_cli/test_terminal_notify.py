@@ -277,3 +277,70 @@ def test_program_resume_validation_rejects_malformed_inputs(monkeypatch):
 
     with pytest.raises(ValueError):
         terminal_notify.program_resume_sequence(["hermes", "--resume", "s" * 2000], token=_SPEC_TOKEN, pid=1, now=1)
+
+
+def test_helper_record_carries_id_and_title_and_clears_by_id():
+    """The TUI's encoder writes the same bytes (ui-tui/src/__tests__/programStatus.test.ts)."""
+    from base64 import b64decode, b64encode
+
+    seq = terminal_notify.program_status_sequence("working", record_id="sa-1", title="Research\nthe UK company")
+    title = b64encode(b"Research the UK company").decode()
+    assert seq == f"\x1b]7501;state=working:id=sa-1:app=hermes:title={title}\x1b\\"
+
+    long = terminal_notify.program_status_sequence("working", record_id="sa-1", title="é" * 200)
+    assert b64decode(long.split(":title=")[1].split("\x1b")[0]).decode() == "é" * 96
+    assert terminal_notify.program_status_clear_sequence("sa-1") == "\x1b]7501;state=clear:id=sa-1\x1b\\"
+    assert terminal_notify.program_status_clear_sequence() == "\x1b]7501;state=clear\x1b\\"
+
+
+def test_an_id_the_spec_refuses_becomes_the_same_digest_the_tui_sends():
+    assert terminal_notify.program_status_id("a" * 32) == "a" * 32
+    assert terminal_notify.program_status_id("parent/child") == "0c914695c45624b5"
+    assert terminal_notify.program_status_id("x" * 33) == terminal_notify.program_status_id("x" * 33)
+    assert len(terminal_notify.program_status_id("x" * 33)) == 16
+
+
+def test_helper_records_follow_the_dock_and_quit_still_sends_one_clear(monkeypatch):
+    """A helper still running after its turn ended keeps a working record; the dock's tick clears it
+    when the helper leaves. Waiting-to-resume children get none."""
+    from hermes_cli.cli_subagent_monitor import SubagentMonitor
+
+    written = []
+    monkeypatch.setattr(terminal_notify, "write_tty", written.append)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    cli = HermesCLI.__new__(HermesCLI)
+    cli.program_status_enabled, cli._agent_running = True, False
+    cli._program_turn_outcome = ("done", "")
+    rows = [{"subagent_id": "sa-1", "goal": "Research the UK company", "status": "running"},
+            {"subagent_id": "sa-2", "goal": "parked", "status": "waiting_to_resume"}]
+
+    class Backend:
+        def subagent_rows(self, *, busy):
+            return [dict(r) for r in rows]
+
+    monitor = SubagentMonitor(cli)
+    monitor.subagents = Backend
+    monitor._poll_tail = lambda: False
+    cli._subagent_monitor = monitor
+    monkeypatch.setattr(cli, "_invalidate", lambda *a, **k: None, raising=False)
+
+    def tick():
+        monitor._last_poll = 0
+        monitor.tick()
+        out = written[:]
+        written.clear()
+        return out
+
+    helper = terminal_notify.program_status_sequence("working", record_id="sa-1", title="Research the UK company")
+    assert tick() == ["\x1b]7501;state=done:app=hermes\x1b\\", helper]
+    assert tick() == []  # unchanged roster: nothing repeated
+    cli._sync_program_status()
+    assert written == []
+
+    rows.pop(0)
+    assert tick() == ["\x1b]7501;state=clear:id=sa-1\x1b\\"]
+
+    rows.append({"subagent_id": "sa-3", "goal": "x", "status": "running"})
+    tick()
+    cli._clear_program_status()
+    assert written == ["\x1b]7501;state=clear\x1b\\"]

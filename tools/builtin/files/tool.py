@@ -32,12 +32,17 @@ from tools.builtin.files.models import (
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_platform.host import facts
+from agent import image_routing as _image_routing
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
+from terminal_backends import hosted_scope as _hosted_scope
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
+from tools import media_io as _media_io
+from tools import vision_tools_history_budget as _vision_history_budget
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
     _check_cross_profile_path, _check_protected_instruction_write, _check_sensitive_path,
@@ -463,14 +468,130 @@ def _special_file_kind(path) -> str | None:
                 "a special (non-regular) file")
 
 
+def _native_pdf_route_enabled(path: str, _resolved, offset: int, task_id: str, tail: int | None) -> bool:
+    """Return True when the active model/route supports native PDF tool results for this read."""
+    if (
+        offset != 1
+        or tail is not None
+        or _resolved.suffix.lower() != ".pdf"
+        or _is_secret_file_arg(str(_resolved))
+        or is_programmatic_read()
+        or _hosted_scope.hosted_scope() is not None
+        or not _file_ops_uses_host_paths(_get_file_ops(task_id))
+    ):
+        return False
+    try:
+        from agent import native_media_routing as _native_routing  # health: allow PLC0415 -- lazy import during tool load
+        from hermes_cli.config import load_config  # health: allow PLC0415 -- avoid circular import with hermes_cli.config during tool-stack load
+        provider = _image_routing._runtime_main("provider")
+        model = _image_routing._runtime_main("model")
+        base_url = _image_routing._runtime_main("base_url")
+        requested_provider = _image_routing._runtime_main("requested_provider")
+        cfg = load_config()
+        return (
+            _native_routing.supports_pdf_in_tool_results(provider, model, cfg, base_url=base_url)
+            and _native_routing.decide_pdf_input_mode(
+                provider, model, cfg, requested_provider=requested_provider, allow_network=False, base_url=base_url,
+            ) == "native"
+        )
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError, ConfigBackendUnavailable):
+        return False
+
+
+def _try_read_native_pdf(path: str, _resolved, offset: int, task_id: str, tail: int | None = None):
+    """Return a ``_multimodal`` PDF envelope when safe and supported by the active model/route; else None.
+
+    Safety invariants:
+    - Never runs for programmatic ``execute_code`` callers (``is_programmatic_read()`` must stay JSON/str).
+    - Only runs for unpaginated reads (``offset == 1`` and ``tail is None``); explicit pagination stays on text extraction.
+    - Uses single-fd ``O_RDONLY | O_NOFOLLOW`` + ``fstat`` bounded read + ``%PDF-`` magic verification.
+    - Enforces ``vision_tools_history_budget.reserve_embed`` subagent repeat cap.
+    """
+    if not _native_pdf_route_enabled(path, _resolved, offset, task_id, tail):
+        return None
+
+    if _media_io.is_symlink_or_nonregular_nofollow(str(_resolved)):
+        if facts.os_family() == "win32":
+            try:
+                if stat.S_ISLNK(os.lstat(str(_resolved)).st_mode):
+                    return None
+            except OSError:
+                pass
+        return tool_error("Refused to read non-regular or symlink PDF file.", path=path)
+    peeked = _media_io.peek_file_header_and_size_nofollow(
+        str(_resolved), max_file_bytes=_media_io.MAX_NATIVE_MEDIA_RAW_BYTES, header_bytes=32,
+    )
+    if peeked is None or not _media_io.is_valid_pdf_bytes(peeked[0]):
+        return None
+
+    refusal, reserved_key = _vision_history_budget.reserve_embed(
+        str(_resolved), tool_name="read_file", media_label="PDF",
+    )
+    if refusal is not None:
+        return refusal
+
+    embedded = False
+    try:
+        raw = _media_io.read_file_bounded_nofollow(str(_resolved), max_bytes=_media_io.MAX_NATIVE_MEDIA_RAW_BYTES)
+        if raw is None or not _media_io.is_valid_pdf_bytes(raw):
+            if _media_io.is_symlink_or_nonregular_nofollow(str(_resolved)):
+                return tool_error("Refused to read non-regular or symlink PDF file.", path=path)
+            return None
+        if _media_io.pdf_has_redacted_text(
+            raw,
+            lambda text: redact_sensitive_text(text, file_read=True, secret_file=False),
+        ):
+            return None
+        if reserved_key is None:
+            try:
+                _pdf_st = os.lstat(str(_resolved))
+                _pdf_sig = (_pdf_st.st_size, _pdf_st.st_mtime_ns)
+            except OSError:
+                _pdf_sig = (len(raw), 0)
+            with _read_tracker_lock:
+                task_data = _task_data(task_id)
+                consecutive = _bump_consecutive(task_data, ("read_pdf", str(_resolved), offset, _pdf_sig))
+                _cap_read_tracker_data(task_data)
+            if consecutive >= 4:
+                return tool_error(
+                    f"BLOCKED: You have read this exact PDF {consecutive} times in a row. "
+                    "The full PDF is already in your conversation context. "
+                    "STOP re-reading and proceed with your task.",
+                    path=path,
+                    already_read=consecutive,
+                    **{GUARDRAIL_REFUSAL_KEY: True},
+                )
+        encoded = base64.b64encode(raw).decode("ascii")
+        note = (
+            f"Attached PDF natively ({_resolved.name}, {len(raw)} bytes, native_document: true). "
+            "The full PDF is attached visually for direct inspection; no offset pagination is needed."
+        )
+        embedded = True
+        return {
+            "_multimodal": True,
+            "meta": {"native_document": True, "filename": _resolved.name, "bytes": len(raw)},
+            "content": [
+                {"type": "text", "text": note},
+                {"type": "document", "mime_type": "application/pdf", "data": encoded, "filename": _resolved.name},
+            ],
+            "text_summary": note,
+        }
+    finally:
+        if not embedded:
+            _vision_history_budget.release_embed_key(reserved_key)
+
+
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
-                             tail: int | None = None) -> str | None:
-    """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
+                             tail: int | None = None) -> str | dict | None:
+    """Render an extractable document (.docx/.xlsx/.pdf/...) as native PDF or paginated text.
 
     Returns the JSON result, a tool_error for an actionable extraction failure
     (size cap, encrypted, malformed), or ``None`` to fall through to the normal
     read path. Runs BEFORE the binary-extension guard.
     """
+    native_pdf = _try_read_native_pdf(path, _resolved, offset, task_id, tail=tail)
+    if native_pdf is not None:
+        return native_pdf
     from terminal_backends.hosted_scope import hosted_scope
     from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
@@ -693,7 +814,7 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     return offset, result, before, data, key
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str | dict[str, Any]:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →

@@ -1241,7 +1241,16 @@ class AuthorityConnection:
         return result
 
     async def receipt(self, ref, params):
-        receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
+        from pydantic import ValidationError
+        from tui_gateway.contracts.canonical import PromptReceiptParams, SubmissionReceiptParams
+        try:
+            query = PromptReceiptParams.model_validate(params).root
+        except ValidationError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        if isinstance(query, SubmissionReceiptParams):
+            receipt = await self.authority.receipt(self.actor, ref, submission_id=query.submission_id)
+        else:
+            receipt = await self.authority.receipt(self.actor, ref, query.admission_id)
         out = asdict(receipt)
         from gateway.session_queued_controls import interrupted_steer_evidence
         evidence = await interrupted_steer_evidence(self.authority, receipt)

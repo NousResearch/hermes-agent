@@ -1157,11 +1157,19 @@ class SessionAuthority:
             logging.getLogger(__name__).exception(
                 'Releasing refused attachments of request %s failed', request.request_id)
 
-    async def receipt(self, actor, ref, admission_id):
+    async def receipt(self, actor, ref, admission_id=None, *, submission_id=None):
         self.authorize(actor, ref, 'session:submit')
         # Off the owner loop like the cancel and claim paths: Kanban workers poll this route, and
         # the synchronous read was caught in watchdog stacks stalling every session (#145022).
         store = authority_persistence(self)
+        if submission_id is not None:
+            # A client whose submit reply was lost holds only its own submission id: look it up at
+            # the exact durable identity (this principal, this session), so it never reads another's.
+            found = admission_row(await store.aio.admissions.find(
+                principal_id=actor.subject, session_id=ref.session_id, request_id=submission_id))
+            if found is None:
+                raise AuthorityRefusal('not_found')
+            admission_id = found['admission_id']
         # Before the row read: a full-disk reply's settlement commits, then clears ``shown``, so a row
         # read as started before that commit still reads as the end its viewers were shown.
         live = self.sessions.get(ref.session_id)

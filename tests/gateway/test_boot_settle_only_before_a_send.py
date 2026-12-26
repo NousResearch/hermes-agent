@@ -14,11 +14,12 @@ from gateway.run_startup import GatewayStartupMixin
     ("resume", [1.0]), ("queued message", [1.0]), ("database warning", [1.0]), ("no platform connected", []),
 ])
 def test_only_a_start_that_owes_a_message_waits_for_the_adapters(monkeypatch, owed, waits):
-    slept = []
+    slept, claims = [], []
     real_sleep = asyncio.sleep
 
     async def sleep(seconds, *args):
         if seconds >= 0.5:
+            assert not claims, "a start stopped during the pause must not have spent a delivery attempt"
             slept.append(seconds)
         await real_sleep(0, *args)
     monkeypatch.setattr(run_startup.asyncio, "sleep", sleep)
@@ -32,7 +33,11 @@ def test_only_a_start_that_owes_a_message_waits_for_the_adapters(monkeypatch, ow
         return None
     monkeypatch.setattr("gateway.run_runtime.recover_gateway_native_sessions", nothing)
 
+    monkeypatch.setattr("gateway.delivery_ledger.ledger_enabled", lambda: True)
+    monkeypatch.setattr("gateway.delivery_ledger.pending_resume_sessions", lambda: {"k"} if owed == "reply" else set())
+
     async def claim():
+        claims.append(1)
         return [{"obligation_id": 1}] if owed == "reply" else []
     entry = SimpleNamespace(resume_pending=owed == "resume", suspended=False)
 
@@ -51,4 +56,4 @@ def test_only_a_start_that_owes_a_message_waits_for_the_adapters(monkeypatch, ow
             return 0
 
     asyncio.run(Runner()._start_finish_wiring(0 if owed == "no platform connected" else 1))
-    assert slept == waits
+    assert slept == waits and claims

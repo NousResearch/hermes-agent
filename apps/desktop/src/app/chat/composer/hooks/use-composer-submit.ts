@@ -191,6 +191,8 @@ export function useComposerSubmit({
   const exceedsImageLimit = () =>
     warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
 
+  const cannotSendNow = (hold: boolean) => (disabled && !hold) || exceedsImageLimit()
+
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
   // only while the same session still owns the visible composer; a late reject
@@ -750,7 +752,7 @@ export function useComposerSubmit({
 
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if ((disabled && !hold) || exceedsImageLimit()) {
+    if (cannotSendNow(hold)) {
       return
     }
 

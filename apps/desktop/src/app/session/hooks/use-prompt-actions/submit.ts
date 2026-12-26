@@ -528,6 +528,29 @@ function submissionRoute(
   return { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
+/** The gateway already told us this profile has no usable provider (a credential warning arrived with
+ *  the session's runtime info, deferred instead of popping onboarding on the mere profile switch). The
+ *  user is now actually trying to chat: THIS is the moment to open onboarding, before a send the gateway
+ *  said will fail. The draft stays in the composer; once a provider is configured they just hit Enter. */
+function opensDeferredOnboarding(options: SubmitTextOptions | undefined): boolean {
+  const deferredCredentialWarning = options?.fromQueue ? null : consumePendingCredentialWarning()
+
+  if (!deferredCredentialWarning) {
+    return false
+  }
+
+  requestDesktopOnboarding(deferredCredentialWarning)
+
+  return true
+}
+
+/** Only a new send is checked: a retry of a retained submission replays what was already prepared. */
+function exceedsImageLimit(
+  retained: PreparedSubmission | undefined, attachments: ComposerAttachment[], serverQueue: boolean
+): boolean {
+  return !retained && warnIfTooManyPromptImages(attachments, serverQueue)
+}
+
 function isPreAdmissionRefusal(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) {
     return false
@@ -685,21 +708,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         stopVoicePlayback()
       }
 
-      // The gateway already told us this profile has no usable provider (a
-      // credential warning arrived with the session's runtime info, deferred
-      // instead of popping onboarding on the mere profile switch). The user
-      // is now actually trying to chat — THIS is the moment to open
-      // onboarding, before a send the gateway said will fail. The draft
-      // stays in the composer; once a provider is configured they just hit
-      // Enter again.
-      if (!options?.fromQueue) {
-        const deferredCredentialWarning = consumePendingCredentialWarning()
-
-        if (deferredCredentialWarning) {
-          requestDesktopOnboarding(deferredCredentialWarning)
-
-          return false
-        }
+      if (opensDeferredOnboarding(options)) {
+        return false
       }
 
       // Barged mid-speech (here or via the voice loop's VAD)? Flag the submit
@@ -855,7 +865,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
-      if (!retained && warnIfTooManyPromptImages(attachments, serverQueue)) {
+      if (exceedsImageLimit(retained, attachments, serverQueue)) {
         return false
       }
 

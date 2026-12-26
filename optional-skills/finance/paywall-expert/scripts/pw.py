@@ -134,7 +134,7 @@ def funnel(a):
             s = per_group(p, 1.2 * p); print(f"  {m} {pct(p)} -> {pct(1.2 * p)}: {s:,} | {2 * s:,} {'trials' if m == 'trial_paid' else 'viewers'}")
     early = {m: r for m, r in low.items() if m != "view_paid"}
     if early:
-        w = min(early, key=early.get)
+        w = min(early, key=lambda m: early[m])
         print(f"weakest step: {w} ({early[w]:.2f}x the median)")
     elif low and a.trials and a.trial_paid is not None:
         print(f"weakest step: overall view_paid ({low['view_paid']:.2f}x) while no trial step is clearly low, so look at direct purchases ({pct((a.paid - a.trial_paid) / a.views)} of viewers)")

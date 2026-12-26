@@ -86,6 +86,58 @@ def test_stamp_version_info_reads_nix_stamp(tmp_path, monkeypatch):
     assert info == VersionInfo("0.19.0", "0.19.0+3", 3, "a" * 40, "feature/version", "nix", distribution="nix")
 
 
+def test_stamp_version_info_reads_unstamped_nix_stamp_and_allows_plugin_gate(tmp_path, monkeypatch):
+    from hermes_cli.plugins_manifest import requires_hermes_error
+
+    stamp = {
+        "schemaVersion": 2,
+        "commit": "a" * 40,
+        "branch": None,
+        "baseVersion": None,
+        "displayVersion": "git.aaaaaaa",
+        "distance": None,
+        "dirty": False,
+        "source": "nix",
+        "distribution": "nix",
+        "updateMechanism": "external",
+    }
+    stamp_file = tmp_path / "install-stamp.json"
+    stamp_file.write_text(json.dumps(stamp), encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
+
+    info = get_version_info()
+
+    assert info == VersionInfo("unknown", "git.aaaaaaa", None, "a" * 40, None, "nix", False, None, "nix")
+    assert info.display_version == "git.aaaaaaa"
+    assert requires_hermes_error({"requires_hermes": ">=1.0.0"}) is None
+
+
+def test_stamp_version_info_treats_placeholder_0_0_0_as_unknown(tmp_path, monkeypatch):
+    from hermes_cli.plugins_manifest import requires_hermes_error
+
+    stamp = {
+        "schemaVersion": 2,
+        "commit": "b" * 40,
+        "branch": None,
+        "baseVersion": "0.0.0",
+        "displayVersion": "0.0.0",
+        "distance": 0,
+        "dirty": True,
+        "source": "nix",
+        "distribution": "nix",
+        "updateMechanism": "external",
+    }
+    stamp_file = tmp_path / "install-stamp.json"
+    stamp_file.write_text(json.dumps(stamp), encoding="utf-8")
+    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: stamp_file)
+
+    info = get_version_info()
+
+    assert info == VersionInfo("unknown", "git.bbbbbbb.dirty", None, "b" * 40, None, "nix", True, None, "nix")
+    assert info.display_version == "git.bbbbbbb.dirty"
+    assert requires_hermes_error({"requires_hermes": ">=1.0.0"}) is None
+
+
 def test_stamp_version_info_preserves_ci_provenance_and_docker_distribution(tmp_path, monkeypatch):
     stamp = {"commit": "d" * 40, "source": "ci", "distribution": "docker", "updateMechanism": "external"}
     stamp_file = tmp_path / "install-stamp.json"

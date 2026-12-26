@@ -46,7 +46,7 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.policy import _check_circuit_breaker
-from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX, truncate_mcp_text
 from tools.mcp.server_icons import extract_server_icons
 from tools.mcp.unsent_calls import KNOWN_DOWN_WAIT_SEC, wake_while_refused
 from hermes_cli.profile_env import is_process_home
@@ -1110,8 +1110,8 @@ def get_mcp_server_instructions() -> list[dict]:
     The MCP spec lets a server describe how its tools are meant to be used ("call
     resolve-library-id before query-docs") and says clients MAY add it to the system prompt.
     The text is server-authored and lands in the cached prompt, so it goes through the shared
-    context threat scanner (a finding withholds that server's instructions; its tools still work).
-    Reads cached state; never connects."""
+    context threat scanner (a finding withholds that server's instructions; its tools still work)
+    and the ``mcp.max_description_chars`` cap. Reads cached state; never connects."""
     current_scope = _models._mcp_registry_scope()
     with _store.lock:
         servers = [(_key_name(k), s) for k, s in _store.servers.items()
@@ -1128,7 +1128,8 @@ def get_mcp_server_instructions() -> list[dict]:
                            "Instructions withheld from the system prompt. Content: %.200s",
                            name, ", ".join(findings), instructions)
             continue
-        rows.append({"server": name, "instructions": instructions,
+        rows.append({"server": name,
+                     "instructions": truncate_mcp_text(instructions, f"MCP server '{name}' instructions"),
                      "tool_names": list(server._registered_tool_names)})
     return rows
 

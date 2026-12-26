@@ -5,6 +5,7 @@ import logging
 import threading
 from typing import Any, Callable, Iterable
 
+from tools.mcp import files as _files
 from tools.mcp import schema as _schema
 from tools.mcp.models import get_runtime_store, mcp_field
 
@@ -58,6 +59,7 @@ def write_schema_cache(name: str, server: Any, config: dict, should_register: Ca
         cache_meta = getattr(server, "_list_cache_meta", None) or {}
         _schema.write_cache_entry(
             name, _schema.config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-            ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
+            ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"),
+            file_inputs=_files.server_files(server) is not None)
     except Exception as exc:  # health: allow BLE001 -- a list that cannot be saved must not fail the connection
         logger.debug("MCP schema cache write failed for '%s': %s", name, exc)

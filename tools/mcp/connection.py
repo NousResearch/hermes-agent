@@ -23,6 +23,7 @@ from agent.secret_scope import reset_secret_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
+from tools.mcp import files as _files
 from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
@@ -171,6 +172,7 @@ class MCPServerTask:
         # succeeds or fails for another reason. Every Retry-After wait reads this, never ``_http_rejection``,
         # which also records 429s a live session's tool calls get. Only latched while ``_in_connect_attempt``.
         self._rate_limit: Optional[dict] = None
+        self._mcp_endpoint: Optional[_files.Endpoint] = None
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
@@ -1167,10 +1169,16 @@ class MCPServerTask:
         for handler in (self._sampling, self._elicitation):
             if handler:
                 kwargs.update(handler.session_kwargs())
+        kwargs.setdefault("extensions", {})[_files.EXTENSION] = _files.CLIENT_SETTINGS
         return kwargs
+
+    def _remember_endpoint(self, endpoint: _files.Endpoint) -> None:
+        self._mcp_endpoint = endpoint
 
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
+            if method == "initialize":
+                session._extensions = None  # extensions need a 2026-07-28 session; older servers keep today's handshake
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
 
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
@@ -1349,6 +1357,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                response_hooks=(_files.endpoint_recorder(self._remember_endpoint),),
             ) as http_client:
                 async with streamable_http_client(
                     url,

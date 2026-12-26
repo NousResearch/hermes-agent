@@ -200,6 +200,38 @@ describe('PluginsTab', () => {
     expect(screen.getByRole('switch', { name: 'Agent: alpha' })).toBeTruthy()
   })
 
+  it.each([false, true])('renders each Market description once (catalog match=%s)', async matched => {
+    $catalogCardView.set(true)
+    const name = weatherEntry.name
+    $agentPlugins.set([
+      {
+        catalog_name: matched ? name : undefined,
+        description: '**Local weather**\n[Setup guide](https://example.com/guide)',
+        key: name,
+        name,
+        source: 'user',
+        status: 'enabled',
+        version: '1.0.0'
+      }
+    ])
+    if (matched) {
+      seedCatalog([{ ...weatherEntry, description: 'Forecasts for `today`. ![Map](https://example.com/map.png)' }])
+    }
+    renderPlugins({ profile: null })
+
+    const card = within((await screen.findAllByRole('article'))[0])
+    expect(card.getByText(matched ? 'Forecasts for today. Map' : 'Local weather Setup guide')).toBeTruthy()
+    expect(card.queryByRole('link')).toBeNull()
+    await selectCatalogEntry(name)
+    const dialog = within(screen.getByRole('dialog'))
+    const guide = dialog.getByRole('link', { name: 'Setup guide' })
+    expect(guide.getAttribute('href')).toBe('https://example.com/guide')
+    expect(guide.closest('p')?.textContent).toBe('Local weather\nSetup guide')
+    expect(dialog.queryByText(/\[Setup guide\]/)).toBeNull()
+    expect(dialog.queryByRole('img', { name: 'Map' })).toBeNull()
+    expect(Boolean(dialog.queryByText('today', { selector: 'code' }))).toBe(matched)
+  })
+
   it('renders declared server pills and the unavailable sentence under the description', () => {
     $agentPlugins.set([
       {

@@ -70,6 +70,7 @@ import { CatalogSwitch } from '../catalog/catalog-switch'
 
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
+import { PluginDescription } from './plugin-description'
 import { PluginFolderAccess } from './plugin-folder-access'
 import { mergePluginPackages, type PackageKind, type PluginPackage } from './plugin-packages'
 import { PluginPageAccess } from './plugin-page-access'
@@ -419,6 +420,7 @@ function PluginRestartInlineNotice({ onRestart, restarting }: { onRestart: () =>
 
 function PackageRow({
   pkg,
+  catalogDescription,
   scope,
   profile,
   scopeLabel,
@@ -432,6 +434,7 @@ function PackageRow({
   restartNotice
 }: {
   pkg: PluginPackage
+  catalogDescription: string
   scope: null | string
   profile: ProfileScope
   scopeLabel: string
@@ -489,15 +492,18 @@ function PackageRow({
               ))}
               {desktop?.status === 'error' && <Pill tone="primary">{d.failed}</Pill>}
             </div>
-            {(desktop?.status === 'error' ? desktop.error : pkg.description) && (
-              <div
-                className={cn(
-                  'mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words',
-                  desktop?.status === 'error' ? 'text-(--ui-danger,#f87171)' : 'text-(--ui-text-tertiary)'
-                )}
-              >
-                {desktop?.status === 'error' ? desktop.error : pkg.description}
+            {desktop?.status === 'error' ? (
+              <div className="mt-0.5 text-[length:var(--conversation-caption-font-size)] break-words text-(--ui-danger,#f87171)">
+                {desktop.error}
               </div>
+            ) : (
+              pkg.description &&
+              pkg.description !== catalogDescription && (
+                <PluginDescription
+                  className="mt-0.5 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)"
+                  text={pkg.description}
+                />
+              )
             )}
             <PluginPageAccess plugin={desktop} pluginName={pkg.name} />
             {unavailableServers.map(server =>
@@ -1289,6 +1295,7 @@ export const PluginsTab = memo(function PluginsTab({
         <PackageRow
           agentControls={agentControls}
           busy={busy}
+          catalogDescription={entry.description}
           key={pkg.key}
           onAgentRemove={handleAgentRemove}
           onAgentToggle={(row, enable) => {

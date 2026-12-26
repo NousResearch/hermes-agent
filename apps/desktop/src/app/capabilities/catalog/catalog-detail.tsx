@@ -13,6 +13,8 @@ import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { PluginDescription } from '../plugins/plugin-description'
+
 import { catalogIcon, CatalogImage } from './catalog-card'
 import { catalogAuthor, type CatalogEntry, type CatalogKind } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata } from './catalog-metadata'
@@ -107,9 +109,16 @@ export function CatalogDetail({
       )}
       <CatalogDetailHeader action={action} dialog={dialog} entry={entry} />
 
-      <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
-        {entry.description}
-      </p>
+      {kind === 'plugins' ? (
+        <PluginDescription
+          className="text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)"
+          text={entry.description}
+        />
+      ) : (
+        <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
+          {entry.description}
+        </p>
+      )}
       {entry.overview &&
         entry.overview !== entry.description &&
         (redesign ? (

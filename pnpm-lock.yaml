@@ -359,6 +359,9 @@ importers:
       remark-math:
         specifier: 6.0.0
         version: 6.0.0(supports-color@11.0.0)
+      remark-parse:
+        specifier: 11.0.0
+        version: 11.0.0(supports-color@11.0.0)
       remend:
         specifier: 1.5.1
         version: 1.5.1
@@ -495,9 +498,6 @@ importers:
       remark-gfm:
         specifier: 4.0.1
         version: 4.0.1(supports-color@11.0.0)
-      remark-parse:
-        specifier: 11.0.0
-        version: 11.0.0(supports-color@11.0.0)
       tsx:
         specifier: 4.23.15
         version: 4.23.15

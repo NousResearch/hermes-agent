@@ -7,6 +7,7 @@ single-credential handling from #106475 takes over.
 import json
 import time
 import types
+from dataclasses import replace
 from unittest.mock import MagicMock
 
 import pytest
@@ -116,3 +117,42 @@ def test_a_plan_limit_benches_only_the_refused_model_until_its_reset(pool):
     assert first.last_status is None
     assert set(first.model_cooldowns) == {MODEL} and abs(first.model_cooldowns[MODEL] - reset) < 2
     assert pool.select(model=OTHER_MODEL).id == "cred-0"
+
+
+def _cool_for(pool, model, ids):
+    """A short rate window for *model* on the rows in *ids* (an entitlement bench never blocks other models)."""
+    until = time.time() + 1800
+    pool._entries = [replace(e, model_cooldowns={model: until}) if e.id in ids else e for e in pool._entries]
+
+
+def _fail_first_account(pool, **identity):
+    return pool.mark_exhausted_and_rotate(
+        status_code=429, failure_reason="rate_limit", model=MODEL,
+        error_context={"reason": "usage_limit_reached", "reset_at": time.time() + 3600}, **identity)
+
+
+@pytest.mark.parametrize("identity", [
+    pytest.param({"credential_id": "cred-0", "api_key_hint": TOKENS[0]}, id="matched"),
+    pytest.param({"api_key_hint": "tok-not-in-pool"}, id="unmatched"),
+])
+@pytest.mark.parametrize("cooling, expected", [(OTHER_MODEL, "cred-1"), (MODEL, None)])
+def test_rotation_honours_only_the_failing_models_cooldown(pool, identity, cooling, expected):
+    """The row a 429 rotates to may be cooling for another model, never for the one being retried."""
+    if "credential_id" not in identity:
+        # The unmatched path marks nothing, so bench the first account up front.
+        pool.mark_exhausted_and_rotate(status_code=401, credential_id="cred-0", api_key_hint=TOKENS[0])
+    _cool_for(pool, cooling, {"cred-1"})
+
+    rotated = _fail_first_account(pool, **identity)
+
+    assert (rotated.id if rotated else None) == expected
+
+
+def test_rotation_without_an_identity_never_returns_the_failed_key(pool):
+    """A second row holding the failed key, cooling for another model, is not a rotation target."""
+    first = pool._entries[0]
+    pool._entries = [first, replace(first, id="twin", priority=1, source="model_config")]
+    _cool_for(pool, OTHER_MODEL, {"twin"})
+    assert pool.select(model=MODEL).id == "cred-0"
+
+    assert _fail_first_account(pool) is None

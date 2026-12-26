@@ -91,3 +91,20 @@ def test_rotation_on_mixed_pool_never_rebinds_to_an_entry_for_another_endpoint()
     assert (agent.api_key, agent.base_url, agent._credential_pool_entry_id) == ("key-az", _AZURE, "az")
     # The failed Azure entry is still benched; only the swap onto the wrong host was refused.
     assert next(e for e in pool.entries() if e.id == "az").last_status == "exhausted"
+
+
+def test_rotation_skips_a_row_for_another_endpoint_that_cools_for_another_model():
+    """The session's own backup is taken, not the other endpoint's row the swap would then refuse."""
+    pool = CredentialPool("openai", [
+        _entry("az", _AZURE),
+        replace(_entry("pub", _PUBLIC), priority=1, model_cooldowns={"other-model": time.time() + 1800}),
+        replace(_entry("az2", _AZURE), priority=2),
+    ])
+    agent = _AzureChild(pool)
+
+    recovered, _ = recover_with_credential_pool(
+        agent, status_code=429, has_retried_429=True, error_context={"message": "Rate limit"},
+    )
+
+    assert recovered is True
+    assert (agent.api_key, agent.base_url, agent._credential_pool_entry_id) == ("key-az2", _AZURE, "az2")

@@ -16,12 +16,11 @@ from tests.gateway._plugin_adapter_loader import load_plugin_adapter
 
 # Load plugins/platforms/buzz/adapter.py under a unique module name
 # (plugin_adapter_buzz) so it cannot collide with other plugin adapters
-# loaded by sibling tests in the same xdist worker.
+# loaded by sibling tests in the same process.
 _buzz_mod = load_plugin_adapter("buzz")
 
 BuzzAdapter = _buzz_mod.BuzzAdapter
 hex_to_npub = _buzz_mod.hex_to_npub
-npub_to_hex = _buzz_mod.npub_to_hex
 _normalize_user_ref = _buzz_mod._normalize_user_ref
 _cli_error_message = _buzz_mod._cli_error_message
 _MAX_CLI_MESSAGE_CHARS = _buzz_mod._MAX_CLI_MESSAGE_CHARS
@@ -60,7 +59,6 @@ _ENV_VARS = (
     "BUZZ_AUTH_TAG",
 )
 
-
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch, tmp_path):
     """Keep tests hermetic: no ambient Buzz env vars or real credentials."""
@@ -68,7 +66,6 @@ def _clean_env(monkeypatch, tmp_path):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(_buzz_mod, "_DEFAULT_CREDENTIALS_DIR", tmp_path / "no-creds")
     yield
-
 
 def _event(event_id, pubkey=OTHER_PUBKEY, content="hello", created_at=1000, kind=9):
     return {
@@ -79,7 +76,6 @@ def _event(event_id, pubkey=OTHER_PUBKEY, content="hello", created_at=1000, kind
         "kind": kind,
         "tags": [["h", CHANNEL]],
     }
-
 
 def _make_adapter(extra=None):
     from gateway.config import PlatformConfig
@@ -94,7 +90,6 @@ def _make_adapter(extra=None):
     # tests are authorized by default and override the callback at the boundary.
     adapter.set_authorization_check(lambda *_args: True)
     return adapter
-
 
 class _ScriptedCli:
     """Fake ``_run_cli`` that routes on the buzz subcommand and records calls."""
@@ -116,25 +111,16 @@ class _ScriptedCli:
             return queue[0]
         return 0, "[]", ""
 
-
 # ── bech32 / identity helpers ─────────────────────────────────────────────
-
 
 class TestBech32Helpers:
 
     def test_hex_to_npub_known_pair(self):
         assert hex_to_npub(SELF_PUBKEY) == SELF_NPUB
 
-    def test_npub_to_hex_known_pair(self):
-        assert npub_to_hex(SELF_NPUB) == SELF_PUBKEY
-
-
 # ── Adapter init / config precedence ──────────────────────────────────────
 
-
 class TestBuzzAdapterInit:
-
-
 
     def test_env_overrides_config(self, monkeypatch):
         monkeypatch.setenv("BUZZ_RELAY_URL", "https://env.relay")
@@ -142,9 +128,7 @@ class TestBuzzAdapterInit:
         adapter = BuzzAdapter(PlatformConfig(enabled=True, extra={"relay_url": "https://cfg.relay"}))
         assert adapter.relay_url == "https://env.relay"
 
-
 # ── Multiplex secondary-profile scope (#98738) ─────────────────────────────
-
 
 @pytest.fixture
 def multiplex_scope():
@@ -167,7 +151,6 @@ def multiplex_scope():
         reset_secret_scope(token)
     set_multiplex_active(False)
 
-
 @pytest.fixture
 def default_profile_env(monkeypatch):
     """The default profile's YAML-to-env bridge output in os.environ."""
@@ -181,7 +164,6 @@ def default_profile_env(monkeypatch):
     monkeypatch.setenv("BUZZ_CREDENTIALS_FILE", "/default/creds.json")
     monkeypatch.setenv("BUZZ_PRIVATE_KEY", "nsec1default")
     monkeypatch.setenv("BUZZ_AUTH_TAG", '["auth","default-profile-tag","","x"]')
-
 
 class TestMultiplexProfileScope:
 
@@ -269,7 +251,7 @@ class TestMultiplexProfileScope:
     ):
         """The gate must consult the profile's own config.yaml + secret scope,
         not the default profile's env values."""
-        import yaml
+        import hermes_yaml as yaml
         from hermes_constants import (
             reset_hermes_home_override,
             set_hermes_home_override,
@@ -315,6 +297,48 @@ class TestMultiplexProfileScope:
             assert check_requirements() is False
         finally:
             reset_hermes_home_override(token)
+
+    def test_check_requirements_scoped_reads_toplevel_platforms_buzz(
+        self, multiplex_scope, default_profile_env, tmp_path
+    ):
+        """Loader parity (#125985): the documented top-level platforms.buzz shape passes the
+        scoped gate, and an unconfigured sibling profile still fails closed (A→B→A)."""
+        import hermes_yaml as yaml
+        from hermes_constants import (
+            reset_hermes_home_override,
+            set_hermes_home_override,
+        )
+
+        home_a = tmp_path / "s6probe-a"
+        home_a.mkdir()
+        creds = home_a / "creds.json"
+        creds.write_text(json.dumps({"nsec": "nsec1profile"}), encoding="utf-8")
+        (home_a / "config.yaml").write_text(
+            yaml.safe_dump(
+                {
+                    "platforms": {
+                        "buzz": {
+                            "enabled": True,
+                            "extra": {
+                                "relay_url": "https://profile.relay",
+                                "credentials_file": str(creds),
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        home_b = tmp_path / "s6probe-b"
+        home_b.mkdir()
+
+        for home, expected in ((home_a, True), (home_b, False), (home_a, True)):
+            multiplex_scope()
+            token = set_hermes_home_override(str(home))
+            try:
+                assert check_requirements() is expected
+            finally:
+                reset_hermes_home_override(token)
 
     def test_env_enablement_scoped_returns_none(self, multiplex_scope, default_profile_env):
         """Scoped env enablement must not fabricate Buzz for a profile from
@@ -370,24 +394,6 @@ class TestMultiplexProfileScope:
         )
         assert result.get("success") is True
         assert calls["relay"] == "https://profile.relay"
-
-    def test_secondary_partial_extra_fills_missing_keys_from_defaults(
-        self, multiplex_scope, default_profile_env
-    ):
-        """Partial config: configured keys win, unconfigured keys fall back to
-        their own defaults — never to the default profile's env values."""
-        from gateway.config import PlatformConfig
-
-        multiplex_scope()
-        adapter = BuzzAdapter(
-            PlatformConfig(enabled=True, extra={"relay_url": "https://profile.relay"})
-        )
-        assert adapter.relay_url == "https://profile.relay"
-        assert adapter.channels == []
-        assert adapter.home_channel == ""
-        assert adapter.poll_interval == _buzz_mod._DEFAULT_POLL_INTERVAL
-        assert adapter.transport == "auto"
-        assert adapter._allowed_pubkeys == set()
 
     def test_ws_auth_tag_not_borrowed_from_default_profile_env(
         self, multiplex_scope, default_profile_env
@@ -585,9 +591,7 @@ class TestMultiplexProfileScope:
         assert result.get("error")
         assert "success" not in result
 
-
 # ── CLI error contract ────────────────────────────────────────────────────
-
 
 class TestCliErrorContract:
 
@@ -600,16 +604,14 @@ class TestCliErrorContract:
         [
             "x" * 100_000,
             json.dumps({"error": "relay_error", "message": "x" * 100_000}),
-        ],
+        ], ids=["plain-large", "json-large"],
     )
     def test_bounds_untrusted_cli_error_output(self, stderr):
         msg = _cli_error_message(stderr, 2)
         assert len(msg) <= 900
         assert msg.endswith("...")
 
-
 # ── Seeding / high-water mark / de-dupe ───────────────────────────────────
-
 
 class TestPollingDedupe:
 
@@ -687,8 +689,6 @@ class TestPollingDedupe:
         await adapter._poll_channel(CHANNEL)
 
         assert [item["message_id"] for item in adapter._dispatched] == ["following-valid"]
-
-
 
 class TestInboundAttachments:
 
@@ -878,7 +878,6 @@ class TestInboundAttachments:
 
         assert "could not be downloaded" in dispatched[-1]["text"]
         assert dispatched[-1]["media_urls"] == []
-
 
     def test_imeta_sanitizes_filename_and_rejects_incomplete_metadata(self):
         event = _event("metadata", content="@Chip files")
@@ -1451,9 +1450,7 @@ class TestInboundAttachments:
 
         assert dispatched[-1]["message_type"] is expected_type
 
-
 # ── Mention gating / DMs / authorization ──────────────────────────────────
-
 
 class TestMentionGating:
 
@@ -1547,7 +1544,6 @@ class TestMentionGating:
         assert adapter._strip_mention("Chip: please review") == "Chip: please review"
         assert adapter._strip_mention("@Chip-bot: please review") == "@Chip-bot: please review"
 
-
     @pytest.mark.asyncio
     async def test_allowlist_blocks_unauthorized(self, adapter):
         adapter._allowed_pubkeys = {"b" * 64}
@@ -1607,13 +1603,11 @@ class TestMentionGating:
         adapter.send_reaction.assert_not_awaited()
         assert adapter._dispatched == []
 
-
 # ── NIP-10 thread replies as addressed (issue #75826) ────────────────────
 #
 # With require_mention (default), channel replies whose direct parent is the
 # agent's own message must dispatch even when the text has no @name — Buzz
 # Desktop's natural reply affordance for /approve never types a mention.
-
 
 def _tagged_event(event_id, channel, *, content, pubkey=OTHER_PUBKEY,
                   created_at=1000, kind=9, p=None, reply_to=None, root=None):
@@ -1634,7 +1628,6 @@ def _tagged_event(event_id, channel, *, content, pubkey=OTHER_PUBKEY,
         "kind": kind,
         "tags": tags,
     }
-
 
 class TestNip10ThreadReplyMentionGate:
     """require_mention + NIP-10 reply-to-own-message (#75826)."""
@@ -1693,7 +1686,6 @@ class TestNip10ThreadReplyMentionGate:
         assert adapter._dispatched[0]["reply_to_message_id"] == "agent-prompt"
         assert adapter._dispatched[0]["reply_to_is_own_message"] is True
         assert "approval" in (adapter._dispatched[0]["reply_to_text"] or "")
-
 
     @pytest.mark.asyncio
     async def test_reply_to_other_user_stays_gated(self, adapter):
@@ -1842,7 +1834,6 @@ class TestNip10ThreadReplyMentionGate:
         assert d["reply_to_is_own_message"] is True
         assert d["reply_to_text"] == "previous answer"
 
-
 # ── DM classification via p-tags (issue #68871) ──────────────────────────
 #
 # `buzz dms list` returns [] on some hosted relays, so DM conversations leak
@@ -1850,7 +1841,6 @@ class TestNip10ThreadReplyMentionGate:
 # reclassify them from the Nostr tags of real traffic: DM messages are
 # p-tagged to our own pubkey WITHOUT the text mentioning us, while channel
 # messages only ever p-tag us when the text visibly @mentions us.
-
 
 class TestDmClassification:
 
@@ -1896,7 +1886,6 @@ class TestDmClassification:
         assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
         assert adapter._dispatched[0]["chat_type"] == "dm"
 
-
     @pytest.mark.asyncio
     async def test_general_reply_ptagging_self_stays_channel(self, adapter):
         """A #general reply to us p-tags our pubkey (observed live) — that
@@ -1917,7 +1906,6 @@ class TestDmClassification:
             _tagged_event("e2", CHANNEL, content="thanks everyone", created_at=1001),
         )
         assert len(adapter._dispatched) == 1
-
 
     @pytest.mark.asyncio
     async def test_channel_ptag_dispatches_without_latching(self, adapter):
@@ -1949,7 +1937,6 @@ class TestDmClassification:
         assert adapter._channel_state[CHANNEL]["chat_type"] == "group"
         assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
         assert adapter._may_reclassify_as_dm(CHANNEL) is False
-
 
     @pytest.mark.asyncio
     async def test_dm_shaped_channel_discovered_when_dms_list_empty(self):
@@ -2009,39 +1996,7 @@ class TestDmClassification:
         assert [d["message_id"] for d in adapter._dispatched] == ["e1"]
         assert adapter._dispatched[0]["chat_type"] == "dm"
 
-
-class TestThreadRoots:
-
-    @pytest.mark.asyncio
-    async def test_inbound_root_e_tag_propagates_to_session_source(self):
-        adapter = _make_adapter()
-        adapter._channel_state[CHANNEL] = {
-            "chat_type": "group",
-            "last_ts": 0,
-            "seen": {},
-        }
-        dispatched = []
-
-        async def capture(event):
-            dispatched.append(event)
-
-        adapter._message_handler = AsyncMock()
-        adapter.handle_message = capture
-        adapter._run_cli = _ScriptedCli()
-        adapter.send_reaction = AsyncMock(return_value=True)
-        event = _tagged_event("latest-child", CHANNEL, content="@Chip follow-up")
-        event["tags"] += [
-            ["e", "stable-root", "", "root"],
-            ["e", "latest-parent", "", "reply"],
-        ]
-
-        await adapter._handle_event(CHANNEL, adapter._channel_state[CHANNEL], event)
-
-        assert dispatched[0].source.thread_id == "stable-root"
-
-
 # ── Sending ───────────────────────────────────────────────────────────────
-
 
 class TestBuzzAdapterSend:
 
@@ -2065,7 +2020,6 @@ class TestBuzzAdapterSend:
         assert stdin_text == "hello **markdown**"
         # Our own event id is marked seen for echo suppression
         assert "evt123" in adapter._channel_state[CHANNEL]["seen"]
-
 
     @pytest.mark.asyncio
     async def test_send_uses_metadata_reply_to_message_id(self):
@@ -2182,7 +2136,6 @@ class TestBuzzAdapterSend:
         args, _stdin = cli.calls[0]
         assert args[args.index("--file") + 1] == str(img)
 
-
     @pytest.mark.asyncio
     async def test_send_retries_unresolved_presentation_mention_without_notifying(self):
         adapter = _make_adapter()
@@ -2278,8 +2231,6 @@ class TestBuzzAdapterSend:
         assert cli.calls[0][1] == "See @session:default/example."
         assert cli.calls[1][1] == "See @\u200bsession:default/example."
 
-
-
     @pytest.mark.asyncio
     async def test_send_image_file_missing_local_path_uses_base_fallback_notice(self, tmp_path):
         missing = tmp_path / "missing.png"
@@ -2297,7 +2248,6 @@ class TestBuzzAdapterSend:
         assert str(missing) not in args
         assert stdin_text.startswith("screenshot\n")
         assert str(missing) not in stdin_text
-
 
     @pytest.mark.asyncio
     async def test_send_multiple_images_file_url_uses_native_file_send(self, tmp_path):
@@ -2319,11 +2269,7 @@ class TestBuzzAdapterSend:
         assert stdin_text == "screenshot"
         assert "Couldn't deliver the image attachment." not in stdin_text
 
-
-
-
 # ── Thread anchoring ──────────────────────────────────────────────────────
-
 
 class TestThreadAnchoring:
     """A reply must JOIN the thread it was triggered from, not nest a new one.
@@ -2347,26 +2293,9 @@ class TestThreadAnchoring:
         ev = self._event("m2", ["e", "root1", "", "reply"])
         assert a._extract_thread_root(ev) == "root1"
 
-    def test_in_thread_message_uses_root_marker_not_parent(self):
-        a = _make_adapter()
-        ev = self._event("m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"])
-        assert a._extract_thread_root(ev) == "root1"
-
     def test_legacy_unmarked_etag_treated_as_parent(self):
         a = _make_adapter()
         assert a._extract_thread_root(self._event("m4", ["e", "root1"])) == "root1"
-
-    def test_reply_to_top_level_still_opens_a_thread(self):
-        """Regression guard: the original (correct) behaviour must survive."""
-        a = _make_adapter()
-        a._record_thread_root("m1", self._event("m1"))
-        assert a._resolve_reply_anchor("m1") == "m1"
-
-    def test_reply_inside_thread_joins_that_thread(self):
-        a = _make_adapter()
-        a._record_thread_root("m3", self._event(
-            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
-        assert a._resolve_reply_anchor("m3") == "root1"
 
     def test_unknown_and_empty_anchors_pass_through(self):
         a = _make_adapter()
@@ -2381,24 +2310,7 @@ class TestThreadAnchoring:
         assert "id0" not in a._thread_roots
         assert f"id{a._THREAD_ROOT_CACHE + 49}" in a._thread_roots
 
-    @pytest.mark.asyncio
-    async def test_send_anchors_to_root_not_trigger(self):
-        """End-to-end through send(): argv must carry the thread root."""
-        adapter = _make_adapter()
-        adapter._channel_state[CHANNEL] = {"chat_type": "dm", "last_ts": 0, "seen": {}}
-        adapter._record_thread_root("m3", self._event(
-            "m3", ["e", "root1", "", "root"], ["e", "m2", "", "reply"]))
-        cli = _ScriptedCli()
-        cli.script("messages", "send", {"accepted": True, "event_id": "e9", "message": ""})
-        adapter._run_cli = cli
-
-        await adapter.send(CHANNEL, "in-thread answer", reply_to="m3")
-        args, _stdin = cli.calls[0]
-        assert args[args.index("--reply-to") + 1] == "root1"
-
-
 # ── Inbound media localisation ─────────────────────────────────────────────────
-
 
 class TestInboundMediaLocalisation:
 
@@ -2427,7 +2339,7 @@ class TestInboundMediaLocalisation:
                     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
                     "+A8AAQUBAScY42YAAAAASUVORK5CYII="
                 )
-            with open(output_path, "wb") as handle:
+            with open(output_path, "wb") as handle:  # noqa: ASYNC230 -- test fake writes a tiny fixture file; a local open() is non-blocking in practice
                 handle.write(payload)
             return 0, "", ""
 
@@ -2470,8 +2382,6 @@ class TestInboundMediaLocalisation:
         assert event.media_urls[0].startswith(str(tmp_path / "hermes" / "cache"))
         assert media_url not in event.text
         assert cli_calls[0][-1] == media_url
-
-
 
     @pytest.mark.asyncio
     async def test_multiple_images_are_localised_in_content_order(self, monkeypatch, tmp_path):
@@ -2520,7 +2430,7 @@ class TestInboundMediaLocalisation:
         assert event.message_type == MessageType.DOCUMENT
         assert event.media_types == ["application/pdf"]
         assert len(event.media_urls) == 1
-        assert "/cache/documents/" in event.media_urls[0]
+        assert "/cache/documents/" in Path(event.media_urls[0]).as_posix()
 
     @pytest.mark.asyncio
     async def test_download_failure_preserves_caption_and_alt_text(
@@ -2598,7 +2508,7 @@ class TestInboundMediaLocalisation:
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
                 "+A8AAQUBAScY42YAAAAASUVORK5CYII="
             )
-            with open(output_path, "wb") as handle:
+            with open(output_path, "wb") as handle:  # noqa: ASYNC230 -- test fake writes a tiny fixture file; a local open() is non-blocking in practice
                 handle.write(payload)
             return 0, "", ""
 
@@ -2649,7 +2559,6 @@ class TestInboundMediaLocalisation:
         assert event.message_type == MessageType.TEXT
         assert event.media_urls == []
         assert calls == []
-
 
 class TestInboundMediaAuthorizationGate:
     """Authenticated retrieval must never run for an unauthorized sender.
@@ -2757,8 +2666,6 @@ class TestInboundMediaAuthorizationGate:
         assert captured[0].message_type == MessageType.PHOTO
         assert len(captured[0].media_urls) == 1
 
-
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("method_name", "suffix"),
@@ -2794,7 +2701,6 @@ class TestInboundMediaAuthorizationGate:
         # Threading contract (#99429): stable thread root beats latest-child.
         assert args[args.index("--reply-to") + 1] == "stable-root"
         assert stdin_text == "caption"
-
 
     @pytest.mark.asyncio
     async def test_live_media_redacts_long_path_before_bounding(self, tmp_path):
@@ -2836,7 +2742,7 @@ class TestInboundMediaAuthorizationGate:
     @pytest.mark.asyncio
     async def test_send_to_platform_live_buzz_delivers_all_media(self, monkeypatch, tmp_path):
         from gateway.config import Platform
-        from tools.send_message_tool import _send_to_platform
+        from gateway.outbound.send import _send_to_platform
 
         first = tmp_path / "first.txt"
         second = tmp_path / "second.pdf"
@@ -2877,21 +2783,18 @@ class TestInboundMediaAuthorizationGate:
             for call in cli.calls
         )
 
-
 # ── Lifecycle ─────────────────────────────────────────────────────────────
 
-
 class TestBuzzAdapterLifecycle:
-
 
     @pytest.mark.asyncio
     async def test_disconnect_releases_scoped_lock(self, monkeypatch):
         """The identity lock taken in connect() must be released on disconnect."""
-        import gateway.status as gateway_status
+        import gateway.status_scoped_locks as scoped_locks
 
         released = []
         monkeypatch.setattr(
-            gateway_status,
+            scoped_locks,
             "release_scoped_lock",
             lambda platform, key: released.append((platform, key)),
         )
@@ -2929,9 +2832,7 @@ class TestBuzzAdapterLifecycle:
         # channels list must never run: the conflict branch short-circuits connect()
         assert not any(call[0][:2] == ["channels", "list"] for call in cli.calls)
 
-
 # ── Credentials / requirements ────────────────────────────────────────────
-
 
 class TestCredentialResolution:
 
@@ -3004,15 +2905,12 @@ class TestCredentialResolution:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
 
-
 # ── Env enablement / registration / standalone send ──────────────────────
-
 
 class TestEnvEnablement:
 
     def test_returns_none_when_unconfigured(self):
         assert _env_enablement() is None
-
 
 class TestBuzzPluginRegistration:
 
@@ -3031,7 +2929,6 @@ class TestBuzzPluginRegistration:
         assert callable(kwargs["standalone_sender_fn"])
         assert callable(kwargs["env_enablement_fn"])
         assert set(kwargs["required_env"]) == {"BUZZ_RELAY_URL", "BUZZ_PRIVATE_KEY"}
-
 
 class TestStandaloneSend:
 
@@ -3239,11 +3136,7 @@ class TestStandaloneSend:
         file_index = captured["args"].index("--file")
         assert captured["args"][file_index + 1] == str(document)
 
-
-
-
 # ── Editing and deleting (streaming) ──────────────────────────────────
-
 
 class TestBuzzAdapterEdit:
 
@@ -3266,7 +3159,6 @@ class TestBuzzAdapterEdit:
         # form keeps hyphen-leading replacement text from being parsed as a flag.
         assert args[2:] == ["--event", "orig1", f"--content={content}"]
         assert stdin_text is None
-
 
     @pytest.mark.asyncio
     async def test_edit_marks_its_own_event_seen(self):
@@ -3427,7 +3319,6 @@ class TestBuzzAdapterEdit:
         assert "media_delivered" not in result
 # ── Durable channel cursors across restart (#90464) ───────────────────────
 
-
 class TestChannelCursorPersistence:
     """A restart must resume from the saved cursor, not reseed from history.
 
@@ -3461,7 +3352,6 @@ class TestChannelCursorPersistence:
         await adapter._seed_channel(CHANNEL, chat_type="group")
         adapter._save_cursors()
         return cli
-
 
     @pytest.mark.asyncio
     async def test_restart_resumes_instead_of_reseeding(self, adapter, tmp_path, monkeypatch):

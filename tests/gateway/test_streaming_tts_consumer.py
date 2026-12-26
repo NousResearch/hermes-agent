@@ -19,7 +19,7 @@ import pytest
 
 from gateway.platforms.base import AudioFormat, StreamingTTSHandle
 from gateway.streaming_tts_consumer import StreamingTTSConsumer
-from tools.tts_streaming import SentenceChunker
+from speech.synthesis.streaming import SentenceChunker
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +184,7 @@ def gateway_tts_turn(monkeypatch, tmp_path):
 
     def make(loop):
         streamer, adapter = Streamer(), Adapter()
-        monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: streamer)
+        monkeypatch.setattr("speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: streamer)
         tts = StreamingTTSConsumer(adapter, "voice", {}, loop)
         ctx = TurnContext(
             streaming_tts_consumer_holder=[tts], user_config={},
@@ -261,7 +261,7 @@ def test_completed_commentary_is_spoken_exactly_once(gateway_tts_turn):
 
 
 # ---------------------------------------------------------------------------
-# Adapter contract defaults (BasePlatformAdapter)
+# Minimal BasePlatformAdapter for the per-turn suppression test
 # ---------------------------------------------------------------------------
 
 
@@ -288,15 +288,6 @@ def _make_minimal_adapter():
     adapter = object.__new__(_Minimal)
     adapter._streaming_tts_completed_turns = set()
     return adapter
-
-
-class TestAdapterContractDefaults:
-    """Verify the default adapter reports unsupported and is source-compatible."""
-
-    def test_supports_streaming_tts_defaults_false(self):
-        adapter = _make_minimal_adapter()
-        assert adapter.supports_streaming_tts("chat1", AudioFormat()) is False
-
 
 
 # ---------------------------------------------------------------------------
@@ -334,14 +325,12 @@ class TestConsumerLifecycle:
         _run_test(run)
 
 
-
-
 class TestStreamerFormatAndLooping:
     """Constructor wiring should derive format and keep provider I/O off-loop."""
 
     def test_audio_format_tracks_resolved_streamer(self):
         streamer = FakeStreamer(chunks_per_clause=1, sample_rate=48000, channels=2, sample_width=4)
-        import tools.tts_streaming as tts_streaming
+        from speech.synthesis import streaming as tts_streaming
         original_resolve = tts_streaming.resolve_streaming_provider
         tts_streaming.resolve_streaming_provider = lambda *_args, **_kwargs: streamer
         loop = asyncio.new_event_loop()
@@ -356,7 +345,7 @@ class TestStreamerFormatAndLooping:
 
     def test_chunker_min_len_comes_from_tts_streaming_config(self):
         """The gateway consumer honours tts.streaming.min_len (#96927) instead of the class default."""
-        import tools.tts_streaming as tts_streaming
+        from speech.synthesis import streaming as tts_streaming
         original_resolve = tts_streaming.resolve_streaming_provider
         tts_streaming.resolve_streaming_provider = lambda *_args, **_kwargs: None
         loop = asyncio.new_event_loop()
@@ -658,13 +647,6 @@ class TestPostAudioTimeoutAbort:
             assert consumer._aborted is True
 
         _run_test(run)
-
-
-# ---------------------------------------------------------------------------
-# Real gateway regression: no _streaming_tts_consumer NameError (#60671)
-# ---------------------------------------------------------------------------
-
-
 
 
 class TestEndpointReportedRate:

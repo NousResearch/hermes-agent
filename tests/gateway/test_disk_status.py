@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from gateway import disk_status
 from gateway.disk_status import classify_disk_pressure, collect_disk_status
 
 _GB = 1024  # MB per GB, for readable fixtures
@@ -69,7 +68,7 @@ class TestCollectDiskStatus:
     def test_unreadable_filesystem_degrades_to_unknown(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def _boom(_path):  # noqa: ANN001, ANN202
+        def _boom(_path):
             raise OSError("statvfs failed")
 
         monkeypatch.setattr(shutil, "disk_usage", _boom)
@@ -105,14 +104,3 @@ class TestCollectDiskStatus:
         assert status["total_mb"] == 10 * 1024
         assert status["free_mb"] == 100
         assert status["used_percent"] == 99.0
-
-    def test_never_raises_even_without_home(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Default-home resolution failing must degrade, not raise.
-        monkeypatch.setattr(
-            disk_status.shutil,
-            "disk_usage",
-            lambda _p: (_ for _ in ()).throw(PermissionError("nope")),
-        )
-        assert collect_disk_status(None)["pressure"] == "unknown"

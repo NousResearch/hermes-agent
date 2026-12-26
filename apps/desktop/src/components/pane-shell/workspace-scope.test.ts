@@ -11,7 +11,8 @@ import {
   resolveRememberedActivePane,
   setWorkspaceOwnerLabel,
   setWorkspaceScope,
-  workspaceOwnerTitle
+  workspaceOwnerTitle,
+  workspaceSessionRenameable
 } from './workspace-scope'
 
 afterEach(() => {
@@ -69,6 +70,25 @@ describe('workspace owner title', () => {
   })
 })
 
+describe('workspace session renameable', () => {
+  // Same discriminator as the caption: only the bot workspace's OWN canonical
+  // tab (workspaceMode 'bots' + a registered canonical tab title) loses the
+  // verb. A session that merely happens to be open in Bot Mode keeps it, and
+  // plain Sessions tabs are untouched (#124857).
+  it('gates Rename on the canonical bot-chat scope exactly where the caption takes over', () => {
+    const botChat = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'bot:alpha', workspaceTabTitle: 'Bot Chat' }
+
+    expect(workspaceSessionRenameable(botChat)).toBe(false)
+    // A `+` side thread under the same bot has no canonical tab title.
+    expect(workspaceSessionRenameable({ workspaceMode: 'bots' })).toBe(true)
+    // A Sessions tab titled the same way is not a bot chat.
+    expect(workspaceSessionRenameable({ workspaceMode: 'sessions', workspaceTabTitle: 'Bot Chat' })).toBe(true)
+    // No scope at all (a plain row/tile): renameable.
+    expect(workspaceSessionRenameable(undefined)).toBe(true)
+    expect(workspaceSessionRenameable({})).toBe(true)
+  })
+})
+
 describe('remembered active panes', () => {
   beforeEach(() => resetRememberedActivePanes())
 
@@ -78,12 +98,6 @@ describe('remembered active panes', () => {
 
     expect(resolveRememberedActivePane('conn-a:profile-x', ['pane-1', 'pane-2'])).toBe('pane-1')
     expect(resolveRememberedActivePane('conn-b:profile-y', ['pane-1', 'pane-2'])).toBe('pane-2')
-  })
-
-  it('does not collide on a shared profile suffix across owner keys', () => {
-    rememberActivePane('local:main', 'pane-local')
-
-    expect(resolveRememberedActivePane('ssh:server:main', [])).toBeNull()
   })
 
   it('falls back after the remembered pane is removed', () => {

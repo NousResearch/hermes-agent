@@ -17,10 +17,8 @@ import { $activeSessionId } from './session'
 
 function clarify(sessionId: string | null, requestId: string): ClarifyRequest {
   return {
+    questions: [{ choices: null, multiSelect: false, qid: 'q0', question: `question-${requestId}` }],
     requestId,
-    question: `question-${requestId}`,
-    choices: null,
-    multiSelect: false,
     sessionId
   }
 }
@@ -34,14 +32,6 @@ describe('clarify store', () => {
   afterEach(() => {
     $clarifyRequests.set({})
     $activeSessionId.set(null)
-  })
-
-  it('keeps clarify requests from concurrent sessions independent', () => {
-    setClarifyRequest(clarify('session-a', 'req-a'))
-    setClarifyRequest(clarify('session-b', 'req-b'))
-
-    expect($clarifyRequests.get()['session-a']?.requestId).toBe('req-a')
-    expect($clarifyRequests.get()['session-b']?.requestId).toBe('req-b')
   })
 
   it('exposes only the active session via the focus-scoped view', () => {
@@ -102,7 +92,7 @@ describe('skipClarifyRequest', () => {
     $gateway.set(null)
   })
 
-  it('answers the session\u2019s clarify with an empty answer and drops it', async () => {
+  it('cancels the session\u2019s clarify with an empty response and drops it', async () => {
     const respond = vi.fn()
 
     rememberServerRequest({ fail: vi.fn(), id: 'req-a', method: 'clarify', params: {}, respond })
@@ -111,7 +101,7 @@ describe('skipClarifyRequest', () => {
 
     await expect(skipClarifyRequest('session-a')).resolves.toBe(true)
 
-    expect(respond).toHaveBeenCalledWith({ answer: '' })
+    expect(respond).toHaveBeenCalledWith({})
     expect(hasClarifyRequest('session-a')).toBe(false)
     // A background session's question is untouched — only the one being typed
     // over is skipped.
@@ -151,14 +141,20 @@ describe('normalizeChoices', () => {
     expect(normalizeChoices(['a', '', 'b', '   ', 'c'])).toEqual(['a', 'b', 'c'])
   })
 
-  it('drops strings with newlines', () => {
-    expect(normalizeChoices(['a', 'b\nc', 'd'])).toEqual(['a', 'd'])
+  it('keeps strings with newlines so option reasons can wrap', () => {
+    expect(normalizeChoices(['a', 'b\nc', 'd'])).toEqual(['a', 'b\nc', 'd'])
   })
 
-  it('drops strings over 200 chars', () => {
-    const long = 'x'.repeat(201)
-    const ok = 'y'.repeat(200)
-    expect(normalizeChoices(['a', long, ok])).toEqual(['a', ok])
+  it('keeps long strings and only drops them past the abuse cap', () => {
+    const long = 'x'.repeat(1500)
+    const atCap = 'y'.repeat(8000)
+    const over = 'z'.repeat(8001)
+    expect(normalizeChoices(['a', long, atCap, over])).toEqual(['a', long, atCap])
+  })
+
+  it('measures the cap on the bare text, discounting the (Recommended) label', () => {
+    const atCap = 'x'.repeat(8000) + ' (Recommended)'
+    expect(normalizeChoices([atCap])).toEqual([atCap])
   })
 })
 

@@ -1,0 +1,70 @@
+import { render } from '@testing-library/react'
+import { expect, it } from 'vitest'
+
+import { rehydrateLiveSessionStatuses } from '@/app/contrib/hooks/use-background-sync'
+import { clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
+
+import { SessionStatusDot } from './session-status-dot'
+
+// A session id can be any string, including a name every plain object already answers to. First in the
+// file: its first case reads the map as the app starts with it, before any session has a status.
+it.each(['constructor', 'toString', '__proto__'])('paints the session whose id is %s like any other', id => {
+  const ownerMarker = { connectionId: 'local', profile: 'default', id }
+
+  const isRunning = (marker?: typeof ownerMarker) => {
+    const view = render(<SessionStatusDot ownerMarker={marker} storedSessionId={id} />)
+    const running = view.queryByRole('status') !== null
+    view.unmount()
+
+    return running
+  }
+
+  expect(isRunning()).toBe(false)
+
+  rehydrateLiveSessionStatuses({ sessions: [{ id: 'runtime-1', session_key: id, status: 'working' }] })
+  expect(isRunning()).toBe(true)
+  expect(isRunning(ownerMarker)).toBe(true)
+
+  // Another session's status rebuilds the map without this id in it.
+  clearAllSessionStates()
+  rehydrateLiveSessionStatuses({ sessions: [{ id: 'runtime-2', session_key: 'other', status: 'working' }] })
+  expect(isRunning()).toBe(false)
+
+  clearAllSessionStates()
+  expect(isRunning()).toBe(false)
+})
+
+it('paints an owned session whose gateway lists it under one unusual id for chat and runtime', () => {
+  const id = '__proto__'
+  const ownerMarker = { connectionId: 'local', profile: 'default', id }
+  recordSessionEventScope({ ...ownerMarker, session_id: id })
+
+  for (const status of ['idle', 'working'] as const) {
+    rehydrateLiveSessionStatuses({ sessions: [{ id, session_key: id, status }] })
+    const view = render(<SessionStatusDot ownerMarker={ownerMarker} storedSessionId={id} />)
+    expect(view.queryByRole('status') !== null, status).toBe(status === 'working')
+    view.unmount()
+  }
+
+  clearAllSessionStates()
+})
+
+it('reads an active Bot Chat by logical owner with a segment fallback across resets', () => {
+  const ownerMarker = { connectionId: 'local', profile: 'default', id: 'root' }
+  for (const tip of ['root', 'reset', 'compressed']) {
+    for (const id of new Set([tip, ownerMarker.id])) {
+      for (const status of ['working', 'waiting', 'idle'] as const) {
+        rehydrateLiveSessionStatuses({ sessions: [{ id, session_key: id, status }] })
+        const props = tip === 'compressed' ? { logicalSessionId: ownerMarker.id } : { ownerMarker }
+        const view = render(<SessionStatusDot {...props} storedSessionId={tip} />)
+        const dot = view.queryByRole('status')
+        view.unmount()
+        clearAllSessionStates()
+        expect.soft(Boolean(dot), `${tip}/${id}/${status}`).toBe(status !== 'idle')
+        if (status === 'waiting') {
+          expect.soft(dot?.className).toContain('bg-ds-warning')
+        }
+      }
+    }
+  }
+})

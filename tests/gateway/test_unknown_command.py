@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource, build_session_key
 
 
@@ -28,18 +28,6 @@ def _make_source() -> SessionSource:
 
 def _make_event(text: str) -> MessageEvent:
     return MessageEvent(text=text, source=_make_source(), message_id="m1")
-
-
-def _make_voice_event(text: str = "voice_message_1.ogg") -> MessageEvent:
-    source = _make_source()
-    return MessageEvent(
-        text=text,
-        message_type=MessageType.VOICE,
-        source=source,
-        message_id="m1",
-        media_urls=["/tmp/voice_message_1.ogg"],
-        media_types=["audio/ogg"],
-    )
 
 
 def _make_runner():
@@ -76,7 +64,6 @@ def _make_runner():
     runner.session_store.update_session = MagicMock()
     runner._running_agents = {}
     runner._pending_messages = {}
-    runner._pending_approvals = {}
     runner._session_db = None
     runner._reasoning_config = None
     runner._provider_routing = {}
@@ -86,7 +73,6 @@ def _make_runner():
     runner._set_session_env = lambda _context: None
     runner._should_send_voice_reply = lambda *_args, **_kwargs: False
     runner._send_voice_reply = AsyncMock()
-    runner._capture_gateway_honcho_if_configured = lambda *args, **kwargs: None
     runner._emit_gateway_run_progress = AsyncMock()
     return runner
 
@@ -115,61 +101,24 @@ async def test_unknown_slash_command_returns_guidance(monkeypatch):
     assert result is not None
     assert "Unknown command" in result
     assert "/definitely-not-a-command" in result
-    assert "/commands" in result
+    assert "/help" in result
     runner._run_agent.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_known_slash_command_not_flagged_as_unknown(monkeypatch):
-    """A real built-in like /status must NOT hit the unknown-command guard."""
+async def test_status_slash_command_reports_proxy_status_when_egress_is_enabled(monkeypatch):
     runner = _make_runner()
-    # Make _handle_status_command exist via the normal path by running a real
-    # dispatch. If the guard fires, the return string will mention "Unknown".
-    runner._running_agents[build_session_key(_make_source())] = MagicMock()
-
-    result = await runner._handle_message(_make_event("/status"))
-
-    assert result is not None
-    assert "Unknown command" not in result
-
-
-@pytest.mark.asyncio
-async def test_egress_slash_command_reports_proxy_status(monkeypatch):
-    runner = _make_runner()
+    monkeypatch.setattr("hermes_cli.proxy_cli.load_config", lambda: {"proxy": {"enabled": True}})
     monkeypatch.setattr(
         "hermes_cli.proxy_cli.format_status_text",
         lambda: "Egress proxy status\nEnabled: no",
     )
 
-    result = await runner._handle_message(_make_event("/egress"))
+    result = await runner._handle_message(_make_event("/status"))
 
     assert result is not None
     assert "Egress proxy status" in result
     assert "Unknown command" not in result
-
-
-@pytest.mark.asyncio
-async def test_underscored_alias_for_hyphenated_builtin_not_flagged(monkeypatch):
-    """Telegram autocomplete sends /reload_mcp for the /reload-mcp built-in.
-    That must NOT be flagged as unknown."""
-    import gateway.run as gateway_run
-
-    runner = _make_runner()
-    # Prevent real MCP work; we only care that the unknown guard doesn't fire.
-    async def _noop_reload(*_a, **_kw):
-        return "mcp reloaded"
-
-    runner._handle_reload_mcp_command = _noop_reload  # type: ignore[attr-defined]
-
-    monkeypatch.setattr(
-        gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"}
-    )
-
-    result = await runner._handle_message(_make_event("/reload_mcp"))
-
-    # Whatever /reload_mcp returns, it must not be the unknown-command guard.
-    if result is not None:
-        assert "Unknown command" not in result
 
 
 # ------------------------------------------------------------------

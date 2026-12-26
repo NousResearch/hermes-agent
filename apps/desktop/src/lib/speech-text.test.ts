@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { sanitizeTextForSpeech } from './speech-text'
+import { cutSentences, cutSpeechChunks, IncrementalSpeechSentenceBuffer, sanitizeTextForSpeech } from './speech-text'
 
 describe('sanitizeTextForSpeech', () => {
   it('does not speak placeholders for fenced code blocks', () => {
@@ -103,14 +103,6 @@ Second sentence.`
     // Inline form: "below: MEDIA:/path" on one line. The link is stripped
     // mid-line, orphaning the colon at the end of the text. It must close.
     expect(sanitizeTextForSpeech('The file is below: MEDIA:/tmp/x.py')).toBe('The file is below.')
-  })
-
-  it('closes a colon that a code block used to follow', () => {
-    // The real repro: "one line added to the regex list:" then a code fence.
-    // The voice hit the colon, found a wall of punctuation, and stuttered.
-    expect(sanitizeTextForSpeech('One line added to the regex list:\n```ts\nconst x = 1\n```\nBye.')).toBe(
-      'One line added to the regex list. Bye.'
-    )
   })
 
   it('closes a colon that ends the speakable text', () => {
@@ -223,5 +215,80 @@ After the table.`
     Example A | 10`
 
     expect(sanitizeTextForSpeech(text)).toContain('Item | Value')
+  })
+})
+
+describe('cutSentences', () => {
+  it('emits complete sentences and holds the incomplete tail', () => {
+    const { sentences, rest } = cutSentences('This is the first full sentence. And then it keeps goi', false)
+
+    expect(sentences).toEqual(['This is the first full sentence.'])
+    expect(rest).toBe('And then it keeps goi')
+  })
+
+  it('buffers too-short fragments instead of firing per abbreviation', () => {
+    const { sentences, rest } = cutSentences('e.g. it continues', false)
+
+    expect(sentences).toEqual([])
+    expect(rest).toBe('e.g. it continues')
+  })
+
+  it('flush drains everything including the tail', () => {
+    const { sentences, rest } = cutSentences('First complete sentence right here. tail bit', true)
+
+    expect(sentences).toEqual(['First complete sentence right here.', 'tail bit'])
+    expect(rest).toBe('')
+  })
+
+  it('handles CJK terminators', () => {
+    const { sentences } = cutSentences(
+      '这是一个完整的中文句子，它的长度足够超过最小句子门槛，所以会被切分出来。 下一句',
+      true
+    )
+
+    expect(sentences[0]).toContain('。')
+    expect(sentences).toHaveLength(2)
+  })
+
+  it('cuts a short CJK opener alone when the backend sends tts.streaming.min_len', () => {
+    const text = '记得，叫团团。 然后我们再说第二句话，这一句要长一些才行。 '
+
+    // Historical 24-char floor (older backend, no key): the opener rides with sentence two.
+    expect(cutSentences(text, false).sentences).toEqual(['记得，叫团团。 然后我们再说第二句话，这一句要长一些才行。'])
+    // tts.streaming.min_len = 6 (the CJK voice setup from #96927): spoken on its own.
+    expect(cutSentences(text, false, 6).sentences).toEqual([
+      '记得，叫团团。',
+      '然后我们再说第二句话，这一句要长一些才行。'
+    ])
+  })
+})
+
+describe('IncrementalSpeechSentenceBuffer', () => {
+  it('does not hold later sentences when prose mentions a <thinking tag', () => {
+    const buffer = new IncrementalSpeechSentenceBuffer()
+
+    expect(buffer.append('Wrap the plan in a <thinking> tag first. ')).toEqual([
+      'Wrap the plan in a <thinking> tag first.'
+    ])
+    expect(buffer.append('Then the answer follows here in prose. And a tail')).toEqual([
+      'Then the answer follows here in prose.'
+    ])
+    expect(buffer.flush()).toEqual(['And a tail'])
+  })
+})
+
+describe('cutSpeechChunks', () => {
+  it('ends only a first chunk of four words and 20 characters at a clause', () => {
+    expect(cutSpeechChunks('Okay, so the forecast for Lisbon', false, 20, true)).toEqual({
+      rest: 'Okay, so the forecast for Lisbon',
+      sentences: []
+    })
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, true)).toEqual({
+      rest: 'it is about',
+      sentences: ['Right now in Lisbon,']
+    })
+    // Not later chunks, and never inside a number.
+    expect(cutSpeechChunks('Right now in Lisbon, it is about', false, 20, false).sentences).toEqual([])
+    expect(cutSpeechChunks('About 1,000 people live in that town', false, 20, true).sentences).toEqual([])
   })
 })

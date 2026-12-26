@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __resetElapsedTimerRegistryForTests } from '@/components/chat/activity-timer'
 import { I18nProvider } from '@/i18n'
 import { $providerWaitSessions, setSessionProviderWait } from '@/store/provider-wait'
-import { $activeSessionId, $turnStartedAt } from '@/store/session'
+import { $activeSessionId, $currentModel, $turnStartedAt } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { ResponseLoadingIndicator } from './status'
 
@@ -69,5 +70,66 @@ describe('ResponseLoadingIndicator timer', () => {
     renderIndicator()
 
     expect(screen.getByText('⏳ waiting on local-model — 30s with no output yet')).toBeTruthy()
+  })
+
+  it('keeps the ticking timer out of the live region accessibility tree', () => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+    renderIndicator()
+
+    act(() => vi.advanceTimersByTime(2_000))
+
+    const status = screen.getByRole('status')
+    const timer = [...status.querySelectorAll('[aria-hidden="true"]')].find(el => el.textContent === '2s')
+
+    expect(status.getAttribute('aria-live')).toBe('polite')
+    expect(timer).toBeDefined()
+  })
+
+  it('surfaces dynamic truthful TTFT phases with model name and Portal spinner', () => {
+    $shellChoice.set(true)
+    $activeSessionId.set('session-a')
+    $currentModel.set('anthropic/claude-opus-4.6')
+    $turnStartedAt.set(Date.now())
+
+    const { container } = renderIndicator()
+    expect(screen.getByText('Waiting for Opus 4.6')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_wait-glyph"]')).not.toBeNull()
+    expect(container.querySelector('.dither')).toBeNull()
+
+    void act(() => vi.advanceTimersByTime(10_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · first token')).toBeTruthy()
+
+    void act(() => vi.advanceTimersByTime(35_000))
+    expect(screen.getByText('Waiting for Opus 4.6 · taking longer than usual')).toBeTruthy()
+    expect(container.querySelector('[data-slot="aui_response-loading"]')?.getAttribute('data-prolonged')).toBe('true')
+    $currentModel.set('')
+    $shellChoice.set(null)
+  })
+
+  it('starts hidden-thinking copy from when thinking began, not earlier TTFT wait', () => {
+    $activeSessionId.set('session-a')
+    $turnStartedAt.set(Date.now())
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator />
+      </I18nProvider>
+    )
+
+    // Wait 30s before reasoning arrives; switching to thinking must start at
+    // "Thinking" rather than immediately jumping to "Still thinking".
+    void act(() => vi.advanceTimersByTime(30_000))
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ResponseLoadingIndicator thinking />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('status', { name: 'Thinking' })).toBeTruthy()
+    expect(screen.getAllByText((_, node) => node?.textContent === '30s').length).toBeGreaterThan(0)
+
+    void act(() => vi.advanceTimersByTime(25_000))
+    expect(screen.getByRole('status', { name: 'Still thinking' })).toBeTruthy()
   })
 })

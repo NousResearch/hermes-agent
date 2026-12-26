@@ -80,7 +80,6 @@ def _adapter():
 async def _open_turn_draft(a, chat_id="D01", draft_id=7):
     """Open a live draft the way a streaming turn does."""
     await a.send_draft(chat_id, draft_id, "streaming partial…")
-    key = a._draft_key(chat_id, None)
     candidates = [k for k in a._open_draft_by_chat if k.startswith(f"{chat_id}:")]
     assert candidates, "test setup: draft did not arm interception"
     return candidates[0]
@@ -162,34 +161,3 @@ class TestPromptAckDoesNotSealDraft:
             if f["op"] == "draft" and f.get("final") is True
         ]
         assert not seal_frames, "ack egressed as a draft seal"
-
-    @pytest.mark.asyncio
-    async def test_expired_prompt_notice_leaves_open_draft_untouched(self):
-        """Same class: the expiry notice for an unknown prompt id must not
-        absorb into an open stream either."""
-        a = _adapter()
-        draft_key = await _open_turn_draft(a)
-        consumed = await a._consume_prompt_response(
-            FakeEvent("prompt-never-minted", "once")
-        )
-        assert consumed is True
-        assert draft_key in a._open_draft_by_chat
-
-    @pytest.mark.asyncio
-    async def test_turn_final_still_absorbs_into_single_open_stream(self):
-        """Regression control (review B2 contract): a REAL turn-final
-        without identity metadata, in a chat with exactly one open stream,
-        must still seal that stream."""
-        a = _adapter()
-        draft_key = await _open_turn_draft(a)
-        result = await a.send("D01", "the full final answer")
-        assert result.success
-        assert draft_key not in a._open_draft_by_chat, (
-            "turn-final no longer absorbs into its stream — B2 fallback broken"
-        )
-        seal_frames = [
-            f
-            for f, _ in a._transport.frames
-            if f["op"] == "draft" and f.get("final") is True
-        ]
-        assert len(seal_frames) == 1

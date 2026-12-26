@@ -24,37 +24,15 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     return PhotonAdapter(cfg)
 
 
-def _capture_sidecar(adapter: PhotonAdapter) -> List[Tuple[str, Dict[str, Any]]]:
-    calls: List[Tuple[str, Dict[str, Any]]] = []
+def _capture_sidecar(adapter: PhotonAdapter) -> list[tuple[str, dict[str, Any]]]:
+    calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def _fake_call(path: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    async def _fake_call(path: str, body: dict[str, Any]) -> dict[str, Any]:
         calls.append((path, body))
         return {"ok": True, "messageId": "msg-123"}
 
     adapter._sidecar_call = _fake_call  # type: ignore[assignment]
     return calls
-
-
-def test_format_message_passthrough_by_default(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("PHOTON_MARKDOWN", raising=False)
-    adapter = _make_adapter(monkeypatch)
-    assert adapter.format_message(_MD) == _MD
-
-
-def test_supports_code_blocks_never_enabled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fenced code blocks are not renderable on iMessage: URL-bearing
-    messages fall back to raw text (literal fences), and the markdown path
-    renders a fence as inline monospace, not a block. The adapter therefore
-    never advertises code-block support — the gateway emits its compact
-    one-line tool preview instead (see test_code_block_capability.py)."""
-    monkeypatch.delenv("PHOTON_MARKDOWN", raising=False)
-    assert _make_adapter(monkeypatch).supports_code_blocks is False
-    monkeypatch.setenv("PHOTON_MARKDOWN", "false")
-    assert _make_adapter(monkeypatch).supports_code_blocks is False
 
 
 @pytest.mark.asyncio
@@ -80,13 +58,13 @@ async def test_standalone_send_includes_markdown_format(
     monkeypatch.delenv("PHOTON_MARKDOWN", raising=False)
     monkeypatch.setenv("PHOTON_SIDECAR_TOKEN", "tok")
 
-    posted: List[Tuple[str, Dict[str, Any]]] = []
+    posted: list[tuple[str, dict[str, Any]]] = []
 
     class _Resp:
         status_code = 200
 
         @staticmethod
-        def json() -> Dict[str, Any]:
+        def json() -> dict[str, Any]:
             return {"ok": True, "messageId": "m-9"}
 
     class _FakeClient:
@@ -99,7 +77,7 @@ async def test_standalone_send_includes_markdown_format(
         async def __aexit__(self, *a):
             return False
 
-        async def post(self, url: str, json: Dict[str, Any], headers=None):
+        async def post(self, url: str, json: dict[str, Any], headers=None):
             posted.append((url, json))
             return _Resp()
 

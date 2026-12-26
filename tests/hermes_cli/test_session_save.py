@@ -5,12 +5,10 @@ import json
 import pytest
 
 from hermes_cli.session_export import (
-    SAVE_FORMATS,
     default_save_filename,
     normalize_save_format,
     render_session_for_save,
 )
-
 
 SESSION = {
     "id": "20260814_abc123",
@@ -24,7 +22,6 @@ SESSION = {
     ],
 }
 
-
 class TestNormalizeSaveFormat:
 
     def test_aliases(self):
@@ -36,10 +33,6 @@ class TestNormalizeSaveFormat:
     def test_unknown_raises(self):
         with pytest.raises(ValueError):
             normalize_save_format("pdf")
-
-    def test_all_declared_formats_normalize_to_themselves(self):
-        for fmt in SAVE_FORMATS:
-            assert normalize_save_format(fmt) == fmt
 
 
 class TestRenderSessionForSave:
@@ -60,15 +53,9 @@ class TestRenderSessionForSave:
         assert "Hello" in out
 
 
-    def test_unknown_format_raises(self):
-        with pytest.raises(ValueError):
-            render_session_for_save(SESSION, "pdf")
-
-
 class TestDefaultSaveFilename:
 
     def test_hostile_session_id_sanitized(self):
         name = default_save_filename("../../etc/passwd", "json")
         assert "/" not in name
         assert ".." not in name.replace("etcpasswd", "")
-

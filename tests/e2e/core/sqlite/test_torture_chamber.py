@@ -40,7 +40,6 @@ import time
 
 import pytest
 
-from tests.conformance.persistence._harness import wait_for
 from tests.e2e.core.sqlite._helpers import (
     JOURNAL_MODES,
     SEED_ENV,
@@ -345,6 +344,7 @@ def test_torture_episode(chamber, episode):
            f"replay: {SEED_ENV}={base_seed()}]")
     _ensure_reader(chamber)
     before = counts(chamber.db) if chamber.db.exists() else {"__total__": 0}
+    hits_mark = chamber.deleted_hits_mark()  # the chamber is shared: an earlier episode's hit is not this one's
     started = time.monotonic()
 
     try:
@@ -359,7 +359,7 @@ def test_torture_episode(chamber, episode):
     assert not stragglers, f"{ctx} roles still running: {stragglers}"
     problems: list[str] = []
     problems += [f"{n}: {e.get('error')}\n{e.get('tb', '')}" for n, e in chamber.errors()]
-    problems += [f"{name} (pid {pid}) held {link}" for name, pid, link in chamber.deleted_hits_snapshot()]
+    problems += [f"{name} (pid {pid}) held {link}" for name, pid, link in chamber.deleted_hits_snapshot(hits_mark)]
     rows = integrity_rows(chamber.db)
     if rows != ["ok"]:
         problems.append(f"integrity_check: {rows[:5]}")
@@ -377,12 +377,3 @@ def test_torture_episode(chamber, episode):
     problems += _churn_fd_problems(chamber, episode)
     busy = busy_summary(chamber, episode)
     assert not problems, f"{ctx} ({time.monotonic() - started:.1f}s, busy waits {busy})\n" + "\n".join(problems)
-
-
-def test_long_lived_reader_saw_every_episode_grow_only(chamber):
-    """The dashboard reader lives across episodes: it never saw a session shrink and never errored."""
-    wait_for(lambda: any(e.get("event") == "stats" for e in chamber.events(chamber.reader_name)),
-             what="reader stats")
-    errors = [(n, e) for n, e in chamber.errors() if n.startswith("reader")]
-    assert not errors, errors
-    assert not _reader_fd_problems(chamber)

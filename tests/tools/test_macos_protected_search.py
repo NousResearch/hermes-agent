@@ -4,10 +4,10 @@ from pathlib import Path
 
 import pytest
 
-import tools.file_operations as file_operations
-from tools.environments.local import LocalEnvironment
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import _macos_protected_search_exclusions
+from tools.builtin.files import search as file_search
+from terminal_backends.local import LocalEnvironment
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import _macos_protected_search_exclusions
 
 
 class RecordingEnvironment:
@@ -69,7 +69,7 @@ def test_non_macos_search_has_no_implicit_exclusions(tmp_path):
     assert exclusions == []
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_grep_pruned_search_still_finds_nested_protected_names(tmp_path, monkeypatch):
     """A repo-internal directory literally named 'Downloads' must still be
     searched by the pruned grep path — the exact regression --exclude-dir had."""
@@ -80,9 +80,9 @@ def test_grep_pruned_search_still_finds_nested_protected_names(tmp_path, monkeyp
     protected = home / "Downloads"
     protected.mkdir()
     (protected / "secret.txt").write_text("needle protected\n")
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
     ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
     result = ops.search("needle", path=str(home), target="content")
 
@@ -91,7 +91,7 @@ def test_grep_pruned_search_still_finds_nested_protected_names(tmp_path, monkeyp
     assert not any(str(protected / "secret.txt") in p for p in matched_paths)
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_remote_backend_never_prunes(tmp_path, monkeypatch):
     """Non-local environments get no exclusions: platform facts describe the
     controller, not the execution host (macOS controller + Linux SSH backend
@@ -101,7 +101,7 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
     env = RecordingEnvironment(home)
     env.is_local = False  # remote/container-shaped backend
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
 
     result = ops.search("*.txt", path=str(home), target="files")
 
@@ -110,11 +110,11 @@ def test_remote_backend_never_prunes(tmp_path, monkeypatch):
     assert result.warning is None
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkeypatch):
     env = RecordingEnvironment("/")
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", "/Users/alice")
+    monkeypatch.setattr(file_search, "_HOME", "/Users/alice")
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
@@ -151,11 +151,11 @@ def test_rg_multi_root_scopes_protected_globs_and_restores_absolute_paths(monkey
     ]
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monkeypatch):
     env = RecordingEnvironment("/Users/alice")
     ops = ShellFileOperations(env)
-    monkeypatch.setattr(file_operations, "_HOME", "/Users/alice")
+    monkeypatch.setattr(file_search, "_HOME", "/Users/alice")
 
     def execute(command, cwd=None, **kwargs):
         env.commands.append(command)
@@ -173,11 +173,11 @@ def test_rg_scoped_multi_root_terminates_options_before_dash_prefixed_root(monke
 
     command = _rg_files_commands(env.commands)[0]
     assert "cd '/Users/alice' &&" in command
-    assert " -- '.' '--version' 2>/dev/null" in command
+    assert " -- '.' '--version'" in command
     assert result.error is None
 
 
-@pytest.mark.macos_only
+@pytest.mark.platforms("macos")
 def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypatch):
     home = tmp_path / "Users" / "alice"
     safe = home / "safe"
@@ -186,7 +186,7 @@ def test_real_ripgrep_does_not_descend_into_protected_folder(tmp_path, monkeypat
     protected.mkdir()
     (safe / "visible.txt").write_text("needle")
     (protected / "protected.txt").write_text("needle")
-    monkeypatch.setattr(file_operations, "_HOME", str(home))
+    monkeypatch.setattr(file_search, "_HOME", str(home))
     ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
 
     result = ops.search("needle", path=str(home), target="content")

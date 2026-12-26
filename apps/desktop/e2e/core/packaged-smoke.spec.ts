@@ -7,7 +7,7 @@
  * was never generated — #121097) ships green. This spec reads the Linux
  * `electron-builder --dir` output in release/ and asserts:
  *
- *  1. asarUnpack contract, derived from apps/desktop/package.json at test time
+ *  1. asar.unpack contract, derived from electron-builder.config.cjs at test time
  *     (never a file-list snapshot): for every declared glob, matched with the
  *     packager's own matcher semantics (minimatch, dot: true), every archive
  *     entry it matches is flagged unpacked AND present on disk under
@@ -22,9 +22,10 @@
  *     the LLM faked (scripted loopback provider) completes a first turn: the
  *     reply is rendered, persisted (state.db + REST), and passes the core
  *     transcript oracle. The packaged app is pointed at THIS checkout's
- *     Python backend (HERMES_DESKTOP_HERMES_ROOT = repo root, its .venv), so
+ *     Python backend (HERMES_DESKTOP_HERMES_ROOT = repo root, selected PM interpreter), so
  *     this proves the packaged Electron shell + renderer, not a bundled
- *     backend/runtime install.
+ *     backend/runtime install. For Light, a separately sandboxed backend
+ *     is reached only through the connection form, never a local override.
  *
  * No packaged build: skipped with a reason locally; FAILS when CI is set and
  * HERMES_E2E_REQUIRE_PACKAGED=1 (the CI step that builds the pack sets it).
@@ -32,6 +33,7 @@
  * by the sabotage proofs on a copied release).
  */
 
+import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
 import * as path from 'node:path'
@@ -39,12 +41,12 @@ import * as path from 'node:path'
 import { _electron, type ElectronApplication, expect, type Page, test } from '@playwright/test'
 
 import {
+  backendProcesses,
   coreAppEnv,
   createCoreSandbox,
   currentSessionId,
   DESKTOP_ROOT,
   recordWebSockets,
-  REPO_ROOT,
   sandboxProcesses,
   send,
   storedSessionForMarker,
@@ -53,6 +55,7 @@ import {
 } from './harness'
 import { assertTranscriptOracle, installDuplicateSampler } from './oracle'
 import { startScriptedProvider } from './provider'
+import { type RemoteBackend, startRemoteBackend } from './remote-helpers'
 
 const nonce = Math.random()
   .toString(36)
@@ -66,20 +69,20 @@ const A = (n: number) => `A${n}-${nonce}`
 // ─── Locating the packaged build ────────────────────────────────────────
 
 interface BuildConfig {
-  productName?: string
   executableName?: string
-  asarUnpack?: string | string[]
+  asar?: { unpack?: string | string[] }
   directories?: { output?: string }
-  linux?: { executableName?: string; asarUnpack?: string | string[] }
+  linux?: { executableName?: string }
 }
 
-interface DesktopPackageJson {
-  name: string
-  main: string
-  build: BuildConfig
-}
+const builderRequire = createRequire(path.join(DESKTOP_ROOT, 'package.json'))
 
-const PKG = JSON.parse(fs.readFileSync(path.join(DESKTOP_ROOT, 'package.json'), 'utf8')) as DesktopPackageJson
+// Playwright's TS loader intercepts CJS require() of the config's ESM hooks.
+// Load it in plain Node, exactly as electron-builder does.
+const BUILD = JSON.parse(
+  execFileSync(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(require(process.argv[1])))',
+    path.join(DESKTOP_ROOT, 'electron-builder.config.cjs')], { encoding: 'utf8' })
+) as BuildConfig
 
 /** electron-builder's Linux `--dir` output: `linux-unpacked` for x64, `linux-<arch>-unpacked` otherwise. */
 function unpackedDir(): string {
@@ -87,7 +90,7 @@ function unpackedDir(): string {
     return path.resolve(process.env.HERMES_E2E_PACKAGED_DIR)
   }
 
-  const out = path.resolve(DESKTOP_ROOT, PKG.build.directories?.output ?? 'dist')
+  const out = path.resolve(DESKTOP_ROOT, BUILD.directories?.output ?? 'dist')
   const arch = process.arch === 'x64' ? '' : `-${process.arch}`
 
   return path.join(out, `linux${arch}-unpacked`)
@@ -95,7 +98,7 @@ function unpackedDir(): string {
 
 /** electron-builder's Linux executable name: linux.executableName > executableName > lowercased package name. */
 function executableName(): string {
-  return PKG.build.linux?.executableName ?? PKG.build.executableName ?? PKG.name.toLowerCase()
+  return BUILD.linux?.executableName ?? BUILD.executableName ?? 'hermes'
 }
 
 function asArray(value: string | string[] | undefined): string[] {
@@ -129,7 +132,7 @@ function packagedBuildOrSkip(): PackagedBuild {
   if (missing.length > 0) {
     const reason =
       `no packaged build (missing ${missing.join(', ')}): run ` +
-      "'npm run build && npm run builder -- --dir --publish never --linux' in apps/desktop"
+      "'pnpm run build && pnpm run builder --dir --publish never --linux' in apps/desktop"
 
     if (process.env.CI && process.env.HERMES_E2E_REQUIRE_PACKAGED === '1') {
       throw new Error(`HERMES_E2E_REQUIRE_PACKAGED=1 but ${reason}`)
@@ -254,9 +257,8 @@ type Matcher = (rel: string) => boolean
  * that a literal, extension-less pattern also covers `<pattern>/**\/*`.
  */
 function packagerMatcher(pattern: string): Matcher {
-  const desktopRequire = createRequire(path.join(DESKTOP_ROOT, 'package.json'))
-  const builderRequire = createRequire(desktopRequire.resolve('app-builder-lib/package.json'))
-  const { Minimatch } = builderRequire('minimatch') as { Minimatch: new (p: string, o: object) => any }
+  const packagerRequire = createRequire(builderRequire.resolve('app-builder-lib'))
+  const { Minimatch } = packagerRequire('minimatch') as { Minimatch: new (p: string, o: object) => any }
   const normalized = path.posix.normalize(pattern.replace(/\\/g, '/').replace(/^\.\//, ''))
   const matchers = [new Minimatch(normalized, { dot: true })]
 
@@ -290,14 +292,13 @@ function otherPlatformsOnly(match: Matcher, archive: AsarArchive): null | string
     }
   }
 
-  const desktopRequire = createRequire(path.join(DESKTOP_ROOT, 'package.json'))
   const hits: string[] = []
 
   for (const name of staged) {
     let root: string
 
     try {
-      root = path.dirname(desktopRequire.resolve(`${name}/package.json`))
+      root = path.dirname(builderRequire.resolve(`${name}/package.json`))
     } catch {
       continue
     }
@@ -332,14 +333,14 @@ interface GlobReport {
 }
 
 function asarUnpackViolations(build: PackagedBuild): { problems: string[]; reports: GlobReport[] } {
-  const globs = [...asArray(PKG.build.asarUnpack), ...asArray(PKG.build.linux?.asarUnpack)]
+  const globs = asArray(BUILD.asar?.unpack)
   const archive = readAsar(build.asarPath)
   const disk = walkFiles(build.unpackedRoot)
   const problems: string[] = []
   const reports: GlobReport[] = []
 
   if (globs.length === 0) {
-    problems.push('package.json build.asarUnpack declares no patterns (nothing to verify; did the config move?)')
+    problems.push('electron-builder.config.cjs asar.unpack declares no patterns (nothing to verify)')
   }
 
   for (const glob of globs) {
@@ -468,15 +469,17 @@ async function launchPackaged(
   return { app, page, logs }
 }
 
-function assertPythonRuntime(): void {
-  const candidates = ['.venv/bin/python', 'venv/bin/python'].map(rel => path.join(REPO_ROOT, rel))
-
-  if (!candidates.some(file => fs.existsSync(file))) {
-    throw new Error(
-      `no Hermes Python venv at ${candidates.join(' or ')}: run 'uv sync' at the repo root ` +
-        '(the packaged app runs the backend from HERMES_DESKTOP_HERMES_ROOT)'
-    )
-  }
+async function connectLight(page: Page, remote: RemoteBackend): Promise<void> {
+  await test.step('Light offers three paths and connects without a local agent', async () => {
+    await expect(page.getByText('Sign in with Nous Portal', { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Other ways to use Hermes', expanded: false }).click()
+    await expect(page.getByText('Run Hermes on this computer', { exact: true })).toBeVisible()
+    await page.getByText('Connect to a self-hosted agent', { exact: true }).click()
+    await page.getByLabel('Hermes gateway URL', { exact: true }).fill(remote.url)
+    await page.getByLabel('Session token', { exact: true }).fill(remote.token)
+    await page.getByRole('button', { name: 'Test connection', exact: true }).click()
+    await page.getByRole('button', { name: 'Connect', exact: true }).click()
+  })
 }
 
 // ─── Specs ──────────────────────────────────────────────────────────────
@@ -498,14 +501,27 @@ test('packaged build honours every declared asarUnpack pattern and ships its mai
 
 test('packaged binary boots against a scripted provider and completes a first chat', async () => {
   const build = packagedBuildOrSkip()
-  assertPythonRuntime()
   const provider = await startScriptedProvider()
   const sandbox = createCoreSandbox('packaged')
-  writeProviderHome(sandbox.hermesHome, provider.url)
+  const light = process.env.HERMES_DESKTOP_VARIANT === 'light'
+  const backend = light ? createCoreSandbox('packaged-backend') : sandbox
+  writeProviderHome(backend.hermesHome, provider.url)
+  let remote: RemoteBackend | undefined
   let app: ElectronApplication | undefined
 
   try {
-    const launched = await launchPackaged(build, coreAppEnv(sandbox), sandbox.root)
+    const env = coreAppEnv(sandbox)
+
+    if (light) {
+      expect(JSON.parse(fs.readFileSync(path.join(build.resources, 'install-stamp.json'), 'utf8')).payload).toBe('light')
+      expect(fs.existsSync(path.join(build.resources, 'agent-payload'))).toBe(false)
+      delete env.HERMES_DESKTOP_HERMES_ROOT
+      delete env.HERMES_DESKTOP_PYTHON
+      delete env.HERMES_DESKTOP_IGNORE_EXISTING
+      remote = await startRemoteBackend(backend)
+    }
+
+    const launched = await launchPackaged(build, env, sandbox.root)
     const { app: electronApp, page, logs } = launched
     app = electronApp
     const ws = recordWebSockets(page)
@@ -516,12 +532,22 @@ test('packaged binary boots against a scripted provider and completes a first ch
       expect(facts, 'launched the packaged app, not a dev tree').toEqual({ isPackaged: true, appPath: build.asarPath })
     })
 
+    if (remote) {
+      await connectLight(page, remote)
+    }
+
     await test.step('boots to an interactive composer', async () => {
       // 60 s, not the harness default 180 s: a warm packaged boot is well under
       // that, and a broken renderer should fail fast with the main-process story.
-      await waitForInteractive(electronApp, page, 60_000).catch(error => {
+      await waitForInteractive(electronApp, page, 60_000, { discoverySplash: light ? 'dismiss' : 'forbid' }).catch(error => {
         throw new Error(`${(error as Error).message}\npackaged main-process log tail:\n${logTail()}`)
       })
+      const decline = page.getByRole('button', { name: 'No thanks', exact: true })
+
+      if (light && (await decline.isVisible())) {
+        await decline.click()
+      }
+
       await installDuplicateSampler(page)
     })
 
@@ -537,11 +563,37 @@ test('packaged binary boots against a scripted provider and completes a first ch
       await expect.poll(() => currentSessionId(page)).not.toBe('')
       const sessionId = await currentSessionId(page)
       await expect
-        .poll(() => storedSessionForMarker(sandbox, 'default', U(1)), { message: 'first turn persisted to state.db' })
+        .poll(() => storedSessionForMarker(backend, 'default', U(1)), { message: 'first turn persisted to state.db' })
         .toBe(sessionId)
       await expect(page.getByText(`${A(1)} packaged reply`)).toBeVisible()
       await assertTranscriptOracle(page, ws, provider, { sessionId, expectUserMarkers: [U(1)] }, 'packaged first turn')
     })
+
+    if (remote) {
+      const expectRemoteOnly = () => {
+        expect(backendProcesses(sandbox)).toHaveLength(0)
+        expect(fs.existsSync(path.join(sandbox.hermesHome, 'state.db'))).toBe(false)
+      }
+      const sessionId = await currentSessionId(page)
+      const { restart } = remote
+
+      expectRemoteOnly()
+      await electronApp.close()
+      await remote.kill()
+      const reopened = await launchPackaged(build, env, sandbox.root)
+
+      app = reopened.app
+
+      await test.step('Retry on a slow Light launch reopens the saved conversation', async () => {
+        await reopened.page.getByRole('button', { name: 'Retry', exact: true }).click()
+        await restart()
+        await waitForInteractive(reopened.app, reopened.page, 60_000)
+        await expect(reopened.page.getByText(`${A(1)} packaged reply`)).toBeVisible({ timeout: 15_000 })
+        expect(await currentSessionId(reopened.page)).toBe(sessionId)
+      })
+
+      expectRemoteOnly()
+    }
   } finally {
     await app?.close().catch(() => undefined)
 
@@ -552,6 +604,12 @@ test('packaged binary boots against a scripted provider and completes a first ch
       } catch {
         /* already gone */
       }
+    }
+
+    await remote?.kill()
+
+    if (backend !== sandbox) {
+      backend.cleanup()
     }
 
     await provider.close()

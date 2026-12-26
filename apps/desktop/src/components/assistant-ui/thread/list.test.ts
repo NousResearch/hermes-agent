@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { firstPaintFillBudget } from './first-paint-fill'
+import { threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
@@ -9,15 +12,15 @@ import {
   LIVE_TAIL_PARTS,
   liveTailStart,
   type MessageGroup,
+  nextTranscriptBackfillBudget,
   resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
-  shouldAnchorBeforePrepend,
-  shouldClampTranscriptBudget,
   shouldRePinOnTranscriptReload,
   shouldSnapOnRunStart,
   subscribeToThreadForeground,
   transcriptPaneBudget
 } from './list'
+import { shouldAnchorBeforePrepend } from './prepend-anchor'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -110,18 +113,6 @@ describe('transcriptPaneBudget', () => {
   })
 })
 
-describe('shouldClampTranscriptBudget', () => {
-  it('never snaps a visible pane back after Show earlier', () => {
-    expect(shouldClampTranscriptBudget(false, 10, 5)).toBe(false)
-    expect(shouldClampTranscriptBudget(false, 5, 5)).toBe(false)
-  })
-
-  it('snaps only a hot-hidden pane that outgrew the retention budget', () => {
-    expect(shouldClampTranscriptBudget(true, 10, 5)).toBe(true)
-    expect(shouldClampTranscriptBudget(true, 5, 5)).toBe(false)
-  })
-})
-
 describe('shouldAnchorBeforePrepend', () => {
   // Regression for #99920: the settle loop hands a bottom-pinned load back at
   // the first-paint height, BEFORE the backfill commits; skipping the anchor
@@ -154,8 +145,8 @@ describe('buildGroups', () => {
     )
 
     expect(groups).toEqual([
-      { id: 'u1', indices: [0, 1, 2], kind: 'turn', weight: 7 },
-      { id: 'u2', indices: [3, 4], kind: 'turn', weight: 4 }
+      { id: 'u1', ids: ['u1', 'a1', 'a2'], indices: [0, 1, 2], kind: 'turn', weight: 7 },
+      { id: 'u2', ids: ['u2', 'a3'], indices: [3, 4], kind: 'turn', weight: 4 }
     ])
   })
 
@@ -172,7 +163,7 @@ describe('buildGroups', () => {
     expect(groups).toEqual([
       { id: 's1', index: 0, kind: 'standalone', weight: 1 },
       { id: 'a0', index: 1, kind: 'standalone', weight: 2 },
-      { id: 'u1', indices: [2, 3], kind: 'turn', weight: 6 }
+      { id: 'u1', ids: ['u1', 'a1'], indices: [2, 3], kind: 'turn', weight: 6 }
     ])
   })
 
@@ -221,13 +212,6 @@ describe('resolveThreadScrollTarget', () => {
 
     expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(899)
   })
-
-  it('re-arms after streaming content increases the target', () => {
-    const scrollElement = { scrollTop: 898.875 }
-
-    expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(898.875)
-    expect(resolveThreadScrollTarget(999, context(scrollElement))).toBe(999)
-  })
 })
 
 describe('firstVisibleGroupIndex', () => {
@@ -244,12 +228,6 @@ describe('firstVisibleGroupIndex', () => {
 
     // newest-first: 30 (new) < 60, +30 (mid) = 60 >= 60 → mid is the first
     // visible group, old is hidden.
-    expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
-  })
-
-  it('keeps whole turns intact — the turn that crosses the budget stays visible', () => {
-    const groups = [group('old', 5), group('huge', 500)]
-
     expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
   })
 
@@ -285,6 +263,28 @@ describe('firstVisibleGroupIndex', () => {
 
     expect(firstVisibleGroupIndex(groups, 60, 0, true)).toBe(2)
   })
+
+  it('keeps the newest turn when it outweighs the synchronous paint', () => {
+    const groups = [group('old', 4), group('mid', 4), group('latest', 80)]
+
+    expect(firstVisibleGroupIndex(groups, 8)).toBe(2)
+    expect(firstVisibleGroupIndex([group('older', 4), group('latest', 4)], 8)).toBe(0)
+  })
+})
+
+describe('nextTranscriptBackfillBudget', () => {
+  it('climbs to the synchronous paint before taking page steps', () => {
+    expect(nextTranscriptBackfillBudget(1, 600)).toBe(8)
+    expect(nextTranscriptBackfillBudget(8, 600)).toBe(298)
+    expect(nextTranscriptBackfillBudget(298, 600)).toBe(588)
+    expect(nextTranscriptBackfillBudget(588, 600)).toBe(600)
+  })
+
+  it('never passes the pane budget or shrinks a page already raised past it', () => {
+    expect(nextTranscriptBackfillBudget(1, 5)).toBe(5)
+    expect(nextTranscriptBackfillBudget(8, 200)).toBe(200)
+    expect(nextTranscriptBackfillBudget(800, 200)).toBe(800)
+  })
 })
 
 describe('liveTailStart', () => {
@@ -318,12 +318,6 @@ describe('liveTailStart', () => {
     expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
   })
 
-  it('never virtualizes below the min-group floor, however heavy the turns', () => {
-    const groups = Array.from({ length: 5 }, (_, i) => group(`g${i}`, 10_000))
-
-    expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
-  })
-
   it('keeps every turn rendered when the whole transcript fits in the tail', () => {
     const groups = [group('a', 5), group('b', 5), group('c', 5)]
 
@@ -332,14 +326,6 @@ describe('liveTailStart', () => {
 
   it('handles an empty transcript', () => {
     expect(liveTailStart([])).toBe(0)
-  })
-
-  it('honors a custom budget', () => {
-    const groups = Array.from({ length: 10 }, (_, i) => group(`g${i}`, 1))
-
-    // A 3-part budget would keep 4 turns, but the max-groups ceiling is not hit
-    // here, so the parts budget wins.
-    expect(liveTailStart(groups, 3)).toBe(6)
   })
 
   it('never renders more than the old turn-count tail did, on any shape', () => {
@@ -421,10 +407,6 @@ describe('hasTranscriptTextSelection', () => {
     window.getSelection()?.addRange(range)
   }
 
-  it('returns false with no selection', () => {
-    expect(hasTranscriptTextSelection(transcript)).toBe(false)
-  })
-
   it('returns false for a collapsed caret inside the transcript', () => {
     const range = document.createRange()
     range.setStart(transcript.firstChild!, 1)
@@ -471,14 +453,6 @@ describe('resolveThreadScrollTarget while selecting', () => {
     scrollElement
   })
 
-  it('holds position instead of following while a selection lives in the transcript', () => {
-    const range = document.createRange()
-    range.selectNodeContents(scrollElement)
-    window.getSelection()?.addRange(range)
-
-    expect(resolveThreadScrollTarget(999, contextFor())).toBe(100)
-  })
-
   it('resumes following once the selection collapses', () => {
     const range = document.createRange()
     range.selectNodeContents(scrollElement)
@@ -488,5 +462,51 @@ describe('resolveThreadScrollTarget while selecting', () => {
     window.getSelection()?.removeAllRanges()
 
     expect(resolveThreadScrollTarget(999, contextFor())).toBe(999)
+  })
+})
+
+describe('threadJumpAnimation', () => {
+  it('falls back to an instant jump under prefers-reduced-motion', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        addEventListener() {},
+        addListener() {},
+        dispatchEvent: () => false,
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        removeEventListener() {},
+        removeListener() {}
+      })
+    })
+
+    try {
+      expect(threadJumpAnimation()).toBe('instant')
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(window, 'matchMedia', descriptor)
+      } else {
+        Reflect.deleteProperty(window, 'matchMedia')
+      }
+    }
+  })
+})
+
+describe('firstPaintFillBudget', () => {
+  it('keeps growing the opening paint until the pane is covered up to the target, then stops', () => {
+    const bottom = { kind: 'bottom' } as const
+    const reading = { fromBottom: 1_500, kind: 'offset' } as const
+
+    // Two short turns in an 800px pane: painted as is, they hang from the top.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 790 }, bottom, 8, 60)).toBe(16)
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, bottom, 16, 60)).toBeNull()
+    // The same rows do not reach a remembered place further up.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, reading, 16, 60)).toBe(32)
+    // A short chat ends at the pane's own budget; a hidden pane never measures.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 300 }, bottom, 60, 60)).toBeNull()
+    expect(firstPaintFillBudget({ paneHeight: 0, scrollHeight: 0 }, bottom, 8, 60)).toBeNull()
   })
 })

@@ -15,6 +15,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
 
 SKILL_DIR = (
     Path(__file__).resolve().parents[2]
@@ -24,7 +25,6 @@ SKILL_DIR = (
 )
 SCRIPT_PATH = SKILL_DIR / "scripts" / "diagnose-oauth-mcp.py"
 
-
 def load_module():
     spec = importlib.util.spec_from_file_location("diagnose_oauth_mcp", SCRIPT_PATH)
     module = importlib.util.module_from_spec(spec)
@@ -32,7 +32,6 @@ def load_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
 
 class FakeResponse:
     def __init__(self, status=200, body=b"{}", headers=None):
@@ -42,7 +41,6 @@ class FakeResponse:
 
     def read(self):
         return self._body
-
 
 def _write_token_files(tokens_dir: Path, server="stripe", resource="https://mcp.example.com",
                        refresh_token="rt-1"):
@@ -63,7 +61,6 @@ def _write_token_files(tokens_dir: Path, server="stripe", resource="https://mcp.
         json.dumps({"client_id": "cid-1", "token_endpoint_auth_method": "none"})
     )
     return tok
-
 
 def _run_main(mod, tokens_dir, argv, responses):
     """Run mod.main() with urlopen mocked; returns captured stdout.
@@ -91,18 +88,15 @@ def _run_main(mod, tokens_dir, argv, responses):
                 mod.main()
     return buf.getvalue(), calls
 
-
 def _init_ok_body():
     return json.dumps({"jsonrpc": "2.0", "id": 1,
                        "result": {"serverInfo": {"name": "x"}, "capabilities": {}}}).encode()
-
 
 def _init_revoked_error(code=401):
     body = json.dumps({"error": {"code": -32002, "message": "Session expired. Please re-authenticate."}}).encode()
     return urllib.error.HTTPError("https://mcp.example.com", code, "Unauthorized",
                                   {"WWW-Authenticate": 'Bearer error="invalid_token"'},
                                   io.BytesIO(body))
-
 
 def test_token_ok_branch(tmp_path):
     mod = load_module()
@@ -112,7 +106,6 @@ def test_token_ok_branch(tmp_path):
     assert "BRANCH=TOKEN_OK" in out
     assert len(calls) == 1  # never touched the token endpoint
 
-
 def test_refresh_dead_no_refresh_token(tmp_path):
     mod = load_module()
     tokens_dir = tmp_path / "mcp-tokens"
@@ -121,14 +114,35 @@ def test_refresh_dead_no_refresh_token(tmp_path):
     assert "BRANCH=REFRESH_DEAD" in out
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("umask", [0o022, 0o477])
+def test_refresh_write_is_private_without_post_write_chmod(tmp_path, umask):
+    mod = load_module()
+    tokens_dir = tmp_path / "mcp-tokens"
+    _write_token_files(tokens_dir)
+    args = ["stripe", "--write", "--token-endpoint", "https://mcp.example.com/token"]
+    responses = [
+        _init_revoked_error(),
+        FakeResponse(200, b'{"access_token":"at-new","refresh_token":"rt-new"}'),
+        FakeResponse(200, _init_ok_body()),
+    ]
+    # Check the descriptor before writing, not just the final file mode.
+    dump = mod.json.dump
 
+    def checked_dump(data, stream, **kwargs):
+        assert mod.os.fstat(stream.fileno()).st_mode & 0o777 == 0o600
+        return dump(data, stream, **kwargs)
 
-
-
-
-
-
-
+    previous = mod.os.umask(umask)
+    try:
+        with patch.object(mod.os, "chmod"), patch.object(mod.json, "dump", checked_dump):
+            _run_main(mod, tokens_dir, args, responses)
+    finally:
+        mod.os.umask(previous)
+    target = tokens_dir / "stripe.json"
+    assert target.stat().st_mode & 0o777 == 0o600
+    saved = json.loads(target.read_text())
+    assert (saved["access_token"], saved["refresh_token"]) == ("at-new", "rt-new")
 
 
 def test_requests_send_httpx_user_agent(tmp_path):
@@ -139,5 +153,3 @@ def test_requests_send_httpx_user_agent(tmp_path):
     _, calls = _run_main(mod, tokens_dir, ["stripe"], [FakeResponse(200, _init_ok_body())])
     for req in calls:
         assert req.get_header("User-agent") == mod.UA
-
-

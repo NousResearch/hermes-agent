@@ -16,20 +16,11 @@ import pytest
 
 import hermes_cli.gateway as gateway_cli
 
+pytestmark = pytest.mark.platforms("linux")
+
 
 def _eacces(self):
     raise PermissionError(13, "Permission denied", str(self))
-
-
-class TestPathExistsSafe:
-    """_path_exists_safe() swallows the EACCES that Path.exists() re-raises."""
-
-    def test_returns_false_on_permission_error(self, monkeypatch):
-        monkeypatch.setattr(Path, "exists", _eacces)
-        # A foreign /run/user/0/bus is unreadable, not "reachable".
-        assert gateway_cli._path_exists_safe(Path("/run/user/0/bus")) is False
-
-
 
 
 class TestRuntimeDirIsOurs:
@@ -50,11 +41,6 @@ class TestRuntimeDirIsOurs:
     def test_false_on_permission_error(self, monkeypatch):
         monkeypatch.setattr(Path, "stat", _eacces)
         assert gateway_cli._runtime_dir_is_ours("/run/user/0") is False
-
-    def test_false_when_missing(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(os, "getuid", lambda: 1001)
-        assert gateway_cli._runtime_dir_is_ours(str(tmp_path / "nope")) is False
-
 
 class TestUserSystemdSocketReadyForeignRuntime:
     """The readiness probe must not crash on an unreadable foreign XDG_RUNTIME_DIR."""

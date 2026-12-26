@@ -1,4 +1,4 @@
-"""Contain each managed Windows router tree without adopting the owner process."""
+"""Contain each managed router tree without adopting the owner process."""
 
 from __future__ import annotations
 
@@ -87,7 +87,7 @@ class _WindowsJob:
                 self._handle = None
 
 
-_CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS")
+_CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS", "_ACCESS_KEY")
 
 
 def server_child_env(base_env: Mapping[str, str]) -> dict[str, str]:
@@ -97,25 +97,41 @@ def server_child_env(base_env: Mapping[str, str]) -> dict[str, str]:
     us — and on Windows they are not merely leaked: the bundled OpenMP runtime died with
     STATUS_HEAP_CORRUPTION during initialisation with one `*_API_KEY` present and loaded fine
     with only that variable removed (#116109, confirmed on a model-free libomp.dll probe).
+    A name can hold one without looking like it (`AZURE_ANTHROPIC_KEY`, the `key_env` config.yaml
+    points a provider at), so the names Hermes itself reads a credential by go too, by the policy
+    every other non-terminal child gets.
     Everything else (PATH, CUDA_*, HSA_*, OMP_*, TEMP, …) passes through untouched. Applied by
     the llama-server supervisor only: spawn_server is also the generic bounded-probe spawner
     (git / PowerShell / update probes), whose children legitimately need GH_TOKEN, HF_TOKEN, …
     """
-    return {
+    # Imported here, never at module top: shipped updaters import this module from the new checkout
+    # while still holding older first-party modules (package docstring), and only for spawn_server.
+    from terminal_backends.local import _scrub_credentials
+
+    return _scrub_credentials({
         key: value for key, value in base_env.items()
         if not any(marker in key.upper() for marker in _CREDENTIAL_ENV_MARKERS)
-    }
+    }, inherit_credentials=False)
 
 
-def spawn_server(cmd, **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
+def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
     """Start a router, returning its process and an owner-held containment handle.
 
     Keep the job until shutdown and call close() to terminate the entire tree.
-    Windows closes it automatically if the owner dies. Other hosts retain Popen's
-    ordinary behavior. Assignment happens before the child's first instruction.
+    Windows closes it automatically if the owner dies. On POSIX ``owned=True`` gives
+    the same guarantee: the router leads its own process group (its model children
+    stay in it) and that group goes to this process's owner-death supervisor, which
+    kills it the moment the owner dies by any cause (#126631). Without it Popen's
+    ordinary behavior applies (this is also the generic bounded-probe spawner, whose
+    short-lived children need no supervision). Assignment happens before the
+    child's first instruction.
     """
     if sys.platform != "win32":
-        return subprocess.Popen(cmd, **kwargs), None
+        if not owned:
+            return subprocess.Popen(cmd, **kwargs), None
+        from hermes_cli.process_identity import spawn_owned
+
+        return spawn_owned(cmd, purpose="llama-server", **kwargs), None
     job = _WindowsJob()
     proc = None
     try:

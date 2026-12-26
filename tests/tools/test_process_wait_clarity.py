@@ -2,20 +2,17 @@
 
 import pytest
 
-from tools.process_registry import ProcessRegistry
-
+from terminal_backends.process_registry import ProcessRegistry
 
 @pytest.fixture
 def registry(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     return ProcessRegistry()
 
-
 def _spawn_sleeper(registry, notify=False):
     session = registry.spawn_local("sleep 30", cwd="/tmp", task_id="t-waitclar")
     session.notify_on_complete = notify
     return session.id
-
 
 class TestWaitTimeoutClarity:
     def test_wait_timeout_marks_process_running(self, registry):
@@ -26,8 +23,6 @@ class TestWaitTimeoutClarity:
             assert r["process_running"] is True
         finally:
             registry.kill_process(sid)
-
-
 
     def test_clamped_wait_keeps_clamp_note_and_running_semantics(self, registry, monkeypatch):
         monkeypatch.setenv("TERMINAL_TIMEOUT", "1")
@@ -45,7 +40,6 @@ class TestWaitTimeoutClarity:
         assert r["status"] == "exited"
         assert "process_running" not in r
 
-
 class TestWaitYieldRelease:
     """A mid-turn steer/redirect (request_yield on the tool-worker tid) releases a
     process wait instead of parking the user's message behind it (kimi-code#3697 class)."""
@@ -54,7 +48,7 @@ class TestWaitYieldRelease:
         import threading
         import time
 
-        from tools.interrupt import request_yield
+        from tools.context import request_yield
 
         sid = _spawn_sleeper(registry)
         try:
@@ -74,8 +68,7 @@ class TestWaitYieldRelease:
             assert r["process_running"] is True
             # The process was not killed and the yield bit was consumed.
             assert registry.poll(sid)["status"] == "running"
-            from tools.interrupt import is_thread_yield_requested
-            assert not is_thread_yield_requested(t.ident)
+            from tools.context import consume_yield
+            assert not consume_yield(t.ident)
         finally:
             registry.kill_process(sid)
-

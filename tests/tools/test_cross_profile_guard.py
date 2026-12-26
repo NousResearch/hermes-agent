@@ -17,7 +17,6 @@ from pathlib import Path
 
 import pytest
 
-
 @pytest.fixture
 def fake_hermes(tmp_path, monkeypatch):
     """Build a two-profile Hermes layout and point HERMES_HOME at
@@ -50,11 +49,9 @@ def fake_hermes(tmp_path, monkeypatch):
         "coder_home": coder_home,
     }
 
-
 # ---------------------------------------------------------------------------
 # write_file
 # ---------------------------------------------------------------------------
-
 
 class TestWriteFileCrossProfileGuard:
 
@@ -63,7 +60,7 @@ class TestWriteFileCrossProfileGuard:
         the same OS user owns every profile dir and the terminal tool
         always could write them. Cross-profile writes now succeed; the
         system prompt's profile hint is the only steering."""
-        from tools.file_tools import read_file_tool, write_file_tool
+        from tools.builtin.files.tool import read_file_tool, write_file_tool
         target = fake_hermes["root"] / "skills" / "shared-skill" / "SKILL.md"
         assert not json.loads(read_file_tool(str(target))).get("error")
         result_json = write_file_tool(str(target), "cross-profile write, allowed")
@@ -71,18 +68,14 @@ class TestWriteFileCrossProfileGuard:
         assert not result.get("error"), f"guard retired; write must succeed: {result}"
         assert target.read_text() == "cross-profile write, allowed"
 
-
-
-
 # ---------------------------------------------------------------------------
 # patch
 # ---------------------------------------------------------------------------
 
-
 class TestPatchCrossProfileGuard:
 
     def test_cross_profile_patch_bypass(self, fake_hermes):
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         target = fake_hermes["root"] / "skills" / "shared-skill" / "SKILL.md"
         result_json = patch_tool(
             mode="replace",
@@ -100,7 +93,7 @@ class TestPatchCrossProfileGuard:
         V4A patches embed target paths in the patch body; path extraction
         for the surviving mirror guards still runs, but cross-profile
         targets are no longer refused."""
-        from tools.file_tools import patch_tool
+        from tools.builtin.files.tool import patch_tool
         target = fake_hermes["root"] / "skills" / "shared-skill" / "SKILL.md"
         v4a = (
             "*** Begin Patch\n"
@@ -115,11 +108,9 @@ class TestPatchCrossProfileGuard:
         assert not result.get("error"), f"guard retired; V4A must succeed: {result}"
         assert "v4a cross-profile write, allowed." in target.read_text()
 
-
 # ---------------------------------------------------------------------------
 # skill_manage — error message naming other profile (item D)
 # ---------------------------------------------------------------------------
-
 
 class TestSkillManageCrossProfileErrorUX:
     def _make_skill_in_profile(self, profile_dir: Path, name: str):
@@ -147,7 +138,6 @@ class TestSkillManageCrossProfileErrorUX:
         assert "not found in active profile 'hermes-security'" in err
         assert "default" in err
 
-
     def test_genuinely_missing_skill_keeps_helpful_hint(
         self, fake_hermes, monkeypatch
     ):
@@ -161,9 +151,6 @@ class TestSkillManageCrossProfileErrorUX:
         assert "not found in active profile 'hermes-security'" in err
         assert "skills_list" in err
 
-
 # ---------------------------------------------------------------------------
 # System prompt active-profile line (item B)
 # ---------------------------------------------------------------------------
-
-

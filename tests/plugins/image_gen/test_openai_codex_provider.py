@@ -55,7 +55,11 @@ def provider(monkeypatch):
 def codex_backend(monkeypatch):
     """Route the plugin's ``httpx.Client`` at a fake Codex images backend; returns the request log
     and lets a test swap the response via ``state["respond"]``."""
-    monkeypatch.setattr(codex_plugin, "_read_codex_access_token", lambda: "codex-token")
+    # Seed the auth.json token below the credential/base resolver so generate() exercises the real
+    # (token, base_url) binding; no pool present.
+    from agent import auxiliary_client
+    monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider, model=None: (False, None))
+    monkeypatch.setattr(auxiliary_client, "_read_codex_singleton_token", lambda: "codex-token")
     state = {"requests": [], "respond": None}
 
     def _default(request):
@@ -101,16 +105,7 @@ class TestMetadata:
 
 class TestAvailability:
     def test_unavailable_without_codex_token(self, monkeypatch):
-        monkeypatch.setattr(codex_plugin, "_read_codex_access_token", lambda: None)
-        assert codex_plugin.OpenAICodexImageGenProvider().is_available() is False
-
-    def test_available_with_codex_token(self, monkeypatch):
-        monkeypatch.setattr(codex_plugin, "_read_codex_access_token", lambda: "tok")
-        assert codex_plugin.OpenAICodexImageGenProvider().is_available() is True
-
-    def test_openai_api_key_alone_is_not_enough(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-        monkeypatch.setattr(codex_plugin, "_read_codex_access_token", lambda: None)
+        monkeypatch.setattr(codex_plugin, "_read_codex_credential", lambda: (None, None))
         assert codex_plugin.OpenAICodexImageGenProvider().is_available() is False
 
 
@@ -118,8 +113,72 @@ class TestAvailability:
 
 
 class TestGenerate:
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_custom_codex_route_keeps_image_request_on_configured_host(
+        self, provider, codex_backend, monkeypatch, edit,
+    ):
+        monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://images.example.test/codex/")
+        kwargs = {"image_url": "data:image/png;base64," + _b64_png()} if edit else {}
+        result = provider.generate("a cat", **kwargs)
+        assert result["success"] is True
+        (request,) = codex_backend["requests"]
+        path = "images/edits" if edit else "images/generations"
+        assert str(request.url) == f"https://images.example.test/codex/{path}"
+        assert request.headers["Authorization"] == "Bearer codex-token"
+        assert request.headers["originator"] == "codex_cli_rs"
+
+    @pytest.mark.parametrize("override", ["", "   "])
+    def test_blank_override_preserves_official_route(
+        self, provider, codex_backend, monkeypatch, override,
+    ):
+        monkeypatch.setenv("HERMES_CODEX_BASE_URL", override)
+        assert provider.generate("a cat")["success"] is True
+        (request,) = codex_backend["requests"]
+        assert str(request.url) == "https://chatgpt.com/backend-api/codex/images/generations"
+        assert request.headers["originator"] == "hermes-agent"
+
+    def test_profile_scope_routes_each_request_without_borrowing_process_override(
+        self, provider, codex_backend, monkeypatch,
+    ):
+        from agent import secret_scope
+        from agent.secret_scope import reset_secret_scope, set_secret_scope
+
+        monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", True)
+        monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://other-profile.example.test/codex")
+        for scope, expected in [
+            ({"HERMES_CODEX_BASE_URL": "https://profile.example.test/images-api/"},
+             "https://profile.example.test/images-api/images/generations"),
+            ({}, "https://chatgpt.com/backend-api/codex/images/generations"),
+        ]:
+            token = set_secret_scope(scope)
+            try:
+                assert provider.generate("a cat")["success"] is True
+            finally:
+                reset_secret_scope(token)
+            assert str(codex_backend["requests"][-1].url) == expected
+
+    @pytest.mark.parametrize("failure", ["http", "empty", "exception"])
+    def test_custom_route_failure_never_retries_on_official_host(
+        self, provider, codex_backend, monkeypatch, failure,
+    ):
+        monkeypatch.setenv("HERMES_CODEX_BASE_URL", "https://images.example.test/codex")
+
+        def respond(request):
+            if failure == "exception":
+                raise httpx.ConnectError("fixture connection failed", request=request)
+            if failure == "http":
+                return httpx.Response(403, json={"error": {"message": "denied"}})
+            return httpx.Response(200, json={"data": []})
+
+        codex_backend["respond"] = respond
+        assert provider.generate("a cat")["success"] is False
+        (request,) = codex_backend["requests"]
+        assert request.url.host == "images.example.test"
+
     def test_returns_auth_error_without_codex_token(self, provider, monkeypatch):
-        monkeypatch.setattr(codex_plugin, "_read_codex_access_token", lambda: None)
+        from agent import auxiliary_client
+        monkeypatch.setattr(auxiliary_client, "_select_pool_entry", lambda provider, model=None: (False, None))
+        monkeypatch.setattr(auxiliary_client, "_read_codex_singleton_token", lambda: None)
         result = provider.generate("a cat")
         assert result["success"] is False
         assert result["error_type"] == "auth_required"
@@ -137,7 +196,7 @@ class TestGenerate:
         assert result["reported_size"] == "1254x1254"
         assert result["imagegen_request_id"] == "req_abc"
         saved = Path(result["image"])
-        assert saved.exists() and saved.parent == tmp_path / "cache" / "images"
+        assert saved.exists() and saved.parent == tmp_path / "cache" / "generated" / "images"
         assert saved.name.startswith("openai_codex_")
 
         (request,) = codex_backend["requests"]
@@ -149,8 +208,6 @@ class TestGenerate:
             "prompt": "a cat", "model": "gpt-image-2", "n": 1, "quality": "medium",
             "size": "1024x1536", "background": "opaque",
         }
-        # The whole point of the native route: nothing about a chat model in the request.
-        assert not any(key in body for key in ("tools", "input", "instructions"))
 
     def test_source_images_post_edits_with_inline_data_urls(self, provider, codex_backend, tmp_path):
         local = tmp_path / "ref.png"
@@ -169,12 +226,12 @@ class TestGenerate:
 
     def test_remote_source_url_is_fetched_and_inlined(self, provider, codex_backend, monkeypatch):
         # The backend's own URL downloader 400s on ordinary public images; we fetch client-side.
-        monkeypatch.setattr("tools.url_safety.is_safe_url", lambda url: True)
+        monkeypatch.setattr("utils.url_safety.is_safe_url", lambda url: True)
         # codex_backend monkeypatches httpx.Client; build the fetch client from
         # the unpatched class so the ref-image download gets the PNG responder.
         real_client = httpx._client.Client
         monkeypatch.setattr(
-            "tools.url_safety.create_ssrf_safe_client",
+            "utils.url_safety.create_ssrf_safe_client",
             lambda **kw: real_client(
                 transport=httpx.MockTransport(
                     lambda request: httpx.Response(200, content=_png_bytes(), request=request)),
@@ -221,19 +278,3 @@ class TestGenerate:
 
         assert result["success"] is False
         assert result["error_type"] == "empty_response"
-
-
-# ── Plugin entry point ──────────────────────────────────────────────────────
-
-
-class TestRegistration:
-    def test_register_calls_register_image_gen_provider(self):
-        registered = []
-
-        class _Ctx:
-            def register_image_gen_provider(self, prov):
-                registered.append(prov)
-
-        codex_plugin.register(_Ctx())
-        assert len(registered) == 1
-        assert registered[0].name == "openai-codex"

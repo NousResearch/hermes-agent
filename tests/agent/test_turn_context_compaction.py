@@ -1,15 +1,14 @@
-"""Unit tests for ``agent.turn_context_compaction`` (turn-start compaction extracted
+"""Unit tests for ``agent.compaction.turn_context_compaction`` (turn-start compaction extracted
 from ``build_turn_context``)."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent.turn_context_compaction import (
+from agent.compaction.turn_context_compaction import (
     CompactionOutcome,
     _codex_native_auto_compaction,
     run_turn_start_compaction,
 )
-
 
 def _agent(**kw):
     compressor = SimpleNamespace(
@@ -18,11 +17,10 @@ def _agent(**kw):
     )
     base = dict(
         compression_enabled=False, context_compressor=compressor, session_id="s1",
-        model="m", _clear_context_overflow_warn=MagicMock(),
+        model="m", _clear_context_overflow_warn=MagicMock(), _interrupt_requested=False,
     )
     base.update(kw)
     return SimpleNamespace(**base)
-
 
 def test_codex_native_auto_compaction_gate():
     assert _codex_native_auto_compaction(
@@ -35,7 +33,6 @@ def test_codex_native_auto_compaction_gate():
         SimpleNamespace(api_mode="codex_app_server", codex_app_server_auto_compaction="hermes")
     )
     assert not _codex_native_auto_compaction(SimpleNamespace(api_mode="chat_completions"))
-
 
 def test_disabled_compression_rearms_overflow_warn_when_under_window():
     agent = _agent()
@@ -51,7 +48,3 @@ def test_disabled_compression_rearms_overflow_warn_when_under_window():
     agent._clear_context_overflow_warn.assert_called_once()
     assert agent._turn_received_provider_response is False
     assert agent._turn_preflight_display_snapshot is None
-
-
-
-

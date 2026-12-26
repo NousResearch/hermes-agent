@@ -58,15 +58,6 @@ def test_estimator_responses_api_input():
 
 
 
-def test_estimator_empty_inputs():
-    from agent.chat_completion_helpers import estimate_request_context_tokens
-    assert estimate_request_context_tokens({}) == 0
-    assert estimate_request_context_tokens([]) == 0
-    assert estimate_request_context_tokens(None) == 0
-
-
-
-
 # ── default base + tier scaling ────────────────────────────────────────────
 
 

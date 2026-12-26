@@ -32,9 +32,10 @@ const disposers: (() => void)[] = []
 beforeEach(async () => {
   window.localStorage.clear()
 
-  // Per-test isolation: earlier cases dismiss / hide panes, and both records
-  // live in module state that survives into the next test.
+  // Per-test isolation: earlier cases dismiss / hide / minimize panes, and all
+  // three live in module state that survives into the next test.
   const { $dismissedPanes, $hiddenTreePanes } = await import('../store')
+  $layoutTree.set(null)
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
 
@@ -119,6 +120,25 @@ describe('right-clicking a tool panel tab', () => {
   })
 })
 
+describe('zone menu shortcut', () => {
+  it('shows the tab-strip chord in the menu', async () => {
+    declareDefaultTree(
+      split('column', [
+        group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        group(['terminal', 'logs'], { active: 'logs', id: 'grp-tools' })
+      ])
+    )
+    render(<TreeGroup node={zoneAt(1)} parentAxis="column" />)
+
+    openContextMenu(tabEl('logs')!)
+
+    // jsdom is not a Mac, so the default `mod+alt+t` renders as Ctrl+Alt+T.
+    const item = await screen.findByRole('menuitem', { name: /(?:show|hide) tabs/i })
+
+    expect(item.textContent).toContain('Ctrl+Alt+T')
+  })
+})
+
 describe('⌘W over a focused tool panel', () => {
   it('closes the logs tab and the toggle brings it back', async () => {
     const { closeActiveTab } = await import('@/app/chat/close-tab')
@@ -158,7 +178,7 @@ describe('⌘W over a focused tool panel', () => {
 
   it('leaves the uncloseable workspace zone to the chat rung', async () => {
     const { allPaneIds } = await import('../model')
-    const { closeFocusedToolTab } = await import('../store')
+    const { closeFocusedTreeTab } = await import('../close-focused-tab')
 
     declareDefaultTree(
       split('column', [
@@ -169,9 +189,9 @@ describe('⌘W over a focused tool panel', () => {
 
     noteActiveTreeGroup('grp-main')
 
-    // Pointer/focus on main: the tool rung must decline, not reach across and
-    // close the logs pane the user isn't looking at.
-    expect(closeFocusedToolTab()).toBe(false)
+    // Pointer/focus on main: must decline, not reach across and close the logs
+    // pane the user isn't looking at.
+    expect(closeFocusedTreeTab()).toBe(false)
     expect(allPaneIds($layoutTree.get()!)).toContain('logs')
   })
 })

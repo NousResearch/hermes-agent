@@ -17,7 +17,10 @@ These tests drive ``run_conversation()`` through real tool iterations and pin:
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import json
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -94,8 +97,8 @@ def _quiet_compressor() -> MagicMock:
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -114,6 +117,7 @@ def agent():
     a.save_trajectories = False
     a.compression_enabled = True
     a.context_compressor = _quiet_compressor()
+    a.context_compressor._session_db = MagicMock()  # the prune only runs where its store archives originals
     return a
 
 
@@ -127,7 +131,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps({"ok": True}),
         ),
     ):
@@ -138,7 +142,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
 
 class TestProactivePruneLoopWiring:
     def test_pending_checkpoint_waits_without_warning_or_pruning(self, agent):
-        from agent.turn_preflight import compress_after_tool_results
+        from agent.compaction.turn_preflight import compress_after_tool_results
 
         compressor = agent.context_compressor
         compressor.awaiting_real_usage_after_compression = True
@@ -154,7 +158,7 @@ class TestProactivePruneLoopWiring:
                 active_system_prompt="system", conversation_history=[],
                 compression_attempts=0, max_compression_attempts=3,
                 effective_task_id=None, final_response="", turn_exit_reason=None,
-                current_turn_user_idx=0,
+                current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
             )
         assert verdict.messages is messages
         assert not verdict.end_turn
@@ -162,9 +166,24 @@ class TestProactivePruneLoopWiring:
         compressor.prune_tool_results_only.assert_not_called()
 
     def test_full_compression_preempts_proactive_prune(self, agent):
+        """When the summary runs, no prune commits before it: the projection is offered only behind
+        ``accept`` (projected request must re-measure under the threshold), and a rejected candidate
+        hands the summarizer the untouched rows."""
         agent.context_compressor.should_compress.return_value = True
+        offered = []
+
+        def _prune(messages, current_tokens=None, *, accept=None, **_kw):
+            candidate = [dict(m, content="[pruned]") if m.get("role") == "tool" else m for m in messages]
+            offered.append(accept)
+            if accept is None or not accept(candidate):
+                return messages, 0
+            return candidate, 1
+
+        agent.context_compressor.prune_tool_results_only = _prune
+        summarized = []
 
         def _compress(messages, system_message, **_kwargs):
+            summarized.append([m.get("content") for m in messages if m.get("role") == "tool"])
             return [dict(m) for m in messages], system_message
 
         with (
@@ -178,7 +197,8 @@ class TestProactivePruneLoopWiring:
 
         assert result["completed"] is True
         compress.assert_called_once()
-        agent.context_compressor.prune_tool_results_only.assert_not_called()
+        assert all(callable(a) for a in offered)  # never an unconditional prune ahead of a summary
+        assert summarized and "[pruned]" not in summarized[0]
 
     def test_prune_consulted_when_compression_stands_down(self, agent):
         calls = []
@@ -192,6 +212,30 @@ class TestProactivePruneLoopWiring:
         assert result["completed"] is True
         assert len(calls) == 3  # one shot per tool iteration
         assert all(t == 120_000 for t in calls)  # fed the real usage reading
+
+    def test_armed_checkpoint_gate_withholds_the_prune(self, agent):
+        """compression.checkpoint_required: no checkpoint precedes the prune's durable
+        rewrite, so the loop never consults it (the control is the test above)."""
+        calls = []
+        agent.compression_checkpoint_required = True
+        # The suppression counter is shared with the on_turn_complete gate; a declared observer
+        # keeps this test about the prune.
+        agent.context_compressor.compacts_outside_compress = False
+        agent.context_compressor.prune_tool_results_only = (
+            lambda messages, current_tokens=None: (calls.append(current_tokens), (messages[:-1], 1))[1]
+        )
+        result = _run_tool_loop(agent, n_tool_iterations=3)
+        assert result["completed"] is True
+        assert calls == []
+        assert agent._checkpoint_gate_suppression_count == 3
+
+    def test_prune_not_consulted_without_a_session_store(self, agent):
+        """Batch runs keep no store: demoted bodies would exist nowhere else."""
+        calls = []
+        agent.context_compressor.prune_tool_results_only = lambda m, current_tokens=None: (calls.append(1), (m, 0))[1]
+        agent.context_compressor._session_db = None
+        assert _run_tool_loop(agent, n_tool_iterations=2)["completed"] is True
+        assert calls == []
 
     def test_committed_prune_replaces_messages(self, agent):
         marker = "[old tool output pruned]"
@@ -291,13 +335,13 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _seed_dedup(tmp_path, task_id):
-        from tools.file_tools_read_tracking import _read_tracker, _read_tracker_lock, _task_data
-        from tools.skills_tool_dedup import _record_skill_view, reset_skill_view_dedup
+        from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
+        from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 
         skill_md = tmp_path / "SKILL.md"
         skill_md.write_text("# s\n", encoding="utf-8")
         reset_skill_view_dedup(task_id)
-        _record_skill_view(task_id, "bigskill", None, {"name": "bigskill", "_source_path": str(skill_md)})
+        dedup_skill_view(task_id, "bigskill", None, {"name": "bigskill"}, '{"success": true, "content": "# s"}')
         with _read_tracker_lock:
             _read_tracker.pop(task_id, None)
             td = _task_data(task_id)
@@ -307,10 +351,10 @@ class TestCommittedPruneIsDedupBoundary:
 
     @staticmethod
     def _dedup_state(task_id):
-        from tools.file_tools_read_tracking import _read_tracker
-        from tools.skills_tool_dedup import _check_skill_view_dedup
+        from tools.builtin.files.tracking import _read_tracker
+        from tools.skills_tool_dedup import _skill_view_tracker
 
-        skill_stubbed = _check_skill_view_dedup(task_id, "bigskill", None) is not None
+        skill_stubbed = ("bigskill", "") in _skill_view_tracker.get(task_id, {})
         file_in_generation = ("/x/big.txt", 1, 2000) in _read_tracker[task_id]["dedup_generation_reads"]
         return skill_stubbed, file_in_generation
 

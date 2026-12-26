@@ -2,6 +2,7 @@ import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import type { ConnectionState } from '@hermes/shared'
 
 import type { SlashChipKind } from '@/components/assistant-ui/directive-text'
+import { desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 import type { ComposerAttachment } from '@/store/composer'
 import { setSessionPickerOpen } from '@/store/session'
 
@@ -39,7 +40,9 @@ export const COMPOSER_FOLD_VOICE_PX = 260
 // even with voice folded the row still costs ~150, so the last rung drops the
 // pill AND the voice menu. Both stay reachable — the model by hotkey and the
 // full picker, dictation from any wider pane — and Send fits with room to
-// spare at any width the layout tree allows (~74 all-in).
+// spare for compact desktop targets (~74 all-in). useComposerMetrics budgets
+// larger touch tokens separately and puts menu/Send on separate rows below
+// the two-target floor, retaining their 44px hit areas.
 export const COMPOSER_MINIMAL_PX = 180
 
 // A single editor line is ~28px (--composer-input-min-height 1.625rem + 0.5rem
@@ -67,6 +70,19 @@ export function shouldDisableComposerInput(disabled: boolean, gatewayState: Conn
 }
 
 export const pickPlaceholder = (pool: readonly string[]) => pool[Math.floor(Math.random() * pool.length)]
+
+/**
+ * Width classes for the unstacked vs stacked composer editor.
+ *
+ * The inline (unstacked) editor lives in a CSS-grid `1fr` column — not a flex
+ * row — so `flex-1` never grows it. Pairing that with
+ * `--composer-input-inline-min-width` (8rem) pinned the field to the ~129pt
+ * sliver measured in #99728 while mid-run controls kept their intrinsic width.
+ * `w-full min-w-0` fills the grid track and lets the column shrink cleanly.
+ */
+export function composerInputWidthClass(stacked: boolean): string {
+  return stacked ? 'w-full' : 'w-full min-w-0'
+}
 
 /** Completion items can carry an `action` (set in use-slash-completions) that
  *  runs a side effect on pick instead of inserting a chip — e.g. the session
@@ -96,10 +112,20 @@ export function slashChipKindForItem(item: Unstable_TriggerItem): SlashChipKind 
 export const isSkillItem = (item: Unstable_TriggerItem) => slashChipKindForItem(item) === 'skill'
 
 /** A `/` query is at its arg stage once it's past the command name. */
-export const slashArgStage = (query: string) => query.includes(' ')
+export const slashArgStage = (query: string) => /\s/.test(query)
+
+/** Empty slash-argument results are never a reason to mount the popover. */
+export const isEmptySlashArgumentStage = (trigger: TriggerState | null, hasItems: boolean) =>
+  trigger?.kind === '/' && slashArgStage(trigger.query) && !hasItems
 
 /** The `/command` token of a slash query (`personality x` → `/personality`). */
 export const slashCommandToken = (query: string) => `/${query.split(/\s+/, 1)[0]?.toLowerCase() ?? ''}`
+
+/** The slash menu closes at the first whitespace after the command name. Only a
+ *  command whose argument is picked from a list keeps it, until a second space
+ *  or a line break. */
+export const slashMenuFinished = (query: string) =>
+  slashArgStage(query) && (/\n|\s{2}/.test(query) || !desktopSlashCommandPicksArgument(slashCommandToken(query)))
 
 /** Typed `/` query or completion text without the leading slash. */
 export const slashCompletionToken = (value: string) => value.replace(/^\//, '').trimEnd().toLowerCase()
@@ -187,8 +213,9 @@ export function acceptsTriggerCompletion({
   }
 
   // Space is slash-only (an `@` mention takes a literal space) and gated to a
-  // non-empty query so a bare `/ ` still types a space.
-  return key === ' ' && kind === '/' && Boolean(query.trim()) && !freeTextArgStage
+  // non-empty query so a bare `/ ` still types a space. A second space in a row
+  // dismisses the list, so it must not pick the highlighted row.
+  return key === ' ' && kind === '/' && /\S$/.test(query) && !freeTextArgStage
 }
 
 export interface QueueEditState {

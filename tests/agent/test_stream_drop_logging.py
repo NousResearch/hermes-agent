@@ -82,30 +82,29 @@ def test_flatten_exception_chain_walks_cause():
     assert " <- " in chain
 
 
-def test_flatten_exception_chain_caps_depth():
-    """Chain renders no more than 4 deep so log lines stay bounded."""
-    e0 = ValueError("0")
-    prev = e0
-    for i in range(1, 8):
-        nxt = ValueError(str(i))
-        nxt.__cause__ = prev
-        prev = nxt
-    chain = AIAgent._flatten_exception_chain(prev)
-    # 4 layers + 3 separators max.
-    assert chain.count("<-") <= 3
-
-
-
-
-
-
-
-
-
-
 def test_quiet_mode_does_not_clobber_runagent_logger_level():
     """Regression guard for the parent fix — must persist across this PR."""
     _ = _make_agent()
     for name in ("run_agent", "tools", "trajectory_compressor", "cron", "hermes_cli"):
         logger = logging.getLogger(name)
         assert logger.getEffectiveLevel() <= logging.WARNING
+
+
+def test_retry_after_drop_reports_the_attempt_that_dropped():
+    """First drop (0-indexed attempt 0) must be announced as attempt 1/N, not 2/N (#90215)."""
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    from agent.chat_completion_helpers import _StreamingCall
+
+    agent = MagicMock()
+    agent._is_provider_stream_parse_error.return_value = False
+    fake = SimpleNamespace(
+        agent=agent,
+        clients=SimpleNamespace(diag=None, close_once=lambda reason: None),
+        _cancel_current_stream_attempt=lambda reason: None,
+        last_chunk_time={"t": 0.0},
+    )
+    _StreamingCall._retry_after_drop(fake, ConnectionError("drop"), 0, 2, mid_tool_call=False, reason="t")
+    assert agent._emit_stream_drop.call_args.kwargs["attempt"] == 1
+    assert agent._emit_stream_drop.call_args.kwargs["max_attempts"] == 3

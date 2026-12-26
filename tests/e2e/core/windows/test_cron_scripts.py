@@ -8,7 +8,7 @@ The ``.sh`` case launches Hermes with the PATH a NATIVE Windows process has (Sta
 Scheduled Task, Desktop): Git's ``cmd`` dir only, no ``Git\\bin`` / ``Git\\usr\\bin``, so
 the only ``bash`` a bare PATH lookup finds is the WSL stub in System32 (or none). Git for
 Windows is installed at its standard location the whole time, which is exactly the host
-the canonical resolver (``tools/environments/local.py::_find_bash``) handles.
+the canonical resolver (``terminal_backends/local.py::_find_bash``) handles.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import pytest
 from tests.e2e.core._pending_fixes import known_gate
 from tests.e2e.core.windows._helpers import KnownBugSymptom, WinHome, expect, hermes, make_home, nonce
 
-pytestmark = [pytest.mark.windows_only, pytest.mark.integration]
+pytestmark = [pytest.mark.platforms("windows"), pytest.mark.integration]
 
 # key -> (the bug's own failure signature, "#issue reason"); see _pending_fixes.known_failure.
 KNOWN: dict[str, tuple[str, str]] = {
@@ -60,7 +60,8 @@ def _run_script_job(home: WinHome, script: str, env_extra: dict[str, str] | None
     assert created.returncode == 0 and match, created.tail()
     job_id = match.group(1)
     ran = hermes(home, "cron", "run", job_id, cwd=home.profile, env_extra=env_extra)
-    assert ran.returncode == 0 and "Ran now:" in ran.stdout, f"job did not run synchronously:\n{ran.tail()}"
+    # A synchronous failure exits 1 by contract ("Ran now: failed."); the caller judges it.
+    assert ran.returncode in (0, 1) and "Ran now:" in ran.stdout, f"job did not run synchronously:\n{ran.tail()}"
     jobs = json.loads((home.hermes_home / "cron" / "jobs.json").read_text(encoding="utf-8"))["jobs"]
     job = next(j for j in jobs if j["id"] == job_id)
     outputs = sorted((home.hermes_home / "cron" / "output" / job_id).glob("*.md"))

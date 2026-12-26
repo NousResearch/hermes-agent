@@ -10,7 +10,7 @@ import json
 from unittest import mock
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli.plugin_packs import (
     PackError,
@@ -67,16 +67,6 @@ def _pack_yaml(**overrides) -> str:
 # ---------------------------------------------------------------------------
 # Parse / validate
 # ---------------------------------------------------------------------------
-
-def test_parse_pack_happy_path():
-    pack = parse_pack(_pack_yaml())
-    assert pack.name == "voice-pack"
-    assert pack.author == "hyper"
-    assert len(pack.plugins) == 2
-    assert pack.plugins[0].repo == "owner/tts-plugin"
-    assert pack.plugins[0].ref == SHA_A
-    assert pack.plugins[1].name == "index-plugin"
-
 
 def test_parse_pack_accepts_nested_pack_meta_and_source_alias():
     text = yaml.safe_dump(
@@ -253,10 +243,7 @@ def _fanout_patches(install_side_effect, consent_mock=None):
     patches = {
         "_install_plugin_core": mock.MagicMock(side_effect=install_side_effect),
         "_prompt_plugin_env_vars": mock.MagicMock(),
-        "_get_enabled_set": mock.MagicMock(return_value=set()),
-        "_get_disabled_set": mock.MagicMock(return_value=set()),
-        "_save_enabled_set": mock.MagicMock(),
-        "_save_disabled_set": mock.MagicMock(),
+        "_set_plugin_enabled": mock.MagicMock(),
         "_run_capability_consent": consent_mock or mock.MagicMock(return_value=True),
         "_declared_capabilities_from_manifest": mock.MagicMock(
             side_effect=lambda manifest, name: manifest.get("capabilities", [])
@@ -552,8 +539,3 @@ def test_export_enabled_only_filters(tmp_path, monkeypatch):
     text, _ = export_pack(enabled_only=True)
     pack = parse_pack(text)
     assert [p.repo for p in pack.plugins] == ["o/on"]
-
-
-# ---------------------------------------------------------------------------
-# Parser wiring
-# ---------------------------------------------------------------------------

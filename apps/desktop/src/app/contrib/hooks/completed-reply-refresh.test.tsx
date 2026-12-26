@@ -24,7 +24,14 @@ import {
   setSelectedStoredSessionId
 } from '@/store/session'
 import { $sessionStates, $sessionTiles, clearAllSessionStates } from '@/store/session-states'
-import { $todosBySession, clearSessionTodos, setSessionTodos } from '@/store/todos'
+import {
+  $retainedTodosBySession,
+  $todoRevisionsBySession,
+  $todosBySession,
+  clearSessionTodos,
+  restoreSessionTodosFromSnapshot,
+  setSessionTodos
+} from '@/store/todos'
 import type { SessionMessage } from '@/types/hermes'
 
 import {
@@ -200,7 +207,12 @@ function deferredHistory() {
   return { promise, resolve }
 }
 
-async function finishTurn() {
+async function finishTurn(persistedTurn?: {
+  row_ids: number[]
+  user_row_id: number
+  final_assistant_row_id: number
+  complete: boolean
+}) {
   send('message.start')
   send('tool.start', { name: 'read_file', tool_id: 'read-tool', args: { path: 'example.txt' } })
   send('tool.complete', { name: 'read_file', tool_id: 'read-tool', result: 'example content' })
@@ -208,7 +220,7 @@ async function finishTurn() {
   await act(async () => {
     await vi.advanceTimersByTimeAsync(100)
   })
-  send('message.complete', { text: FINAL })
+  send('message.complete', { text: FINAL, persisted_turn: persistedTurn })
 }
 
 beforeEach(() => {
@@ -232,6 +244,140 @@ afterEach(() => {
   localStorage.clear()
   vi.useRealTimers()
   vi.restoreAllMocks()
+})
+
+it.each(['in_progress', 'completed'])('keeps idle %s tasks review-only on history refresh', async status => {
+  const todos = [{ id: 'next', content: 'Next task', status }]
+
+  const saved: SessionMessage[] = [
+    ...history,
+    {
+      id: 4,
+      role: 'assistant',
+      content: '',
+      timestamp: 4,
+      tool_calls: [{ id: 'todo-call', type: 'function', function: { name: 'todo_list', arguments: '{}' } }]
+    },
+    {
+      id: 5,
+      role: 'tool',
+      content: JSON.stringify({ todos, revision: 3 }),
+      timestamp: 5,
+      tool_call_id: 'todo-call',
+      tool_name: 'todo_list'
+    },
+    { id: 6, role: 'assistant', content: FINAL, timestamp: 6 }
+  ]
+
+  render(<Harness />)
+  act(() => restoreSessionTodosFromSnapshot(RUNTIME, { todos, revision: 3 }, false))
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+  vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ session_id: STORED, messages: saved })
+
+  await act(async () => {
+    await hydrateStoredSessionTranscript({
+      attempts: 1,
+      storedSessionId: STORED,
+      runtimeSessionId: RUNTIME,
+      storedProfile: 'default',
+      updateSessionState: cache.updateSessionState
+    })
+  })
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+
+  // Deferred Desktop resumes initially return no todo_state. The subsequent
+  // persisted transcript fetch must provide the same read-only list by itself.
+  act(() => clearSessionTodos(RUNTIME))
+  vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ session_id: STORED, messages: saved })
+  await act(async () => {
+    await hydrateStoredSessionTranscript({
+      attempts: 1,
+      storedSessionId: STORED,
+      runtimeSessionId: RUNTIME,
+      storedProfile: 'default',
+      updateSessionState: cache.updateSessionState
+    })
+  })
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+
+  // A legacy unversioned empty result is still an explicit clear. An older
+  // revisioned snapshot must not keep the previous button pinned.
+  const cleared: SessionMessage[] = [
+    ...saved,
+    {
+      id: 7,
+      role: 'assistant',
+      content: '',
+      timestamp: 7,
+      tool_calls: [{ id: 'clear-call', type: 'function', function: { name: 'todo_list', arguments: '{"todos":[]}' } }]
+    },
+    { id: 8, role: 'tool', content: '{"todos":[]}', timestamp: 8, tool_call_id: 'clear-call', tool_name: 'todo_list' }
+  ]
+
+  vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ session_id: STORED, messages: cleared })
+  await act(async () => {
+    await hydrateStoredSessionTranscript({
+      attempts: 1,
+      storedSessionId: STORED,
+      runtimeSessionId: RUNTIME,
+      storedProfile: 'default',
+      updateSessionState: cache.updateSessionState
+    })
+  })
+  expect($retainedTodosBySession.get()[RUNTIME]).toBeUndefined()
+})
+
+it('retains the latest confirmed legacy result without replaying older checkmarks on refresh', async () => {
+  const todos = [{ id: 'a', content: 'New checklist', status: 'completed' as const }]
+  const result = (id: number, content: string): SessionMessage[] => [
+    {
+      id,
+      role: 'assistant',
+      content: '',
+      timestamp: id,
+      tool_calls: [{ id: `todo-${id}`, type: 'function', function: { name: 'todo', arguments: '{}' } }]
+    },
+    { id: id + 1, role: 'tool', content, timestamp: id + 1, tool_call_id: `todo-${id}`, tool_name: 'todo' }
+  ]
+  const legacy = result(6, JSON.stringify({ todos }))
+  const older = result(4, JSON.stringify({ todos: [{ ...todos[0], content: 'Old checklist' }], revision: 3 }))
+  const hydrate = async (rows: SessionMessage[]) => {
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ session_id: STORED, messages: [...history, ...rows] })
+    await act(async () => {
+      await hydrateStoredSessionTranscript({
+        attempts: 1,
+        storedSessionId: STORED,
+        runtimeSessionId: RUNTIME,
+        storedProfile: 'default',
+        updateSessionState: cache.updateSessionState
+      })
+    })
+  }
+
+  render(<Harness />)
+  await hydrate(legacy)
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+
+  // A legacy clear following revision zero isn't an unused store.
+  await hydrate([...result(4, JSON.stringify({ todos, revision: 0 })), ...result(6, '{"todos":[]}')])
+  expect($retainedTodosBySession.get()[RUNTIME]).toBeUndefined()
+
+  act(() => setSessionTodos(RUNTIME, [{ ...todos[0], status: 'in_progress' }]))
+  await hydrate([...older, ...legacy])
+  expect($todosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todoRevisionsBySession.get()[RUNTIME]).toBe(3)
+  act(() => {
+    vi.advanceTimersByTime(3_000)
+  })
+  await hydrate([...older, ...legacy])
+  act(() => {
+    vi.advanceTimersByTime(1_100)
+  })
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
 })
 
 it.each([false, true])(
@@ -275,6 +421,33 @@ it.each([false, true])(
     expect(texts).toContain('Earlier answer')
   }
 )
+
+it.each([false, true])('keeps a completed tool card when a text-only refresh lands (tile: %s)', async tile => {
+  if (tile) {
+    setActiveSessionId('other-runtime')
+    setSelectedStoredSessionId('other-stored')
+    $sessionTiles.set([{ runtimeId: RUNTIME, storedSessionId: STORED }])
+  }
+
+  render(<Harness tile={tile} />)
+  act(() => cache.updateSessionState(RUNTIME, state => ({ ...state, messages: toChatMessages(history) }), STORED))
+  await finishTurn({ row_ids: [3, 4, 5, 6], user_row_id: 3, final_assistant_row_id: 6, complete: true })
+  const beforeRefresh = $sessionStates.get()[RUNTIME].messages.flatMap(message => message.parts)
+  expect(beforeRefresh.some(part => part.type === 'tool-call')).toBe(true)
+
+  vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+    session_id: STORED,
+    messages: [...history, { id: 6, role: 'assistant', content: FINAL, timestamp: 6 }]
+  })
+  await act(async () => {
+    await refresh()
+  })
+
+  const afterRefresh = $sessionStates.get()[RUNTIME].messages.flatMap(message => message.parts)
+  expect(afterRefresh.filter(part => part.type === 'tool-call')).toMatchObject([
+    { toolCallId: 'read-tool', result: 'example content' }
+  ])
+})
 
 it('retries an interrupted reconnect read once on idle, even before that read returns', async () => {
   const stale = deferredHistory()

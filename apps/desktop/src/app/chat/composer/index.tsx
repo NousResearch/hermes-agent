@@ -1138,7 +1138,7 @@ export const ChatBar = memo(function ChatBar({
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      withUndoPoint(() => deleteChipBeforeCaret(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteChipBeforeCaret(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1150,7 +1150,7 @@ export const ChatBar = memo(function ChatBar({
     // drafts (Ctrl+A → Delete froze ~1.3s). Collapsed carets fall through.
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
-      withUndoPoint(() => deleteSelectionInEditor(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteSelectionInEditor(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1164,12 +1164,12 @@ export const ChatBar = memo(function ChatBar({
     // means, instead of submitting as plain text the backend never resolves.
     //
     // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. Taking an undo snapshot for every other key (the old shape)
-    // meant cloning the draft's whole snapshot twice per keystroke for edits
-    // that immediately returned false. One snapshot now covers the pair: the
-    // URL attempt does not mutate on its false path, so the same pre-edit state
-    // is still valid when the path attempt runs.
-    if (event.key === ' ' && withUndoPoint(() => chipTypedUrlOnSpace(event) || chipTypedPathOnSpace(event))) {
+    // otherwise. One undo point covers the pair: the URL attempt does not mutate
+    // on its false path, so the pre-edit state holds when the path attempt runs.
+    if (
+      event.key === ' ' &&
+      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+    ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
 

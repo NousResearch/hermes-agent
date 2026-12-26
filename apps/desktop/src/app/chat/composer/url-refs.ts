@@ -301,8 +301,9 @@ export function markdownLinkFor(label: string, url: string): string {
 
 /** A plain space finishing a typed link commits it as a chip (followed by
  *  whatever punctuation ended it, then the space). Returns whether it ran, so a
- *  keydown handler can fall through on anything else. */
-export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>) {
+ *  keydown handler can fall through on anything else. `beforeEdit` runs once a
+ *  link is found, before the editor changes. */
+export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>, beforeEdit?: () => void) {
   if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) {
     return false
   }
@@ -354,6 +355,7 @@ export function chipTypedUrlOnSpace(event: KeyboardEvent<HTMLDivElement>) {
   }
 
   fragment.append(document.createTextNode(' '))
+  beforeEdit?.()
 
   return replaceBeforeCaret(editor, token.length, fragment)
 }

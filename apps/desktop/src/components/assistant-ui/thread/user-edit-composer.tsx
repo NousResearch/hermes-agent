@@ -438,7 +438,11 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
       // Bank BEFORE the insert — insertInlineRefsIntoEditor mutates in place, so
       // recording after it would snapshot the state we're trying to undo to.
-      const undone = withUndoPoint(() => insertInlineRefsIntoEditor(editor, refs) !== null)
+      const undone = withUndoPoint(beforeEdit => {
+        beforeEdit()
+
+        return insertInlineRefsIntoEditor(editor, refs) !== null
+      })
 
       if (!undone) {
         return false
@@ -846,7 +850,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // A typed link finished with a space chips like a pasted one.
-    if (withUndoPoint(() => chipTypedUrlOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -855,7 +859,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // Same for a bare `@path`.
-    if (withUndoPoint(() => chipTypedPathOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedPathOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)

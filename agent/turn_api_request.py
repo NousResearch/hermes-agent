@@ -14,7 +14,9 @@ import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.prepared_compaction import has_deferred_prepared_guard, note_output_reserve
+from agent.prepared_compaction import (
+    has_deferred_prepared_guard, inline_compaction_required, note_output_reserve, require_inline_compaction,
+)
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
@@ -194,8 +196,10 @@ def build_request_payload(
     if deferred_pressure is not None:
         if not one_shot_cap:  # middleware may lower the cap of this request only
             note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
-        if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
+        guarded = _deferred_marker_active(agent) or inline_compaction_required(agent)
+        if guarded and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
+        agent._inline_compaction_turn = None
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(
@@ -309,11 +313,24 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
 def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
     """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
     A policy veto is a completed turn; a crashed plugin wrapper is a failed one; a deferred
-    request is a soft ``compression_deferred`` turn."""
+    request restarts once with inline compaction (``None``), else is a soft
+    ``compression_deferred`` turn."""
     from agent.conversation_loop import _compression_deferred_result, _turn_without_loop
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
 
     if isinstance(exc, RequestDeferred):
+        if has_deferred_prepared_guard(agent) and not inline_compaction_required(agent):
+            # Only the prepared-pass deferral put this request over: compact now (joining the
+            # running pass) instead of ending the turn. One-shot callers such as Kanban
+            # workers have no next message that would resume it.
+            logger.info(
+                "deferred request does not fit; compacting inline instead of ending the turn (session=%s)",
+                agent.session_id or "none",
+            )
+            require_inline_compaction(agent)
+            state._retry.restart_with_rebuilt_messages = True  # refunds the unsent iteration
+            return None
+        agent._inline_compaction_turn = None
         refund_unsent_api_attempt(agent, state)
         agent._persist_session(state.messages, state.conversation_history)
         return _compression_deferred_result(agent, state.messages, state.api_call_count)

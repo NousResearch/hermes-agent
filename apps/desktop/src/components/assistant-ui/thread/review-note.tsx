@@ -1,12 +1,20 @@
 import './review-note.css'
 
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
+import { useStore } from '@nanostores/react'
 import { type CSSProperties, type FC, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
+import { Button } from '@/components/ui/button'
 import { ToolIcon } from '@/components/ui/tool-icon'
+import { useI18n } from '@/i18n'
 import { claimReviewEntrance, REVIEW_ENTRANCE_DURATION_MS, settleReviewEntrance } from '@/lib/review-entrance'
 import { cn } from '@/lib/utils'
+import { openPendingMemoryDialog } from '@/store/pending-memory'
+import { $activeGatewayProfile } from '@/store/profile'
+import { profileScopeForSessionOwner } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 import { drawerAnimationsPaused, useDrawerMotionInstant } from '../tool/drawer'
 
@@ -85,6 +93,13 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
   const messageId = useAuiState(s => s.message.id)
   const instant = useDrawerMotionInstant()
   const titleRef = useRef<HTMLSpanElement>(null)
+  const { t } = useI18n()
+  const storedId = useStore(useSessionView().$storedId)
+  // The review note is the pivot from a background write to its review queue;
+  // the queue belongs to the chat's own profile, not the ambient window one.
+  const memoryReview = /\/memory\s+pending\b/i.test(detail)
+  const openMemoryReview = () =>
+    openPendingMemoryDialog(profileScopeForSessionOwner(knownOwnerForSession(storedId)) ?? $activeGatewayProfile.get())
 
   // Claimed once per mount. The claim is idempotent within the entrance's
   // timeline, so a StrictMode double render or a quick remount resumes the
@@ -163,6 +178,17 @@ export const ReviewNote: FC<ReviewNoteProps> = ({ label, detail }) => {
         >
           {detail}
         </span>
+      )}
+      {memoryReview && (
+        <Button
+          className="shrink-0 self-center"
+          onClick={openMemoryReview}
+          size="inline"
+          type="button"
+          variant="link"
+        >
+          {t.settings.memoryLayers.pendingMemory.reviewChanges}
+        </Button>
       )}
       {playing && offset !== null && <ReviewSparkles offset={offset} titleRef={titleRef} />}
     </MessagePrimitive.Root>

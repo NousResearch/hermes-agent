@@ -13,6 +13,9 @@ import type {
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryResponse,
   UpdateActiveWorkResponse
 } from '@/types/hermes'
 
@@ -107,6 +110,66 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   return hermesApi<MemoryStatusResponse>({
     ...capabilityScoped(profile),
     path: '/api/memory'
+  })
+}
+
+function pendingMemoryApi<T>(
+  profile: ProfileScope | undefined,
+  request: { body?: unknown; method?: 'GET' | 'POST'; path: string }
+): Promise<T> {
+  if (profile && typeof profile === 'object') {
+    // Explicit OwnerScope (including frozen untagged `{ connectionId: null, profile }`):
+    // route via `hermesApiAs` so an untagged half never inherits a newly switched ambient connection.
+    return hermesApiAs<T>(
+      {
+        connectionId: (profile.connectionId ?? '').trim() || null,
+        profile: (profile.profile ?? '').trim() || null
+      },
+      {
+        ...(profile.authHost ? { authHost: true as const } : {}),
+        priority: 'foreground',
+        ...request
+      }
+    )
+  }
+
+  return hermesApi<T>({
+    ...capabilityScoped(profile),
+    ...request
+  })
+}
+
+export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingMemoryResponse> {
+  return pendingMemoryApi<PendingMemoryResponse>(profile, {
+    path: '/api/memory/pending'
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
+export function approvePendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope,
+  ids?: string[]
+): Promise<PendingMemoryApproveResponse> {
+  return pendingMemoryApi<PendingMemoryApproveResponse>(profile, {
+    body: ids ? { ids } : {},
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/approve`
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
+export function discardPendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope,
+  ids?: string[]
+): Promise<PendingMemoryDiscardResponse> {
+  return pendingMemoryApi<PendingMemoryDiscardResponse>(profile, {
+    body: ids ? { ids } : {},
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/discard`
   })
 }
 

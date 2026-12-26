@@ -1481,6 +1481,8 @@ export function profileScoped(profile?: null | string): { priority?: 'foreground
  *  the ambient scope; an explicit connection — `'local'` included — overrides
  *  the ambient tag `hermesApi` spreads underneath (as capabilityScoped does). */
 export interface OwnerScope {
+  /** Carry a Capabilities scope's auth-host pin through a freeze (see freezeCapabilityScope). */
+  authHost?: true
   connectionId?: null | string
   profile?: null | string
 }
@@ -1748,6 +1750,22 @@ export function profileScopeKey(scope?: ProfileScope): string {
   }
 
   return (scope ?? '').trim() || 'default'
+}
+
+/** Freeze a capability scope's routing into an owner NOW: a dialog or a probe
+ *  that outlives a profile/connection activation keeps the endpoint it was
+ *  opened against instead of silently following the new one. Resolved exactly
+ *  like the request would have been, so `capabilityScoped(frozen)` reproduces
+ *  the same pins (an explicit scope is already literal; an ambient one is the
+ *  ambient pair at freeze time). */
+export function freezeCapabilityScope(scope?: ProfileScope): OwnerScope {
+  const resolved = capabilityScoped(scope)
+
+  return {
+    ...(resolved.authHost ? { authHost: true as const } : {}),
+    connectionId: resolved.connectionId ?? null,
+    profile: resolved.profile ?? null
+  }
 }
 
 /** Registry connection id that connection-scoped WS calls should target

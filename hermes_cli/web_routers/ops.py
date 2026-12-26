@@ -520,6 +520,8 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 @router.get("/api/memory")
 async def get_memory_status(profile: Optional[str] = None):
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
+        from approval import write_approval as wa
+
         cfg = load_config()
         mem = cfg.get("memory")
         active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
@@ -528,7 +530,8 @@ async def get_memory_status(profile: Optional[str] = None):
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             files[key] = path.stat().st_size if path.exists() else 0
-        return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        return {"active": active, "providers": _discover_memory_provider_statuses(),
+                "builtin_files": files, "pending_count": wa.pending_count(wa.MEMORY)}
 
     return await config_scoped_to_thread(profile, _run)
 

@@ -732,6 +732,23 @@ def test_preflight_codex_input_items_sanitizes_replayed_fn_name():
     assert call["name"] == "bad_name"
 
 
+def test_preflight_keeps_configuration_update_effort_item():
+    """The prompt-suggestion side question appends a role-less ``configuration_update``
+    item to lower reasoning effort without touching the cached prefix; preflight must
+    forward it (whitelisted to ``reasoning.effort``) instead of rejecting it as an
+    unsupported role-less shape, which silently dropped every suggestion."""
+    normalized = _preflight_codex_input_items(
+        [
+            {"role": "user", "content": "hi"},
+            {"type": "configuration_update", "reasoning": {"effort": "low", "summary": "auto"}, "id": "x"},
+        ]
+    )
+    assert normalized[-1] == {"type": "configuration_update", "reasoning": {"effort": "low"}}
+    assert normalized[0]["role"] == "user"
+    with pytest.raises(ValueError, match="configuration_update is missing reasoning.effort"):
+        _preflight_codex_input_items([{"type": "configuration_update", "reasoning": {}}])
+
+
 def test_preflight_codex_api_kwargs_leaves_tool_definition_names_alone():
     """Live tool schema names must NOT be rewritten — they have to match the
     dispatch registry exactly. Sanitization is replay-only."""

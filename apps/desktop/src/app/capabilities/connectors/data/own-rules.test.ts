@@ -116,6 +116,13 @@ it('shows someone else’s change on a conflict, and says so when nothing was sa
   rules.saveTools.mockResolvedValueOnce({ kind: 'not-yours' })
   expect(await act(() => saver.current.onSave([]))).toBe('failed')
   expect($notifications.get()).not.toEqual([])
+
+  const wrapped = "Error invoking remote method 'hermes:portal': Error: Too many tries. Try again in 45s."
+  clearNotifications()
+  rules.saveTools.mockRejectedValueOnce(new Error(wrapped))
+  expect(await act(() => saver.current.onSave([]))).toBe('failed')
+  expect(JSON.stringify($notifications.get())).toContain('Too many tries. Try again in 45s.')
+  expect(JSON.stringify($notifications.get())).not.toContain('invoking')
   expect(calls()).not.toContain('connectors.policy.set')
 })
 

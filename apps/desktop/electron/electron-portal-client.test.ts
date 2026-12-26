@@ -314,7 +314,7 @@ describe('ElectronPortalClient', () => {
     })
 
     await expect(connectorRules.removeAccount!({ agentId: 'inst_1', connectionId: '../other' })).rejects.toThrow(
-      'could not update'
+      "Couldn't update the account"
     )
 
     const taken = portal({ error: httpStatusError(409, JSON.stringify({ error: 'alias_taken' })) })

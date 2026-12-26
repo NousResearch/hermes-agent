@@ -12,7 +12,8 @@ import {
   isConnectorReason,
   listConnectors,
   removeConnectorAccount,
-  renameConnectorAccount
+  renameConnectorAccount,
+  secondsToWait
 } from './rpc'
 
 interface Savers {
@@ -21,9 +22,9 @@ interface Savers {
 }
 
 const rateLimitText = (error: unknown): string | undefined => {
-  const message = error instanceof Error ? error.message : ''
+  const seconds = secondsToWait(error)
 
-  return /Try again in \d+ seconds/.test(message) ? message : undefined
+  return seconds && translateNow('connectors.access.tooMany', seconds)
 }
 
 const rulesRefused = (error?: unknown, reason?: 'POLICY_CONFLICT') =>

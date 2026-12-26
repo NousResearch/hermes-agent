@@ -77,8 +77,8 @@ const GRANT_UNREACHABLE = "Can't reach Nous Portal. Try again."
 const BAD_ACCESS = 'Invalid agent access data for Nous Portal.'
 const ACCESS_UNREACHABLE = "Can't reach Nous Portal. Try again."
 const BAD_RULES = 'Invalid connector rules for Nous Portal.'
-const RULES_FAILED = 'Nous Portal did not save the connector rules.'
-const ACCOUNT_FAILED = 'Nous Portal could not update the connected account.'
+const RULES_FAILED = "Couldn't save the tool rules. Try again."
+const ACCOUNT_FAILED = "Couldn't update the account. Try again."
 
 export function failPortal(message: string): never {
   throw new Error(message)

@@ -49,6 +49,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | Command | Purpose |
 |---------|---------|
 | `hermes chat` | Interactive or one-shot chat with the agent. |
+| `hermes temp` | Text-only chat with a loopback server, without starting a Hermes session. |
 | `hermes model` | Interactively choose the default provider and model. |
 | `hermes moa` | Configure named Mixture of Agents presets selectable from the model picker. |
 | `hermes fallback` | Manage fallback providers tried when the primary model errors. |
@@ -119,6 +120,33 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes --version` | Show version information. |
 | `hermes update` | Update to the latest stable release (or the selected channel) and reinstall dependencies. `--check` previews without installing; `--backup` takes a pre-pull `HERMES_HOME` snapshot. |
 | `hermes uninstall` | Remove Hermes from the system. |
+
+## `hermes temp`
+
+Start an OpenAI-compatible server you trust on this machine. Substitute its model ID and port:
+
+```bash
+hermes temp --model MODEL_ID --port 1234 --keep 12
+```
+
+Type one message per line **after** the command starts. Do not put private text in command
+arguments or shell history. Use `--hidden` on an interactive terminal to hide typed input;
+answers remain visible and may repeat your words. With piped input each line is a new message.
+The complete request, including retained turns, is limited to 8 MiB of encoded JSON. If it is
+larger, nothing is sent or silently trimmed. Use `/once` to bypass history or `/clear` to drop it.
+An unsuccessful request sets exit status 1 even if a later request succeeds.
+
+- `/status` shows how many complete turns are retained. `--keep` accepts 0–100; 0 sends only the current question.
+- `/once QUESTION` sends a separate question without reading or updating the conversation.
+- `/undo` removes the newest retained question and answer. `/clear` drops all prior turns from future requests.
+- `/help` lists controls. Use `//` to start a message with a literal slash. `/exit`, EOF or Ctrl-C ends the chat.
+
+This command runs before normal session startup. It does not use tools, profile memories,
+plugins, credentials, the configured provider or the gateway. Requests go directly to
+`http://127.0.0.1:PORT/v1/chat/completions` without authentication, environment proxies,
+redirects or fallback. The port defaults to 1234. A loopback server can itself log or forward
+messages. Check the server before sending anything sensitive. This does not clear terminal
+scrollback, erase memory securely or control OS logs. Nothing can be resumed with `hermes -c`.
 
 ## `hermes chat`
 

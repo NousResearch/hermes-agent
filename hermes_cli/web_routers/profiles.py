@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
@@ -589,7 +589,7 @@ class _ListRowFilter:
 
 
 @sessions_router.get("/api/profiles/sessions")
-def get_profiles_sessions(
+async def get_profiles_sessions(
     request: Request,
     # ``le=500`` caps the page size — this endpoint fans out across EVERY profile's state.db.
     # 500 (not 100) because desktop callers use limit=200 and the electron remote-merge
@@ -598,7 +598,8 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False,
+) -> Response:
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
@@ -613,6 +614,85 @@ def get_profiles_sessions(
     if order not in ("created", "recent"):
         raise HTTPException(status_code=400, detail="order must be one of: created, recent")
 
+    payload = await _profiles_sessions_payload(
+        limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
+        profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
+        full=full, search=search, active_before=active_before, max_messages=max_messages,
+        exclude_pinned=exclude_pinned,
+    )
+    # Function-level import: the same sibling-router pattern files.py uses for
+    # sessions.py (no module-level edge between the two routers). The validator and
+    # content encoding are per request, so gzip/identity ETags and 304 stay request-local.
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    return await run_in_threadpool(_conditional_list_response, request, payload)
+
+
+def _profiles_sessions_stores_fingerprint(profile: str) -> Optional[tuple[Any, ...]]:
+    """Target-store fingerprint for coalescing ``GET /api/profiles/sessions`` reads.
+
+    ``_sidebar_targets_fingerprint`` scopes a named profile by the raw query value while the
+    reader resolves it through ``_cron_profile_home`` (canonical, validated name). Refuse the
+    fingerprint when the two disagree: it would not cover the store the read opens.
+    """
+    stores = _sidebar_targets_fingerprint(
+        "GET /api/profiles/sessions", profile, include_storage_state=True,
+    )
+    entries = stores[1]
+    # A provider without a local file or an unreadable DB has no reliable change token.
+    if not entries or any(db is None or db[1][0] is None for _, _, db, *_ in entries):
+        return None
+    if not profile or profile == "all":
+        return stores
+    target = _cron_profile_home(profile)
+    if len(entries) != 1:
+        return None
+    return stores if (entries[0][0], entries[0][1]) == (target[0], str(Path(target[1]))) else None
+
+
+async def _profiles_sessions_payload(
+    *, limit: int, offset: int, min_messages: int, archived: str, order: str, profile: str,
+    source: str | None, sources: str | None, exclude_sources: str | None, full: bool,
+    search: str | None, active_before: float | None, max_messages: int | None, exclude_pinned: bool,
+) -> dict[str, Any]:
+    """Build the aggregate payload, sharing a read only while the target stores are unchanged.
+
+    Overlapping polls with the same home, filters and target-store fingerprint share one
+    in-flight read. A poll arriving after a session write sees a new DB/WAL fingerprint and
+    starts its own read instead of joining a flight that read the pre-write snapshot. When
+    the fingerprint cannot be trusted to cover the stores the read opens, the read is not
+    shared. The built payload is shared by coalesced callers and must not be mutated.
+    """
+    kwargs = dict(
+        limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
+        profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
+        full=full, search=search, active_before=active_before, max_messages=max_messages,
+        exclude_pinned=exclude_pinned,
+    )
+    try:
+        stores = await run_in_threadpool(_profiles_sessions_stores_fingerprint, profile)
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("GET /api/profiles/sessions: store fingerprint failed; reading unshared")
+        stores = None
+    if stores is None:
+        # A per-request key keeps the coalescer from sharing a read with an unknown store state.
+        stores = object()
+    return await _profiles_sessions_payload_shared(**kwargs, stores=stores)
+
+
+@functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
+def _profiles_sessions_payload_shared(
+    *, limit: int, offset: int, min_messages: int, archived: str, order: str, profile: str,
+    source: str | None, sources: str | None, exclude_sources: str | None, full: bool,
+    search: str | None, active_before: float | None, max_messages: int | None, exclude_pinned: bool,
+    stores: Any,
+) -> dict[str, Any]:
+    """Read each selected store once for overlapping polls with the same home, filters and stores.
+
+    ``stores`` participates only in the coalescing key; it is not part of the payload.
+    """
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 
@@ -669,16 +749,10 @@ def get_profiles_sessions(
         window = _pinned_window(merged, offset, limit)
     if not full:
         _strip_session_list_rows(window)
-    # Function-level import: the same sibling-router pattern files.py uses for
-    # sessions.py (no module-level edge between the two routers).
-    from hermes_cli.web_routers.sessions import _conditional_list_response
-
-    return _conditional_list_response(
-        request,
-        {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
-         "limit": limit, "offset": offset, "errors": errors,
-         "storage": _corrupt_profile_stores(targets),
-         **({"search": row_filter.search} if row_filter.search else {})})
+    return {"sessions": window, "total": sum(totals.values()), "profile_totals": totals,
+            "limit": limit, "offset": offset, "errors": errors,
+            "storage": _corrupt_profile_stores(targets),
+            **({"search": row_filter.search} if row_filter.search else {})}
 
 
 @_sidebar_singleflight_cache(fingerprint=_sidebar_sessions_fingerprint)

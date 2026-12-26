@@ -492,7 +492,7 @@ def _anthropic_cfg_base_url(model_cfg: dict[str, Any]) -> str:
 
 def _anthropic_token_or_raise(*, model: str | None = None) -> str:
     from agent.anthropic_credentials import (
-        capture_claude_code_refusal, resolve_anthropic_token, take_refresh_failure,
+        _available_anthropic_token, capture_claude_code_refusal, resolve_anthropic_token, take_refresh_failure,
     )
     from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
     take_refresh_failure()  # drop a record left by an earlier, unrelated resolve on this thread
@@ -508,7 +508,11 @@ def _anthropic_token_or_raise(*, model: str | None = None) -> str:
             raise AuthError(cooldown, provider="anthropic", code=MODEL_RATE_LIMITED_CODE)
         if model and not blocked:
             unscoped = resolve_anthropic_token()
-            take_refresh_failure()  # the probe above may retry the refresh; its record is not news
+            # This probe retries a refresh that just failed. If it recovered, use the login: only a
+            # token that is really benched for the model is a cooldown.
+            if refresh_failure is not None and (usable := _available_anthropic_token(unscoped, model)):
+                return usable
+            refresh_failure = take_refresh_failure()  # the latest attempt decides the verdict below
             if unscoped:
                 raise AuthError(_anthropic_model_refusal(unscoped, model), provider="anthropic",
                                 code=MODEL_RATE_LIMITED_CODE)

@@ -145,3 +145,84 @@ def test_model_cooldown_still_wins_over_an_incidental_refresh_failure(homes, dns
         _anthropic_token_or_raise(model=JOB["model"])
     assert info.value.code == "model_rate_limited"
     assert ac.take_refresh_failure() is None
+
+
+def test_rejected_grant_on_the_probe_replaces_an_earlier_timeout(homes, monkeypatch):
+    """The model-less probe retries the refresh; a dead grant there is the verdict, not the first timeout."""
+    import io
+
+    _write_expired_login(homes[1])
+    monkeypatch.setattr(ac, "_DEAD_REFRESH_TOKEN_FINGERPRINTS", set())
+    calls = []
+
+    def fake_refresh(refresh_token, *, use_json=False):
+        calls.append(refresh_token)
+        if len(calls) == 1:
+            raise TimeoutError("The read operation timed out")
+        raise urllib.error.HTTPError("https://example.invalid/token", 400, "Bad Request", {},
+                                     io.BytesIO(b'{"error": "invalid_grant"}'))
+
+    monkeypatch.setattr(ac, "refresh_anthropic_oauth_pure", fake_refresh)
+    monkeypatch.setattr(ac, "is_terminal_anthropic_refresh_error",
+                        lambda exc: isinstance(exc, urllib.error.HTTPError))
+
+    with pytest.raises(AuthError) as info:
+        _anthropic_token_or_raise(model=JOB["model"])
+
+    assert len(calls) == 2
+    assert info.value.code != "refresh_failed"
+    assert "No Anthropic credentials found" in str(info.value)
+
+
+def test_refresh_attempt_clears_the_previous_attempts_failure(homes, monkeypatch):
+    _write_expired_login(homes[1])
+    creds = ac.read_claude_code_credentials()
+    ac._REFRESH_FAILURE.exc = TimeoutError("earlier attempt")
+    monkeypatch.setattr(ac, "_DEAD_REFRESH_TOKEN_FINGERPRINTS", set())
+    monkeypatch.setattr(ac, "is_terminal_anthropic_refresh_error", lambda exc: True)
+
+    def rejected(refresh_token, *, use_json=False):
+        raise RuntimeError("invalid_grant")
+
+    monkeypatch.setattr(ac, "refresh_anthropic_oauth_pure", rejected)
+
+    assert ac._refresh_oauth_token(creds) is None
+    assert ac.take_refresh_failure() is None
+
+
+def test_refresh_that_recovers_on_the_probe_is_used_not_called_a_cooldown(homes, monkeypatch):
+    """DNS coming back between the two lookups must not turn a good login into ``model_rate_limited``."""
+    _write_expired_login(homes[1])
+    calls = []
+
+    def fake_refresh(refresh_token, *, use_json=False):
+        calls.append(refresh_token)
+        if len(calls) == 1:
+            raise urllib.error.URLError(socket.gaierror(socket.EAI_NONAME, "not known"))
+        return {"access_token": "sk-ant-oat01-fresh", "refresh_token": "sk-ant-ort01-next",
+                "expires_at_ms": int(time.time() * 1000) + 3_600_000}
+
+    monkeypatch.setattr(ac, "refresh_anthropic_oauth_pure", fake_refresh)
+
+    assert _anthropic_token_or_raise(model=JOB["model"]) == "sk-ant-oat01-fresh"
+    assert len(calls) == 2
+
+
+def test_refresh_lock_timeout_is_not_a_missing_login(homes, monkeypatch):
+    """Another job holding the login's refresh lock past the wait says nothing about the login."""
+    from hermes_cli import auth
+
+    _write_expired_login(homes[1])
+    real_lock = auth._auth_store_lock
+
+    def busy_lock(*args, target_path=None, **kwargs):
+        if target_path is not None and target_path == ac.claude_code_credentials_path():
+            raise TimeoutError("Timed out waiting for auth store lock")
+        return real_lock(*args, target_path=target_path, **kwargs)
+
+    monkeypatch.setattr(auth, "_auth_store_lock", busy_lock)
+
+    with pytest.raises(AuthError) as info:
+        _anthropic_token_or_raise(model=JOB["model"])
+    assert info.value.code == "refresh_failed"
+    assert _preflight_check_provider_key(JOB, {"cron": {}}) is None

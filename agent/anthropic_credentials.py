@@ -666,6 +666,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
     Claude Code refreshes on its own schedule, so we first re-read the live sources and adopt an already-rotated
     token instead of racing it into ``invalid_grant``. Read, decision, POST and write-back share the pool's
     path-keyed cross-process lock (else two profiles can spend one refresh token)."""
+    _REFRESH_FAILURE.exc = None  # only this attempt's outcome may be reported
     try:
         from hermes_cli.auth import AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, env_float
         refresh_timeout_seconds = env_float("HERMES_ANTHROPIC_REFRESH_TIMEOUT_SECONDS", 20)
@@ -744,6 +745,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
     except Exception as e:
         # Lock/read failures keep the resolver's fail-soft contract.
         logger.debug("Failed to acquire Claude Code refresh lock: %s", e)
+        _REFRESH_FAILURE.exc = e
         return None
 
 

@@ -4,8 +4,12 @@ import { deferred } from '../test/deferred'
 
 import {
   $approvalModes,
+  $approvalModesManaged,
   approvalModeForOwner,
+  approvalModeManagedIn,
+  approvalModeRead,
   type ApprovalOwner,
+  forgetApprovalModeForOwner,
   reconcileApprovalModeForOwner,
   setApprovalModeForOwner,
   syncApprovalModeForOwner
@@ -14,7 +18,10 @@ import {
 const on = (profile: string, connectionId: null | string = 'local'): ApprovalOwner => ({ connectionId, profile })
 
 describe('agent-scoped approval mode cache', () => {
-  beforeEach(() => $approvalModes.set({}))
+  beforeEach(() => {
+    $approvalModes.set({})
+    $approvalModesManaged.set({})
+  })
 
   it('labels an unread profile Smart by default and adopts backend truth', async () => {
     expect(approvalModeForOwner(on('default'))).toBe('smart')
@@ -152,5 +159,60 @@ describe('agent-scoped approval mode cache', () => {
     await staleRead
 
     expect(approvalModeForOwner(on('default'))).toBe('off')
+  })
+
+  it('tracks administrator-managed state per owner and clears it on unmanaged reads or forget', async () => {
+    await syncApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'manual', managed: true })),
+      on('work', 'box')
+    )
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(true)
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'local'))).toBe(false)
+
+    await syncApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'smart' })),
+      on('work', 'box')
+    )
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(false)
+
+    await syncApprovalModeForOwner(
+      vi.fn(async () => ({ value: 'manual', managed: true })),
+      on('work', 'box')
+    )
+    forgetApprovalModeForOwner(on('work', 'box'))
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(false)
+  })
+
+  it('keeps managed state when session.info races config.get, while disconnect drops stale reads', async () => {
+    const read = deferred<{ managed?: boolean; value: string }>()
+    const pendingRead = syncApprovalModeForOwner(() => read.promise, on('work', 'box'))
+
+    reconcileApprovalModeForOwner(on('work', 'box'), 'smart')
+    read.resolve({ value: 'manual', managed: true })
+    await pendingRead
+
+    expect(approvalModeForOwner(on('work', 'box'))).toBe('smart')
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(true)
+
+    const staleAfterDisconnect = deferred<{ managed?: boolean; value: string }>()
+    const pendingStale = syncApprovalModeForOwner(() => staleAfterDisconnect.promise, on('work', 'box'))
+    forgetApprovalModeForOwner(on('work', 'box'))
+    staleAfterDisconnect.resolve({ value: 'manual', managed: true })
+    await pendingStale
+
+    expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(false)
+  })
+
+  it('drops an in-flight first read when a fresh owner disconnects before caches populate', async () => {
+    const owner = on('first-read', 'new-box')
+    const read = deferred<{ managed: boolean; value: string }>()
+    const pending = syncApprovalModeForOwner(() => read.promise, owner)
+
+    forgetApprovalModeForOwner(owner)
+    read.resolve({ value: 'manual', managed: true })
+    await pending
+
+    expect(approvalModeRead($approvalModes.get(), owner)).toBe(false)
+    expect(approvalModeManagedIn($approvalModesManaged.get(), owner)).toBe(false)
   })
 })

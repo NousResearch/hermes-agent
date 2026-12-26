@@ -3998,6 +3998,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       offDescription: string
       unread: string
       unreadDescription: string
+      managedDescription: string
+      unchangedTitle: string
+      unchangedMessage: (mode: string) => string
+      updateFailed: (mode: string) => string
     }
     statusbar: {
       unknown: string

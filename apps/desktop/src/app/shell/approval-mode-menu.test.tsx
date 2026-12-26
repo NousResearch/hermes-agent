@@ -10,13 +10,15 @@ import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
-import { $approvalModes } from '@/store/approval-mode'
+import { $approvalModes, $approvalModesManaged, reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import type * as Gateway from '@/store/gateway'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { useApprovalModeStatusbarItem } from './approval-mode-menu'
+import { selectApprovalModeForOwner } from './approval-owner'
 
 type Requester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
@@ -42,6 +44,8 @@ beforeAll(() => {
 afterEach(() => {
   cleanup()
   $approvalModes.set({})
+  $approvalModesManaged.set({})
+  clearNotifications()
 })
 
 function Harness({
@@ -192,6 +196,168 @@ describe('approval mode statusbar item', () => {
       expect(requestGateway).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'boot' })
       expect(screen.getByRole('button', { name: /off/i })).toBeTruthy()
     })
+  })
+
+  it('surfaces a visible error and stays on the effective mode when config.set rejects', async () => {
+    const refusal =
+      "Cannot set 'approvals.mode': it is managed by your administrator (/etc/hermes/config.yaml) and cannot be changed."
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'config.set') {
+        throw new Error(refusal)
+      }
+
+      return { value: 'manual' }
+    })
+
+    render(<Harness profile="work" requestGateway={requestGateway} />)
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /^manual$/i }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /smart/i }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy()
+      expect($notifications.get()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'error',
+            title: 'Approval mode remains Manual',
+            message: expect.stringContaining('managed by your administrator')
+          })
+        ])
+      )
+    })
+  })
+
+  it('warns when config.set succeeds without changing the effective mode', async () => {
+    const requestGateway = vi.fn(async () => ({ value: 'manual' }))
+    render(<Harness profile="work" requestGateway={requestGateway} />)
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /^manual$/i }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /smart/i }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy()
+      expect($notifications.get()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'warning',
+            title: 'Approval mode unchanged',
+            message: 'Approval mode remains Manual; the requested change did not take effect.'
+          })
+        ])
+      )
+    })
+  })
+
+  it('shows administrator-managed state and disables changes when config.get reports managed', async () => {
+    const requestGateway = vi.fn(async (method: string) => ({ value: 'manual', managed: method === 'config.get' }))
+    render(<Harness profile="work" requestGateway={requestGateway} />)
+
+    const trigger = await screen.findByRole('button', { name: /^manual$/i })
+    fireEvent.pointerDown(trigger, { button: 0 })
+    expect(await screen.findByText('Managed by your administrator and cannot be changed here.')).toBeTruthy()
+    const smart = await screen.findByRole('menuitemradio', { name: /smart/i })
+    expect(smart.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(smart)
+
+    expect(requestGateway.mock.calls.filter(([method]) => method === 'config.set')).toEqual([])
+  })
+
+  it('re-syncs managed state and effective mode when policy changes after the initial read', async () => {
+    let pinned = false
+    const refusal = "Cannot set 'approvals.mode': it is managed by your administrator (/etc/hermes/config.yaml) and cannot be changed."
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'config.set') {
+        pinned = true
+        throw new Error(refusal)
+      }
+
+      return pinned ? { value: 'manual', managed: true } : { value: 'smart' }
+    })
+
+    render(<Harness profile="work" requestGateway={requestGateway} />)
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /^smart$/i }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitemradio', { name: /off/i }))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^manual$/i })).toBeTruthy()
+      expect($approvalModesManaged.get()['local::work']).toBe(true)
+      expect($notifications.get()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: 'error',
+            title: 'Approval mode remains Manual',
+            message: expect.stringContaining('managed by your administrator')
+          })
+        ])
+      )
+    })
+  })
+
+  it('suppresses notifications for superseded writes and clears a sticky error on later success', async () => {
+    const owner = { connectionId: 'local', profile: 'work' }
+    const labels = { manual: 'Manual', smart: 'Smart', off: 'Off' }
+    const copy = {
+      title: 'Approval mode',
+      unchangedTitle: 'Approval mode unchanged',
+      unchangedMessage: (mode: string) => `Approval mode remains ${mode}; the requested change did not take effect.`,
+      updateFailed: (mode: string) => `Approval mode remains ${mode}`
+    }
+
+    let rejectStale!: (reason?: unknown) => void
+    const staleRejected = selectApprovalModeForOwner(
+      () => new Promise((_resolve, reject) => { rejectStale = reject }),
+      owner,
+      'off',
+      labels,
+      copy
+    )
+    reconcileApprovalModeForOwner(owner, 'manual')
+    rejectStale(new Error('stale rejection'))
+    await staleRejected
+    expect($notifications.get()).toEqual([])
+
+    let resolveStale!: (value: unknown) => void
+    const staleNoop = selectApprovalModeForOwner(
+      () => new Promise(resolve => { resolveStale = resolve }),
+      owner,
+      'smart',
+      labels,
+      copy
+    )
+    reconcileApprovalModeForOwner(owner, 'manual')
+    resolveStale({ value: 'manual' })
+    await staleNoop
+    expect($notifications.get()).toEqual([])
+
+    await selectApprovalModeForOwner(
+      async method => {
+        if (method === 'config.set') {
+          throw new Error('temporary failure')
+        }
+
+        return { value: 'manual' }
+      },
+      owner,
+      'smart',
+      labels,
+      copy
+    )
+    expect($notifications.get().some(item => item.id === 'approval-mode:local::work')).toBe(true)
+
+    let resolveRetry!: (value: unknown) => void
+    const retry = selectApprovalModeForOwner(
+      () => new Promise(resolve => { resolveRetry = resolve }),
+      owner,
+      'smart',
+      labels,
+      copy
+    )
+    reconcileApprovalModeForOwner(owner, 'smart')
+    resolveRetry({ value: 'smart' })
+    await retry
+    expect($notifications.get().some(item => item.id === 'approval-mode:local::work')).toBe(false)
   })
 })
 

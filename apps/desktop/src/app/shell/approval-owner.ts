@@ -3,9 +3,16 @@ import { useCallback, useEffect } from 'react'
 
 import { useStoresSelector } from '@/lib/use-session-slice'
 import {
+  $approvalModes,
+  type ApprovalMode,
+  approvalModeForOwner,
+  approvalModeKey,
+  approvalModeRead,
   type ApprovalModeRequester,
+  approvalModeRevision,
   type ApprovalOwner,
   forgetApprovalModeForOwner,
+  setApprovalModeForOwner,
   syncApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $focusedAgentOwner } from '@/store/focused-agent'
@@ -17,6 +24,7 @@ import {
   requestGatewayForAgent
 } from '@/store/gateway'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
+import { dismissNotification, notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $sessionOwnerHintsVersion, getSessionOwnerHints } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -69,6 +77,74 @@ export function useFocusedApprovalOwner(): ApprovalOwner {
   const owner = approvalOwnerOf(focused?.connectionId, focused?.profile, activeConnectionId, activeProfile)
 
   return focused && targetProfile ? { ...owner, targetProfile } : owner
+}
+
+/** Write `mode` for `owner` and surface rejections or unchanged effective values unless superseded. */
+export function selectApprovalModeForOwner(
+  requestGateway: ApprovalModeRequester,
+  owner: ApprovalOwner,
+  mode: ApprovalMode,
+  labels: Record<ApprovalMode, string>,
+  copy: {
+    title: string
+    unchangedMessage: (mode: string) => string
+    unchangedTitle: string
+    updateFailed: (mode: string) => string
+  }
+): Promise<void> {
+  const noticeId = `approval-mode:${approvalModeKey(owner)}`
+  dismissNotification(noticeId)
+  const write = setApprovalModeForOwner(requestGateway, owner, mode)
+  const writeRevision = approvalModeRevision(owner)
+
+  return write.then(
+    async authoritative => {
+      if (approvalModeRevision(owner) !== writeRevision) {
+        return
+      }
+
+      if (authoritative === mode) {
+        return
+      }
+
+      const refresh = syncApprovalModeForOwner(requestGateway, owner)
+      const refreshRevision = approvalModeRevision(owner)
+      const refreshed = await refresh.catch(() => undefined)
+
+      if (approvalModeRevision(owner) !== refreshRevision) {
+        return
+      }
+
+      notify({
+        id: noticeId,
+        kind: 'warning',
+        message: copy.unchangedMessage(labels[refreshed ?? authoritative]),
+        title: copy.unchangedTitle
+      })
+    },
+    async error => {
+      if (approvalModeRevision(owner) !== writeRevision) {
+        return
+      }
+
+      const refresh = syncApprovalModeForOwner(requestGateway, owner)
+      const refreshRevision = approvalModeRevision(owner)
+      const refreshed = await refresh.catch(() => undefined)
+
+      if (approvalModeRevision(owner) !== refreshRevision) {
+        return
+      }
+
+      const effective =
+        refreshed !== undefined
+          ? labels[refreshed]
+          : approvalModeRead($approvalModes.get(), owner)
+            ? labels[approvalModeForOwner(owner)]
+            : undefined
+
+      notifyError(error, effective ? copy.updateFailed(effective) : copy.title, { id: noticeId })
+    }
+  )
 }
 
 /** Reads and writes `owner`'s `approvals.mode` on `owner`'s own gateway. */

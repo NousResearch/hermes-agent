@@ -17,7 +17,7 @@ import { requestModelMenuToggle } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import type { ChatBarState } from './types'
 
-const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async () => {}))
+const setApprovalModeForOwner = vi.hoisted(() => vi.fn(async (_req: unknown, _owner: unknown, mode: string) => mode))
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
 const toggleReview = vi.hoisted(() => vi.fn())
 
@@ -254,7 +254,13 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const approvalTrigger = screen.getByTestId('composer-approval-pill')
     fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
-    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+    await waitFor(() =>
+      expect(setApprovalModeForOwner).toHaveBeenCalledWith(
+        expect.any(Function),
+        { connectionId: null, profile: 'ops' },
+        'smart'
+      )
+    )
     expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
 
     // Nested Project dropdown also stays interactive inside the sheet.

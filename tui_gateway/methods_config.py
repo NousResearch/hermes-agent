@@ -217,6 +217,14 @@ def _cfg_get_project(params):
     return {"cwd": cwd, "branch": git_probe.branch(cwd)}
 
 
+def _cfg_get_approval_mode(params):
+    from hermes_cli import managed_scope
+    payload: dict = {"value": _load_approval_mode()}  # ty: ignore[unresolved-reference]  # rebound from server.py
+    if managed_scope.is_key_managed("approvals.mode"):
+        payload["managed"] = True
+    return payload
+
+
 def _cfg_get_personality(params):
     # EFFECTIVE personality via the single owner — a stale/unknown name must not show as active.
     from hermes_cli.personality import active_personality_name
@@ -291,8 +299,8 @@ _CONFIG_GETTERS = {
     "fast": _cfg_get_fast,
     "daybreak": lambda params: {"value": (_load_cfg().get("agent") or {}).get("daybreak") is True},
     "busy": lambda params: {"value": _load_busy_input_mode()},
-    "approval_mode": lambda params: {"value": _load_approval_mode()},
-    "approvals.mode": lambda params: {"value": _load_approval_mode()},
+    "approval_mode": _cfg_get_approval_mode,
+    "approvals.mode": _cfg_get_approval_mode,
     "details_mode": lambda params: {"value": _display_word("details_mode", "collapsed", _DETAIL_MODES)},
     "thinking_mode": _cfg_get_thinking_mode,
     "density": lambda params: {"value": "on" if bool(_display_raw().get("tui_compact", False)) else "off"},

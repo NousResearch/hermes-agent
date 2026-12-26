@@ -16,10 +16,12 @@ export interface ApprovalOwner {
 
 const APPROVAL_MODES = new Set<ApprovalMode>(['manual', 'smart', 'off'])
 const revisions = new Map<string, number>()
+const managedRevisions = new Map<string, number>()
 const confirmedModes = new Map<string, ApprovalMode>()
 
 /** Keyed by `approvalModeKey(owner)`. */
 export const $approvalModes = atom<Record<string, ApprovalMode>>({})
+export const $approvalModesManaged = atom<Record<string, boolean>>({})
 
 function profileKey(profile: string): string {
   return profile.trim() || 'default'
@@ -37,6 +39,15 @@ export function approvalModeKey(owner: ApprovalOwner): string {
 /** Whether `owner`'s mode has been read from (or written to) its gateway in this snapshot. */
 export function approvalModeRead(modes: Readonly<Record<string, ApprovalMode>>, owner: ApprovalOwner): boolean {
   return approvalModeKey(owner) in modes
+}
+
+/** Whether `owner`'s mode is pinned by administrator managed config in the last snapshot. */
+export function approvalModeManagedIn(managed: Readonly<Record<string, boolean>>, owner: ApprovalOwner): boolean {
+  return Boolean(managed[approvalModeKey(owner)])
+}
+
+export function approvalModeRevision(owner: ApprovalOwner): number {
+  return revisions.get(approvalModeKey(owner)) ?? 0
 }
 
 /** The cached mode for `owner` in a `$approvalModes` snapshot; an unread agent reads Smart. */
@@ -63,6 +74,13 @@ function nextRevision(key: string): number {
   return revision
 }
 
+function nextManagedRevision(key: string): number {
+  const revision = (managedRevisions.get(key) ?? 0) + 1
+  managedRevisions.set(key, revision)
+
+  return revision
+}
+
 function normalizeApprovalMode(value: unknown): ApprovalMode {
   const normalized = String(value ?? '')
     .trim()
@@ -77,6 +95,27 @@ export function approvalModeForOwner(owner: ApprovalOwner): ApprovalMode {
 
 function cacheApprovalMode(key: string, mode: ApprovalMode): void {
   $approvalModes.set({ ...$approvalModes.get(), [key]: mode })
+}
+
+function setApprovalModeManaged(key: string, managed: boolean): void {
+  const current = $approvalModesManaged.get()
+
+  if (managed) {
+    if (current[key] === true) {
+      return
+    }
+
+    $approvalModesManaged.set({ ...current, [key]: true })
+
+    return
+  }
+
+  if (!(key in current)) {
+    return
+  }
+
+  const { [key]: _dropped, ...rest } = current
+  $approvalModesManaged.set(rest)
 }
 
 // A failed write returns to what the gateway last said; with nothing read yet the mode is unread
@@ -108,13 +147,15 @@ export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unkno
  *  read or write still in flight for it is superseded. */
 export function forgetApprovalModeForOwner(owner: ApprovalOwner): void {
   const key = approvalModeKey(owner)
+  nextRevision(key)
+  nextManagedRevision(key)
 
-  if (!(key in $approvalModes.get()) && !confirmedModes.has(key)) {
+  if (!(key in $approvalModes.get()) && !(key in $approvalModesManaged.get()) && !confirmedModes.has(key)) {
     return
   }
 
-  nextRevision(key)
   confirmedModes.delete(key)
+  setApprovalModeManaged(key, false)
   rollBackApprovalMode(key)
 }
 
@@ -125,11 +166,13 @@ export async function syncApprovalModeForOwner(
 ): Promise<ApprovalMode> {
   const key = approvalModeKey(owner)
   const revision = nextRevision(key)
+  const managedRevision = nextManagedRevision(key)
 
   const result = (await requestGateway(
     'config.get',
     scopeToProfile(backendProfile(owner), { key: 'approvals.mode' })
   )) as {
+    managed?: boolean
     value?: string
   }
 
@@ -138,6 +181,11 @@ export async function syncApprovalModeForOwner(
   if (revisions.get(key) === revision) {
     confirmedModes.set(key, mode)
     cacheApprovalMode(key, mode)
+  }
+
+  // `session.info` updates mode without carrying `managed`, so keep its revision separate.
+  if (managedRevisions.get(key) === managedRevision) {
+    setApprovalModeManaged(key, result?.managed === true)
   }
 
   return mode

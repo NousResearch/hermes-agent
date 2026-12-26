@@ -130,6 +130,7 @@ def _make_provider(
     scopes: str | None = None,
     client_secret: str | None = None,
     auth_methods: Any = "__unset__",
+    issuer: str = _ISSUER,
 ):
     """Construct a provider with discovery + JWKS stubbed (no network).
 
@@ -138,14 +139,17 @@ def _make_provider(
     doc (pass a list, or ``None`` to omit the key entirely); left unset, the
     discovery doc carries no auth-methods key (the absent-key default).
     """
-    kwargs: dict[str, Any] = {"issuer": _ISSUER, "client_id": _CLIENT_ID}
+    kwargs: dict[str, Any] = {"issuer": issuer, "client_id": _CLIENT_ID}
     if scopes is not None:
         kwargs["scopes"] = scopes
     if client_secret is not None:
         kwargs["client_secret"] = client_secret
     p = oidc_plugin.SelfHostedOIDCProvider(**kwargs)
     # Pre-seed discovery so nothing hits the network.
-    disco = dict(_DISCOVERY_DOC)
+    disco = {**_DISCOVERY_DOC, "issuer": issuer,
+             "authorization_endpoint": f"{issuer}/authorize",
+             "token_endpoint": f"{issuer}/token", "jwks_uri": f"{issuer}/jwks",
+             "revocation_endpoint": f"{issuer}/revoke"}
     if auth_methods != "__unset__":
         if auth_methods is None:
             disco.pop("token_endpoint_auth_methods_supported", None)
@@ -424,7 +428,29 @@ class TestStartLogin:
         assert params["code_challenge_method"] == "S256"
         assert "state" in params
         assert "code_challenge" in params
+        # Generic OIDC providers must not receive Google-only parameters.
+        assert "access_type" not in params
+        assert "prompt" not in params
 
+    def test_google_issuer_requests_refresh_token(self, rsa_keypair):
+        # Google issues a refresh token only with access_type=offline +
+        # prompt=consent; without them the session dies at ID-token expiry.
+        provider = _make_provider(rsa_keypair, issuer="https://accounts.google.com")
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert params["access_type"] == "offline"
+        assert params["prompt"] == "consent"
+
+    def test_google_subdomain_issuer_does_not_get_refresh_params(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, issuer="https://accounts.google.com.evil.example")
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert "access_type" not in params
+        assert "prompt" not in params
 
     def test_state_in_cookie_matches_url(self, provider):
         result = provider.start_login(

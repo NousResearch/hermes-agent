@@ -118,8 +118,17 @@ class SelfHostedOIDCProvider(JwtOAuthProvider):
         # Validate the redirect before discovery so a bad redirect_uri surfaces even when the IDP is unreachable.
         validate_redirect_uri(redirect_uri)
         disco = self._get_discovery()
+        # Google only returns a refresh token when the authorize request asks
+        # for offline access and forces a fresh consent prompt; without both,
+        # every session ends at ID-token expiry (~1h) with a full re-login
+        # (#100147). Other OIDC providers reject/ignore these, so scope the
+        # params to Google's issuer host only.
+        extra_params: dict[str, str] | None = None
+        if (urllib.parse.urlparse(self._issuer).hostname or "").lower() == "accounts.google.com":
+            extra_params = {"access_type": "offline", "prompt": "consent"}
         return pkce_login_start(
-            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri)
+            disco["authorization_endpoint"], client_id=self._client_id, scope=self._scopes, redirect_uri=redirect_uri,
+            extra_params=extra_params)
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Best-effort RFC 7009 revocation when the IDP advertises an endpoint.

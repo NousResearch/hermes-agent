@@ -189,6 +189,10 @@ def _print_mirrored(mirrored: dict, launch: str, auth_label: str, *, isolate_hin
         print(f"Model inherited from '{launch}'.")
 
 
+def _model_arg(args, name: str) -> str:
+    return (getattr(args, name, None) or "").strip()
+
+
 def _refuse_create_args(args, clone_from: Optional[str], cloned: bool) -> None:
     """Flag combinations refused before any create, local or through a gateway."""
     if clone_from is not None and not clone_from.strip():
@@ -198,6 +202,8 @@ def _refuse_create_args(args, clone_from: Optional[str], cloned: bool) -> None:
         # A clone copies the source's .env/config (and --clone-all its auth.json) by request.
         _die("Error: --no-credentials cannot be combined with --clone / --clone-from / --clone-all "
              "(a clone copies the source's keys); create without cloning instead.", err=True)
+    if bool(_model_arg(args, "model")) != bool(_model_arg(args, "provider")):
+        _die("Error: --provider and --model go together: pass both", err=True)
 
 
 def _profile_create(args):
@@ -220,7 +226,9 @@ def _profile_create(args):
         clone_channels=clone_channels, sync_imports=sync_imports,
         alias=not no_alias, quiet=False,
         mirror_credentials=not getattr(args, "no_credentials", False),
-        share_auth=not getattr(args, "isolated_auth", False))
+        share_auth=not getattr(args, "isolated_auth", False),
+        model=_model_arg(args, "model"), provider=_model_arg(args, "provider"),
+        require_model=bool(_model_arg(args, "model")))
     try:
         # A gateway serving this terminal makes the profile (one HERMES_TUI_GATEWAY_URL names always
         # does); with none it is made here. Either way the receipt below is read where it was made.
@@ -263,6 +271,8 @@ def _profile_create(args):
                 print('    export PATH="$HOME/.local/bin:$PATH"')
     _print_mirrored(made.mirrored, made.launch_label, made.source_label,
                     isolate_hint=not getattr(args, "isolated_auth", False) and not getattr(args, "no_credentials", False))
+    if request.require_model:  # a create that could not set it was refused above
+        print("Model set from --provider and --model.")
     for warning in made.warnings:
         print(f"⚠ {warning}")
     print("\nNext steps:")

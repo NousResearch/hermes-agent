@@ -47,6 +47,23 @@ def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[],
         raise exists_error() from exc
 
 
+def seed_model_config(profile_dir: Path) -> None:
+    """Copy (not link) the active profile's model block into a fresh profile so it is usable;
+    profiles stay independent islands afterwards."""
+    from hermes_cli.config_backend import config_exists
+    config_path = profile_dir / "config.yaml"
+    if config_exists(config_path):
+        return
+    with contextlib.suppress(Exception):  # creation must not fail over this; `hermes model` sets it later
+        from hermes_constants import get_hermes_home
+        from hermes_cli.config import atomic_config_write, read_user_config_raw
+        from hermes_cli.profile_model_seed import launch_model_seed
+        source = get_hermes_home() / "config.yaml"
+        seed = launch_model_seed(read_user_config_raw(source)) if config_exists(source) else {}
+        if seed:
+            atomic_config_write(config_path, seed)
+
+
 def discard_unpublished_vault_key(ref: Optional[dict]) -> None:
     """A create that fails after a --clone-all copy got its own keychain entry (``ref``, returned by
     ``VaultStore.own_copied_key``) deletes exactly that entry; never one inferred from the source."""

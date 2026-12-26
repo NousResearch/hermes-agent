@@ -35694,6 +35694,21 @@
             ],
             "default": null,
             "title": "Report"
+          },
+          "require_model": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Require Model"
           }
         },
         "required": [

@@ -72,6 +72,7 @@ class ProfileCreateRequest:
     model: str = ""                    # explicit model pin (with provider)
     provider: str = ""
     model_validate_in: Optional[Path] = None  # home whose catalog vouches for the pick (default: the profile)
+    require_model: bool = False        # the profile appears with the pick set; a rejected pick refuses the create
     mcp_servers: tuple = ()            # hermes_cli.web_models.MCPServerCreate entries
     keep_skills: tuple[str, ...] = ()  # non-empty: disable every installed skill not listed
 
@@ -230,14 +231,17 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
     """
     from hermes_cli import profiles
 
+    if request.require_model and not (request.model and request.provider):
+        raise ValueError("a model and its provider go together: pass both (--provider and --model)")
     with _create_lock(request.name):
         path = profiles.create_profile(
             name=request.name, clone_from=request.clone_from, clone_all=request.clone_all,
             clone_config=request.clone_config, no_skills=request.no_skills,
             description=request.description, clone_channels=request.clone_channels,
             sync_imports=request.sync_imports, soul=request.soul, seed_model=request.mirror_credentials,
+            before_publish=(lambda staging: _pin_required_model(staging, request)) if request.require_model else None,
         )
-    result = ProvisionResult(path=path)
+    result = ProvisionResult(path=path, model_set=request.require_model)
 
     def step(label: str, fn: Callable[[], Any], default: Any = None) -> Any:
         try:
@@ -293,10 +297,12 @@ def provision_profile(request: ProfileCreateRequest) -> ProvisionResult:
                     result.warnings.append(
                         f"subscription logins not carried over ({', '.join(names)}): the profile uses {uses}; "
                         f"run `hermes -p {request.name} auth add <provider>` to sign it in separately")
-    if request.model and request.provider:
-        result.model_set = step("model", lambda: _pin_model(path, request, result), default=False)
-    elif request.mirror_credentials:
-        result.mirrored["model_inherited"] = step("model inherit", lambda: inherit_launch_model(path), default=False)
+    if not request.require_model:  # else the pick is already in the published profile
+        if request.model and request.provider:
+            result.model_set = step("model", lambda: _pin_model(path, request, result), default=False)
+        elif request.mirror_credentials:
+            result.mirrored["model_inherited"] = step(
+                "model inherit", lambda: inherit_launch_model(path), default=False)
     if request.mcp_servers:
         result.mcp_written = step("MCP servers", lambda: write_profile_mcp_servers(path, list(request.mcp_servers)),
                                   default=0)
@@ -328,6 +334,39 @@ def _pin_model(path: Path, request: ProfileCreateRequest, result: ProvisionResul
         result.model_error = str(exc)
         return False
     return True
+
+
+def _pin_required_model(staging: Path, request: ProfileCreateRequest) -> None:
+    """Write the pick into the unpublished profile. The profile has no keys of its own yet, so the home
+    they come from (the clone's source, else the launch profile) vouches for it."""
+    from hermes_cli.profiles import _resolve_clone_source
+    from hermes_constants import get_hermes_home
+    keys_home = get_hermes_home() if request.fresh else _resolve_clone_source(request.clone_from)
+    write_profile_model(staging, request.provider, request.model, validate_in=request.model_validate_in or keys_home)
+    if request.fresh:  # a clone brought its source's endpoint definitions with its config
+        _copy_picked_endpoint(staging, with_credentials=request.mirror_credentials)
+
+
+def _copy_picked_endpoint(staging: Path, *, with_credentials: bool) -> None:
+    """Give a fresh profile the launch profile's definition of the endpoint it was just pinned to:
+    ``custom:lab`` alone is "Unknown provider" on its first turn."""
+    from hermes_cli.config import read_user_config_raw, save_config
+    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, refusing_locked_omissions
+    from hermes_cli.config_model_section import _normalize_root_model_keys
+    from hermes_cli.profile_model_seed import merge_endpoint_seed, prepare_inherited_endpoint_seed
+    from tui_gateway.launch_profile_policy import profile_config_scope
+    with CONFIG_MUTATION_LOCK:
+        launch = _normalize_root_model_keys(read_user_config_raw() or {})
+        with profile_config_scope(staging):
+            cfg = read_user_config_raw()
+        seed, claimed = prepare_inherited_endpoint_seed({**launch, "model": cfg["model"]})
+        if not claimed:
+            return
+        if not with_credentials:  # the definition can hold an inline key
+            raise ValueError(f"provider '{cfg['model'].get('provider')}' is defined in the launch profile's config.yaml, "
+                             "which --no-credentials does not copy; leave it out or pick a built-in provider")
+        with profile_config_scope(staging), refusing_locked_omissions("providers", "custom_providers"):
+            save_config(merge_endpoint_seed(cfg, seed, claimed=claimed))
 
 
 def disable_unselected_skills(profile_dir: Path, keep: tuple[str, ...]) -> int:

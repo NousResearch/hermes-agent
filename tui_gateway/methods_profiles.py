@@ -311,7 +311,8 @@ def _(rid, params: dict) -> dict:
     ``model`` + ``provider``, ``no_alias``, ``share_auth`` / ``mirror_credentials`` (both default true, the
     bot page's defaults: a bare ``create_profile()`` seeds a comment-only .env = NO provider headless).
     ``hermes profile create`` also sends ``clone_config`` (``--clone``: copy the caller's profile),
-    ``sync_imports`` and ``report`` (add the receipt it prints, read here).
+    ``sync_imports``, ``require_model`` (the profile appears with ``model`` + ``provider`` set, and a
+    rejected pick refuses the create) and ``report`` (add the receipt it prints, read here).
 
     On ``/api/ws`` it runs in the connection's profile (``ws_legacy_fallback.dispatch_legacy`` binds the
     ticket's), so ``--clone`` and the copied keys/model come from the profile the terminal is on. A
@@ -320,6 +321,7 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.profile_provision import (
         CREATE_REFUSALS, ProfileCreateReceipt, ProfileCreateRequest, provision_profile, refusal,
     )
+    from utils import is_truthy_value
     name = str(params.get("name") or "").strip()
     if not name:  # the CLI shows its usual empty-name error, never "may have created"
         return _err(rid, 4061, "name required", data=refusal(ValueError("profile name cannot be empty"))[1])
@@ -338,7 +340,7 @@ def _(rid, params: dict) -> dict:
         alias=not is_truthy_value(params.get("no_alias", False)),
         mirror_credentials=is_truthy_value(params.get("mirror_credentials"), True),
         share_auth=is_truthy_value(params.get("share_auth"), True),
-        model=model, provider=provider)
+        model=model, provider=provider, require_model=is_truthy_value(params.get("require_model", False)))
     try:
         result = provision_profile(request)
         receipt = ProfileCreateReceipt.of(request, result) if is_truthy_value(params.get("report", False)) else None

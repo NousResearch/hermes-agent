@@ -87,6 +87,7 @@ Creates a new agent.
 | `--sync-imports` | With `--clone` / `--clone-from`: also carry over the [`hermes import-agent`](../user-guide/import-from-other-agents.md) sync manifest, so the new agent stays registered against the same Claude Code / Codex trees (`hermes -p <name> import-agent --sync`). Config is never synced from the source agent. |
 | `--isolated-auth` | Copy the logins (`auth.json`) once instead of sharing the default agent's. Single-use OAuth logins are left out of the copy and read from the default agent, unless the copy kept another credential for that provider (an API key, or for Nous an agent key). Cloning from a named agent always copies its logins this way. |
 | `--no-credentials` | Copy no API keys, logins or model from the launch agent; run `<name> setup` afterwards. Not combinable with `--clone*`, which copies the source's keys. The default agent's logins stay readable for any provider the new agent has not signed in to. |
+| `--provider <provider>` `--model <model>` | Give the new agent this model instead of the current agent's. Pass both. The model is checked against the provider first, using the current agent's keys (with `--clone*`, the source's); if it is rejected, nothing is created. The agent has the model from the moment it exists under its name, so a script needs no `hermes -p <name> config set` afterwards. With `--no-credentials`, a provider defined in the current agent's `config.yaml` is refused, because its definition is not copied. |
 | `--no-alias` | Skip wrapper script creation. |
 | `--description "<text>"` | One- or two-sentence description of what this agent is good at. Used by the kanban orchestrator to route tasks based on role instead of agent name alone. Skip and add later via `hermes profile describe`. Persisted in `<profile_dir>/profile.yaml`. |
 | `--no-skills` | Create an **empty** agent with zero bundled skills enabled. Writes a `.no-bundled-skills` marker into the agent so future `hermes update` runs won't re-seed the bundled set, and refuses to combine with `--clone`, `--clone-from`, or `--clone-all` (which would copy skills in anyway). Useful for narrow orchestrator agents or sandbox agents that should not inherit the full skill catalog. To toggle this on an already-created agent (including the default `~/.hermes`), use `hermes skills opt-out` / `hermes skills opt-in`. |
@@ -98,6 +99,9 @@ Creating an agent does **not** make that agent directory the default project/wor
 ```bash
 # Blank profile — needs full setup
 hermes profile create mybot
+
+# Fresh profile on its own model
+hermes profile create reviewer --provider anthropic --model claude-opus-5-5
 
 # Clone config only from current profile
 hermes profile create work --clone

@@ -42,6 +42,7 @@ def fingerprint(servers):
 def validate_servers(servers):
     from acp.schema import McpServerStdio, McpServerHttp, McpServerSse
     from pydantic import ValidationError
+    from tools.mcp.schema import sanitize_mcp_name_component
     kinds = {'stdio': McpServerStdio, 'http': McpServerHttp, 'sse': McpServerSse}
     if not isinstance(servers, list):
         raise AuthorityRefusal('invalid_params', field='editor.mcp_servers',
@@ -57,9 +58,12 @@ def validate_servers(servers):
         for spec in servers:
             kind = spec.get('type', 'stdio')
             model = kinds[kind].model_validate(spec)
-            if not model.name or model.name in names:
+            # Ledger names use the sanitized server name, so names that differ only in
+            # sanitized characters would collide there and silently drop one server.
+            sanitized = sanitize_mcp_name_component(model.name)
+            if not model.name or sanitized in names:
                 raise ValueError('duplicate server')
-            names.add(model.name)
+            names.add(sanitized)
     except (ValidationError, KeyError, AttributeError, TypeError, ValueError) as exc:
         # Never the message: pydantic's carries ``input_value=`` and a server's argv may hold a credential.
         if isinstance(exc, ValidationError):
@@ -101,12 +105,14 @@ def session_scope(authority, sid):
     return 'editor-session:' + hashlib.sha256(f'{authority.profile_id}:{sid}'.encode()).hexdigest()
 
 
-def _server_names(scope, servers):
-    """Index -> ledger name: the editor's own server name (the model sees ``mcp__editor_github_<tag>__x``)
-    plus a per-session tag, so two sessions borrowing same-named servers never adopt one connection."""
+def _server_names(sid, servers):
+    """Index -> ledger name: the server's own name plus the legacy per-session tag
+    ``sha256(sid)[:8]`` (the model sees ``mcp__paseo_<tag>__x`` for a server named
+    ``paseo``), so two sessions borrowing same-named servers never adopt one
+    connection and gateway clients can recompute the tag from the session id."""
     from tools.mcp.schema import sanitize_mcp_name_component
-    return {i: f"editor_{sanitize_mcp_name_component(spec['name'])}_"
-               f"{hashlib.sha256(f'{scope}:{i}'.encode()).hexdigest()[:8]}" for i, spec in enumerate(servers)}
+    tag = hashlib.sha256(str(sid).encode()).hexdigest()[:8]
+    return {i: f"{sanitize_mcp_name_component(spec['name'])}_{tag}" for i, spec in enumerate(servers)}
 
 
 def _frozen_names(data, servers):
@@ -247,7 +253,7 @@ def rebind_editor_mcp(authority, sid, policy, servers):
                 raise AuthorityRefusal('session_busy')
             # Fresh discovery: a held connection keeps the schemas it was first frozen with.
             _disconnect(held, scope)
-        names = _server_names(scope, servers)
+        names = _server_names(sid, servers)
         with _borrowed(authority, scope, servers, names, policy.cwd, partial=True) as (schemas, connected):
             for i in sorted(set(names) - set(connected)):
                 logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
@@ -270,10 +276,10 @@ def bind_editor_mcp(authority, sid, policy, servers):
     return policy
 
 
-def attach_editor_mcp(authority, policy, servers):
+def attach_editor_mcp(authority, policy, servers, *, force=False):
     validate_servers(servers)
     data = json.loads(policy.editor_mcp_json or '{}')
-    if not data or not hmac.compare_digest(data['fingerprint'], fingerprint(servers)):
+    if not data or (not force and not hmac.compare_digest(data['fingerprint'], fingerprint(servers))):
         raise AuthorityRefusal('acp_mcp_policy_conflict')
     borrowed = getattr(authority, '_local_editor_mcp', None)
     if borrowed is None:
@@ -296,6 +302,14 @@ def resume_editor_mcp(authority, ref, editor):
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     if policy is None:
         raise AuthorityRefusal('acp_mcp_policy_conflict')
+    if policy.editor_mcp_json:
+        # Already bound at create: a resume re-supply refreshes credentials only.
+        # Daemon MCP tokens rotate across plugin reloads, so the fresh spec's
+        # fingerprint legitimately differs; names and schemas stay frozen in
+        # the manifest and the turn build re-checks schemas against it.
+        if servers:
+            attach_editor_mcp(authority, policy, servers, force=True)
+        return
     validate_editor(policy.source, editor)
     if servers:
         attach_editor_mcp(authority, policy, servers)

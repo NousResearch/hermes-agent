@@ -335,7 +335,7 @@ async def _read_url_image_with_redirect_guard(
     """Read an image URL while re-checking every redirect target for SSRF."""
     current_url = url
     for _ in range(_DISCORD_IMAGE_MAX_REDIRECTS + 1):
-        if not is_safe_url(current_url):
+        if not await asyncio.to_thread(is_safe_url, current_url):
             raise ValueError("Blocked unsafe image URL redirect")
         async with session.get(
             current_url, timeout=timeout, allow_redirects=False, **request_kwargs,
@@ -348,7 +348,7 @@ async def _read_url_image_with_redirect_guard(
                 if not location:
                     return status, b"", headers
                 next_url = urljoin(current_url, str(location))
-                if not is_safe_url(next_url):
+                if not await asyncio.to_thread(is_safe_url, next_url):
                     raise ValueError("Blocked redirect to private/internal address")
                 current_url = next_url
                 continue
@@ -5289,7 +5289,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         raw_bytes = await self._read_attachment_bytes(att, media_type="document")
         if raw_bytes is not None:
             return raw_bytes
-        if not is_safe_url(att.url):
+        if not await asyncio.to_thread(is_safe_url, att.url):
             raise ValueError(f"Blocked unsafe attachment URL (SSRF protection): {att.url}")
         import aiohttp
         from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp

@@ -321,7 +321,7 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
         # The v4 SDK names it ``source_url``; the extract cache keys a redirected page by ``sourceURL``.
         metadata.setdefault("sourceURL", metadata.get("source_url") or url)
         title, final_url = metadata.get("title", ""), _final_url(metadata, url)
-        if not is_safe_url(final_url):
+        if not await asyncio.to_thread(is_safe_url, final_url):
             logger.info("Blocked redirected web_extract for unsafe final URL: %s", final_url)
             return _error_entry(final_url, _UNSAFE_REDIRECT_MSG, title=title, raw=True)
         if final_blocked := check_website_access(final_url):

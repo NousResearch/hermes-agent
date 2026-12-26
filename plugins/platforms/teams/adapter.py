@@ -704,7 +704,7 @@ class TeamsAdapter(BasePlatformAdapter):
         redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
         headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)"}
         if _is_botframework_attachment_url(url):

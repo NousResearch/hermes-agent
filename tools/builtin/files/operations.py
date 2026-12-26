@@ -833,6 +833,8 @@ class ShellFileOperations(FileOperations):
             'rt="$(readlink -f "$t" 2>/dev/null || realpath "$t" 2>/dev/null || true)"; '
             '[ -n "$rt" ] && { t="$rt"; d="$(dirname "$t")"; }; '
             "fi; "
+            # `mv tmp dir` would move the temp INTO the directory and exit 0: a success-shaped no-write.
+            f'[ -d "$t" ] && {{ printf "%s" "$t {_native_io.DIRECTORY_TARGET_ERROR}"; exit 1; }}; '
             'mkdir -p "$d"; '
             'tmp="$(mktemp -p "$d" ' + tmpl + ' 2>/dev/null '
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '

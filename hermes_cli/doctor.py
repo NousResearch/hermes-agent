@@ -48,6 +48,7 @@ from hermes_cli.doctor_platform import (
     _check_web_dashboard_import,
 )
 from hermes_cli.doctor_web_surface import _check_web_surface
+from hermes_cli.doctor_mobile import _check_mobile_connection
 from hermes_cli.doctor_tools import (
     _check_git_and_rg,
     _check_node_and_browser,
@@ -125,6 +126,7 @@ DOCTOR_CHECKS = (
     ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),
+    ('Mobile App Connection', _check_mobile_connection),
     (None, _check_command_installation), (None, _check_windows_profile_home_leftovers),
     ('External Tools', _check_git_and_rg), (None, _check_terminal_backend), (None, _check_node_and_browser),
     (None, _check_npm_audit), ('API Connectivity', _check_api_connectivity),

@@ -7,7 +7,7 @@ import { comboFromEvent } from './keybinds/combo'
 describe('installImeShortcutReplay', () => {
   // The order real macOS + Electron delivers for ⌘K after typing 안녕 on a Korean keyboard.
   const press = (editor: HTMLElement, init: KeyboardEventInit) => {
-    editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, isComposing: true, ...init }))
+    editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, isComposing: true, ...init }))
     editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '녕' }))
   }
 
@@ -30,6 +30,21 @@ describe('installImeShortcutReplay', () => {
       expect(log).toEqual(['ignored', 'compositionend', expect.stringMatching(/k$/)])
 
       log.length = 0
+      const contextMenuEdit = vi.fn()
+      vi.stubGlobal('hermesDesktop', { contextMenuEdit })
+      press(editor, { code: 'KeyV', key: 'v', metaKey: true })
+      vi.runAllTimers()
+      expect(contextMenuEdit.mock.calls).toEqual([['paste']])
+
+      // The terminal pastes on the first keydown and cancels it: never paste twice.
+      editor.addEventListener('keydown', event => event.preventDefault(), { once: true })
+      press(editor, { code: 'KeyV', key: 'v', metaKey: true })
+      press(editor, { code: 'KeyZ', key: 'z', metaKey: true })
+      vi.runAllTimers()
+      expect(contextMenuEdit.mock.calls).toEqual([['paste']])
+      expect(log.filter(entry => /z$/.test(entry))).toEqual([])
+
+      log.length = 0
       press(editor, { code: 'Enter', key: 'Enter', metaKey: true })
       press(editor, { code: 'KeyS', key: 'ㄴ' })
       vi.runAllTimers()
@@ -39,6 +54,7 @@ describe('installImeShortcutReplay', () => {
       window.removeEventListener('keydown', record)
       window.removeEventListener('compositionend', record)
       editor.remove()
+      vi.unstubAllGlobals()
       vi.useRealTimers()
     }
   })

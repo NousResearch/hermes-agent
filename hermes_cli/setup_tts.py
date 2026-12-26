@@ -113,7 +113,8 @@ _TTS_PROVIDER_CHOICES = [
     ("mistral", "Mistral Voxtral TTS (multilingual, native Opus, needs API key)"),
     ("gemini", "Google Gemini TTS (30 prebuilt voices, prompt-controllable, needs API key)"),
     ("neutts", "NeuTTS (local on-device, free, ~300MB model download)"),
-    ("kittentts", "KittenTTS (local on-device, free, lightweight ~25-80MB ONNX)")]
+    ("kittentts", "KittenTTS (local on-device, free, lightweight ~25-80MB ONNX)"),
+    ("gradium", "Gradium TTS (free 20k credits/mo, 15 languages, needs API key)")]
 # Short label = menu label minus its parenthetical ("Edge TTS", "Mistral Voxtral TTS", ...).
 _TTS_PROVIDER_LABELS = {key: label.split(" (")[0] for key, label in _TTS_PROVIDER_CHOICES}
 _EDGE_VOICE_CHOICES = [
@@ -132,6 +133,8 @@ _TTS_API_KEY_PROVIDERS = {
                 "MiniMax TTS API key saved", ""),
     "mistral": (("MISTRAL_API_KEY",), "MISTRAL_API_KEY", "Mistral API key for TTS",
                 "Mistral TTS API key saved", ""),
+    "gradium": (("GRADIUM_API_KEY",), "GRADIUM_API_KEY", "Gradium API key for TTS",
+                "Gradium API key saved", "Get a free key at https://gradium.ai/api"),
     "gemini": (("GEMINI_API_KEY", "GOOGLE_API_KEY"), "GEMINI_API_KEY", "Gemini API key for TTS",
                "Gemini TTS API key saved", "Get a free API key at https://aistudio.google.com/app/apikey"),
 }

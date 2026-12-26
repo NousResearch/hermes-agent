@@ -1,4 +1,4 @@
-"""Cloud TTS backends for ``tools.tts_tool``: Edge, ElevenLabs, xAI, MiniMax, Mistral, Gemini.
+"""Cloud TTS backends for ``tools.tts_tool``: Edge, ElevenLabs, xAI, MiniMax, Mistral, Gemini, Gradium.
 
 Each ``_generate_<provider>(text, output_path, tts_config) -> path`` writes one final-encoded
 file. Shared here: bounded upstream response reading (16 MiB cap so a hostile endpoint can't
@@ -54,6 +54,10 @@ DEFAULT_GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts"
 DEFAULT_GEMINI_TTS_VOICE = "Kore"
 DEFAULT_GEMINI_TTS_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_GEMINI_AUDIO_TAGS = False
+DEFAULT_GRADIUM_VOICE_ID = "Bla6SbVMczYnOhfK"  # Marlowe (en-US)
+# Gradium serves wav/opus/pcm-family formats; mp3/flac request the closest served equivalent.
+DEFAULT_GRADIUM_BASE_URL = "https://api.gradium.ai/api"
+_GRADIUM_FORMAT_BY_EXT = {".ogg": "opus", ".wav": "wav", ".mp3": "wav", ".flac": "wav"}
 GEMINI_AUDIO_TAG_REWRITE_TASK = "tts_audio_tags"
 TTS_RESPONSE_BODY_LIMIT_BYTES = 16 * 1024 * 1024
 TTS_RESPONSE_BODY_CHUNK_BYTES = 64 * 1024
@@ -447,6 +451,53 @@ def _generate_minimax_tts(text: str, output_path: str, tts_config: dict[str, Any
         raise RuntimeError(
             f"MiniMax TTS returned unexpected Content-Type '{content_type}' ({len(raw_body)} bytes)")
     raise RuntimeError("MiniMax TTS returned no audio data")
+
+
+# --- Gradium — REST one-shot (raw audio bytes), native Opus for voice bubbles ---
+def _raise_gradium_api_error(response: Any) -> None:
+    """Raise with Gradium's ``{"detail": ...}`` message; never echoes the key or body."""
+    detail = ""
+    try:
+        body = json.loads(_read_tts_response_bytes(response, label="Gradium TTS"))
+        if isinstance(body, dict):
+            detail = str(body.get("detail") or "")
+    except Exception:
+        pass
+    status = getattr(response, "status_code", "?")
+    raise RuntimeError(f"Gradium TTS failed (HTTP {status}): {detail or 'request rejected'}")
+
+
+def _generate_gradium_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
+    """Generate audio via Gradium's REST TTS endpoint (``only_audio`` -> raw bytes, no SDK)."""
+    api_key = _require_key("GRADIUM_API_KEY", "gradium", "Get a free key at https://gradium.ai/api")
+    gr_config = _section(tts_config, "gradium")
+    base_url = str(gr_config.get("base_url") or DEFAULT_GRADIUM_BASE_URL).rstrip("/")
+    ext = Path(output_path).suffix.lower()
+    payload: dict[str, Any] = {
+        "text": text,
+        "voice_id": gr_config.get("voice_id") or DEFAULT_GRADIUM_VOICE_ID,
+        "output_format": _GRADIUM_FORMAT_BY_EXT.get(ext, "wav"),
+        "only_audio": True,
+    }
+    if gr_config.get("model"):
+        payload["model_name"] = gr_config["model"]
+    if gr_config.get("pronunciation_id"):
+        payload["pronunciation_id"] = gr_config["pronunciation_id"]
+    if isinstance(gr_config.get("json_config"), dict) and gr_config["json_config"]:
+        payload["json_config"] = gr_config["json_config"]
+    try:
+        response = _post_json(f"{base_url}/speech/tts", payload, {
+            "Content-Type": "application/json", "x-api-key": api_key})
+    except Exception as e:
+        logger.error("Gradium TTS request failed: %s", e, exc_info=True)
+        raise RuntimeError(f"Gradium TTS failed: {type(e).__name__}") from e
+    status = getattr(response, "status_code", 200)
+    if not (200 <= status < 300):
+        _raise_gradium_api_error(response)
+    audio = _read_tts_response_bytes(response, label="Gradium TTS")
+    if not audio:
+        raise RuntimeError("Gradium TTS returned empty audio")
+    return _write_bytes(output_path, audio)
 
 
 # --- Mistral (Voxtral TTS) — base64 audio, native Opus for voice bubbles ---

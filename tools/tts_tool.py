@@ -46,7 +46,7 @@ from speech.synthesis.delivery import (
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
-    _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
+    _generate_gradium_tts, _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
 from speech.synthesis.local import _generate_kittentts, _generate_neutts, _generate_piper_tts
 from speech.synthesis.plugins import (
     _dispatch_to_plugin_provider, _plugin_provider_is_available,
@@ -184,7 +184,7 @@ def wants_opus_voice(platform: str) -> bool:
 _MEDIA_DIRECTIVE_RE = re.compile(r"media:\s*[`'\"*_]*(?:[`'\"]|[a-z]:[/\\]|~?/)", re.IGNORECASE)
 
 # Built-ins that emit Opus natively when asked for .ogg; the rest need ffmpeg for voice bubbles.
-_NATIVE_OPUS_PROVIDERS = frozenset({"openai", "elevenlabs", "mistral", "gemini"})
+_NATIVE_OPUS_PROVIDERS = frozenset({"openai", "elevenlabs", "mistral", "gemini", "gradium"})
 _FFMPEG_OPUS_PROVIDERS = frozenset({"edge", "neutts", "minimax", "xai", "kittentts", "piper"})
 
 
@@ -205,6 +205,7 @@ _BUILTIN_DISPATCH: dict[str, tuple] = {
                 "Mistral provider selected but 'mistralai' package not installed. "
                 "Run `hermes setup` to install Mistral support."),
     "gemini": (None, "Google Gemini TTS", "_generate_gemini_tts", None),
+    "gradium": (None, "Gradium TTS", "_generate_gradium_tts", None),
     "neutts": (lambda: _check_neutts_available(), "NeuTTS (local)", "_generate_neutts",
                "NeuTTS provider selected but neutts is not installed. "
                "Run hermes setup tts and choose NeuTTS; espeak-ng is also required."),
@@ -608,6 +609,7 @@ _BUILTIN_REQUIREMENTS: dict[str, Callable[[], bool]] = {
     "minimax": _minimax_requirements,
     "xai": _xai_requirements,
     "gemini": lambda: bool(_resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini")),
+    "gradium": lambda: bool(_resolve_provider_key("GRADIUM_API_KEY", "gradium")),
     "mistral": lambda: _pm_extra_available(_SDK_ON_DEMAND["mistral"][0]) and bool(_resolve_provider_key("MISTRAL_API_KEY", "mistral")),
     "neutts": lambda: _check_neutts_available(),
     "kittentts": lambda: _check_kittentts_available(),

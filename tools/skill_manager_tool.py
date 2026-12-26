@@ -11,12 +11,14 @@ from hermes_cli.skill_catalog import provenance
 
 import contextvars as _ctxvars
 import hashlib
+import inspect
 import json
 from contextlib import ExitStack, suppress
 import logging
 import os
 import re
 import shutil
+import subprocess
 from collections import Counter
 from itertools import chain
 from pathlib import Path
@@ -766,6 +768,83 @@ _skill_gate_bypass: _ctxvars.ContextVar[bool] = _ctxvars.ContextVar(
     "skill_gate_bypass", default=False)
 
 
+def skill_digest(skill_dir: Path) -> str:
+    """§5.2 content digest: sha256 over ``<relpath>\\0<sha256 hex>\\n`` entries sorted by POSIX
+    relative path. Regular files only; symlinks ignored; ``__pycache__`` and ``.locks`` skipped."""
+    skill_dir = Path(skill_dir)
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+        dirnames[:] = [d for d in dirnames
+                       if d not in ("__pycache__", ".locks")
+                       and not os.path.islink(os.path.join(dirpath, d))]
+        for filename in filenames:
+            full = Path(dirpath) / filename
+            if full.is_symlink() or not full.is_file():
+                continue
+            entries.append((full.relative_to(skill_dir).as_posix(),
+                            hashlib.sha256(full.read_bytes()).hexdigest()))
+    entries.sort(key=lambda e: e[0])
+    body = "".join(f"{rel}\0{digest}\n" for rel, digest in entries)
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _git_rev(directory: Path, *args: str) -> Optional[str]:
+    """stdout of ``git -C directory <args>``, or None when git fails (not a repo, bad rev)."""
+    proc = subprocess.run(["git", "-C", str(directory), *args], capture_output=True, text=True,
+                          check=False)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _skill_anchor(payload: dict) -> Optional[dict]:
+    """§5.1 staging anchor for the skill targets of ``payload``: ``git_tree`` inside a git
+    worktree, ``sha256`` for a local skill, ``absent`` for a missing target. Staging must never
+    fail on capture: any error returns None (harvest then refuses the proposal, fail-closed)."""
+    try:
+        ops = payload.get("operations")
+        raw = ([op.get("name") for op in ops if isinstance(op, dict)]
+               if isinstance(ops, list) else [payload.get("name")])
+        names = sorted({n for n in raw if isinstance(n, str) and n})
+        if not names:
+            return None
+        skills_root = _skills_dir()
+        targets: dict[str, dict] = {}
+        repo_head: Optional[str] = None
+        for name in names:
+            found = _find_skill(name)
+            if not found:
+                rel = _resolve_skill_dir(name).relative_to(skills_root).as_posix()
+                targets[name] = {"kind": "absent", "path": rel}
+                continue
+            skill_dir = Path(found["path"])
+            top = _git_rev(skill_dir, "rev-parse", "--show-toplevel")
+            if not top:
+                rel = skill_dir.relative_to(skills_root).as_posix()
+                targets[name] = {"kind": "sha256", "path": rel, "value": skill_digest(skill_dir)}
+                continue
+            repo = Path(top)
+            rel = skill_dir.resolve().relative_to(repo.resolve()).as_posix()
+            head = _git_rev(repo, "rev-parse", "HEAD")
+            value = _git_rev(repo, "rev-parse", f"HEAD:{rel}")
+            if not head or not value:
+                return None  # uncommitted or otherwise unverifiable tree: fail closed
+            targets[name] = {"kind": "git_tree", "path": rel, "value": value}
+            repo_head = repo_head or head
+        return {"schema": 1, "repo_head": repo_head, "targets": targets}
+    except Exception:
+        logger.debug("skill anchor capture failed", exc_info=True)
+        return None
+
+
+def _stage_write_with_anchor(wa, payload: dict, gist: str) -> dict:
+    """``wa.stage_write`` the payload plus its captured anchor; a substituted stub whose
+    signature has no ``anchor`` kwarg is called without it."""
+    anchor = _skill_anchor(payload)
+    if anchor is not None and "anchor" in inspect.signature(wa.stage_write).parameters:
+        return wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin(),
+                              anchor=anchor)
+    return wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+
+
 def _run_write_gate(build_staging):
     """Shared write gate: None to proceed, else a JSON tool result (blocked/staged).
     ``build_staging(wa) -> (payload, gist)`` runs only when staging. Fails open if
@@ -780,7 +859,7 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
-    record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
+    record = _stage_write_with_anchor(wa, payload, gist)
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
 

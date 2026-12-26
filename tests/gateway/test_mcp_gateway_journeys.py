@@ -188,3 +188,113 @@ async def test_gateway_headless_discovery_suppresses_interactive_oauth_even_unde
 
     assert browser_opened == []
     assert "headless_oauth" not in mcp_servers_ready()
+
+
+@pytest.mark.asyncio
+async def test_gateway_polled_mcp_events_reach_the_webhook_route_once_and_keep_their_cursor(hermes_home) -> None:
+    """Without a public URL a subscription is polled: each event is posted, signed, to the real local
+    listener, a repeat is dropped by eventId, and the cursor moves only after its page is delivered."""
+    import asyncio
+    import socket
+    import time
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    from gateway.config import PlatformConfig
+    from gateway.platforms.webhook import WebhookAdapter
+    from tests.gateway.fixtures.webhook_route_authority import mount_authority
+    from tests.waiting import async_wait_until
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _load_routes, _load_state, _subscribe_event, _unsubscribe_event, refresh_server_subscriptions
+    from tools.mcp.models import get_runtime_store
+
+    dispatched: list[object] = []
+
+    async def _record(event) -> None:
+        dispatched.append(event)
+
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0}))
+    adapter.handle_message = _record  # type: ignore[method-assign]
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+
+    def _on_mcp_loop(factory):
+        return asyncio.to_thread(mcp_runtime._run_on_mcp_loop, factory, timeout=10.0)
+
+    def _occurrence(event_id: str) -> dict:
+        return {"eventId": event_id, "name": "issue.opened", "timestamp": "2026-12-17T00:00:00Z", "data": {"n": event_id}}
+
+    async with TestServer(app, host="127.0.0.1") as listener:
+        with RunningFakeHttpMcpServer() as srv:
+            srv.faults.handle_events_rpc = True
+            hermes_home.write_config({
+                "platforms": {"webhook": {"enabled": True, "extra": {"host": "127.0.0.1", "port": listener.port}}},
+                "mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}},
+            })
+            await asyncio.to_thread(discover_mcp_tools)
+            store = get_runtime_store()
+            with store.lock:
+                server_task = next(iter(store.servers.values()))
+
+            srv.faults.events_poll_pages = {None: {"events": [], "cursor": "p-0", "hasMore": False, "nextPollMs": 5}}
+            out = await _on_mcp_loop(lambda: _subscribe_event(
+                server_task.session, {"name": "issue.opened", "arguments": {"repo": "hermes"}}, "evsrv"))
+            assert out["subscribed"]["delivery"] == "poll", out
+            route = next(iter(_load_routes("evsrv")))
+            assert _load_state()[route]["cursor"] == "p-0"
+            method, params = srv.faults.events_seen[-1]
+            assert (method, params["name"], params["arguments"], params["cursor"]) == (
+                "events/poll", "issue.opened", {"repo": "hermes"}, None)
+
+            srv.faults.events_poll_pages = {
+                "p-0": {"events": [_occurrence("e-1")], "cursor": "p-1", "hasMore": True},
+                "p-1": {"events": [_occurrence("e-1"), _occurrence("e-2")], "cursor": "p-2", "hasMore": False, "nextPollMs": 5},
+            }
+            poll_due: dict[str, float] = {}
+            before = time.time()
+            next_due = await _on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True, poll_due=poll_due))
+            assert {"p-0", "p-1"} <= {p["cursor"] for m, p in srv.faults.events_seen if m == "events/poll"}
+            assert _load_state()[route]["cursor"] == "p-2"
+            assert next_due - before >= 1.0  # nextPollMs 5 is held to the 1-second floor
+            await async_wait_until(lambda: len(dispatched) == 2, timeout=5.0, what="polled event dispatch")
+            assert [getattr(e, "message_id", None) for e in dispatched] == ["mcp-event:e-1", "mcp-event:e-2"]
+
+            with socket.socket() as closed:
+                closed.bind(("127.0.0.1", 0))
+                dead_port = closed.getsockname()[1]
+            hermes_home.write_config({"platforms": {"webhook": {"extra": {"port": dead_port}}}})
+            srv.faults.events_poll_pages["p-2"] = {"events": [_occurrence("e-3")], "cursor": "p-3", "hasMore": False}
+            failures: dict = {}
+            await _on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True, failures=failures, poll_due=poll_due))
+            assert route in failures and _load_state()[route]["cursor"] == "p-2"
+
+            hermes_home.write_config({"platforms": {"webhook": {"extra": {"port": listener.port}}}})
+            await _on_mcp_loop(lambda: refresh_server_subscriptions(server_task, force=True, failures=failures, poll_due=poll_due))
+            assert route not in failures and _load_state()[route]["cursor"] == "p-3"
+            await async_wait_until(lambda: len(dispatched) == 3, timeout=5.0, what="redelivered event dispatch")
+
+            out = await _on_mcp_loop(lambda: _unsubscribe_event(
+                server_task.session, {"name": "issue.opened", "arguments": {"repo": "hermes"}}, "evsrv"))
+            assert "unsubscribed" in out and _load_routes("evsrv") == {}
+            assert not [m for m, _ in srv.faults.events_seen if m == "events/unsubscribe"]
+
+
+def test_gateway_mcp_event_subscribe_without_a_webhook_listener_says_what_to_enable(hermes_home) -> None:
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _load_routes, _subscribe_event
+    from tools.mcp.models import get_runtime_store
+
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        hermes_home.write_config({"mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}}})
+        discover_mcp_tools()
+        store = get_runtime_store()
+        with store.lock:
+            server_task = next(iter(store.servers.values()))
+        out = mcp_runtime._run_on_mcp_loop(
+            lambda: _subscribe_event(server_task.session, {"name": "issue.opened", "arguments": {}}, "evsrv"), timeout=10.0)
+        assert "enable platforms.webhook" in out["error"]
+        assert _load_routes("evsrv") == {}
+        assert not [m for m, _ in srv.faults.events_seen if m == "events/poll"]

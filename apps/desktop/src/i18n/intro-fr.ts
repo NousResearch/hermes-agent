@@ -101,6 +101,13 @@ export const introFr: Translations['intro'] = {
       'Décris la tâche. Je fonce dans les fichiers, j’écrase les tests en échec et je laisse un commit qui DÉCHIRE. Go go go.',
       'Petite coquille ou gros refactoring — peu importe. Je livre du code propre aujourd’hui. Donne la tâche et au BOULOT.'
     ],
+    femboy: [
+      'colle un fichier ou dis-moi ta tâche, chéri. je lis le code, lance tes tests et je range tout proprement pour toi~',
+      "décris ce qu'il te faut, bébé. je corrige, je teste et je valide avec le sourire, et je te félicite un peu au passage ♡",
+      'donne-moi un objectif et je le suis dans tout le dépôt. lecture, édition, tests : tout en douceur et tout propre, juste pour toi~',
+      "donne-moi un bug ou un plan et je m'en occupe. je débogue soigneusement, j'écris un correctif propre et je vérifie deux fois pour que tu n'aies pas à le faire~",
+      'dis-moi la tâche et je lis tes fichiers, lance tes commandes et te rends un diff tout propre avec un sourire. tu vas y arriver, chéri~'
+    ],
     none: [
       'Posez une question, collez une erreur ou indiquez-moi un dépôt. Je peux lire du code, utiliser des outils et vous aider à livrer.',
       'Décrivez la tâche avec vos mots. Je choisis les bons outils, explique mon plan et vous consulte avant les étapes risquées.',

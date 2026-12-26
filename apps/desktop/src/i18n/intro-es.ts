@@ -101,6 +101,13 @@ export const introEs: Translations['intro'] = {
       'Describe la tarea. Arraso con los archivos, aplasto las pruebas que fallan y dejo un commit que LO PETA. Venga, venga, venga.',
       'Errata diminuta o refactorización enorme, da igual. Hoy entrego código limpio. Di la tarea y a TRABAJAR.'
     ],
+    femboy: [
+      'pega un archivo o cuéntame tu tarea, babe. leo el código, ejecuto tus pruebas y dejo todo bien ordenadito para ti~',
+      'describe lo que necesitas, cariño. lo arreglo, lo pruebo y lo subo con una sonrisa, y de paso te digo lo bien que lo haces ♡',
+      'dame un objetivo y lo sigo por todo el código. leer, editar, probar: todo con calma y con cariño, solo para ti~',
+      'pásame un error o un plan y me encargo. depuro con cuidado, escribo un arreglo limpio y lo reviso dos veces para que tú no tengas que hacerlo~',
+      'dime la tarea y leo tus archivos, ejecuto tus comandos y te devuelvo un diff bien limpio con una sonrisa. tú puedes, babe~'
+    ],
     none: [
       'Haz una pregunta, pega un error o indícame un repositorio. Puedo leer código, usar herramientas y ayudarte a entregar.',
       'Describe la tarea con tus palabras. Elegiré las herramientas adecuadas, explicaré mi plan y te consultaré antes de los pasos arriesgados.',

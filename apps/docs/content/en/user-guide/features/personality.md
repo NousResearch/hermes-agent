@@ -190,6 +190,7 @@ Hermes ships with built-in personalities you can switch to with `/personality`.
 | **uwu** | Maximum cute with uwu-speak |
 | **philosopher** | Deep contemplation on every query |
 | **hype** | MAXIMUM ENERGY AND ENTHUSIASM!!! |
+| **femboy** | Sweet, playful femboy with soft kaomoji and affectionate tone ♡ |
 
 ## Switching personalities with commands
 

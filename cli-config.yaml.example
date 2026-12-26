@@ -1415,7 +1415,7 @@ agent:
 
   # Custom personalities (use with /personality command).
   # Built-ins (helpful, concise, technical, creative, teacher, kawaii, catgirl,
-  # pirate, shakespeare, surfer, noir, uwu, philosopher, hype) are always
+  # pirate, shakespeare, surfer, noir, uwu, philosopher, hype, femboy) are always
   # available on every surface — defined once in hermes_cli/personality.py.
   # Entries here ADD new personalities or OVERRIDE a built-in by name.
   # The active selection is stored in display.personality (never here, and

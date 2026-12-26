@@ -164,7 +164,8 @@ def schedule_task(
     tick (``recompute_ready``) wakes the park once it passes. Without one,
     ``unblock_task`` is the only exit. Raises ``ValueError`` for a non-blank
     ``until`` or a ``SCHEDULED_UNTIL`` marker that does not parse, before any
-    write, so the caller learns its park would have had no timer."""
+    write, so the caller learns its park would have had no timer. An already
+    ``scheduled`` card can be re-parked to move or clear its deadline."""
     from hermes_cli import kanban_db as _kb
 
     deadline = resolve_deadline(reason, until)
@@ -178,7 +179,7 @@ def schedule_task(
                    worker_pid   = NULL,
                    scheduled_until = ?
              WHERE id = ?
-               AND status IN ('todo', 'ready', 'running', 'blocked')
+               AND status IN ('todo', 'ready', 'running', 'blocked', 'scheduled')
         """
         if expected_run_id is not None:
             sql += " AND current_run_id = ?"

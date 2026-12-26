@@ -1067,12 +1067,17 @@ hermes kanban schedule t_1234 "vendor reopens Monday" --until 2026-10-19T09:00:0
 ```
 
 A worker sets the same deadline with the tool's `until` field, or by writing
-`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. A stamp without an offset is read in the configured Hermes `timezone` (server-local when none is set), and a
-date alone means local midnight. A deadline that cannot be read is refused rather than parked, so
-a timed park never quietly becomes one nobody wakes. A park with no deadline is an event-park:
-only `hermes kanban unblock` ends it. Parks made before this timer existed have their
-`SCHEDULED_UNTIL=` marker armed once, on the first start after upgrading; any already past wake on
-the next tick. `hermes kanban show <id> --json` reports the deadline as `scheduled_until` (epoch).
+`SCHEDULED_UNTIL=<ISO8601>` in the `reason`. In the Desktop app the card drawer's **Wake time** field
+sets the same deadline and can move it on an already-parked card, and **Wake now** unblocks a
+parked card: the field sends `status: "scheduled"` with the ISO `scheduled_until` on
+`PATCH /api/plugins/kanban/tasks/{id}`, and a parked card shows `Wakes in …` on its board tile. A
+stamp without an offset is read in the configured Hermes `timezone` (server-local when none is
+set), and a date alone means local midnight. A deadline that cannot be read is refused rather than
+parked, so a timed park never quietly becomes one nobody wakes. A park with no deadline is an
+event-park: it ends only when unblocked (the drawer's **Wake now**, or `hermes kanban unblock`).
+Parks made before this timer existed have their `SCHEDULED_UNTIL=` marker armed once, on the first
+start after upgrading; any already past wake on the next tick. `hermes kanban show <id> --json`
+reports the deadline as `scheduled_until` (epoch).
 
 ### Respawn guard
 

@@ -29,6 +29,10 @@ let detail: object
 let client: QueryClient
 let disposeApi: () => void
 let disposeLocales: () => void
+// Optional per-test PATCH override: reject with this error, or hold the
+// response until the promise settles (to observe the in-flight form).
+let patchError: Error | null
+let patchHold: null | Promise<void>
 
 const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<unknown> => {
   if (path === '/tasks/t_example/attachments' && options?.method === 'POST') {
@@ -39,6 +43,14 @@ const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<un
 
   if (path.startsWith('/tasks/t_example/comments') && options?.method === 'POST') {
     return { ok: true }
+  }
+
+  if (path === '/tasks/t_example' && options?.method === 'PATCH' && patchError) {
+    throw patchError
+  }
+
+  if (path === '/tasks/t_example' && options?.method === 'PATCH' && patchHold) {
+    await patchHold
   }
 
   if (path === '/tasks/t_example') {
@@ -63,6 +75,8 @@ const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<un
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   disposeLocales = registerPluginLocales('kanban', KANBAN_LOCALES)
+  patchError = null
+  patchHold = null
   disposeApi = bindApi(
     async <T,>(path: string, options?: PluginRestOptions) => (await rest(path, options)) as T,
     { get: (_key, fallback) => fallback, set: vi.fn(), remove: vi.fn() },
@@ -429,5 +443,148 @@ describe('blocked task detail', () => {
         expect.objectContaining({ method: 'PATCH', body: { status: 'ready' } })
       )
     )
+  })
+})
+
+describe('scheduling a card from the drawer', () => {
+  const schedulableDetail = { ...legacyDetail, attachments: [] as [] }
+
+  it('parks a ready card with the picked wake time', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: { status: 'scheduled', scheduled_until: new Date('2030-01-01T09:30').toISOString() }
+        })
+      )
+    )
+  })
+
+  it('sends a typed reason as the park reason', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.change(screen.getByLabelText(en.scheduleReason), { target: { value: 'vendor reopens' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({
+          method: 'PATCH',
+          body: {
+            status: 'scheduled',
+            scheduled_until: new Date('2030-01-01T09:30').toISOString(),
+            block_reason: 'vendor reopens'
+          }
+        })
+      )
+    )
+  })
+
+  it('refuses a past wake time without asking the backend', async () => {
+    detail = schedulableDetail
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2000-01-01T00:00' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    expect(await screen.findByText(en.scheduleInvalid)).toBeTruthy()
+    expect(rest).not.toHaveBeenCalledWith(
+      '/tasks/t_example',
+      expect.objectContaining({ method: 'PATCH' })
+    )
+  })
+
+  it('shows a parked card’s wake time and wakes it now', async () => {
+    const until = Math.floor(Date.now() / 1000) + 8 * 3600
+    detail = {
+      ...legacyDetail,
+      attachments: [] as [],
+      task: { ...legacyDetail.task, status: 'scheduled', scheduled_until: until }
+    }
+    openDrawer()
+
+    expect(await screen.findByText(en.wakeTime)).toBeTruthy()
+    expect(screen.getByText(/Wakes in/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.rescheduleAction, hidden: false })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: en.wakeNow }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({ method: 'PATCH', body: { status: 'ready' } })
+      )
+    )
+  })
+
+  it('offers no wake-time control on a done card', async () => {
+    detail = { ...legacyDetail, attachments: [] as [], task: { ...legacyDetail.task, status: 'done' } }
+    openDrawer()
+
+    await screen.findByRole('heading', { name: legacyDetail.task.title })
+    expect(screen.queryByText(en.wakeTime)).toBeNull()
+    expect(screen.queryByRole('button', { name: en.scheduleAction })).toBeNull()
+  })
+
+  it('keeps the form open when the PATCH rejects', async () => {
+    detail = schedulableDetail
+    patchError = new Error('scheduled_until is not a valid ISO 8601 timestamp')
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect($notifications.get()[0]).toMatchObject({
+        kind: 'error',
+        message: 'scheduled_until is not a valid ISO 8601 timestamp'
+      })
+    )
+    // The backend's 400 toast lands with the picker still up, value intact.
+    expect((screen.getByLabelText(en.wakeTime) as HTMLInputElement).value).toBe('2030-01-01T09:30')
+    expect(screen.getByRole('button', { name: en.scheduleSubmit })).toBeTruthy()
+  })
+
+  it('closes the form only once the PATCH resolves', async () => {
+    detail = schedulableDetail
+    let release: () => void = () => {}
+    patchHold = new Promise<void>(resolve => {
+      release = resolve
+    })
+    openDrawer()
+
+    fireEvent.click(await screen.findByRole('button', { name: en.scheduleAction }))
+    fireEvent.change(screen.getByLabelText(en.wakeTime), { target: { value: '2030-01-01T09:30' } })
+    fireEvent.click(screen.getByRole('button', { name: en.scheduleSubmit }))
+
+    await waitFor(() =>
+      expect(rest).toHaveBeenCalledWith(
+        '/tasks/t_example',
+        expect.objectContaining({ method: 'PATCH' })
+      )
+    )
+    // In flight: the form is still showing the picked deadline.
+    expect(screen.getByRole('button', { name: en.scheduleSubmit })).toBeTruthy()
+
+    await act(async () => {
+      release()
+    })
+    await waitFor(() => expect(screen.queryByRole('button', { name: en.scheduleSubmit })).toBeNull())
   })
 })

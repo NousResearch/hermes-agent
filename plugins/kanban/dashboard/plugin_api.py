@@ -591,6 +591,11 @@ class UpdateTaskBody(BaseModel):
     body: Optional[str] = None
     result: Optional[str] = None
     block_reason: Optional[str] = None
+    # Wake deadline for ``status='scheduled'``: ISO 8601, the same grammar as
+    # ``hermes kanban schedule --until`` (no offset = Hermes timezone / machine
+    # local, a bare date = local midnight). Empty/absent parks with no timer —
+    # only an unblock ends it. A value that does not parse is refused with 400.
+    scheduled_until: Optional[str] = None
     # Handoff fields forwarded to complete_task on -> 'done' (parity with ``hermes kanban complete``).
     summary: Optional[str] = None
     metadata: Optional[dict] = None
@@ -614,7 +619,8 @@ class BulkTaskBody(BaseModel):
     summary: Optional[str] = None
     metadata: Optional[dict] = None
     reclaim_first: bool = False
-    # Same semantics as UpdateTaskBody.
+    # Same semantics as UpdateTaskBody (one deadline applied to every id).
+    scheduled_until: Optional[str] = None
     model_override: Optional[str] = None
     provider_override: Optional[str] = None
     clear_model_override: bool = False
@@ -641,6 +647,18 @@ def _drag_to(conn, task_id: str, s: str) -> bool:
     return _set_status_direct(conn, task_id, s)
 
 
+def _schedule_status(conn, task_id: str, p) -> bool:
+    """Park in ``scheduled``: ``block_reason`` is the park's reason and an ISO
+    ``scheduled_until`` arms the dispatcher's wake timer (a re-park of an
+    already-scheduled card moves its deadline). An unparseable deadline raises
+    ``ValueError`` from ``schedule_task`` — ``_patch_status`` maps it to 400."""
+    return kanban_db.schedule_task(
+        conn, task_id,
+        reason=getattr(p, "block_reason", None),
+        until=getattr(p, "scheduled_until", None),
+    )
+
+
 # Status verb dispatch shared by PATCH /tasks/{id} and POST /tasks/bulk: (conn, task_id,
 # payload) -> ok. ``review`` uses request_review (never a block, so it can't trip unblock-loop
 # detection) and ``done`` pass ``force=True``: a dashboard action is a human override of a live worker claim.
@@ -648,7 +666,7 @@ _STATUS_HANDLERS: dict[str, Any] = {
     "done": lambda conn, tid, p: kanban_db.complete_task(
         conn, tid, result=p.result, summary=p.summary, metadata=p.metadata, force=True),
     "blocked": lambda conn, tid, p: kanban_db.block_task(conn, tid, reason=getattr(p, "block_reason", None)),
-    "scheduled": lambda conn, tid, p: kanban_db.schedule_task(conn, tid, reason=getattr(p, "block_reason", None)),
+    "scheduled": _schedule_status,
     "review": lambda conn, tid, p: kanban_db.request_review(
         conn, tid, summary=p.summary, metadata=p.metadata, reviewer=(p.assignee or None), force=True),
     "ready": lambda conn, tid, p: _drag_to(conn, tid, "ready"),

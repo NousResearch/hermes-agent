@@ -279,3 +279,31 @@ def test_interrupted_upgrade_backfill_retries_on_next_open(kanban_home, monkeypa
         kbc._migrate_add_optional_columns(conn)
         assert kb.get_task(conn, t).scheduled_until == int(
             datetime.datetime.fromisoformat(PAST).timestamp())
+
+
+def test_repark_moves_the_deadline(kanban_home):
+    """Re-parking an already-scheduled card moves its wake time instead of being
+    refused — the card drawer's "Change time…" is a second ``schedule_task``."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        assert kb.schedule_task(conn, t, reason="first", until=PAST)
+        assert kb.schedule_task(conn, t, reason="moved", until=FUTURE)
+        task = kb.get_task(conn, t)
+        assert task.status == "scheduled"
+        assert task.scheduled_until == int(datetime.datetime.fromisoformat(FUTURE).timestamp())
+        parks = [e for e in kb.list_events(conn, t) if e.kind == "scheduled"]
+        assert len(parks) == 2
+        assert parks[-1].payload.get("reason") == "moved"
+        assert parks[-1].payload.get("scheduled_until") == task.scheduled_until
+
+
+def test_repark_without_until_clears_the_deadline(kanban_home):
+    """Re-parking with no deadline turns a timed park into an event-park."""
+    with kbc.connect() as conn:
+        t = kb.create_task(conn, title="wait", assignee="ops")
+        assert kb.schedule_task(conn, t, until=FUTURE)
+        assert kb.get_task(conn, t).scheduled_until is not None
+        assert kb.schedule_task(conn, t, reason="waiting on a human now")
+        task = kb.get_task(conn, t)
+        assert task.status == "scheduled"
+        assert task.scheduled_until is None

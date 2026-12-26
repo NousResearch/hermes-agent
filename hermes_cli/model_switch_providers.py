@@ -262,10 +262,14 @@ def _credential_pool_is_usable(provider: str, *, raw_pool_present: bool = False,
     accepts a pool whose entries are all in cooldown: a rate-limited provider is not a signed-out
     one, and limits are per-model for many providers, so another model may still work."""
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider)
         if pool.has_credentials():
-            return not _oauth_expiry(pool.entries()) and (for_picker or pool.has_available())
+            entries = pool.entries()
+            return not _oauth_expiry(entries) and (
+                (for_picker and any(getattr(e, "last_status", None) != STATUS_DEAD for e in entries))
+                or pool.has_available()
+            )
     except Exception:
         pass
     return raw_pool_present

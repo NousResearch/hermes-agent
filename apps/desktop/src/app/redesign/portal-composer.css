@@ -1409,6 +1409,9 @@
 /* The wake-word hint under its label: one micro step, quiet ink. */
 :root[data-shell='portal'] .portal-composer-voice-hint {
   display: block;
+  /* A long reason (a file path) wraps here instead of stretching the menu across the window. */
+  max-width: 18rem;
+  overflow-wrap: anywhere;
   color: var(--portal-text-tertiary);
   font-size: var(--portal-type-micro-size);
   line-height: 1.35;

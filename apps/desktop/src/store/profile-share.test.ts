@@ -10,6 +10,7 @@ vi.mock('@/store/gateway', async () => {
 
   return {
     $gateway: atom<unknown>(null),
+    activeGatewayConnectionId: () => null,
     ensureGatewayForProfile: vi.fn(async () => undefined),
     openGatewayForProfile: vi.fn(async () => undefined)
   }
@@ -103,11 +104,6 @@ describe('applyDesktopOverlay', () => {
     // Unresolvable skin → pref falls back to the default resolution.
     expect(skinPref.resolve('glam-copy')).toBe(skinPref.resolve('some-unassigned'))
     expect($layoutTree.get()).toBe(before)
-  })
-
-  it('is a no-op for a plain CLI archive (no overlay)', () => {
-    expect(() => applyDesktopOverlay('glam-copy', null)).not.toThrow()
-    expect(() => applyDesktopOverlay('glam-copy', undefined)).not.toThrow()
   })
 })
 

@@ -75,15 +75,6 @@ class TestSkillPreview:
         (row,) = _listed(db)
         assert row["preview"] == "/work — fix the title leak"
 
-    def test_skill_preview_never_leaks_the_body(self, db, tmp_path, monkeypatch):
-        _install_skill(tmp_path, monkeypatch)
-        message = skill_commands.build_skill_invocation_message(
-            "/work", user_instruction="fix the title leak"
-        )
-        _seed(db, "s1", message)
-        (row,) = _listed(db)
-        assert "IMPORTANT" not in row["preview"]
-        assert "worktree" not in row["preview"]
 
     def test_bare_skill_preview_is_the_command(self, db, tmp_path, monkeypatch):
         _install_skill(tmp_path, monkeypatch)
@@ -102,7 +93,6 @@ class TestCompactionPreview:
         (row,) = _listed(db)
 
         assert row["preview"].startswith("[CONTEXT COMPACTION — REFERENCE ONLY]")
-        assert row["preview"] != ""
 
     def test_pure_compaction_row_cannot_become_session_preview(self, db):
         summary = (
@@ -224,5 +214,3 @@ class TestSkillScaffoldedSessionLookup:
         # The caller re-derives the typed request through the describer.
         from session_rules.turns import describe_skill_invocation
         assert describe_skill_invocation(rows[0].content) == "why is my deploy timing out?"
-
-

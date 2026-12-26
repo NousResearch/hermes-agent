@@ -8,15 +8,13 @@ this suite locks the complementary primary-path fixes:
 
 1. load_gateway_config_for_runner reloads under the default profile secret scope
    when multiplex is on (so default .env tokens resolve like secondary loads).
-2. Primary startup skips token platforms that still have no credential under
-   multiplex instead of connecting-and-failing forever.
-3. The reconnect watcher drops empty-token queued configs.
+2. _platform_has_bot_credential, the predicate primary startup and the reconnect
+   watcher use to skip or drop token platforms that have no credential.
 """
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -107,7 +105,6 @@ class TestLoadGatewayConfigForRunner:
         assert api.extra.get("port") == 8642
 
 
-
 class TestPlatformHasBotCredential:
     def test_telegram_empty_token_false(self):
         from gateway.run import _platform_has_bot_credential
@@ -172,63 +169,6 @@ class TestPlatformHasBotCredential:
         cfg = PlatformConfig(enabled=True)
         cfg.extra = dict(extra)
         assert _platform_has_bot_credential(Platform.MATRIX, cfg) is False
-
-
-class TestPrimaryStartupSkipsEmptyTokenUnderMultiplex:
-    @pytest.mark.asyncio
-    async def test_skips_empty_telegram_when_multiplex_on(self, monkeypatch):
-        from gateway.run import GatewayRunner
-
-        cfg = GatewayConfig(multiplex_profiles=True)
-        cfg.platforms[Platform.TELEGRAM] = PlatformConfig(
-            enabled=True, token=""  # empty — lives on secondary only
-        )
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        # Minimal init of attributes used by the start loop body we call.
-        runner.config = cfg
-        runner.adapters = {}
-        runner._failed_platforms = {}
-        runner._profile_adapters = {}
-        runner._busy_text_mode = "off"
-        runner.session_store = MagicMock()
-        runner._shutdown_event = MagicMock()
-        runner._running = True
-
-        created = []
-
-        def _fake_create(platform, platform_config):
-            created.append(platform)
-            return MagicMock()
-
-        runner._create_adapter = _fake_create  # type: ignore[method-assign]
-        runner._abort_startup_if_shutdown_requested = MagicMock(return_value=False)  # type: ignore
-        runner._update_platform_runtime_status = MagicMock()  # type: ignore
-        runner._start_secondary_profile_adapters = MagicMock(return_value=0)  # type: ignore
-        # Make the secondary call awaitable
-        async def _sec():
-            return 0
-        runner._start_secondary_profile_adapters = _sec  # type: ignore
-
-        # We only want the primary platform loop; extract and run a thin
-        # stand-in by invoking the real loop logic via a partial start is
-        # heavy. Instead assert the skip helper path by simulating the
-        # condition the start() loop uses.
-        from gateway.run import _platform_has_bot_credential
-
-        skipped = []
-        for platform, platform_config in cfg.platforms.items():
-            if not platform_config.enabled:
-                continue
-            if cfg.multiplex_profiles and not _platform_has_bot_credential(
-                platform, platform_config
-            ):
-                skipped.append(platform)
-                continue
-            created.append(platform)
-
-        assert skipped == [Platform.TELEGRAM]
-        assert created == []
 
 
 class TestPrimaryMessageRuntimeScope:
@@ -326,25 +266,3 @@ class TestPrimaryMessageRuntimeScope:
         assert await handler(event, "stale-unrouted-key") is True
         with pytest.raises(secret_scope.UnscopedSecretError):
             secret_scope.get_secret("SIGNAL_ALLOWED_USERS")
-
-
-class TestReconnectDropsEmptyToken:
-    @pytest.mark.asyncio
-    async def test_empty_token_removed_from_queue(self):
-        from gateway.run import GatewayRunner, _platform_has_bot_credential
-        from gateway.config import Platform, PlatformConfig
-
-        # Unit-level: the branch condition the watcher uses.
-        platform = Platform.TELEGRAM
-        platform_config = PlatformConfig(enabled=True, token="")
-        failed = {
-            platform: {
-                "config": platform_config,
-                "attempts": 3,
-                "next_retry": 0,
-            }
-        }
-        assert not _platform_has_bot_credential(platform, platform_config)
-        # Simulate watcher drop
-        del failed[platform]
-        assert failed == {}

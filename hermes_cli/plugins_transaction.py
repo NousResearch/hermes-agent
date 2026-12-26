@@ -80,15 +80,26 @@ def consent_turning_on(target: Path, staged: Path, manifest: dict, *, interactiv
             f"Update declined: the new version would turn '{name}' on. The installed plugin is unchanged.")
 
 
-def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *, interactive: bool) -> None:
+def _refresh_declared_dependencies(
+    target: Path,
+    staged: Path,
+    manifest: dict,
+    *,
+    interactive: bool,
+    assume_deps_consent: bool = False,
+) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
     New Python requirements install packages into the shared environment: install and
     reinstall prompt for that, so an update prompts too, and an unattended one (dashboard,
     ``plugins.auto_apply`` from the gateway) is REFUSED rather than consented on the user's
-    behalf. Publication replaces the whole tree, so a Node sidecar the user accepted earlier is
-    rebuilt in the staged copy when its package.json/lock moved (custom pulls copy a stale
-    node_modules; catalog re-pins clone without one).
+    behalf. *assume_deps_consent* (used by active ``tier: official`` catalog re-pins) skips that
+    refusal/prompt only when the plugin is already active; disabled or inactive installs and an
+    inactive plugin turning itself on (for example via ``kind: model-provider``) still require
+    consent. Publication replaces
+    the whole tree, so a Node sidecar the user accepted earlier is rebuilt in the staged copy
+    when its package.json/lock moved (custom pulls copy a stale node_modules; catalog re-pins
+    clone without one).
     """
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
@@ -118,6 +129,10 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
         return
+    # Defense-in-depth on was_active: callers only pass assume_deps_consent for active installs,
+    # and an inactive plugin flipping to kind: model-provider must still get consent.
+    if assume_deps_consent and was_active:
+        return
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
@@ -139,11 +154,13 @@ def update_plugin(
     carry_user_files: Callable[[Path], list[str]] | None = None,
     surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
     scan_notes: list[str] | None = None,
+    assume_deps_consent: bool = False,
 ) -> str:
     """Prepare a catalog re-pin or custom Git pull without changing the live tree.
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
-    the dashboard and the gateway's auto-apply pass False and get a refusal instead.
+    the dashboard and the gateway's auto-apply pass False and get a refusal instead unless
+    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins).
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before
@@ -247,7 +264,9 @@ def update_plugin(
                                  reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
                                  notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
-            _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
+            _refresh_declared_dependencies(
+                target, staged, manifest, interactive=interactive, assume_deps_consent=assume_deps_consent,
+            )
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")
             record["revision"] = revision

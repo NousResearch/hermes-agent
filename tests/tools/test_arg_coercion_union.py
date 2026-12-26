@@ -11,6 +11,7 @@ import json
 import pytest
 
 import model_tools
+import tools.connectors.tool  # registers the real manage_connections schema
 import tools.terminal_tool  # registers the real terminal schema
 from tools.arg_coercion import coerce_tool_args
 from tools.registry import registry
@@ -68,3 +69,13 @@ def test_type_less_union_coerces_like_the_equivalent_type_list(monkeypatch, prop
     monkeypatch.setattr(registry, "get_schema", lambda name: schema)
     got = coerce_tool_args("probe", {"p": raw})["p"]
     assert got == out and type(got) is type(out)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_json_string_in_a_string_or_object_union_is_decoded_unless_the_tool_is_strict(monkeypatch, strict):
+    target = {"name": "github", "mcp": True, "url": "https://example.test/mcp"}
+    encoded = json.dumps(target)
+    monkeypatch.setattr(registry.get_entry("manage_connections"), "strict_args", strict)
+    for connectors in ([encoded, "slack"], json.dumps([encoded, "slack"])):
+        got = coerce_tool_args("manage_connections", {"action": "install", "connectors": connectors})
+        assert got["connectors"] == [encoded if strict else target, "slack"]

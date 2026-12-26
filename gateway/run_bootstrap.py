@@ -21,7 +21,8 @@ def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
 
     On the event loop it held every local listener open but unanswered for the whole
     ``quick_check`` (minutes on a multi-GB ``state.db``), so local clients hung instead of being
-    refused. A daemon thread nothing waits on; it only appends the forensic exit-diag record.
+    refused. A daemon thread nothing waits on; it appends the forensic exit-diag record and, when the
+    only damage is in search indexes, rebuilds them in short transactions.
     """
     from agent.memory_provider import spawn_context_thread
     from gateway.lifecycle_ledger import STATE_DB_INTEGRITY_DEADLINE_S, run_deferred_integrity_check
@@ -29,6 +30,14 @@ def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
     spawn_context_thread(
         run_deferred_integrity_check, args=(evidence,),
         kwargs={"deadline_s": STATE_DB_INTEGRITY_DEADLINE_S}, name="state-db-integrity-check").start()
+
+
+def _start_search_index_rebuild_resume() -> None:
+    """After a clean exit, resume a search index rebuild an earlier life did not finish (after an unclean exit
+    the deferred scan does it). A daemon thread nothing waits on."""
+    from agent.memory_provider import spawn_context_thread
+    from gateway.lifecycle_ledger import resume_interrupted_search_index_rebuild
+    spawn_context_thread(resume_interrupted_search_index_rebuild, name="state-db-search-index-resume").start()
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -345,7 +354,9 @@ async def _start_gateway_start_control_socket(runner):
         )
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
+        from gateway.run_plugin_platforms import reconcile_plugin_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
+        from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
         from gateway.cron_fire import FIRE_VERB, RUN_NOW_VERB, cron_fire_verb, cron_run_now_verb
         from gateway.drain_control import RESTART_WAIT_REASON
@@ -353,6 +364,7 @@ async def _start_gateway_start_control_socket(runner):
 
         def _identify_runtime():
             payload = build_identify_payload()
+            payload.update(listener_identity(runner))
             payload.update({key: descriptor[key] for key in (
                 "instance_id", "runtime_protocol", "authority_epoch", "state", "api_origin",
                 "served_profiles", "parked_profiles", "capabilities") if key in descriptor})
@@ -488,6 +500,7 @@ async def _start_gateway_start_control_socket(runner):
                            # A platform saved by another process (dashboard, Desktop, `config set`)
                            # starts/restarts/stops now; the answer is each platform's live state.
                            "reconcile-platforms": reconcile_platforms_verb(runner, _main_loop),
+                           "reconcile-plugin-platforms": reconcile_plugin_platforms_verb(runner, _main_loop),
                            # The per-gateway relay secret exists only in this process: the dashboard
                            # mints Team Gateway link codes through it.
                            "relay-link": relay_link_verb,
@@ -497,14 +510,18 @@ async def _start_gateway_start_control_socket(runner):
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
                            RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
         _control_server.ticket_store = runner.session_ticket_store
+        _control_server.private_handlers["replace-listener"] = replace_listener_verb(runner, _main_loop)
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
         _control_server.resolve_handler = resolve_profile_handler(_identify_runtime)
         # The Webapp's verbs answer from the socket's first moment ("starting" until the listener
         # settles): a client polling a restarting gateway must never read "unknown verb" as a failure.
         from gateway.webapp_listener import register_control_verbs
+        from gateway.drain_control import drain_control_handlers
         from hermes_constants import get_hermes_home
-        register_control_verbs(runner, get_hermes_home(), server=_control_server)
+        home = get_hermes_home()
+        register_control_verbs(runner, home, server=_control_server)
+        _control_server.private_handlers.update(drain_control_handlers(home))
         if not await _control_server.start():
             _control_server = None
         else:
@@ -913,19 +930,12 @@ async def _start_gateway_listener_and_runner(
 
 
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
-    """MCP discovery, then ``runner.start()``. Returns the exit verdict when the process must end
+    """``runner.start()``, with MCP discovery beside it. Returns the exit verdict when the process must end
     before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
-    from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
-                             _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
-    # discover_mcp_tools() blocks up to 120s; on the loop thread it would freeze platform heartbeats.
-    try:
-        # MCP tool discovery — run in an executor so the asyncio event loop stays responsive even when a
-        # configured MCP server is slow or unreachable.  discover_mcp_tools() uses a blocking 120s wait
-        # internally; calling it from the loop thread would freeze platform heartbeats (Discord shard,
-        # Telegram polling) until it returned. See #16856.
-        await _discover_gateway_mcp_tools(runner.config)
-    except Exception:
-        logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
+    from gateway.run import (_resolve_gateway_exit_verdict, _shutdown_gateway_health_export,
+                             _shutdown_mcp_servers_nonblocking)
+    from gateway.run_mcp_startup import start_mcp_discovery
+    start_mcp_discovery(runner)
 
     try:
         success = await runner.start()
@@ -980,6 +990,8 @@ def _start_gateway_own_process_env() -> None:
     ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
     on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
     """
+    from gateway.systemd_scope import drop_inherited_oom_preference
+    drop_inherited_oom_preference()
     os.environ["HERMES_EXEC_ASK"] = "1"
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)
@@ -1003,7 +1015,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 async def _boot_platform_baseline(config: Optional[GatewayConfig]):
     """The launch home's platform files just before the start reads its config (none for a caller-supplied
     config, which the platform watcher never reconciles): the runner's watcher compares against these,
-    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    so an edit landing during the boot that follows is applied once it
     runs. A failed read leaves it to the runner's own, at its start."""
     if config is not None:
         return None
@@ -1182,6 +1194,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             return _early_verdict
         if _unclean_exit is not None:
             _start_deferred_state_db_integrity_check(_unclean_exit)
+        else:
+            _start_search_index_rebuild_resume()
 
         cron_stop, cron_provider, cron_thread, housekeeping_thread = (
             _start_gateway_start_cron_and_housekeeping(runner))

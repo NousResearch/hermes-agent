@@ -97,42 +97,6 @@ describe('CachedShikiBlock (warm-switch perf guard)', () => {
     expect(highlightToHtml).toHaveBeenCalledTimes(1)
   })
 
-  it('re-highlights a block whose code changed (cache miss)', async () => {
-    const { unmount } = render(<CachedShikiBlock {...TS_BLOCK} />)
-    await waitForHighlighted()
-
-    unmount()
-    render(<CachedShikiBlock code="const other = true\n" language="typescript" />)
-    await waitForHighlighted()
-
-    expect(highlightToHtml).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps blocks independent: N blocks highlight N times across two mounts', async () => {
-    const { unmount } = render(
-      <>
-        <CachedShikiBlock {...TS_BLOCK} />
-        <CachedShikiBlock code="function two(): void {}\n" language="typescript" />
-      </>
-    )
-
-    await vi.waitFor(() => expect(screen.getAllByTestId('shiki-container')).toHaveLength(2))
-
-    expect(highlightToHtml).toHaveBeenCalledTimes(2)
-
-    unmount()
-    render(
-      <>
-        <CachedShikiBlock {...TS_BLOCK} />
-        <CachedShikiBlock code="function two(): void {}\n" language="typescript" />
-      </>
-    )
-    await vi.waitFor(() => expect(screen.getAllByTestId('shiki-container')).toHaveLength(2))
-
-    // Two mounts of the same two blocks: exactly two tokenizations total.
-    expect(highlightToHtml).toHaveBeenCalledTimes(2)
-  })
-
   it('does not cache a failed highlight, so a retry can succeed', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 

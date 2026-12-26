@@ -9,11 +9,12 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused
+from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused, SteerTransfers
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._runtime import (
     _execution_rows,
     ADMISSION_PREFIX,
@@ -123,7 +124,8 @@ def _one_target(session_id, request_id, conn, *, client_key=True):
 
 def _retry_rewrite(holder, conn, rewrite):
     """The ``/retry`` rewrite inside the re-send's admission write: the carrier-aware rewind or the active-transcript
-    replacement, each refusing when the transcript changed since the plan was read."""
+    replacement, each refusing when the transcript changed since the plan was read. Both mark the replaced rows
+    removed, as ``/undo`` does: a deleted row would let its archived or parent copy show again."""
     try:
         if isinstance(rewrite, CarrierRewind):
             from ..conversation._store.mutation_transcript import rewind_in_transaction
@@ -134,7 +136,7 @@ def _retry_rewrite(holder, conn, rewrite):
         elif isinstance(rewrite, ActiveReplace):
             from ..conversation._store.messages import replace_messages_in_transaction
             replace_messages_in_transaction(holder, conn, rewrite.session_id, [dict(m) for m in rewrite.messages],
-                                            active_only=True, reject_active_turn_lease=True,
+                                            archive_dropped=True, reject_active_turn_lease=True,
                                             expected_active_ids=list(rewrite.expected_active_ids))
     except (AuthorityRefusal, sqlite3.OperationalError):
         raise  # gate refusals and writer contention keep their own handling
@@ -205,7 +207,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
 
 
 # A failed settlement: this owner's started claim becomes ``unknown``; a terminal or unknown row keeps its status.
-def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
+def _mark_unknown(holder, *, epoch, admission_id, generation, transfers: SteerTransfers | None = None):
     def write(conn):
         _epoch(conn, epoch)
         current = _admission(conn, admission_id)
@@ -219,6 +221,7 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')

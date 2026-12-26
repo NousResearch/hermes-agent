@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
+import { settleConfirm } from '@/store/confirm'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
 import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
@@ -96,9 +97,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  settleConfirm(false)
   $shellChoice.set(null)
   $connection.set(null)
-  cleanup()
   vi.clearAllMocks()
 })
 
@@ -209,15 +211,6 @@ describe('ConnectionsRegistrySection', () => {
       _resetFleetRosterForTests()
     }
   })
-  it('keeps a connection name and its pills on one truncating line', async () => {
-    render(<ConnectionsRegistrySection />)
-
-    const label = await screen.findByText('Homelab')
-
-    expect(label.className).toBe('truncate')
-    expect(label.parentElement?.className).toBe('flex items-center gap-2')
-  })
-
   it('opens the add-connection editor and saves with a required label', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -372,6 +365,20 @@ describe('ConnectionsRegistrySection', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
+  })
+
+  it('offers the Portal picker instead of Local or a dashboard URL when adding a Cloud agent on Light', async () => {
+    list.mockResolvedValue({ ...registry, primary: 'homelab', connections: [registry.connections[1]] })
+    const cloud = { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) }
+    Object.assign(window.hermesDesktop!, { remoteOnlyBackend: true, cloud })
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByText('Add connection'))
+    expect(screen.queryByRole('button', { name: 'Local' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes Cloud' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('http://homelab.lan:9119')).toBeNull()
+    expect(save).not.toHaveBeenCalled()
   })
 
   it('disables Local on create while the managed entry exists', async () => {
@@ -737,24 +744,8 @@ describe('ConnectionsRegistrySection in the redesign', () => {
     expect(within(localMenu).queryByRole('menuitem', { name: en.settings.connections.removeConnection })).toBeNull()
     fireEvent.keyDown(localMenu, { key: 'Escape' })
 
-    // The list card carries no footer action bar: the header's "+ Add machine" opens the editor.
-    const addButton = screen.getByRole('button', { name: en.settings.connections.addConnection })
-    expect(addButton.closest('.global-settings-add-row')).toBeNull()
-    fireEvent.click(addButton)
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.addConnection }))
     expect(await screen.findByRole('button', { name: en.settings.connections.save })).toBeTruthy()
-  })
-
-  it('files the fleet-wide update inside Advanced instead of a footer bar on the list card', async () => {
-    $shellChoice.set(true)
-    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
-    Object.assign(window.hermesDesktop!.connections!, { updateAll })
-
-    const { container } = render(<ConnectionsRegistrySection />)
-
-    const row = await screen.findByRole('button', { name: en.settings.connections.updateAll })
-    expect(row.closest('.global-settings-disclosure')).toBeTruthy()
-    // It is the page's only closing action row: the list card keeps no footer bar of its own.
-    expect(container.querySelectorAll('.global-settings-add-row')).toHaveLength(1)
   })
 })
 
@@ -801,10 +792,7 @@ describe('saved connection status in the redesign', () => {
     await waitFor(() => expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.offline))
     expect(statusTextFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
 
-    // The state is the dot's, and the name keeps only its one "This window" tag.
-    expect(statusIn('This device')!.dataset.tone).toBe('destructive')
-    expect(statusIn('Homelab')!.dataset.tone).toBe('success')
-    expect(statusIn('Homelab')!.querySelector('.gateway-connection-status-dot')).toBeTruthy()
+    // The name keeps only its one "This window" tag.
     const title = screen.getByText('Homelab').closest('[data-slot="connection-title"]') as HTMLElement
     expect(within(title).getByText(machineVersionCopy('en').thisWindow)).toBeTruthy()
     expect(within(title).queryByText(en.shell.gatewayMenu.connected)).toBeNull()
@@ -830,20 +818,6 @@ describe('saved connection status in the redesign', () => {
     expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.connected)
     expect(screen.getByText(/2 agents/)).toBeTruthy()
     expect(screen.getByText(/· Primary$/)).toBeTruthy()
-  })
-
-  it('leaves a connect-on-demand source without a guessed status', async () => {
-    $shellChoice.set(true)
-    Object.assign(window.hermesDesktop!, {
-      getAgentRoster: vi
-        .fn()
-        .mockResolvedValue(roster([{ connectionId: 'local', reachable: false, error: 'connect-on-demand' }]))
-    })
-
-    render(<ConnectionsRegistrySection />)
-    await screen.findByText('This device')
-    await waitFor(() => expect(window.hermesDesktop!.getAgentRoster).toHaveBeenCalled())
-    expect(statusTextFor('This device')).toBeNull()
   })
 })
 

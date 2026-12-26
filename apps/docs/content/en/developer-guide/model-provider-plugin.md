@@ -6,6 +6,11 @@ description: "How to build a model provider (inference backend) plugin for Herme
 
 # Building a Model Provider Plugin
 
+:::caution[Legacy native API]
+`register_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` or `plugin.model_provider(factory)` with [`ModelProvider`](./plugins/sdk/providers.md#model-provider) or [`ProviderProfile`](./plugins/sdk/provider-profile.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Model provider plugins declare an inference backend — an OpenAI-compatible endpoint, an Anthropic Messages server, a Codex-style Responses API, or a Bedrock-native surface — that Hermes can route `AIAgent` calls through. Every built-in provider (OpenRouter, Anthropic, GMI, DeepSeek, Nvidia, …) ships as one of these plugins. Third parties can add their own by dropping a directory under `$HERMES_HOME/plugins/model-providers/` with zero changes to the repo.
 
 :::tip
@@ -322,6 +327,8 @@ meaning says otherwise.
 | `save_device_login` | Persists the approved credential (core calls it in the session's agent scope) | `None` |
 | `model_setup_flow` | The provider's own `hermes model` step (credential prompt, catalog, persist) | `None` (generic flow for `auth_type`) |
 | `setup_reasoning_efforts` | Effort levels the setup picker offers for a model; `()` = no reasoning control | `None` (generic ladder) |
+| `request_timeout_seconds` | Default for `providers.<name>.request_timeout_seconds`; the user's setting wins | `None` |
+| `stale_timeout_seconds` | Default for `providers.<name>.stale_timeout_seconds`; the user's setting wins and a run budget caps it | `None` |
 | `fetch_account_usage()` | `/usage` snapshot when no built-in usage fetcher owns the provider | `None` |
 | `resolve_aux_model()` | Live cheap-model id for auxiliary tasks; cached, never raises | `""` (use `default_aux_model`) |
 | `get_hostname()` | Provider hostname for URL detection | `hostname`, else from `base_url` |
@@ -332,7 +339,7 @@ meaning says otherwise.
 | `build_client_kwargs_extras()` | OpenAI-client kwargs defaults (explicit settings win; no I/O) | `{}` |
 | `default_vision_model()` | Provider's default vision model id | `None` |
 | `get_model_context_length()` | Provider-qualified context bound; explicit user overrides win | `None` |
-| `get_usage_cost()` | `CostResult` from canonical usage (estimates are never `actual`) | `None` |
+| `get_usage_cost()` | `hermes_sdk.models.UsageCost` (or `CostResult`) from canonical usage (estimates are never `actual`) | `None` |
 | `get_max_tokens()` | Per-model max_tokens cap when the user set none | `default_max_tokens` |
 | `supported_reasoning_efforts()` | Effort vocabulary for a model: `None` unknown, `()` none, tuple = clamp; no I/O | `None` |
 | `api_mode_for_model()` | Wire this provider serves a model on; `api_key` given only at resolution time | `None` (static `api_mode`) |
@@ -416,7 +423,8 @@ output budget.
 ## Account usage
 
 Model-provider plugins can provide account or plan usage to `/usage` by
-overriding `ProviderProfile.fetch_account_usage`. Import and return the shared
+overriding `ProviderProfile.fetch_account_usage`. Return a
+`hermes_sdk.models.AccountUsage`, or the shared
 `agent.account_usage.AccountUsageSnapshot` (with any `AccountUsageWindow`
 entries); do not format output in the plugin. Returning `None`, or raising an
 exception, leaves `/usage` empty just as it does for providers without usage
@@ -536,7 +544,7 @@ Native clients may persist private assistant replay in `reasoning_details` with 
 
 Providers may override `get_model_context_length(model)` with a qualified positive token bound, or return `None` for the existing lookup chain. Explicit configuration and endpoint-scoped overrides take precedence; the provider bound is consulted before generic caches and HTTP probes. Do not confuse a catalog maximum with an account entitlement.
 
-For a nonstandard cost surface, `get_usage_cost(model, usage)` may return an `agent.usage_pricing.CostResult`, or `None` for normal pricing. `usage` is a `CanonicalUsage` whose `raw_usage` retains response metadata when available. Classify native list-price totals as `estimated`, never `actual` or `included`; missing invoice information is not proof of zero charges. The default hooks return `None`, preserving existing providers.
+For a nonstandard cost surface, `get_usage_cost(model, usage)` may return a `hermes_sdk.models.UsageCost`, an `agent.usage_pricing.CostResult`, or `None` for normal pricing. `usage` is a `CanonicalUsage` whose `raw_usage` retains response metadata when available. Classify native list-price totals as `estimated`, never `actual` or `included`; missing invoice information is not proof of zero charges. The default hooks return `None`, preserving existing providers.
 
 ## Hook reference examples
 

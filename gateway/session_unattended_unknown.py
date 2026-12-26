@@ -192,22 +192,32 @@ async def unknown_refusal_cleared(authority, ref, rechecked) -> tuple[bool, bool
     settled here, or when the refusal is already stale (boot or a redelivery settled the turn between
     the claim and this read: no admission is ``unknown`` any more), retried once. A real current hold
     (an unknown row, or an unknown worker, which refuses the retry again) keeps the pause."""
+    live = authority.sessions[ref.session_id]
+    live.rescan = False
     if await settle_unattended_unknown(authority, ref):
         return True, rechecked
-    if not rechecked and not await unknown_admission_current(authority, ref):
+    if rechecked:
+        return False, True
+    if not await unknown_admission_current(authority, ref):
         return True, True
-    return False, rechecked
+    # That read ran off the loop. A /discard that committed meanwhile only set ``rescan`` on this
+    # running drain, so a wake gets one last read on the loop, with nothing between it and the pause.
+    if live.rescan and not _any_unknown(authority, ref):
+        return True, True
+    return False, False
+
+
+def _any_unknown(authority, ref) -> bool:
+    from gateway.session_persistence import authority_persistence
+    return any(record.status == 'unknown'
+               for record in authority_persistence(authority).admissions.list(session_id=ref.session_id))
 
 
 async def unknown_admission_current(authority, ref) -> bool:
     """Whether an admission on *ref* is still ``unknown`` right now (re-read before a drain pauses on
     an ``unknown_execution`` refusal that a concurrent settlement may already have made stale)."""
     import asyncio
-
-    from gateway.session_persistence import authority_persistence
-    store = authority_persistence(authority)
-    rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
-    return any(record.status == 'unknown' for record in rows)
+    return await asyncio.to_thread(_any_unknown, authority, ref)
 
 
 async def settle_unattended_unknown(authority, ref) -> bool:

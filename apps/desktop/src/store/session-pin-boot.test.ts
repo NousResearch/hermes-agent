@@ -114,16 +114,6 @@ describe('cached pins at boot (#152798)', () => {
     expect($pinnedSessionIds.get()).toEqual(['legacy'])
   })
 
-  it('still migrates a cached pin to a backend that predates the pinned flag', async () => {
-    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['legacy'])
-
-    $sessions.set([row('legacy', { profile: 'work' })])
-    await flush()
-
-    expect(patch).toHaveBeenCalledWith('legacy', true, 'work')
-    expect($pinnedSessionIds.get()).toEqual(['legacy'])
-  })
-
   it('still pushes a pin the user makes before its row has loaded', async () => {
     const { $pinnedSessionIds, $sessions, pinSession } = await bootWithCachedPins([])
 

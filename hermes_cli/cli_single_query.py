@@ -515,6 +515,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             len(seeded_query or ""), len(seeded_images),
         )
         cli._seeded_first_message = _SeededQueryMessage(seeded_query, seeded_images)
+        from hermes_cli.cli_typeahead import keep_as_draft
+        keep_as_draft()  # that message's turn is running when the prompt appears
         return cli.run()
     cli._single_query_mode = True  # agent waits the full MCP cold-start before its only tool snapshot
     # No PluginManager._cli_ref (#67597): the turn's plugin tools run in the gateway, and this process

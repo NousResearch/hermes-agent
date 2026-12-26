@@ -2,12 +2,14 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -88,7 +90,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -682,6 +684,106 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'>
+
+/** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
+ *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
+ *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
+function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
+  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
+}
+
+function SessionRowActionsButton({
+  actions,
+  ambiguous,
+  menu,
+  pinned,
+  title
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  menu: ReturnType<typeof useRowMenuPlacement>
+  pinned: boolean
+  title: string
+}) {
+  const { t } = useI18n()
+
+  if (ambiguous && !pinned) {
+    return null
+  }
+
+  const trigger = (
+    <TooltipTrigger asChild>
+      <Button
+        aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+        className="portal-row-action"
+        ref={menu.triggerRef}
+        size="icon-xs"
+        variant="ghost"
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+    </TooltipTrigger>
+  )
+
+  return (
+    <Tooltip>
+      {ambiguous ? (
+        <ActionsMenu
+          {...menu.placement}
+          ariaLabel={t.sidebar.row.sessionActions}
+          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+          onOpenChange={menu.onOpenChange}
+        >
+          {trigger}
+        </ActionsMenu>
+      ) : (
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          {trigger}
+        </SessionActionsMenu>
+      )}
+      <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** A normal row keeps its full menu; a pinned twin keeps the Unpin-only one; an unpinned twin is
+ *  wrapped in nothing, so a right-click falls through to the app (HADESK-608, HADESK-1258). */
+function SessionRowMenuWrapper({
+  actions,
+  ambiguous,
+  children,
+  pinned
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  children: ReactNode
+  pinned: boolean
+}) {
+  const { t } = useI18n()
+
+  if (!ambiguous) {
+    return <SessionContextMenu {...actions}>{children}</SessionContextMenu>
+  }
+
+  if (!pinned) {
+    return <>{children}</>
+  }
+
+  return (
+    <ActionsContextMenu
+      ariaLabel={t.sidebar.row.sessionActions}
+      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+    >
+      {children}
+    </ActionsContextMenu>
+  )
+}
+
+function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolean): boolean {
+  return !ambiguous || (pinned && hasPinMenu)
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -921,7 +1023,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions={rowShowsActions(ambiguous, pinned, Boolean(pin.menu)) ? '' : undefined}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
@@ -931,32 +1033,24 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      <SessionRowActionsButton
+        actions={actions}
+        ambiguous={ambiguous}
+        menu={menu}
+        pinned={pinned}
+        title={title}
+      />
     </div>
   )
 
-  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
-  // still resolve the id into that owner before mutating, so offering them could delete/rename the
-  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
-  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
-  return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+  // `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner, and folds the routes
+  // to one gateway into one machine, so a search hit for the local row it shadows — or a chat listed
+  // through an SSH connection and a direct one — is never miscast as a twin (HADESK-608, HADESK-1258).
+  return (
+    <SessionRowMenuWrapper actions={actions} ambiguous={ambiguous} pinned={pinned}>
+      {item}
+    </SessionRowMenuWrapper>
+  )
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,

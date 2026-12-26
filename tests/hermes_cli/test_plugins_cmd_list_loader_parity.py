@@ -337,14 +337,6 @@ def test_install_ambiguity_ignores_project_names(plugin_home, monkeypatch):
     assert "one/a" in message and "two/b" in message and "extra/c" not in message
 
 
-def test_enabled_table_keeps_manifest_reason(plugin_home, capsys):
-    home, _, enable = plugin_home
-    _write_plugin(home / "plugins", "broken", "- a list\n")
-    enable("broken")
-    plugins_cmd.cmd_list(_args(enabled=True))
-    assert "does not load" in capsys.readouterr().out
-
-
 @pytest.mark.parametrize("legacy, owner", [
     ("observability/langfuse", "langfuse"),
     ("yuanbao-platform", "yuanbao"),

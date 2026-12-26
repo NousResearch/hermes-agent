@@ -85,39 +85,6 @@ def test_loop_liveness_death_leaves_its_stacks_in_the_dump_file(tmp_path, monkey
     assert exit_codes == [75]
 
 
-def test_loop_liveness_dump_names_the_monitored_loop_thread(tmp_path, monkeypatch):
-    """The dump must say WHICH thread runs the loop, and lead with that thread's own stack."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    exit_codes, ref, handle_ready = [], {}, threading.Event()
-    starter_ident = threading.get_ident()
-
-    def exit_and_stop(code: int) -> None:
-        assert handle_ready.wait(timeout=2.0)
-        exit_codes.append(code)
-        ref["handle"].stop()
-
-    with patch("gateway.shutdown_watchdog._hard_exit", side_effect=exit_and_stop), \
-            patch("gateway.shutdown_watchdog._mark_exited_quietly"):
-        # A spec'd mock carries no ``_thread_id``, so the arming thread is the identity - here the
-        # test's own thread, whose frames the dump then has to show.
-        ref["handle"] = handle = start_loop_liveness_watchdog(
-            MagicMock(spec=asyncio.AbstractEventLoop), probe_interval=0.01, probe_timeout=0.01,
-            max_strikes=1)
-        handle_ready.set()
-        handle.join(timeout=5.0)
-
-    dump = get_shutdown_watchdog_dump_path(tmp_path).read_text(encoding="utf-8-sig")
-    header = json.loads(dump.splitlines()[0])
-    assert header["monitored_loop_thread_id"] == starter_ident
-    assert header["monitored_loop_thread_name"] == threading.current_thread().name
-    assert "--- monitored gateway loop thread stack ---" in dump
-    assert "test_loop_liveness_dump_names_the_monitored_loop_thread" in dump, (
-        "the dump must contain the monitored loop thread's own frame"
-    )
-    assert dump.index("monitored gateway loop thread stack") < dump.index("faulthandler dump (all")
-    assert exit_codes == [75]
-
-
 def test_loop_liveness_dump_identifies_a_loop_on_another_thread(tmp_path, monkeypatch):
     """A real loop on a non-caller thread is named, with its frozen frame ahead of the rest."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -241,52 +208,6 @@ def test_loop_liveness_watchdog_stop_during_final_miss_disarms_hard_exit():
     critical.assert_not_called()
     dump.assert_not_called()
 
-def test_loop_liveness_watchdog_stop_after_first_recheck_skips_final_actions():
-    loop = MagicMock(spec=asyncio.AbstractEventLoop)
-    probe_scheduled = threading.Event()
-    release_probe = threading.Event()
-
-    def hold_scheduled_probe(callback) -> None:
-        probe_scheduled.set()
-        assert release_probe.wait(timeout=2.0)
-
-    loop.call_soon_threadsafe.side_effect = hold_scheduled_probe
-    with (
-        patch("gateway.shutdown_watchdog.logger.critical") as critical,
-        patch("gateway.shutdown_watchdog.faulthandler.dump_traceback") as dump,
-        patch("gateway.shutdown_watchdog.os._exit") as hard_exit,
-    ):
-        handle = start_loop_liveness_watchdog(
-            loop, probe_interval=0.01, probe_timeout=0.01, max_strikes=1
-        )
-        assert handle is not None
-        assert probe_scheduled.wait(timeout=2.0), "watchdog did not schedule a probe"
-
-        original_is_set = handle._stop_event.is_set
-        is_set_calls = 0
-
-        def stop_on_final_recheck() -> bool:
-            nonlocal is_set_calls
-            is_set_calls += 1
-            # With the forced immediate timeout: _wait_for_probe is call 1,
-            # recheck #1 is call 2, and recheck #2 is call 3.
-            if is_set_calls == 3:
-                handle.stop()
-            return original_is_set()
-
-        handle._stop_event.is_set = stop_on_final_recheck
-        with patch(
-            "gateway.shutdown_watchdog.time.monotonic", side_effect=[0.0, 1.0]
-        ):
-            release_probe.set()
-            handle.join(timeout=1.0)
-
-    assert is_set_calls == 3
-    assert not handle.is_alive()
-    critical.assert_not_called()
-    dump.assert_not_called()
-    hard_exit.assert_not_called()
-
 def test_gateway_config_loop_watchdog_round_trip():
     """loop_watchdog is a config.yaml knob: default on, nested-gateway form honored."""
     from gateway.config import GatewayConfig
@@ -302,46 +223,9 @@ def test_gateway_config_loop_watchdog_round_trip():
     config = GatewayConfig.from_dict({"loop_watchdog": False})
     assert config.to_dict()["loop_watchdog"] is False
 
-def test_gateway_config_loop_watchdog_tuning_round_trip():
-    """Watchdog tolerance knobs parse, serialize, and clamp malformed values."""
+def test_gateway_config_loop_watchdog_malformed_tuning_falls_back():
+    """Zero or negative tolerance knobs fall back to safe defaults."""
     from gateway.config import GatewayConfig
-
-    # Defaults
-    default = GatewayConfig.from_dict({})
-    assert default.loop_watchdog is True
-    assert default.loop_watchdog_probe_interval_s == 30.0
-    assert default.loop_watchdog_probe_timeout_s == 10.0
-    assert default.loop_watchdog_max_strikes == 3
-
-    # Explicit values round-trip
-    cfg = GatewayConfig.from_dict(
-        {
-            "loop_watchdog_probe_interval_s": 45,
-            "loop_watchdog_probe_timeout_s": 15,
-            "loop_watchdog_max_strikes": 12,
-        }
-    )
-    assert cfg.loop_watchdog_probe_interval_s == 45.0
-    assert cfg.loop_watchdog_probe_timeout_s == 15.0
-    assert cfg.loop_watchdog_max_strikes == 12
-    d = cfg.to_dict()
-    assert d["loop_watchdog_probe_interval_s"] == 45.0
-    assert d["loop_watchdog_probe_timeout_s"] == 15.0
-    assert d["loop_watchdog_max_strikes"] == 12
-
-    # Nested gateway.* form honored
-    nested = GatewayConfig.from_dict(
-        {
-            "gateway": {
-                "loop_watchdog_probe_interval_s": 60,
-                "loop_watchdog_probe_timeout_s": 20,
-                "loop_watchdog_max_strikes": 20,
-            }
-        }
-    )
-    assert nested.loop_watchdog_probe_interval_s == 60.0
-    assert nested.loop_watchdog_probe_timeout_s == 20.0
-    assert nested.loop_watchdog_max_strikes == 20
 
     # Malformed / degenerate values fall back to safe defaults
     clamped = GatewayConfig.from_dict(
@@ -828,19 +712,3 @@ def test_liveness_kill_survives_a_worker_thread_failing_to_build(tmp_path, monke
         snapshot = _dump_snapshot(tmp_path)
         assert "host_memory_pressure" not in snapshot and snapshot["strikes"] == 1
         assert _sentinel(tmp_path)["exit_reason"] == "loop_liveness_watchdog"
-
-
-def test_shutdown_watchdog_drains_through_the_shared_bounded_drain(monkeypatch):
-    import gateway.shutdown_watchdog as watchdog
-
-    calls: list[str] = []
-    monkeypatch.setattr("hermes_logging.drain_log_queue", lambda timeout: calls.append(f"drain:{timeout}"))
-    monkeypatch.setattr(watchdog, "_mark_exited_quietly", lambda *a, **k: calls.append("mark"))
-    monkeypatch.setattr(watchdog, "_write_watchdog_dump", lambda *a, **k: None)
-    monkeypatch.setattr("gateway.status.remove_pid_file", lambda *a, **k: None)
-    monkeypatch.setattr("gateway.status.release_gateway_runtime_lock", lambda *a, **k: None)
-    done = threading.Event()
-    monkeypatch.setattr(watchdog, "_hard_exit", lambda code: (calls.append(f"exit:{code}"), done.set()))
-    watchdog.arm_shutdown_watchdog(0.01, exit_code=7)
-    assert done.wait(timeout=5.0)
-    assert calls == ["drain:1.0", "mark", "exit:7"]

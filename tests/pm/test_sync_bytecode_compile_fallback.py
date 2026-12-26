@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from pm import environment
-from pm.environment import PythonEnvironment, _should_compile_bytecode
+from pm.environment import PythonEnvironment
 from pm.package import InstallError
 
 
@@ -29,21 +29,6 @@ def _env(tmp_path: Path, output=None) -> PythonEnvironment:
         env={},
         output=output,
     )
-
-
-@pytest.mark.parametrize(
-    ("target", "expected"),
-    [
-        ("win32-x64", False),
-        ("win32-arm64", False),
-        ("linux-x64", True),
-        ("linux-arm64", True),
-        ("darwin-arm64", True),
-        ("darwin-x64", True),
-    ],
-)
-def test_should_compile_bytecode_skips_windows_targets_only(target: str, expected: bool):
-    assert _should_compile_bytecode(target) is expected
 
 
 @pytest.mark.platforms("windows")

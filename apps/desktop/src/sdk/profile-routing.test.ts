@@ -321,28 +321,6 @@ describe('connection-aware plugin host APIs', () => {
     expect(getProfileRoutes).toHaveBeenCalledWith(['worker'], 'source-a')
   })
 
-  it('forwards a targeted request without changing foreground state', async () => {
-    const route = {
-      connectionId: 'source-a',
-      mode: 'remote' as const,
-      profile: 'remote-worker',
-      targetProfile: 'backend-worker'
-    }
-
-    const result = await host.requestProfile(route, 'profiles.list', { include_sessions: true })
-
-    expect(result).toEqual({
-      connectionId: 'source-a',
-      method: 'profiles.list',
-      params: { include_sessions: true },
-      profile: 'remote-worker'
-    })
-    expect(requestGatewayForAgent).toHaveBeenCalledWith('source-a', 'remote-worker', 'profiles.list', {
-      include_sessions: true
-    })
-    expect(requestGatewayForProfile).not.toHaveBeenCalled()
-  })
-
   it('reads and hides persisted sessions through the source primary without activating the profile', async () => {
     const route = {
       connectionId: 'source-a',

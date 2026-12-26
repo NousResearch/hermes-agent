@@ -1,12 +1,14 @@
 name: hermes-evolution
 title: Hermes Evolution
 repo: https://github.com/nanan00/hermes-evolution
-sha: 68c7b676198a072a038e8f64000a5859095df11e
-version: "1.0.0"
+sha: 826dba8c250500d058b64385c30af8e6c6d643f0
+version: "1.1.0"
 description: >-
   Compare paired baseline, general, domain and composed skill trial results.
   Flags lost passes and editor gains dropped during composition, even when the
   overall score improves. Requires a stable held-out gain for human review.
+  Optionally checks every grade against separate, supplied observation IDs and
+  verdicts. Checks coverage and agreement, not authenticity.
   Disclosure — the tool accepts pregraded JSON in the conversation. No agent
   launches, automatic edits, network calls or tool persistence. A separate
   user-run CLI can grade local text outputs and optionally save report metadata

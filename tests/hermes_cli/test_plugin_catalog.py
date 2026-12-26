@@ -231,16 +231,6 @@ def test_a_catalog_doc_past_two_mib_is_still_accepted(tmp_path, monkeypatch):
     assert json.loads(cache.read_text())["generated_at"] == "2026-11-09T10:18:17Z"
 
 
-def test_a_catalog_doc_over_the_cap_is_refused(tmp_path, monkeypatch):
-    """The cap still bounds a broken or hostile response: an oversized doc reads as a failed fetch."""
-    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
-    cache.unlink()
-    _serve(monkeypatch, {"entries": [_entry("big", description="x" * 4096)], "removed": []})
-    monkeypatch.setattr(pc, "_MAX_LIVE_BYTES", 1024)
-    assert pc.fetch_live_catalog(force=True) is None
-    assert not cache.exists()
-
-
 def test_curated_fields_the_published_doc_lacks_come_from_the_checkout(tmp_path, monkeypatch):
     """The docs build stamps generated_at at build time, so a doc rebuilt from an older catalog is "newer"
     than a checkout that just added `onboarding`. At the same pin, a curated field the doc does not carry

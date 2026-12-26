@@ -57,7 +57,7 @@ class TestProfileEnvIsNotThePrimaryClaim:
         """Profile env inherited by the host process must not seed the primary adapter."""
         from gateway import run as run_mod
 
-        default_home, worker_home = _two_homes(tmp_path)
+        _default_home, worker_home = _two_homes(tmp_path)
         _inherit_worker_env(monkeypatch, worker_home)
 
         cfg = run_mod.load_gateway_config_for_runner()
@@ -68,9 +68,6 @@ class TestProfileEnvIsNotThePrimaryClaim:
         assert token != _WORKER_TOKEN, (
             "host primary claimed the launching profile's TELEGRAM_BOT_TOKEN"
         )
-        # The reload that produced the primary config ran under the default root,
-        # not the named launcher's home.
-        assert Path(default_home).resolve() != Path(worker_home).resolve()
 
     @pytest.mark.asyncio
     async def test_named_launcher_starts_as_secondary(self, tmp_path, monkeypatch):

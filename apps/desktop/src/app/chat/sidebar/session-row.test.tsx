@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as ProfileTagModule from '@/app/chat/profile-tag'
 import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
-import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
 import type * as Time from '@/lib/time'
@@ -16,7 +15,6 @@ import type * as ComposerStatusStore from '@/store/composer-status'
 import { $sidebarRowMeta } from '@/store/layout'
 import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
-import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
@@ -70,8 +68,7 @@ vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // component does. This file exercises the actual production component so a
 // regression in its ref/prop forwarding fails here again.
 // Only `sessionTitle` is overridden (makeSession fakes a bare `title` the real
-// one wouldn't read); the rest of the module is genuine so the arc test can
-// build session state with the same factory the app uses.
+// one wouldn't read); the rest of the module is genuine.
 const sessionTitle = vi.fn((s: SessionInfo) => (s as unknown as { title: string }).title)
 
 vi.mock('@/lib/chat-runtime', async importOriginal => {
@@ -182,29 +179,6 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
     />
   )
 
-// HADESK-284 removes the `.arc-border.arc-row` border sweep from sidebar rows everywhere.
-describe('SidebarSessionRow running indicator', () => {
-  afterEach(() => {
-    clearAllSessionStates()
-  })
-
-  const arc = (container: HTMLElement) => container.querySelector('.arc-row')
-
-  it('paints no arc for a settled session', () => {
-    const { container } = renderRow(makeSession({ title: 'Settled' }))
-
-    expect(arc(container)).toBeNull()
-  })
-
-  it('paints no arc even while the session is running', () => {
-    publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
-
-    const { container } = renderRow(makeSession({ title: 'Running' }))
-
-    expect(arc(container)).toBeNull()
-  })
-})
-
 describe('SidebarSessionRow', () => {
   afterEach(() => {
     vi.useRealTimers()
@@ -282,13 +256,6 @@ describe('SidebarSessionRow', () => {
     renderRow(makeSession({ archived: true, title: 'Archived row' }))
 
     expect(menuProps).toHaveBeenCalledWith(expect.objectContaining({ archived: true }))
-  })
-
-  it('forwards the non-archived state to the row menu', () => {
-    menuProps.mockClear()
-    renderRow(makeSession({ title: 'Live row' }))
-
-    expect(menuProps).toHaveBeenCalledWith(expect.objectContaining({ archived: false }))
   })
 })
 

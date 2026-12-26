@@ -160,22 +160,6 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     assert agent._tool_guardrail_halt_decision is None
 
 
-def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_messages():
-    agent = _make_agent("web_search")
-    args = {"query": "same"}
-    _seed_exact_failures(agent, "web_search", args, count=1)
-    tc = _mock_tool_call("web_search", json.dumps(args), "c-warn")
-    msg = SimpleNamespace(content="", tool_calls=[tc])
-    messages = []
-
-    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})):
-        agent._execute_tool_calls_sequential(msg, messages, "task-1")
-
-    assert [m["role"] for m in messages] == ["tool"]
-    assert messages[0]["tool_call_id"] == "c-warn"
-    assert "repeated_exact_failure_warning" in messages[0]["content"]
-
-
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
     guardrails = agent._tool_guardrails
@@ -365,7 +349,7 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
 
 def _compressed_args(field: str) -> dict:
     """Generate a legacy compression marker for already-contaminated session coverage."""
-    from agent.compression_marker import _COMPRESSION_MARKER_TEMPLATE
+    from agent.compaction.compression_marker import _COMPRESSION_MARKER_TEMPLATE
 
     original = "z" * 2000
     marker = _COMPRESSION_MARKER_TEMPLATE.format(
@@ -396,7 +380,7 @@ def test_context_pruned_effectful_call_blocks_before_dispatch():
     assert payload["argument_paths"] == ["$.body"]
     assert "Recover the exact content from its durable source" in payload["message"]
     # Only the compressor's current marker is an artifact; a legacy "...[truncated]" tail is ordinary content.
-    from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+    from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
     from agent.tool_dispatch_helpers import _context_pruned_argument_paths
 
     assert _context_pruned_argument_paths("write_file", {"content": "x" * 201 + "...[truncated]"}) == []

@@ -192,7 +192,7 @@ def _committed_receipts(prefix: str) -> dict[str, dict]:
     return committed
 
 
-def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
+def _stage(receipt: dict, selected: dict[str, Path], *, keep_staged: bool = False) -> dict:
     """Publish completion only after every artifact upload succeeds.
 
     The receipt is the commit point. Files no published receipt names are leftovers of an
@@ -206,6 +206,10 @@ def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
     if own == receipt:
         print(f"handoff: {prefix}{receipt_name(receipt['name'])} already published with these bytes")
         return receipt
+    if own is not None and keep_staged:
+        validate_receipt(own, receipt["tag"], receipt["commit"], receipt["name"])
+        print(f"handoff: {prefix}{receipt_name(receipt['name'])} already published; keeping its files")
+        return own
     if own is not None:
         raise ValueError(f"Release handoff {prefix}{receipt_name(receipt['name'])} is already published "
                          "with different files; stage a new attempt instead")
@@ -236,13 +240,15 @@ def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
     return receipt
 
 
-def stage(tag: str, commit: str, name: str, root: Path, includes: list[str]) -> dict:
+def stage(tag: str, commit: str, name: str, root: Path, includes: list[str], *, keep_staged: bool = False) -> dict:
+    """Stage tagged artifacts. ``keep_staged`` keeps what an earlier run of the claim staged as
+    ``name``: a retried diagnostic build has other bytes, and only its smoke needs to run again."""
     validate_identity(tag, commit, name)
     selected = _select_files(root, includes)
     receipt = {"schema": 1, "tag": tag, "commit": commit, "name": name,
                "files": _receipt_file_rows(selected)}
     validate_receipt(receipt, tag, commit, name)
-    return _stage(receipt, selected)
+    return _stage(receipt, selected, keep_staged=keep_staged)
 
 
 def stage_commit_build(commit: str, name: str, root: Path, includes: list[str]) -> dict:
@@ -451,10 +457,14 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--name", action="append", required=True)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--include", action="append")
+    parser.add_argument("--keep-staged", action="store_true",
+                        help="Stage only: keep the files this tag and name already staged instead of refusing new bytes")
     parser.add_argument("--public-base", help="Fetch from the public archive without R2 credentials")
     args = parser.parse_args(argv)
     if args.public_base is not None and args.command != 'fetch':
         parser.error('--public-base is only supported for fetch')
+    if args.keep_staged and (args.command != 'stage' or args.channel_request or args.commit_build):
+        parser.error('--keep-staged is only supported for staging a tag')
     if args.channel_request:
         request = json.loads(args.channel_request.read_text(encoding="utf-8-sig"))
         # One-dispatch runs export HERMES_PAYLOAD_TAG/HERMES_BUILD_COMMIT to
@@ -488,7 +498,7 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "stage":
         if len(args.name) != 1 or not args.include:
             parser.error("stage needs one name and at least one include pattern")
-        stage(args.tag, args.commit, args.name[0], args.root, args.include)
+        stage(args.tag, args.commit, args.name[0], args.root, args.include, keep_staged=args.keep_staged)
     else:
         fetch(args.tag, args.commit, args.name, args.root, args.include, public_base=args.public_base)
 

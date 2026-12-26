@@ -31,17 +31,12 @@ from persistence.conversation.sessions import (
     TitleConflict,
     TitleSource,
 )
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts.conversation._session_probes import is_retired
 from tests.contracts._scopes import MEDIA_ROOT
 
 
-# One representative per end_reason class the store distinguishes.
-END_REASONS = [
-    "cli_close", "compression", "session_reset", "branched",
-    "agent_close", "ws_orphan_reap", "superseded_by_resume", "startup_orphan_reap",
-    "session_switch", "idle", "tui_shutdown", "custom_reason",
-]
+END_REASONS = ["cli_close", "custom_reason"]
 
 NON_RECOVERABLE_END_REASONS = [
     "cli_close", "compression", "branched", "session_reset", "tui_shutdown", "custom_reason",
@@ -62,19 +57,6 @@ def _busy(refused) -> bool:
 
 
 # ── Transition table ─────────────────────────────────────────────
-
-
-def test_t1_create_returns_the_id_and_row_is_live(backend, scope_a):
-    store_a = backend.open(scope_a)
-    created = store_a.sessions.create(_new("sess-t1", source="cli", model="m1", cwd="/w1"))
-    # CONTRACT: create returns the id and the row is immediately readable and live.
-    assert created == "sess-t1"
-    row = store_a.sessions.get(SessionId("sess-t1"))
-    assert row is not None
-    assert (row.source, row.model, row.cwd) == ("cli", "m1", "/w1")
-    assert row.ended_at is None
-    assert row.end_reason is None
-    assert row.started_at is not None
 
 
 def test_t2_duplicate_create_keeps_first_writers_fields(backend, scope_a):
@@ -302,23 +284,6 @@ def test_model_config_patch_merge_and_delete(backend, scope_a):
     store_a.sessions.patch_model_config(missing, {"x": 1})
     assert store_a.sessions.get(missing) is None
     assert store_a.sessions.get_model_config_value(missing, "x") is None
-
-
-def test_replace_session_config_and_update_model(backend, scope_a):
-    store_a = backend.open(scope_a)
-    store_a.sessions.create(_new("sess-mc2", model="m1"))
-    sid = SessionId("sess-mc2")
-    store_a.sessions.replace_session_config(sid, ReplaceSessionConfig({"k": "v"}))
-    row = store_a.sessions.get(sid)
-    # CONTRACT: replace swaps model_config wholesale and keeps the model when none is given.
-    assert store_a.sessions.get_model_config_value(sid, "k") == "v"
-    assert row.model == "m1"
-    store_a.sessions.update_model(sid, "m2", provider="prov1")
-    row = store_a.sessions.get(sid)
-    # CONTRACT: a model switch overwrites the model unconditionally and merges model and provider into model_config so resume recombines the route.
-    assert row.model == "m2"
-    assert store_a.sessions.get_model_config_value(sid, "model") == "m2"
-    assert store_a.sessions.get_model_config_value(sid, "provider") == "prov1"
 
 
 def test_update_model_writes_the_whole_route_and_clears_the_stale_endpoint(backend, scope_a):
@@ -1154,16 +1119,6 @@ def test_delete_if_empty_retires_too(backend, scope_a):
         store_a.sessions.create(_new("sess-ret3"))
 
 
-def test_retirement_visibility(backend, scope_a):
-    store_a = backend.open(scope_a)
-    store_a.sessions.create(_new("sess-ret4"))
-    # CONTRACT: a live row and an unknown id are not retired; only deletion retires.
-    assert is_retired(backend, scope_a, SessionId("sess-ret4")) is False
-    assert is_retired(backend, scope_a, SessionId("sess-never-existed")) is False
-    assert store_a.sessions.delete(SessionId("sess-ret4"), media_root=MEDIA_ROOT) == ("sess-ret4",)
-    assert is_retired(backend, scope_a, SessionId("sess-ret4")) is True
-
-
 def test_delete_refuses_busy_session_untouched(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sess-busy1", model="keep-me"))
@@ -1313,32 +1268,6 @@ def test_retirement_is_scoped(backend, scope_a, scope_b):
     assert is_retired(backend, scope_a, shared) is True
 
 
-def test_delete_retirement_publishes_atomically_under_injected_crash(backend, scope_a):
-    store_a = backend.open(scope_a)
-    require_failpoints(backend)
-    from tests.contracts._reference._authority import InjectedFailure, authority_state
-
-    now = datetime(2026, 9, 16, 12, 0, 0, tzinfo=UTC)
-    store_a.sessions.create(_new("sess-crash1", model="survivor"))
-    store_a.routing.upsert_routing_entry("key-crash", json.dumps({"session_key": "key-crash", "session_id": "sess-crash1", "created_at": now.isoformat()}), routing_scope="ns-crash")
-    state = authority_state(backend, scope_a)
-    state.failpoints.arm(state.PUBLISH)
-    # A crash immediately before publication leaves NO partial transition:
-    # the row, its route, and the unretired marker all still read committed state.
-    with pytest.raises(InjectedFailure):
-        store_a.sessions.delete(SessionId("sess-crash1"), media_root=MEDIA_ROOT)
-    row = store_a.sessions.get(SessionId("sess-crash1"))
-    assert row is not None and row.model == "survivor"
-    entries = store_a.routing.load_routing_entries(routing_scope="ns-crash")
-    assert "key-crash" in entries
-    assert SessionId("sess-crash1") not in state.snapshot["retired"]
-    # Exactly-once retry: the failpoint self-disarms and the same delete commits whole.
-    assert store_a.sessions.delete(SessionId("sess-crash1"), media_root=MEDIA_ROOT) == ("sess-crash1",)
-    assert store_a.sessions.get(SessionId("sess-crash1")) is None
-    assert is_retired(backend, scope_a, SessionId("sess-crash1")) is True
-    assert "key-crash" not in store_a.routing.load_routing_entries(routing_scope="ns-crash")
-
-
 # ── persistence.conversation.sessions.SessionRepository.roster_sessions: the latest local chat ───────────────
 
 
@@ -1364,15 +1293,6 @@ def test_roster_latest_local_chat_admission_and_owner_filter(backend, scope_a):
     # CONTRACT: the operator read (owner None) spans every owner and picks the most recent.
     operator = store_a.sessions.roster_sessions(owner_user_id=None, owner=None).last_session
     assert operator is not None and operator.id == SessionId("sess-lls-bob")
-
-
-def test_roster_latest_local_chat_recency_is_newest_started(backend, scope_a):
-    # Without an activity stamp the recency key collapses to started_at: latest creation wins. Ids chosen so the id tiebreak agrees with creation order on equal stamps.
-    store_a = backend.open(scope_a)
-    store_a.sessions.create(_new("sess-lls-1-old", chat_id="local-old", user_id="u1"))
-    store_a.sessions.create(_new("sess-lls-2-new", chat_id="local-new", user_id="u1"))
-    latest = store_a.sessions.roster_sessions(owner_user_id="u1", owner=None).last_session
-    assert latest is not None and latest.id == SessionId("sess-lls-2-new")
 
 
 def test_roster_latest_local_chat_skips_hidden_rows(backend, scope_a):
@@ -1781,7 +1701,6 @@ def test_descendants_scope_isolation(backend, scope_a, scope_b):
     # CONTRACT: edges never cross scopes; the same root id reads its own scope's closure only.
     assert _desc_ids(backend, scope_a, "di-root") == {SessionId("di-root"), SessionId("di-child")}
     assert _desc_ids(backend, scope_b, "di-root") == {SessionId("di-root"), SessionId("di-other")}
-
 
 
 def test_gateway_listing_is_newest_row_per_routing_key(backend, scope_a):

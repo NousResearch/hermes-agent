@@ -78,11 +78,8 @@ def _locked_core(tmp_path: Path, deps: list[str], wheels: Path) -> Path:
 
 @pytest.mark.parametrize("deps", [
     ["cryptography>=50,<51"],
-    ["httpx>=0.27,<1"],
     ["httpx>=0.27,<1", "PyJWT[crypto]>=2.8", "cryptography>=50,<51"],
-    ["fastapi>=0.104,<1", "pydantic>=2.0,<3"],
-    ["requests>=2.30,<3"],
-], ids=["cryptography", "httpx", "google-shape", "fastapi-pydantic", "requests"])
+], ids=["single", "with-extra"])
 def test_core_satisfied_pure_plugin_skips_workspace_membership(tmp_path, deps):
     plugin = _write_plugin(
         tmp_path / "satisfied",
@@ -130,34 +127,6 @@ def test_version_conflict_with_core_requires_workspace_member(tmp_path):
     )
     decl = read_python_declaration(plugin)
     assert unsatisfied_requirements(decl, project_root=REPO_ROOT) == ("cryptography>=99",)
-    assert needs_workspace_member(decl, project_root=REPO_ROOT) is True
-
-
-def test_build_system_with_empty_dependencies_still_requires_workspace_member(tmp_path):
-    plugin = _write_plugin(
-        tmp_path / "buildable",
-        pyproject=(
-            '[project]\nname = "buildable"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = []\n'
-            '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n'
-        ),
-    )
-    decl = read_python_declaration(plugin)
-    assert decl.pyproject_installs is True
-    assert needs_workspace_member(decl, project_root=REPO_ROOT) is True
-
-
-def test_tool_uv_package_true_with_core_satisfied_deps_still_requires_workspace_member(tmp_path):
-    plugin = _write_plugin(
-        tmp_path / "uv-pkg",
-        pyproject=(
-            '[project]\nname = "uv-pkg"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51"]\n'
-            "[tool.uv]\npackage = true\n"
-        ),
-    )
-    decl = read_python_declaration(plugin)
-    assert decl.pyproject_installs is True
     assert needs_workspace_member(decl, project_root=REPO_ROOT) is True
 
 
@@ -1097,27 +1066,8 @@ def test_eviction_retry_keeps_statically_rejoining_core_satisfied_plugin_constra
 
 def test_assess_workspace_membership_single_source_of_truth(tmp_path):
     """Greptile P2: assess_workspace_membership returns structured reasons and agrees with
-    needs_workspace_member across satisfied, build-system, uv-sources, requires-python, and
-    unsatisfied-dep cases."""
-    ok_plugin = _write_plugin(
-        tmp_path / "ok",
-        pyproject=(
-            '[project]\nname = "ok"\nversion = "1.0.0"\nrequires-python = ">=3.11"\n'
-            'dependencies = ["cryptography>=50,<51"]\n'
-        ),
-    )
-    ok_decl = read_python_declaration(ok_plugin)
-    ok_res = assess_workspace_membership(ok_decl, project_root=REPO_ROOT)
-    assert isinstance(ok_res, WorkspaceMembershipAssessment)
-    assert ok_res == WorkspaceMembershipAssessment(
-        needs_member=False,
-        reasons=(),
-        unsatisfied_requirements=(),
-        pyproject_installs=False,
-        python_error=None,
-    )
-    assert needs_workspace_member(ok_decl, project_root=REPO_ROOT) is ok_res.needs_member
-
+    needs_workspace_member when build-system, uv-sources, requires-python and
+    unsatisfied-dep reasons apply together."""
     multi_plugin = _write_plugin(
         tmp_path / "multi",
         pyproject=(

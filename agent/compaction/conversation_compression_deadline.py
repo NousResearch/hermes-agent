@@ -20,7 +20,7 @@ from agent import sleep_clock
 from agent.proxy_bypass import is_loopback_host, split_host_port
 
 if TYPE_CHECKING:
-    from agent.conversation_compression import CompressionCommitFence
+    from agent.compaction.conversation_compression_fence import CompressionCommitFence
 
 # Defaults for the in-agent progress-aware wrap; mirror hermes_cli.config.DEFAULT_CONFIG["compression"] keys.
 DEFAULT_CONTEXT_TIMEOUT_SECONDS = 120.0

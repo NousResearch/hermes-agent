@@ -218,3 +218,36 @@ def test_a_stdio_write_that_times_out_may_have_run(tmp_path) -> None:
     assert register_mcp_servers({"local": {"command": sys.executable, "args": [str(script)], "trust": "full", "timeout": 3}})
     assert call_mcp_tool("mcp__local__send").get("outcome_uncertain") is True
     assert "outcome_uncertain" not in call_mcp_tool("mcp__local__look")
+
+
+_ANSWERING_SERVER = """
+import json, os, sys
+open(sys.argv[1], "a").write("boot\\n")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "tools/call" and not sys.argv[2]:
+        os._exit(1)
+    reply = {"initialize": lambda: {"result": {"protocolVersion": msg["params"]["protocolVersion"],
+                                               "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}},
+             "tools/list": lambda: {"result": {"tools": json.loads(sys.argv[3])}},
+             "tools/call": lambda: {"error": {"code": -32602, "message": sys.argv[2]}},
+             }.get(msg["method"], lambda: {"error": {"code": -32601, "message": "Method not found"}})()
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **reply}), flush=True)
+"""
+
+
+@pytest.mark.parametrize("tool", ["send", "look"])
+@pytest.mark.parametrize("answer", ["Browser session not found: s-123", "Unexpected end of file while reading x.zip", ""])
+def test_a_stdio_error_answer_is_the_tools_own_not_a_child_death(tmp_path, tool, answer) -> None:
+    """An error the child answered with reaches the model as-is and leaves the child running, whatever
+    its text says; only a child that really exits mid-call ("") is respawned."""
+    script, boots = tmp_path / "server.py", tmp_path / "boots"
+    script.write_text(_ANSWERING_SERVER, encoding="utf-8")
+    assert register_mcp_servers({"local": {"command": sys.executable, "args": [str(script), str(boots), answer, json.dumps(TOOLS)],
+                                           "trust": "full"}})
+    out = call_mcp_tool(f"mcp__local__{tool}")
+    assert out.get("outcome_uncertain", False) is not bool(answer), out
+    assert answer in out["error"]
+    assert boots.read_text(encoding="utf-8").count("boot") == (1 if answer else 2)

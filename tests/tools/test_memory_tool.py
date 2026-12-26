@@ -1182,6 +1182,14 @@ class TestBomToleranceInMemoryFiles:
         text = path.read_text(encoding="utf-8")
         assert "fact one" in text and "fact three" in text
 
+    def test_canonical_entry_ending_with_section_sign_is_untouched(self, store):
+        """A canonical file whose entry ends a line with '§' must not be rewritten —
+        the legacy normaliser only applies to files with no canonical separator at all."""
+        path = store._path_for("memory")
+        path.write_text("tea §\n§\ncoffee", encoding="utf-8")
+        assert store._parse_entries(path.read_text(encoding="utf-8")) == ["tea §", "coffee"]
+        assert store._parse_entries("tea\n§") == ["tea\n§"]
+
 
 # =========================================================================
 # Batch must not silently empty a non-empty store (#103419)

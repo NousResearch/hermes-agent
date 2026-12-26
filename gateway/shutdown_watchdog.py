@@ -16,6 +16,7 @@ import itertools
 import json
 import logging
 import os
+import stat
 import sys
 import threading
 import time
@@ -69,21 +70,122 @@ def _coerce_float(value: Any, default: float, floor: float = 0.0) -> float:
         return default
 
 
+def resolve_gil_backstop_timeout(
+    *,
+    probe_interval: float = DEFAULT_LOOP_WATCHDOG_INTERVAL_S,
+    probe_timeout: float = DEFAULT_LOOP_WATCHDOG_TIMEOUT_S,
+    max_strikes: int = DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
+    floor_interval: Optional[float] = None,
+    forensics_budget: Optional[float] = None,
+) -> float:
+    """Timeout for C ``faulthandler.dump_traceback_later`` strictly past the Python watchdog's
+    full strike window, forensics budget, decision lock, and one floor-timer interval, so non-GIL
+    stalls still exit through the Python forensics + exit-75 path first."""
+    pi = _coerce_float(probe_interval, DEFAULT_LOOP_WATCHDOG_INTERVAL_S)
+    pt = _coerce_float(probe_timeout, DEFAULT_LOOP_WATCHDOG_TIMEOUT_S)
+    strikes = max(int(max_strikes), 1)
+    fi = _coerce_float(
+        DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S if floor_interval is None else floor_interval,
+        DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S,
+    )
+    fb = _coerce_float(
+        _FIRE_FORENSICS_BUDGET_S if forensics_budget is None else forensics_budget,
+        _FIRE_FORENSICS_BUDGET_S,
+    )
+    strike_window = strikes * (pi + pt)
+    margin = max(pt, min(2.0, strike_window))
+    return strike_window + fb + _DECISION_LOCK_S + fi + margin
+
+
+def _open_gil_backstop_file(dump_path: Path) -> Any:
+    """Open a regular file for ``faulthandler.dump_traceback_later``, else ``os.devnull``.
+
+    Uses ``O_NONBLOCK`` on open + ``S_ISREG`` so a FIFO or symlinked pipe never blocks open or
+    write; never falls back to stderr, where a full supervisor pipe blocks CPython's C watchdog
+    thread inside ``write()``, preventing ``_exit(1)`` and deadlocking re-arm/cancel (#148853).
+    """
+    try:
+        dump_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(dump_path, flags, 0o600)
+        try:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                if hasattr(os, "set_blocking"):
+                    os.set_blocking(fd, True)
+                return os.fdopen(fd, "a", encoding="utf-8")
+            os.close(fd)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    except OSError:
+        pass
+    try:
+        return open(os.devnull, "wb")
+    except OSError:
+        return None
+
+
 class _LoopFloorTimerHandle:
-    """Cancelable owner for the currently scheduled selector floor timer."""
-    def __init__(self, loop: asyncio.AbstractEventLoop, interval: float):
+    """Cancelable owner for the selector floor timer and optional GIL-independent C backstop."""
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        interval: float,
+        *,
+        gil_backstop_timeout: Optional[float] = None,
+        dump_path: Optional[Path] = None,
+    ):
         self._loop, self._interval, self._cancelled = loop, interval, False
+        self._lock = threading.Lock()
         self._timer: Optional[asyncio.TimerHandle] = None
-        self._tick()
+        self._armed_backstop = False
+        self._gil_backstop_timeout: Optional[float] = None
+        self._dump_fh: Any = None
+        timeout = _coerce_float(gil_backstop_timeout, 0.0) if gil_backstop_timeout is not None else 0.0
+        if timeout > 0 and hasattr(faulthandler, "dump_traceback_later"):
+            self._interval = min(self._interval, max(timeout / 3.0, 0.05))
+            self._dump_fh = _open_gil_backstop_file(
+                dump_path if dump_path is not None else get_shutdown_watchdog_dump_path()
+            )
+            if self._dump_fh is not None:
+                self._gil_backstop_timeout = timeout
+        try:
+            self._tick()
+        except Exception:
+            self.cancel()
+            raise
 
     def _tick(self) -> None:
-        if not self._cancelled:
+        with self._lock:
+            if self._cancelled:
+                return
+            if self._gil_backstop_timeout is not None and self._dump_fh is not None:
+                try:
+                    faulthandler.dump_traceback_later(
+                        self._gil_backstop_timeout, repeat=False, file=self._dump_fh, exit=True,
+                    )
+                    self._armed_backstop = True
+                except Exception:
+                    logger.debug("Failed to re-arm GIL backstop timer", exc_info=True)
             self._timer = self._loop.call_later(self._interval, self._tick)
 
     def cancel(self) -> None:
-        self._cancelled = True
-        if self._timer is not None:
-            self._timer.cancel()
+        with self._lock:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            timer, self._timer = self._timer, None
+            armed, self._armed_backstop = self._armed_backstop, False
+            fh, self._dump_fh = self._dump_fh, None
+        if timer is not None:
+            with contextlib.suppress(Exception):
+                timer.cancel()
+        if armed and hasattr(faulthandler, "cancel_dump_traceback_later"):
+            with contextlib.suppress(Exception):
+                faulthandler.cancel_dump_traceback_later()
+        if fh is not None:
+            with contextlib.suppress(Exception):
+                fh.close()
 
 
 class _LoopLivenessWatchdogHandle:
@@ -93,11 +195,22 @@ class _LoopLivenessWatchdogHandle:
 
 
 def _arm_loop_floor_timer(
-    loop: asyncio.AbstractEventLoop, interval: float = DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S
+    loop: asyncio.AbstractEventLoop,
+    interval: Optional[float] = None,
+    *,
+    gil_backstop_timeout: Optional[float] = None,
+    dump_path: Optional[Path] = None,
 ) -> _LoopFloorTimerHandle:
-    """Keep at least one timer pending so selector waits remain bounded."""
-    iv = _coerce_float(interval, 0.0)
-    return _LoopFloorTimerHandle(loop, iv if iv > 0 else DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S)
+    """Keep at least one timer pending so selector waits remain bounded, optionally re-arming a
+    GIL-independent ``faulthandler.dump_traceback_later`` backstop on every tick."""
+    default_iv = DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S
+    iv = _coerce_float(default_iv if interval is None else interval, 0.0)
+    return _LoopFloorTimerHandle(
+        loop,
+        iv if iv > 0 else default_iv,
+        gil_backstop_timeout=gil_backstop_timeout,
+        dump_path=dump_path,
+    )
 
 
 def start_loop_liveness_watchdog(
@@ -105,6 +218,7 @@ def start_loop_liveness_watchdog(
     probe_timeout: float = DEFAULT_LOOP_WATCHDOG_TIMEOUT_S,
     max_strikes: int = DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
     exit_code: int = GATEWAY_SERVICE_RESTART_EXIT_CODE,
+    on_loop_closed: Optional[Callable[[], None]] = None,
 ) -> Optional[_LoopLivenessWatchdogHandle]:
     """Start an out-of-loop watchdog that hard-exits after missed probes. The caller
     (``GatewayRunner._start_loop_liveness_guards``) enforces the ``gateway.loop_watchdog: false``
@@ -117,6 +231,11 @@ def start_loop_liveness_watchdog(
     if not isinstance(loop_thread_id, int):
         loop_thread_id = threading.get_ident()
 
+    def _notify_loop_closed() -> None:
+        if on_loop_closed is not None:
+            with contextlib.suppress(Exception):
+                on_loop_closed()
+
     def _watchdog() -> None:
         strikes = 0
         while not stop_event.wait(timeout=probe_interval):
@@ -124,9 +243,13 @@ def start_loop_liveness_watchdog(
             try:
                 loop.call_soon_threadsafe(probe_event.set)
             except RuntimeError:  # normally closed loop: nothing left to backstop
+                _notify_loop_closed()
                 return
             except Exception:
-                logger.debug("Failed to schedule gateway loop liveness probe", exc_info=True)
+                logger.error(
+                    "Gateway loop liveness watchdog exiting unexpectedly after probe schedule error",
+                    exc_info=True,
+                )
                 return
             deadline = time.monotonic() + probe_timeout
             while not stop_event.is_set():  # poll so a stop() mid-wait is honoured within ~50ms
@@ -142,6 +265,10 @@ def start_loop_liveness_watchdog(
                 return
             strikes += 1
             if strikes < max_strikes:
+                logger.warning(
+                    "Gateway event loop missed liveness probe (%d/%d strikes; probe_timeout=%.1fs)",
+                    strikes, max_strikes, probe_timeout,
+                )
                 continue
             if stop_event.is_set():
                 return

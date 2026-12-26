@@ -70,6 +70,23 @@ def test_ambiguous_backgrounding_is_still_refused_unchanged(tmp_path, command, e
     assert expected in result["error"]
 
 
+@pytest.mark.parametrize("command", [
+    "mkdir -p out && ln -sfn ../docs docs && nohup ./worker.sh > /dev/null 2>&1 &",
+    "cd site && python3 -m http.server 8765 & curl -s localhost:8765",
+    "cd site && python3 -m http.server 8765",
+])
+def test_a_refused_command_says_none_of_it_ran(tmp_path, command):
+    """A refusal skips the whole command, setup steps included. Re-sending only the launch loses them
+    (the relaunch then dies on the missing symlink or directory), so the refusal says nothing ran."""
+    from tools.terminal_tool import terminal_tool
+
+    with patch("tools.terminal_tool._get_env_config", return_value=_env_config(tmp_path)), \
+         patch("tools.terminal_tool._start_cleanup_thread"), \
+         patch("tools.terminal_tool._acquire_env", side_effect=AssertionError("must not run")):
+        result = json.loads(terminal_tool(command=command))
+    assert "Nothing in this command ran" in result["error"], result
+
+
 def test_converted_command_never_gets_relaunch_hint_even_with_another_hint(tmp_path, monkeypatch):
     """A converted `&` command whose spawn also earns another hint (CI-poller shape) still carries
     the conversion note and never the silent-background "re-launch" advice (a second copy)."""

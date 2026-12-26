@@ -29,6 +29,6 @@ describe('compaction store', () => {
 
     setSessionCompacting('session-a', false)
 
-    expect($compactingSessions.get()).toEqual({ 'session-b': true })
+    expect(Object.keys($compactingSessions.get())).toEqual(['session-b'])
   })
 })

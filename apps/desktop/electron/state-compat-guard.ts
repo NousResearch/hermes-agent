@@ -851,18 +851,17 @@ export async function checkPayloadStateCompat(
   }
 
   // The Windows launcher reads the shipped bytecode by itself; the POSIX one hides it behind a cache folder.
-  const probe: Pick<CheckStateCompatOptions, 'command' | 'args' | 'baseEnv' | 'extraEnv'> =
-    windows
-      ? {
-          command: payload.shim,
-          baseEnv: mountFreeEnv(baseEnv, payload.shim),
-          extraEnv: { HERMES_RUNTIME_DIR: payload.toolsDir }
-        }
-      : {
-          command: payload.storePython,
-          args: ['-P', '-c', RUNNING_COMPAT_PYTHON],
-          ...payloadProbeEnv(payload, baseEnv)
-        }
+  const probe: Pick<CheckStateCompatOptions, 'command' | 'args' | 'baseEnv' | 'extraEnv'> = windows
+    ? {
+        command: payload.shim,
+        baseEnv: mountFreeEnv(baseEnv, payload.shim),
+        extraEnv: { HERMES_RUNTIME_DIR: payload.toolsDir }
+      }
+    : {
+        command: payload.storePython,
+        args: ['-P', '-c', RUNNING_COMPAT_PYTHON],
+        ...payloadProbeEnv(payload, baseEnv)
+      }
 
   return checkStateCompat({
     ...probe,

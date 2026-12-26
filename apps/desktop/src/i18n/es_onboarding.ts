@@ -78,7 +78,8 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Iniciar sesión con ${provider}`,
   openedBrowser: provider => `Abrimos ${provider} en tu navegador.`,
   authorizeThere: 'Autoriza Hermes allí.',
-  copyAuthCode: 'Si el navegador no vuelve aquí automáticamente, copia el código de autorización o la URL de callback completa de la barra de direcciones del navegador y pégala abajo.',
+  copyAuthCode:
+    'Si el navegador no vuelve aquí automáticamente, copia el código de autorización o la URL de callback completa de la barra de direcciones del navegador y pégala abajo.',
   pasteAuthCode: 'Pegar código de autorización o URL de callback',
   reopenAuthPage: 'Volver a abrir página de autorización',
   waitingAuthorize: 'Esperando tu autorización...',
@@ -92,7 +93,8 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   copy: 'Copiar',
   defaultModel: 'Modelo predeterminado',
   defaultReadyDesc: 'Puedes cambiar tu modelo predeterminado ahora o en cualquier momento desde el compositor.',
-  defaultUnchangedDesc: 'Tu modelo predeterminado no se cambió. Los nuevos modelos ya están disponibles en el selector.',
+  defaultUnchangedDesc:
+    'Tu modelo predeterminado no se cambió. Los nuevos modelos ya están disponibles en el selector.',
   freeTier: 'Nivel gratis',
   pro: 'Pro',
   free: 'Gratis',

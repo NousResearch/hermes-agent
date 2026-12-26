@@ -135,8 +135,8 @@ export async function createGatewaySession(
         // Omitting effort can inherit global Persistent, which clamps to Max
         // on some routes. Older gateways don't report a per-model choice.
         const choice = (error as { data?: { model_reasoning_effort?: unknown } }).data?.model_reasoning_effort
-        compatible.reasoning_effort = REASONING_EFFORT_VALUES.find(level => level !== 'persistent' && level === choice)
-          ?? DEFAULT_REASONING_EFFORT
+        compatible.reasoning_effort =
+          REASONING_EFFORT_VALUES.find(level => level !== 'persistent' && level === choice) ?? DEFAULT_REASONING_EFFORT
       }
       return create(compatible)
     }

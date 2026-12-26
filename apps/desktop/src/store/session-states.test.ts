@@ -1860,7 +1860,9 @@ describe('Portal Bot Chat main + tile dedupe (HADESK-1017)', () => {
   it('Classic still mints a Bot tab beside the same chat loaded in MAIN', () => {
     mountMain(false)
     openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
-    expect($sessionTiles.get()).toEqual([expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })])
+    expect($sessionTiles.get()).toEqual([
+      expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })
+    ])
     expect(focusOpenSession('bot-chat', scope)).toBeNull()
   })
 })

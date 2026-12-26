@@ -92,7 +92,17 @@ export function useChatItems(sessionId: null | string, owner: ChatOwner): ChatIt
     return () => {
       cancelled = true
     }
-  }, [indexOwner, isWorking, retryVersion, rowConnectionId, rowId, rowLastActive, rowMessageCount, rowProfile, targetChatKey])
+  }, [
+    indexOwner,
+    isWorking,
+    retryVersion,
+    rowConnectionId,
+    rowId,
+    rowLastActive,
+    rowMessageCount,
+    rowProfile,
+    targetChatKey
+  ])
   const own = useMemo(() => {
     if (!sessionId) {
       return NONE

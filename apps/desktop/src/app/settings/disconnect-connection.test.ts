@@ -114,7 +114,11 @@ describe('disconnectSavedConnection', () => {
   })
 
   it('never opens This device on Light, which has none', async () => {
-    const registry = { connections: [{ id: 'local', kind: 'local', label: 'This device' }], primary: 'local', version: 2 }
+    const registry = {
+      connections: [{ id: 'local', kind: 'local', label: 'This device' }],
+      primary: 'local',
+      version: 2
+    }
     const remove = vi.fn().mockResolvedValue({ ok: true, registry })
     Object.defineProperty(window, 'hermesDesktop', {
       configurable: true,

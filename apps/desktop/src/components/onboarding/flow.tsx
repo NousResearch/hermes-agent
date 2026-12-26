@@ -409,17 +409,13 @@ function ConfirmingModelPanel({
   )
 
   // Usage-window plans cover requests under the plan allowance; keep pay-as-you-go Mtok rates off the onboarding confirm card.
-  const price =
-    providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
+  const price = providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
   const keepingDefault = Boolean(flow.keepExistingDefault)
 
   return (
     <div
-      className={cn(
-        'grid gap-5 p-1 text-left transition duration-200 ease-out',
-        leaving ? 'opacity-0' : 'opacity-100'
-      )}
+      className={cn('grid gap-5 p-1 text-left transition duration-200 ease-out', leaving ? 'opacity-0' : 'opacity-100')}
     >
       <div className="flex items-start gap-3 pr-6">
         <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-ds-success/12 text-ds-success">
@@ -541,12 +537,7 @@ function SignedInLines({ leaving, signedIn: { email, handoff } }: { leaving: boo
   const { t } = useI18n()
 
   return (
-    <div
-      className={cn(
-        'grid gap-1.5 transition duration-200 ease-out',
-        leaving ? 'opacity-0' : 'opacity-100'
-      )}
-    >
+    <div className={cn('grid gap-1.5 transition duration-200 ease-out', leaving ? 'opacity-0' : 'opacity-100')}>
       {email ? (
         <p className="text-sm text-muted-foreground">
           {t.freeTier.signedInAsLabel} <span className="font-medium text-foreground">{email}</span>

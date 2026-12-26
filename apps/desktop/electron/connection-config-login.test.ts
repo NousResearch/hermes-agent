@@ -111,7 +111,9 @@ it('offers retry when the cookie jar recovers after sign-out', async () => {
   ready = true
   load.mockReturnValue(null)
   jar.cookies.get.mockResolvedValue([cookie])
-  jar.cookies.remove.mockImplementation(async () => { jar.cookies.get.mockResolvedValue([]) })
+  jar.cookies.remove.mockImplementation(async () => {
+    jar.cookies.get.mockResolvedValue([])
+  })
   expect((await get()).remoteOauthConnected).toBe(true)
   jar.cookies.get.mockRejectedValue(new Error('unavailable'))
   await logout()

@@ -162,9 +162,7 @@ function AgentSettingsEditorContent({
             onOpenAdvanced={() => open(section === 'tools-advanced' ? 'tools' : 'tools-advanced')}
             owner={owner}
             params={params}
-            primary={
-              section === 'tools' || section === 'tools-advanced' ? <AgentToolKeys owner={owner} /> : undefined
-            }
+            primary={section === 'tools' || section === 'tools-advanced' ? <AgentToolKeys owner={owner} /> : undefined}
             section={section}
           >
             {(section === 'tools' || section === 'tools-advanced') && (

@@ -96,7 +96,8 @@ export const enCatalog: CatalogTranslations = {
     review: (action: string) => `Review ${action}`,
     confirm: (action: string) => `Confirm ${action}`,
     actions: { install: 'install', update: 'update', uninstall: 'uninstall' },
-    managed: 'Installed from this source. Updates and removal are reviewed first; the source decides how local edits are handled.',
+    managed:
+      'Installed from this source. Updates and removal are reviewed first; the source decides how local edits are handled.',
     loading: 'Loading source…',
     empty: 'This source has no matching skills.',
     signIn: 'Sign in through the providing plugin to browse this source.',
@@ -111,9 +112,15 @@ export const enCatalog: CatalogTranslations = {
     verdicts: { safe: 'safe', caution: 'caution', dangerous: 'dangerous', unknown: 'unknown' },
     preview: 'Skill preview',
     status: {
-      not_installed: 'Not installed', installed: 'Installed', removed: 'Removed outside this source',
-      unmanaged_local: 'Unmanaged local copy', pending: 'Operation pending', unavailable: 'Source unavailable',
-      unknown: 'Outcome unknown', completed: 'Completed', failed: 'Operation refused'
+      not_installed: 'Not installed',
+      installed: 'Installed',
+      removed: 'Removed outside this source',
+      unmanaged_local: 'Unmanaged local copy',
+      pending: 'Operation pending',
+      unavailable: 'Source unavailable',
+      unknown: 'Outcome unknown',
+      completed: 'Completed',
+      failed: 'Operation refused'
     }
   },
   toolsets: {
@@ -124,10 +131,22 @@ export const enCatalog: CatalogTranslations = {
     toolCount: (count: number) => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     callCount: (count: string, calls: number) => `${count} ${calls === 1 ? 'call' : 'calls'}`,
     themes: {
-      work: { label: 'Browse, work and automate', blurb: 'Drive the browser and desktop, edit files, run code and schedule work.' },
-      create: { label: 'See, hear and create', blurb: 'Look at images and video, transcribe voice and generate media.' },
-      recall: { label: 'Memory and knowledge', blurb: 'What Hermes remembers, and the skills and history it can search.' },
-      connect: { label: 'Connect and reach out', blurb: 'Accounts, other agents, the smart home and search beyond the web.' },
+      work: {
+        label: 'Browse, work and automate',
+        blurb: 'Drive the browser and desktop, edit files, run code and schedule work.'
+      },
+      create: {
+        label: 'See, hear and create',
+        blurb: 'Look at images and video, transcribe voice and generate media.'
+      },
+      recall: {
+        label: 'Memory and knowledge',
+        blurb: 'What Hermes remembers, and the skills and history it can search.'
+      },
+      connect: {
+        label: 'Connect and reach out',
+        blurb: 'Accounts, other agents, the smart home and search beyond the web.'
+      },
       more: { label: 'More tools', blurb: 'Everything else this profile can switch on.' }
     }
   }

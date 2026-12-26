@@ -210,7 +210,6 @@ describe('ApprovalPrompt batched schedule card', () => {
   })
 })
 
-
 describe('ApprovalPrompt batched card on a short terminal', () => {
   const jobs = Array.from({ length: 12 }, (_, i) => ({
     index: i + 1,
@@ -267,7 +266,11 @@ describe('ApprovalPrompt batched card on a short terminal', () => {
         req={{ command: '<cronjob_manage>', description, jobs, kind: 'schedule', requestId: 'r1' }}
         t={DEFAULT_THEME}
       />,
-      { patchConsole: false, stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream }
+      {
+        patchConsole: false,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
+      }
     )
 
     await settle()

@@ -50,7 +50,10 @@ export interface FollowResult {
 
 /** One repository under its usual spellings (`.git`, trailing slash, letter case of a GitHub name). */
 function repoKey(gitUrl: string): string {
-  const plain = gitUrl.trim().replace(/\/+$/, '').replace(/\.git$/, '')
+  const plain = gitUrl
+    .trim()
+    .replace(/\/+$/, '')
+    .replace(/\.git$/, '')
 
   return plain.toLowerCase().startsWith('https://github.com/') ? plain.toLowerCase() : plain
 }
@@ -81,12 +84,16 @@ async function cloneOwnCommit(gitBin: string, gitUrl: string, subdir: null | str
   try {
     await runGitOrThrow(gitBin, ['clone', '--filter=blob:none', '--no-checkout', gitUrl, root], undefined, env)
 
-    const holders = await execGit(gitBin, ['for-each-ref', '--count=1', '--contains', sha, 'refs/remotes', 'refs/tags'], {
-      cwd: root,
-      // Without this Git would fetch a commit it lacks, from wherever the host finds it.
-      env: { ...env, GIT_NO_LAZY_FETCH: '1' },
-      timeoutMs: GIT_TIMEOUT_MS
-    })
+    const holders = await execGit(
+      gitBin,
+      ['for-each-ref', '--count=1', '--contains', sha, 'refs/remotes', 'refs/tags'],
+      {
+        cwd: root,
+        // Without this Git would fetch a commit it lacks, from wherever the host finds it.
+        env: { ...env, GIT_NO_LAZY_FETCH: '1' },
+        timeoutMs: GIT_TIMEOUT_MS
+      }
+    )
 
     if (holders.code !== 0 || !holders.stdout.trim()) {
       throw new Error(`Commit ${sha.slice(0, 12)} is not on any branch of ${gitUrl}.`)

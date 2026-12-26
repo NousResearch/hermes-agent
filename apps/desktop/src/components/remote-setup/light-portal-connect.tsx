@@ -40,7 +40,12 @@ function AccountSwitcher({ portal }: { portal: Portal }) {
   const name = teamName || copy.personal
 
   return (
-    <div className={cn('min-w-0 text-sm', empty && 'flex items-center justify-between gap-2 rounded-lg bg-(--ui-bg-quinary)')}>
+    <div
+      className={cn(
+        'min-w-0 text-sm',
+        empty && 'flex items-center justify-between gap-2 rounded-lg bg-(--ui-bg-quinary)'
+      )}
+    >
       {empty && (
         <div className="min-w-0 py-2 ps-3">
           <p className="text-xs text-muted-foreground">{copy.signedIn}</p>
@@ -52,11 +57,16 @@ function AccountSwitcher({ portal }: { portal: Portal }) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button
-            className={cn('group gap-2 px-0 text-sm font-medium', empty ? 'h-auto max-w-[60%] self-stretch' : 'max-w-full text-foreground')}
+            className={cn(
+              'group gap-2 px-0 text-sm font-medium',
+              empty ? 'h-auto max-w-[60%] self-stretch' : 'max-w-full text-foreground'
+            )}
             disabled={busy}
             variant="text"
           >
-            <span className="truncate" dir="auto">{empty ? copy.switchAccount : name}</span>
+            <span className="truncate" dir="auto">
+              {empty ? copy.switchAccount : name}
+            </span>
             <ChevronDown className={cn('size-3 group-data-[state=open]:rotate-180', empty && 'me-5')} />
           </Button>
         </DropdownMenuTrigger>
@@ -200,7 +210,11 @@ export function PortalProgress({ portal, firstRun }: PickerProps) {
 
   if (phase === 'browser' || phase === 'personal') {
     const gateway = t.settings.gateway
-    return <CloudSignInPendingRow copy={phase === 'personal' ? { ...gateway, cloudBrowserPendingDesc: copy.choosePersonal } : gateway} />
+    return (
+      <CloudSignInPendingRow
+        copy={phase === 'personal' ? { ...gateway, cloudBrowserPendingDesc: copy.choosePersonal } : gateway}
+      />
+    )
   }
   if (phase === 'loading') {
     return (

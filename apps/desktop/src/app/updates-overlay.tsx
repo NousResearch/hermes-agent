@@ -12,12 +12,7 @@ import {
 import { ErrorState } from '@/components/ui/error-state'
 import { Loader } from '@/components/ui/loader'
 import { Progress } from '@/components/ui/progress'
-import type {
-  DesktopUpdateStage,
-  DesktopUpdateStatus,
-  DesktopVersionInfo,
-  UpdaterMechanismClient
-} from '@/global'
+import type { DesktopUpdateStage, DesktopUpdateStatus, DesktopVersionInfo, UpdaterMechanismClient } from '@/global'
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { AlertCircle, Check, Copy, Terminal } from '@/lib/icons'

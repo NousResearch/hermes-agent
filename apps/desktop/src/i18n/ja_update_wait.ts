@@ -16,8 +16,7 @@ export const jaUpdateWait = {
   cancelUnavailable: '更新の適用がすでに始まっているため、キャンセルできません。',
   forceAction: '作業を停止して今すぐ更新',
   forceConfirmTitle: '実行中の作業を停止して今すぐ更新しますか？',
-  forceConfirmBody: (count: number) =>
-    `${count} 件の実行中タスクを中断し、バックエンドをすぐに再起動します。`,
+  forceConfirmBody: (count: number) => `${count} 件の実行中タスクを中断し、バックエンドをすぐに再起動します。`,
   forceConfirmAction: '停止して今すぐ更新',
   forcing: '実行中の作業を停止しています…',
   keepWaiting: '待機を続ける',

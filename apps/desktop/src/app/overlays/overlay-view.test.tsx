@@ -184,7 +184,6 @@ it('marks the classic titlebar as drag chrome and carves its floating badge out'
   expect(band!.contains(badge)).toBe(false)
 })
 
-
 it('opens a compact page with one navigation row before its content, Back kept separate (HADESK-999)', () => {
   $shellChoice.set(true)
   $widthClass.set('compact')

@@ -9,7 +9,11 @@ import {
   mergeRegistrySessionRows,
   ownerSessionScope
 } from './profile-session-routing'
-import { assembleSidebarSessionSlices, deriveProfilesTruncated, withProfileTruncatedFlag } from './session-slice-assembly'
+import {
+  assembleSidebarSessionSlices,
+  deriveProfilesTruncated,
+  withProfileTruncatedFlag
+} from './session-slice-assembly'
 
 const flagsOf = (result: object): unknown => ('profiles_truncated' in result ? result.profiles_truncated : undefined)
 
@@ -75,10 +79,9 @@ test('a single-profile sidebar slice stamps its own Load more flag from its rows
   assert.equal(withProfileTruncatedFlag({ sessions: [] }, 'default').profiles_truncated, undefined)
 
   // The assembled sidebar carries the stamped flag to the renderer.
-  assert.deepEqual(
-    assembleSidebarSessionSlices(deep, { sessions: [] }, { sessions: [] }).recents.profiles_truncated,
-    { default: true }
-  )
+  assert.deepEqual(assembleSidebarSessionSlices(deep, { sessions: [] }, { sessions: [] }).recents.profiles_truncated, {
+    default: true
+  })
 })
 
 test('sidebar Load more flags count only the owner scope once a registry gateway is spliced in', async () => {
@@ -152,9 +155,14 @@ test('owner truncation derivation ignores rows stamped by another registry conne
 })
 
 test('a complete SSH alias cannot hide more local history under the same profile', () => {
-  const merged: unknown[] = [{ id: 'a', profile: 'prod' }, { id: 'b', profile: 'prod' }]
+  const merged: unknown[] = [
+    { id: 'a', profile: 'prod' },
+    { id: 'b', profile: 'prod' }
+  ]
   const totals = { prod: 100 }
-  const outcomes = [{ profile: 'work-box', list: { sessions: [{ id: 'remote', profile: 'prod' }], total: 1 }, error: null }]
+  const outcomes = [
+    { profile: 'work-box', list: { sessions: [{ id: 'remote', profile: 'prod' }], total: 1 }, error: null }
+  ]
   applyRemoteProfileSessionOutcomes(outcomes, merged, totals, 100)
   merged.reverse()
   const owner = ownerSessionScope(totals, outcomes, null, 'local')
@@ -182,9 +190,7 @@ test('an untagged SSH override cannot fill a pinned gateway’s last missing row
 
 test('only the window owner scope contributes Load more totals', () => {
   const primary = { default: 5 }
-  const aliased = [
-    { profile: 'work-box', list: { sessions: [{ id: 'w1', profile: 'prod' }], total: 3 }, error: null }
-  ]
+  const aliased = [{ profile: 'work-box', list: { sessions: [{ id: 'w1', profile: 'prod' }], total: 3 }, error: null }]
 
   // Unpinned, or pinned to the gateway the primary aggregate read: the primary scope owns it.
   assert.deepEqual(ownerSessionScope(primary, [], null, 'local'), {
@@ -200,10 +206,10 @@ test('only the window owner scope contributes Load more totals', () => {
   assert.deepEqual(ownerSessionScope({ 'work-box': 3 }, aliased, null, 'local').profileTotals, { prod: 3 })
 
   // Pinned to another gateway: its own reported totals and connection id own the window.
-  assert.deepEqual(
-    ownerSessionScope(primary, [], 'ssh-box', 'local', new Map([['ssh-box', { default: 200 }]])),
-    { ownerConnectionId: 'ssh-box', profileTotals: { default: 200 } }
-  )
+  assert.deepEqual(ownerSessionScope(primary, [], 'ssh-box', 'local', new Map([['ssh-box', { default: 200 }]])), {
+    ownerConnectionId: 'ssh-box',
+    profileTotals: { default: 200 }
+  })
   assert.deepEqual(ownerSessionScope(primary, [], 'ssh-box', 'local', new Map()), {
     ownerConnectionId: 'ssh-box',
     profileTotals: {}
@@ -324,7 +330,11 @@ test('an aliased remote override keys its Load more total by the profile its row
 
 test('a single-profile sidebar read past the backend cap pages instead of sending an invalid limit', async () => {
   const calls: Array<[number, number]> = []
-  const rows = Array.from({ length: 700 }, (_, index) => ({ id: `s${index}`, profile: 'default', last_active: 1000 - index }))
+  const rows = Array.from({ length: 700 }, (_, index) => ({
+    id: `s${index}`,
+    profile: 'default',
+    last_active: 1000 - index
+  }))
 
   const result = await fetchPrimaryProfileSessions(
     new URLSearchParams({ profile: 'default', limit: '550', offset: '0' }),
@@ -359,23 +369,33 @@ test('a single-profile sidebar read past the backend cap pages instead of sendin
 
   // A read within the cap keeps its single request — the 99% case pays nothing.
   const single: string[] = []
-  await fetchPrimaryProfileSessions(new URLSearchParams({ profile: 'default', limit: '500', offset: '0' }), async (_p, path) => {
-    single.push(path)
+  await fetchPrimaryProfileSessions(
+    new URLSearchParams({ profile: 'default', limit: '500', offset: '0' }),
+    async (_p, path) => {
+      single.push(path)
 
-    return { sessions: rows.slice(0, 500), total: rows.length, profile_totals: { default: rows.length } }
-  })
+      return { sessions: rows.slice(0, 500), total: rows.length, profile_totals: { default: rows.length } }
+    }
+  )
   assert.deepEqual(single, ['/api/profiles/sessions?profile=default&limit=500&offset=0'])
 
   // The backend caps only `limit`: a shallow page keeps its own offset in one request.
   const shallow: Array<[number, number]> = []
-  await fetchPrimaryProfileSessions(new URLSearchParams({ profile: 'default', limit: '50', offset: '500' }), async (_p, path) => {
-    const params = new URL(path, 'http://x').searchParams
-    const limit = Number(params.get('limit'))
-    const offset = Number(params.get('offset'))
-    shallow.push([limit, offset])
+  await fetchPrimaryProfileSessions(
+    new URLSearchParams({ profile: 'default', limit: '50', offset: '500' }),
+    async (_p, path) => {
+      const params = new URL(path, 'http://x').searchParams
+      const limit = Number(params.get('limit'))
+      const offset = Number(params.get('offset'))
+      shallow.push([limit, offset])
 
-    return { sessions: rows.slice(offset, offset + limit), total: rows.length, profile_totals: { default: rows.length } }
-  })
+      return {
+        sessions: rows.slice(offset, offset + limit),
+        total: rows.length,
+        profile_totals: { default: rows.length }
+      }
+    }
+  )
   assert.deepEqual(shallow, [[50, 500]])
 
   // A deep page reads from its requested offset, not from 0.
@@ -388,7 +408,11 @@ test('a single-profile sidebar read past the backend cap pages instead of sendin
       const offset = Number(params.get('offset'))
       offsetCalls.push([limit, offset])
 
-      return { sessions: rows.slice(offset, offset + limit), total: rows.length, profile_totals: { default: rows.length } }
+      return {
+        sessions: rows.slice(offset, offset + limit),
+        total: rows.length,
+        profile_totals: { default: rows.length }
+      }
     }
   )
   assert.deepEqual(offsetCalls, [

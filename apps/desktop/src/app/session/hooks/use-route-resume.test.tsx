@@ -880,7 +880,12 @@ describe('useRouteResume bounded auto-retry after a failed resume', () => {
 
       fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
 
-      expect(resumeSession).toHaveBeenLastCalledWith('m1', true, { connectionId: 'mini', profile: 'research' }, { fresh: true })
+      expect(resumeSession).toHaveBeenLastCalledWith(
+        'm1',
+        true,
+        { connectionId: 'mini', profile: 'research' },
+        { fresh: true }
+      )
     } finally {
       delete window.document.documentElement.dataset.hermesDesktopHost
       _resetSessionOwnerHintsForTests({ storage: true })

@@ -97,8 +97,9 @@ test('a code that goes inactive with no new account is never reported as linked'
   fireEvent.click(await screen.findByRole('button', { name: /Link Telegram/ }))
   await screen.findByText('/link AB12CD')
   expect(
-    screen.getByRole('button', { name: 'Cancel' }).compareDocumentPosition(screen.getByRole('button', { name: 'Copy message' })) &
-      Node.DOCUMENT_POSITION_FOLLOWING
+    screen
+      .getByRole('button', { name: 'Cancel' })
+      .compareDocumentPosition(screen.getByRole('button', { name: 'Copy message' })) & Node.DOCUMENT_POSITION_FOLLOWING
   ).toBeTruthy()
   await act(() => vi.advanceTimersByTimeAsync(3500))
 

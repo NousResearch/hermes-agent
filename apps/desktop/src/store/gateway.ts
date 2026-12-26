@@ -1156,7 +1156,11 @@ function noteOneOff(entry: Secondary, answered: boolean | undefined): boolean {
 
 /** No request, retain, pin, foreground surface or active route holds this socket: idle dispose may close it. */
 const idleDisposable = (entry: Secondary): boolean =>
-  entry.activeRequests === 0 && !entry.retained && !pinnedOpen(entry) && !foregroundPinned(entry) && g.activeKey !== entry.scope
+  entry.activeRequests === 0 &&
+  !entry.retained &&
+  !pinnedOpen(entry) &&
+  !foregroundPinned(entry) &&
+  g.activeKey !== entry.scope
 
 /**
  * Finish a material-edit redial once no request, relay lease or foreground surface owns the old socket (a keep
@@ -1567,7 +1571,9 @@ export async function ensureGatewayForAgent(
       return false
     }
 
-    await ensureGatewayForProfile(profile, { registryOwner: connectionId && isPrimaryRegistryRoute(connectionId, profile) ? connectionId : undefined })
+    await ensureGatewayForProfile(profile, {
+      registryOwner: connectionId && isPrimaryRegistryRoute(connectionId, profile) ? connectionId : undefined
+    })
 
     return !signal?.aborted
   }
@@ -1649,7 +1655,10 @@ export async function ensureGatewayForAgent(
 // A profile that rides the shared primary socket is shown with its own
 // descriptor; `show: false` keeps the window on the primary's profile instead
 // (redialProfileGateway, for a profile the window does not show).
-export async function ensureGatewayForProfile(profile: string, { registryOwner, show = true }: { registryOwner?: string; show?: boolean } = {}): Promise<void> {
+export async function ensureGatewayForProfile(
+  profile: string,
+  { registryOwner, show = true }: { registryOwner?: string; show?: boolean } = {}
+): Promise<void> {
   const key = normKey(profile)
   const activationEpoch = beginGatewayActivation()
 

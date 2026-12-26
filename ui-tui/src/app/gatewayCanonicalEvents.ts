@@ -1,7 +1,4 @@
-import type {
-  AnyGatewayEvent,
-  SessionInfo
-} from '@hermes/shared/gateway-types'
+import type { AnyGatewayEvent, SessionInfo } from '@hermes/shared/gateway-types'
 
 import { approvalJobs } from '../lib/approvalJobs.js'
 

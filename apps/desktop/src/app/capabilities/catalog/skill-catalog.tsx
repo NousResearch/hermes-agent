@@ -50,9 +50,7 @@ interface SkillCatalogProps {
 /** The profile's installed skills as catalog rows, with the lookups the browser matches the public
  *  feed against. Memoized across visits on the query results' identities: the browser's own
  *  ~100k-row merge is keyed on what this returns, so a fresh object per mount would redo it all. */
-const installedSkillCatalog = memoArgs(function installedSkillCatalog(
-  ...args: Parameters<typeof buildSkillCatalog>
-) {
+const installedSkillCatalog = memoArgs(function installedSkillCatalog(...args: Parameters<typeof buildSkillCatalog>) {
   const catalog = buildSkillCatalog(...args)
 
   // Skills install by name, so a same-named entry can never be added beside the installed one.
@@ -65,7 +63,10 @@ const installedSkillCatalog = memoArgs(function installedSkillCatalog(
   // showing it as installed. Rows already merged into an installed one (their
   // id is the installed row's) stay visible.
   const isSuperseded = (entry: CatalogEntry) =>
-    !entry.provider && entry.source !== 'official' && !entry.id.startsWith('installed:') && catalog.skillsByName.has(entry.name)
+    !entry.provider &&
+    entry.source !== 'official' &&
+    !entry.id.startsWith('installed:') &&
+    catalog.skillsByName.has(entry.name)
 
   return { ...catalog, isInstalled, isSuperseded }
 })
@@ -99,9 +100,13 @@ const providerSourceLabels = memoArgs((sources: CatalogSource[]) =>
 )
 
 /** The managed installs' generations an update check is asked about. */
-const managedInventory = memoArgs((skills: SkillInfo[]) => Object.fromEntries(skills
-  .filter(skill => skill.provenance === 'provider' && skill.identifier)
-  .map(skill => [skill.identifier!, inventoryGeneration(skill.installed_version, skill.installation_revision)])))
+const managedInventory = memoArgs((skills: SkillInfo[]) =>
+  Object.fromEntries(
+    skills
+      .filter(skill => skill.provenance === 'provider' && skill.identifier)
+      .map(skill => [skill.identifier!, inventoryGeneration(skill.installed_version, skill.installation_revision)])
+  )
+)
 
 const supplementalEntries = memoArgs((catalog: ReturnType<typeof installedSkillCatalog>, ...entries: CatalogEntry[]) =>
   entries.length ? [...catalog.entries, ...entries.filter(entry => !catalog.skillsById.has(entry.id))] : catalog.entries
@@ -118,11 +123,7 @@ function HubIdentityLoading({ hasHubSkills, hubPending, installedPending, notice
   const redesign = usePortalShell()
 
   return !redesign && hasHubSkills && hubPending && !installedPending && !notice ? (
-    <Loader
-      className="mx-auto my-2 size-6 text-(--ui-text-tertiary)"
-      label={t.skills.loading}
-      type="rose-curve"
-    />
+    <Loader className="mx-auto my-2 size-6 text-(--ui-text-tertiary)" label={t.skills.loading} type="rose-curve" />
   ) : null
 }
 
@@ -225,14 +226,26 @@ function ScopedSkillCatalog({
   const providerSources = stableProviderSources(...published.sources)
   const bootstrapPending = officialPending || (hasHubSkills && hubPending)
   const inventory = managedInventory(skills)
-  const check = useProviderUpdates(profile, { hasHubSkills, hasManagedSkills, bootstrapPending }, providerSources, inventory)
+  const check = useProviderUpdates(
+    profile,
+    { hasHubSkills, hasManagedSkills, bootstrapPending },
+    providerSources,
+    inventory
+  )
   const updatesData = check.data
 
   // A source retry goes back to the bootstrap that published its descriptor.
   const refreshSources = published.origin === 'hub' ? refreshHub : refreshOfficial
   const providers = useProviderCatalog(providerSources, profile, query ?? '')
   const providerAction = useProviderAction(profile)
-  const catalog = installedSkillCatalog(skills, hubData, officialData, updatesData, providerSources, check.requestFailed)
+  const catalog = installedSkillCatalog(
+    skills,
+    hubData,
+    officialData,
+    updatesData,
+    providerSources,
+    check.requestFailed
+  )
 
   const installIdentifier = (entry: CatalogEntry) => catalog.officialFor(entry)?.identifier ?? entry.installIdentifier
 
@@ -271,91 +284,119 @@ function ScopedSkillCatalog({
 
   return (
     <>
-    {providerAction.state && <ProviderReviewDialog controller={providerAction} key={`${providerAction.state.identifier}:${providerAction.state.action}`} />}
-    <CatalogBrowser
-      actions={actions}
-      agentLayout={agentLayout}
-      detailSuppressed={!!providerAction.state}
-      drilldownActive={drilldownActive}
-      headerActions={headerActions}
-      installedEntries={supplementalEntries(catalog, ...providers.entries)}
-      installedPending={installedPending || identityPending}
-      isInstalled={catalog.isInstalled}
-      isInstalling={entry => installing.has(installIdentifier(entry) ?? '')}
-      isSuperseded={catalog.isSuperseded}
-      kind="skills"
-      matchInstalled={catalog.matchInstalled}
-      notice={
-        <>
-          {notice}
-          <ProviderNotices catalog={providers} check={check} onRefresh={() => void refreshSources()} sources={providerSources} />
-          {(officialError || hubError) && (
-            <CatalogAlert
-              onRetry={() => {
-                if (officialError) {
-                  void refreshOfficial()
-                }
+      {providerAction.state && (
+        <ProviderReviewDialog
+          controller={providerAction}
+          key={`${providerAction.state.identifier}:${providerAction.state.action}`}
+        />
+      )}
+      <CatalogBrowser
+        actions={actions}
+        agentLayout={agentLayout}
+        detailSuppressed={!!providerAction.state}
+        drilldownActive={drilldownActive}
+        headerActions={headerActions}
+        installedEntries={supplementalEntries(catalog, ...providers.entries)}
+        installedPending={installedPending || identityPending}
+        isInstalled={catalog.isInstalled}
+        isInstalling={entry => installing.has(installIdentifier(entry) ?? '')}
+        isSuperseded={catalog.isSuperseded}
+        kind="skills"
+        matchInstalled={catalog.matchInstalled}
+        notice={
+          <>
+            {notice}
+            <ProviderNotices
+              catalog={providers}
+              check={check}
+              onRefresh={() => void refreshSources()}
+              sources={providerSources}
+            />
+            {(officialError || hubError) && (
+              <CatalogAlert
+                onRetry={() => {
+                  if (officialError) {
+                    void refreshOfficial()
+                  }
 
-                if (hubError) {
-                  void refreshHub()
-                }
-              }}
-              retryLabel={t.skills.refresh}
-              title={t.skills.skillsLoadFailed}
-            >
-              {(hubError ?? officialError)?.message}
-            </CatalogAlert>
-          )}
-          <HubIdentityLoading
-            hasHubSkills={hasHubSkills}
-            hubPending={hubPending}
-            installedPending={installedPending}
-            notice={notice}
-          />
-        </>
-      }
-      onDetailEscape={onDetailEscape}
-      onDetailExit={onDetailExit}
-      onDrilldownChange={onDrilldownChange}
-      onInstall={install}
-      onQueryChange={onQueryChange}
-      query={query}
-      renderDetailPane={entry => {
-        const skill = catalog.skillsById.get(entry.id)
-
-        return skill && renderDetailPane ? renderDetailPane(skill) : null
-      }}
-      renderInstalledAction={(entry, surface) => {
-        const skill = catalog.skillsById.get(entry.id)
-
-        if (!skill?.provider) {
-          if (entry.provider) { return <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} /> }
-
-          return skill && renderInstalledAction ? renderInstalledAction(skill, surface) : null
+                  if (hubError) {
+                    void refreshHub()
+                  }
+                }}
+                retryLabel={t.skills.refresh}
+                title={t.skills.skillsLoadFailed}
+              >
+                {(hubError ?? officialError)?.message}
+              </CatalogAlert>
+            )}
+            <HubIdentityLoading
+              hasHubSkills={hasHubSkills}
+              hubPending={hubPending}
+              installedPending={installedPending}
+              notice={notice}
+            />
+          </>
         }
-        // A managed install keeps the agent's switch, also before its descriptor arrives;
-        // generic local actions never apply to it.
-        const toggle = renderManagedToggle?.(skill) ?? null
+        onDetailEscape={onDetailEscape}
+        onDetailExit={onDetailExit}
+        onDrilldownChange={onDrilldownChange}
+        onInstall={install}
+        onQueryChange={onQueryChange}
+        query={query}
+        renderDetailPane={entry => {
+          const skill = catalog.skillsById.get(entry.id)
 
-        return entry.provider ? <span className="inline-flex flex-wrap items-center gap-2">
-          {toggle}
-          <ProviderActions disabled={!!providerAction.state} entry={entry} onAction={(item, action) => void providerAction.begin(item, action)} />
-        </span> : toggle
-      }}
-      renderInstalledDetail={(entry, inDialog) => {
-        if (entry.provider) { return <ProviderDetail entry={entry} key={entry.id} profile={profile} /> }
-        const skill = catalog.skillsById.get(entry.id)
+          return skill && renderDetailPane ? renderDetailPane(skill) : null
+        }}
+        renderInstalledAction={(entry, surface) => {
+          const skill = catalog.skillsById.get(entry.id)
 
-        if (skill?.provider) {
-          return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
-        }
+          if (!skill?.provider) {
+            if (entry.provider) {
+              return (
+                <ProviderActions
+                  disabled={!!providerAction.state}
+                  entry={entry}
+                  onAction={(item, action) => void providerAction.begin(item, action)}
+                />
+              )
+            }
 
-        return skill ? renderInstalledDetail(skill, inDialog) : null
-      }}
-      searchHints={searchHints}
-      sourceMore={providers.sourceMore}
-      sources={providerSourceLabels(providerSources)}
-    />
+            return skill && renderInstalledAction ? renderInstalledAction(skill, surface) : null
+          }
+          // A managed install keeps the agent's switch, also before its descriptor arrives;
+          // generic local actions never apply to it.
+          const toggle = renderManagedToggle?.(skill) ?? null
+
+          return entry.provider ? (
+            <span className="inline-flex flex-wrap items-center gap-2">
+              {toggle}
+              <ProviderActions
+                disabled={!!providerAction.state}
+                entry={entry}
+                onAction={(item, action) => void providerAction.begin(item, action)}
+              />
+            </span>
+          ) : (
+            toggle
+          )
+        }}
+        renderInstalledDetail={(entry, inDialog) => {
+          if (entry.provider) {
+            return <ProviderDetail entry={entry} key={entry.id} profile={profile} />
+          }
+          const skill = catalog.skillsById.get(entry.id)
+
+          if (skill?.provider) {
+            return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
+          }
+
+          return skill ? renderInstalledDetail(skill, inDialog) : null
+        }}
+        searchHints={searchHints}
+        sourceMore={providers.sourceMore}
+        sources={providerSourceLabels(providerSources)}
+      />
     </>
   )
 }

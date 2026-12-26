@@ -2,12 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { GatewayEventPayload } from '@/lib/chat-messages'
 
-import {
-  completionErrorText,
-  delegateTaskPayloads,
-  streamFlushFloor,
-  toTodoPayload
-} from './utils'
+import { completionErrorText, delegateTaskPayloads, streamFlushFloor, toTodoPayload } from './utils'
 
 const payload = (over: Record<string, unknown>): GatewayEventPayload => over as GatewayEventPayload
 

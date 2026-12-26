@@ -254,7 +254,13 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const approvalTrigger = screen.getByTestId('composer-approval-pill')
     fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
-    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+    await waitFor(() =>
+      expect(setApprovalModeForOwner).toHaveBeenCalledWith(
+        expect.any(Function),
+        { connectionId: null, profile: 'ops' },
+        'smart'
+      )
+    )
     expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
 
     // Nested Project dropdown also stays interactive inside the sheet.

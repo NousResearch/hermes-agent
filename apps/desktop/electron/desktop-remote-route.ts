@@ -6,7 +6,12 @@ import {
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
-import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
+import {
+  backendScopeKey,
+  type ConnectionKind,
+  type ConnectionRegistry,
+  LOCAL_CONNECTION_ID
+} from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
 

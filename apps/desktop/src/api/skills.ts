@@ -1,7 +1,12 @@
 import type { OfficialSkillInfo, SkillInfo, StarmapGraph } from '@/types/hermes'
 import type { ActionResponse } from '@/types/hermes'
 import type { CatalogSource } from '@/types/skill-catalog'
-import type { SkillHubPreview, SkillHubScanResult, SkillHubSearchResponse, SkillHubSourcesResponse } from '@/types/skill-hub'
+import type {
+  SkillHubPreview,
+  SkillHubScanResult,
+  SkillHubSearchResponse,
+  SkillHubSourcesResponse
+} from '@/types/skill-hub'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
 
@@ -107,7 +112,9 @@ const HUB_REQUEST_TIMEOUT_MS = 45_000
 /** The full built-in optional-skills catalog (local checkout scan — fast),
  *  with per-profile installed flags. Feeds the Capabilities Skills list's
  *  "available to install" rows. */
-export function getOfficialSkills(profile?: ProfileScope): Promise<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }> {
+export function getOfficialSkills(
+  profile?: ProfileScope
+): Promise<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }> {
   return window.hermesDesktop.api<{ skills: OfficialSkillInfo[]; provider_sources?: CatalogSource[] }>({
     ...capabilityScoped(profile),
     path: '/api/skills/hub/official'

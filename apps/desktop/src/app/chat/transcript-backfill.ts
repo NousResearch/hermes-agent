@@ -99,9 +99,7 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message =>
-      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
-    )
+    olderPage.flatMap(message => (message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []))
   )
   const retired = new Set<number>()
 
@@ -225,7 +223,6 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   return merged
 }
 
-
 /**
  * Append a newer historical page to an open display window, skipping any
  * message already covered by durable row id, renderer id, or folded part rows.
@@ -304,7 +301,6 @@ function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, re
       refreshedIds.has(message.id)
   )
 }
-
 
 /** A text-only refresh can omit the live tool bubble after the turn settles. */
 function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
@@ -657,7 +653,6 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
   return retainCompletedTurnTools(mergeOverlappingTail(previous, refreshedTail), previous)
 }
 
-
 /**
  * Reader for the pages older than a refreshed newest page. Paging follows the
  * transcript-tail rules: it starts at the page's own offset and stops once a
@@ -689,7 +684,6 @@ export function olderPageReader(
     return toChatMessages(older.messages)
   }
 }
-
 
 export interface BackfillRequest {
   /** Durable stored session id — the tail bookkeeping key. */

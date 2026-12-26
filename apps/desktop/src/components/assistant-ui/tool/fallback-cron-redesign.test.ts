@@ -31,11 +31,15 @@ describe.each(['direct', 'bridged'] as const)('the cron row in the redesign spea
     expect(title(path, { action: 'resume' }, { success: true, job: { name: 'Water' } })).toBe('Resumed "Water"')
     expect(title(path, { action: 'create' }, { success: true })).toBe('Set up a routine')
     expect(title(path, { action: 'pause' }, { success: true })).toBe('Paused a routine')
-    expect(title(path, { action: 'create' }, { success: false, error: 'Invalid schedule' })).toBe('Failed to save routine')
+    expect(title(path, { action: 'create' }, { success: false, error: 'Invalid schedule' })).toBe(
+      'Failed to save routine'
+    )
   })
 
   it('keeps the classic wording outside the redesign', () => {
     providePortalPresentation(portal)
-    expect(title(path, { action: 'create' }, { success: true, name: 'Call the bank' })).toBe('Scheduled "Call the bank"')
+    expect(title(path, { action: 'create' }, { success: true, name: 'Call the bank' })).toBe(
+      'Scheduled "Call the bank"'
+    )
   })
 })

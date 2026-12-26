@@ -4,11 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
-import {
-  $queuedPromptsBySession,
-  reconcileOwnerQueueHold,
-  unparkQueuedPrompts
-} from '@/store/composer-queue'
+import { $queuedPromptsBySession, reconcileOwnerQueueHold, unparkQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $busy, setMessages } from '@/store/session'
 

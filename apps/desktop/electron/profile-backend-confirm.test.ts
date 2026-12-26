@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  PROFILE_BACKEND_PURPOSE_MAX,
-  profileBackendPurpose,
-  setProfileBackendConfirm
-} from './profile-backend-confirm'
+import { PROFILE_BACKEND_PURPOSE_MAX, profileBackendPurpose, setProfileBackendConfirm } from './profile-backend-confirm'
 
 describe('the confirm for a plugin routing a profile', () => {
   it('names the plugin and the profile, says "on this computer" and keeps the address as a detail', () => {

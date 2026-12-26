@@ -20,7 +20,14 @@ afterEach(() => {
   $gatewayState.set('idle')
 })
 
-const stores = [$workingSessionIds, $sessions, $sessionTiles, $connectionSockets, $gatewayState, $queuedPromptsBySession]
+const stores = [
+  $workingSessionIds,
+  $sessions,
+  $sessionTiles,
+  $connectionSockets,
+  $gatewayState,
+  $queuedPromptsBySession
+]
 const listenerCounts = () => stores.map(store => store.lc)
 const working = (busy: boolean) => $sessionStates.set({ 'runtime-1': { busy, storedSessionId: 'stored' } as never })
 const lost = new Error('gateway connection closed')
@@ -37,7 +44,9 @@ let admissions = 0
 let admission = ''
 
 const moveCard = () =>
-  reconcilePendingSubmissions('stored', [{ admission_id: admission, status: 'started', user: 'later please', controls: [] }])
+  reconcilePendingSubmissions('stored', [
+    { admission_id: admission, status: 'started', user: 'later please', controls: [] }
+  ])
 
 /** A lost Steer whose receipt reads are answered by the test, one deferred per read. Each test steers
  *  its own admission so an unresolved one never joins the next. */
@@ -61,12 +70,16 @@ function lostSteer() {
 
   const settled = { value: undefined as unknown }
   const outcome = steerQueuedPromptReconciled('runtime-1', 'stored', admission, request as never)
-  outcome.then(value => (settled.value = value), error => (settled.value = error))
+  outcome.then(
+    value => (settled.value = value),
+    error => (settled.value = error)
+  )
 
   return { outcome, reads, request, settled }
 }
 
-const flush = () => (vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise(resolve => setTimeout(resolve, 0)))
+const flush = () =>
+  vi.isFakeTimers() ? vi.advanceTimersByTimeAsync(0) : new Promise(resolve => setTimeout(resolve, 0))
 
 /** Every listener and timer this module added is gone. nanostores unmounts a computed store's own
  *  subscriptions a second after its last listener leaves, so let that pass first. */
@@ -79,7 +92,8 @@ async function expectReleased(before: number[]) {
     await vi.waitFor(() => expect(listenerCounts()).toEqual(before), { timeout: 3_000 })
   }
 }
-const sends = (request: ReturnType<typeof vi.fn>) => request.mock.calls.filter(([m]) => m === 'prompt.steer_queued').length
+const sends = (request: ReturnType<typeof vi.fn>) =>
+  request.mock.calls.filter(([m]) => m === 'prompt.steer_queued').length
 
 it.each([
   ['the turn settles', () => (working(true), () => working(false))],
@@ -169,18 +183,21 @@ it('an ambiguous loss read queued is not reported not sent just because the loca
 it.each([
   ['completed', 'ran_separately'],
   ['failed', 'ran_separately_failed']
-])('a lost steer whose card then ran as its own turn (%s) resolves as ran separately, sent once', async (settled, verdict) => {
-  working(true)
-  const { outcome, reads, request } = lostSteer()
-  await vi.waitFor(() => expect(reads).toHaveLength(1))
-  reads[0].resolve({ status: 'started' })
+])(
+  'a lost steer whose card then ran as its own turn (%s) resolves as ran separately, sent once',
+  async (settled, verdict) => {
+    working(true)
+    const { outcome, reads, request } = lostSteer()
+    await vi.waitFor(() => expect(reads).toHaveLength(1))
+    reads[0].resolve({ status: 'started' })
 
-  working(false)
-  await vi.waitFor(() => expect(reads).toHaveLength(2))
-  reads[1].resolve({ status: 'terminal', outcome: settled })
-  await expect(outcome).resolves.toBe(verdict)
-  expect(sends(request)).toBe(1)
-})
+    working(false)
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    reads[1].resolve({ status: 'terminal', outcome: settled })
+    await expect(outcome).resolves.toBe(verdict)
+    expect(sends(request)).toBe(1)
+  }
+)
 
 it('cancelling before the steer itself answers never sends it twice and reads nothing after', async () => {
   working(true)
@@ -188,7 +205,9 @@ it('cancelling before the steer itself answers never sends it twice and reads no
     { admission_id: 'adm-send', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
   ])
   const steer = deferred<unknown>()
-  const request = vi.fn((method: string) => (method === 'prompt.steer_queued' ? steer.promise : new Promise(() => undefined)))
+  const request = vi.fn((method: string) =>
+    method === 'prompt.steer_queued' ? steer.promise : new Promise(() => undefined)
+  )
   const first = steerQueuedPromptReconciled('runtime-1', 'stored', 'adm-send', request as never)
 
   receipts.cancelLostSteerReconciliation('stored', 'adm-send')

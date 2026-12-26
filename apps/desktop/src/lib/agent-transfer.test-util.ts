@@ -109,7 +109,8 @@ export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     }
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
-    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
+    const paused =
+      !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
 
     return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off, ...paused }
   }
@@ -126,13 +127,28 @@ export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     if (!running && importFails) {
       return { exit_code: 1, lines: ['Error: disk full'], running: false }
     }
-    return { exit_code: running ? null : 0, lines: ['working'], result: { created: [{ name: 'coder' }], failed: [] }, running }
+    return {
+      exit_code: running ? null : 0,
+      lines: ['working'],
+      result: { created: [{ name: 'coder' }], failed: [] },
+      running
+    }
   }
 
   const routes: Record<string, Handler> = {
-    '/api/ops/transfer/pack': () => ({ archive: '/home/u/.hermes/backups/b.zip', profiles: [{ name: 'coder', sign_ins: [] }] }),
+    '/api/ops/transfer/pack': () => ({
+      archive: '/home/u/.hermes/backups/b.zip',
+      profiles: [{ name: 'coder', sign_ins: [] }]
+    }),
     '/api/ops/transfer/pack/discard': () => ({ ok: true }),
-    '/api/ops/transfer/profiles': req => (req.method === 'POST' ? restore(req, new URLSearchParams(), '', '') && { action_id: undoArchive ?? 'run-1', name: 'profiles', ok: true } : { host: 'box', names: ['default'] }),
+    '/api/ops/transfer/profiles': req =>
+      req.method === 'POST'
+        ? restore(req, new URLSearchParams(), '', '') && {
+            action_id: undoArchive ?? 'run-1',
+            name: 'profiles',
+            ok: true
+          }
+        : { host: 'box', names: ['default'] },
     '/api/ops/transfer/profiles/status': runStatus,
     '/api/ops/transfer/profiles/undo': () => ({ failed: [], ok: true, removed: ['coder'] }),
     '/api/ops/backup': () => ({ archive: '/home/u/.hermes/backups/b.zip', name: 'backup' }),

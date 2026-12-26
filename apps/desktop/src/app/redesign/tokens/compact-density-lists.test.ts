@@ -344,7 +344,6 @@ const ROW_PAD_READERS: { file: string; prop: string; rule: string[]; exclude?: s
 ]
 
 describe('Compact spacing reaches every list', () => {
-
   it('leaves shell chrome rows (rail, band, status bar) out of Compact', () => {
     const compactOnly = tokenBlock(space, COMPACT_SELECTOR)
 
@@ -410,7 +409,10 @@ describe('Compact spacing in the rendered cascade', () => {
   }
 
   const blockPad = (el: HTMLElement, compact: boolean) =>
-    resolvePx(normalize(getComputedStyle(el).getPropertyValue('padding-block')), compact ? compactTokens : defaultTokens)
+    resolvePx(
+      normalize(getComputedStyle(el).getPropertyValue('padding-block')),
+      compact ? compactTokens : defaultTokens
+    )
 
   it('keeps the Agent overview menu rows at 8px block padding by default and 4px under Compact', () => {
     // The shared menu row rule (portal-floating.css) must not win over the overview menu's own pad.

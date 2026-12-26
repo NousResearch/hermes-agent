@@ -64,7 +64,10 @@ describe('reply / quote-reply (HADESK-838)', () => {
   })
 
   it('renders the persisted quote header and pulses the target on click', async () => {
-    const target = { ...userMessage('user-1', 'the earlier message'), metadata: { custom: { rowId: 7 } } } as ThreadMessage
+    const target = {
+      ...userMessage('user-1', 'the earlier message'),
+      metadata: { custom: { rowId: 7 } }
+    } as ThreadMessage
     const reply = {
       ...userMessage('user-2', 'my answer'),
       metadata: {
@@ -136,12 +139,10 @@ describe('reply / quote-reply (HADESK-838)', () => {
 
     // The quote marker rides the prose part only; the container wrapping the tool drawer,
     // reasoning block and notices carries none.
-    expect(Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent)).toEqual([
-      'the answer'
-    ])
-    expect(
-      root.querySelector('[data-slot="aui_assistant-message-content"]')?.hasAttribute('data-reply-content')
-    ).toBe(false)
+    expect(Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent)).toEqual(['the answer'])
+    expect(root.querySelector('[data-slot="aui_assistant-message-content"]')?.hasAttribute('data-reply-content')).toBe(
+      false
+    )
     // The chrome really rendered beside the prose, so the exclusion above is not vacuous.
     expect(root.textContent).toContain('Thought')
     expect(root.querySelector('[data-slot="tool-title"]')).not.toBeNull()
@@ -155,9 +156,7 @@ describe('reply / quote-reply (HADESK-838)', () => {
 
     render(<Harness messages={[message]} />)
 
-    await waitFor(() =>
-      expect(window.document.querySelector('[data-slot="aui_user-message-root"]')).toBeTruthy()
-    )
+    await waitFor(() => expect(window.document.querySelector('[data-slot="aui_user-message-root"]')).toBeTruthy())
     expect(screen.queryByRole('button', { name: 'Reply' })).toBeNull()
     expect(window.document.querySelector('[data-reply-message-id]')).toBeNull()
   })

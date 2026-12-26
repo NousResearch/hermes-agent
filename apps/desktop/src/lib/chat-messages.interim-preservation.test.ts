@@ -136,14 +136,11 @@ describe('stored assistant commentary preservation', () => {
     expect(assistantText([{ role: 'user', content: 'User text.', timestamp: 2, codex_message_items }])).toBe('')
   })
 
-  it.each(['{broken', 'null'])(
-    'ignores malformed sidecar %s without losing canonical content',
-    codex_message_items => {
-      expect(assistantText([{ role: 'assistant', content: 'Keep me.', timestamp: 2, codex_message_items }])).toBe(
-        'Keep me.'
-      )
-    }
-  )
+  it.each(['{broken', 'null'])('ignores malformed sidecar %s without losing canonical content', codex_message_items => {
+    expect(assistantText([{ role: 'assistant', content: 'Keep me.', timestamp: 2, codex_message_items }])).toBe(
+      'Keep me.'
+    )
+  })
 
   it('does not promote a reasoning-only row into an answer', () => {
     const [message] = toChatMessages([{ role: 'assistant', content: '', timestamp: 2, reasoning: 'Only reasoning.' }])

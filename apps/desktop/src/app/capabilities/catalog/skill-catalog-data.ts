@@ -11,7 +11,8 @@ import { type CatalogEntry, parseCatalog } from './catalog-data'
 export type CheckedUpdates = SkillHubUpdatesResponse & { inventory?: Record<string, string> }
 
 /** One managed install's inventory generation, as `CheckedUpdates.inventory` records it. */
-export const inventoryGeneration = (version?: string | null, revision?: string | null) => `${version ?? ''}\u0000${revision ?? ''}`
+export const inventoryGeneration = (version?: string | null, revision?: string | null) =>
+  `${version ?? ''}\u0000${revision ?? ''}`
 
 export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
 
@@ -29,15 +30,27 @@ export type ProviderUpdateVerdict = 'update_available' | 'current' | 'unknown'
  * longer describes the install. A checked latest version that is already installed is
  * never offered.
  */
-export function providerUpdateVerdict(identifier: string, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], installedVersion?: string | null, installedRevision?: string | null): ProviderUpdateVerdict {
+export function providerUpdateVerdict(
+  identifier: string,
+  updatesData: CheckedUpdates | undefined,
+  sources: CatalogSource[],
+  installedVersion?: string | null,
+  installedRevision?: string | null
+): ProviderUpdateVerdict {
   const source = identifier.split(':')[0]
 
-  if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') { return 'unknown' }
+  if (!updatesData || sources.find(candidate => candidate.id === source)?.state !== 'ready') {
+    return 'unknown'
+  }
   const row = updatesData.updates.find(candidate => candidate.state && candidate.identifier === identifier)
 
   if (row) {
-    if (installedVersion && row.latest_version === installedVersion) { return 'current' }
-    if (rowIsStale(row, updatesData.inventory?.[identifier], installedVersion, installedRevision)) { return 'unknown' }
+    if (installedVersion && row.latest_version === installedVersion) {
+      return 'current'
+    }
+    if (rowIsStale(row, updatesData.inventory?.[identifier], installedVersion, installedRevision)) {
+      return 'unknown'
+    }
 
     return row.state === 'update_available' || row.state === 'current' ? row.state : 'unknown'
   }
@@ -52,10 +65,19 @@ export function providerUpdateVerdict(identifier: string, updatesData: CheckedUp
  * at 1/r1 is about 2/r2). A row naming neither is bound only by the inventory generation its
  * request was asked about, and is stale once the inventory has moved past it.
  */
-function rowIsStale(row: SkillHubUpdatesResponse['updates'][number], asked: string | undefined, installedVersion?: string | null, installedRevision?: string | null) {
+function rowIsStale(
+  row: SkillHubUpdatesResponse['updates'][number],
+  asked: string | undefined,
+  installedVersion?: string | null,
+  installedRevision?: string | null
+) {
   if (row.installed_version || row.installation_revision) {
-    const versionChanged = Boolean(installedVersion && row.installed_version && row.installed_version !== installedVersion)
-    const revisionChanged = Boolean(installedRevision && row.installation_revision && row.installation_revision !== installedRevision)
+    const versionChanged = Boolean(
+      installedVersion && row.installed_version && row.installed_version !== installedVersion
+    )
+    const revisionChanged = Boolean(
+      installedRevision && row.installation_revision && row.installation_revision !== installedRevision
+    )
 
     return versionChanged || revisionChanged
   }
@@ -71,41 +93,84 @@ function rowIsStale(row: SkillHubUpdatesResponse['updates'][number], asked: stri
  * the check has answered for it, and a skill at its latest version must not read "Review
  * update" for that window. Uninstall is never withheld.
  */
-function providerInstall(skill: SkillInfo, verdict: ProviderUpdateVerdict, updatesData: CheckedUpdates | undefined): { management: CatalogManagedInstallation; updateAvailable: boolean } {
+function providerInstall(
+  skill: SkillInfo,
+  verdict: ProviderUpdateVerdict,
+  updatesData: CheckedUpdates | undefined
+): { management: CatalogManagedInstallation; updateAvailable: boolean } {
   const management = skill as CatalogManagedInstallation
 
   if (verdict === 'update_available') {
     // The checked latest version is what an update review must ask for.
     const checked = updatesData?.updates.find(row => row.identifier === skill.identifier)?.latest_version
 
-    return { management: { ...management, latest_version: checked ?? management.latest_version }, updateAvailable: true }
+    return {
+      management: { ...management, latest_version: checked ?? management.latest_version },
+      updateAvailable: true
+    }
   }
 
-  return { management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') }, updateAvailable: false }
+  return {
+    management: { ...management, actions: (management.actions ?? []).filter(action => action !== 'update') },
+    updateAvailable: false
+  }
 }
 
-export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesResponse | undefined, officialData: { skills: OfficialSkillInfo[] } | undefined, updatesData: CheckedUpdates | undefined, sources: CatalogSource[], managedCheckFailed = false) {
+export function buildSkillCatalog(
+  skills: SkillInfo[],
+  hubData: SkillHubSourcesResponse | undefined,
+  officialData: { skills: OfficialSkillInfo[] } | undefined,
+  updatesData: CheckedUpdates | undefined,
+  sources: CatalogSource[],
+  managedCheckFailed = false
+) {
   const registeredSources = new Set(sources.map(source => source.id))
   const managedUpdates = managedCheckFailed ? undefined : updatesData
 
-    const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
-    const skillsById = new Map<string, SkillInfo>()
-    const skillsByName = new Map(skills.filter(skill => !skill.provider).map(skill => [skill.name, skill]))
-    const installedByName = new Map<string, CatalogEntry>()
-    const installedByIdentifier = new Map<string, CatalogEntry>()
-    const installedIdentifiers = new Set(Object.keys(hubData?.installed ?? {}))
+  const updatable = new Set((updatesData?.updates ?? []).map(row => row.name))
+  const skillsById = new Map<string, SkillInfo>()
+  const skillsByName = new Map(skills.filter(skill => !skill.provider).map(skill => [skill.name, skill]))
+  const installedByName = new Map<string, CatalogEntry>()
+  const installedByIdentifier = new Map<string, CatalogEntry>()
+  const installedIdentifiers = new Set(Object.keys(hubData?.installed ?? {}))
 
-    const localEntries = skills.flatMap(skill => parseCatalog(
-      'skills',
-      [{
+  const localEntries = skills.flatMap(skill =>
+    parseCatalog('skills', [
+      {
         name: skill.name,
         description: skill.description,
         category: skill.category,
-        source: skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? skill.identifier.split(':')[0] : skill.provenance === 'bundled' ? 'built-in' : skill.provenance === 'hub' ? 'hub' : 'local',
-        ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0]) ? { provider: skill.provider, identifier: skill.identifier, author: skill.provider.author, version: skill.installed_version } : {})
-      }]
-    ).map(entry => {
-      const provider = entry.provider ? providerInstall(skill, providerUpdateVerdict(entry.identifier, managedUpdates, sources, skill.installed_version, skill.installation_revision), managedUpdates) : undefined
+        source:
+          skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0])
+            ? skill.identifier.split(':')[0]
+            : skill.provenance === 'bundled'
+              ? 'built-in'
+              : skill.provenance === 'hub'
+                ? 'hub'
+                : 'local',
+        ...(skill.provider && skill.identifier && registeredSources.has(skill.identifier.split(':')[0])
+          ? {
+              provider: skill.provider,
+              identifier: skill.identifier,
+              author: skill.provider.author,
+              version: skill.installed_version
+            }
+          : {})
+      }
+    ]).map(entry => {
+      const provider = entry.provider
+        ? providerInstall(
+            skill,
+            providerUpdateVerdict(
+              entry.identifier,
+              managedUpdates,
+              sources,
+              skill.installed_version,
+              skill.installation_revision
+            ),
+            managedUpdates
+          )
+        : undefined
 
       const installed = {
         ...entry,
@@ -119,96 +184,100 @@ export function buildSkillCatalog(skills: SkillInfo[], hubData: SkillHubSourcesR
 
       skillsById.set(installed.id, skill)
 
-      if (!entry.provider) { installedByName.set(skill.name, installed) }
+      if (!entry.provider) {
+        installedByName.set(skill.name, installed)
+      }
 
-      if (entry.provider) { installedByIdentifier.set(entry.identifier, installed) }
+      if (entry.provider) {
+        installedByIdentifier.set(entry.identifier, installed)
+      }
 
       return installed
+    })
+  )
+
+  for (const [identifier, record] of Object.entries(hubData?.installed ?? {})) {
+    const installed = record.name ? installedByName.get(record.name) : undefined
+
+    if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
+      installedByIdentifier.set(identifier, installed)
+    }
+  }
+
+  const official = officialData?.skills ?? []
+
+  const officialEntries = parseCatalog(
+    'skills',
+    official.map(skill => ({
+      ...skill,
+      source: 'optional',
+      installIdentifier: skill.identifier
     }))
+  )
 
-    for (const [identifier, record] of Object.entries(hubData?.installed ?? {})) {
-      const installed = record.name ? installedByName.get(record.name) : undefined
+  const officialByIdentifier = new Map(officialEntries.map(entry => [entry.identifier, entry]))
 
-      if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
-        installedByIdentifier.set(identifier, installed)
+  for (const skill of official) {
+    if (!skill.installed) {
+      continue
+    }
+
+    installedIdentifiers.add(skill.identifier)
+    const installed = installedByName.get(skill.name)
+
+    if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
+      installedByIdentifier.set(skill.identifier, installed)
+    }
+  }
+
+  const officialFor = (entry: CatalogEntry) => {
+    if (entry.source !== 'optional') {
+      return undefined
+    }
+
+    const identifier = entry.installIdentifier ?? entry.identifier
+    const exact = officialByIdentifier.get(identifier)
+
+    if (exact) {
+      return exact
+    }
+
+    if (identifier !== entry.name && identifier !== `official/${entry.name}`) {
+      return undefined
+    }
+
+    // Old public snapshots omit optional identifiers. Only the official
+    // optional namespace can use this fallback, never community lookalikes.
+    return officialEntries.find(skill => skill.name === entry.name && skill.category === entry.category)
+  }
+
+  const matchInstalled = (entry: CatalogEntry): CatalogEntry | undefined => {
+    const exact = installedByIdentifier.get(entry.installIdentifier ?? entry.identifier)
+
+    if (exact) {
+      return exact
+    }
+
+    if (entry.source === 'built-in') {
+      const bundled = installedByName.get(entry.name)
+
+      if (bundled && skillsById.get(bundled.id)?.provenance === 'bundled') {
+        return bundled
       }
     }
 
-    const official = officialData?.skills ?? []
+    const optional = officialFor(entry)
 
-    const officialEntries = parseCatalog(
-      'skills',
-      official.map(skill => ({
-        ...skill,
-        source: 'optional',
-        installIdentifier: skill.identifier
-      }))
-    )
+    return optional ? (installedByIdentifier.get(optional.identifier) ?? optional) : undefined
+  }
 
-    const officialByIdentifier = new Map(officialEntries.map(entry => [entry.identifier, entry]))
+  // CatalogBrowser merges these supplemental rows with the public feed.
+  // Optional rows remain available even offline / ahead of the snapshot;
+  // membership here is NOT installation — isInstalled owns that decision.
+  const entries = [
+    ...localEntries,
+    ...officialEntries.filter(entry => !installedByIdentifier.has(entry.identifier) && !skillsByName.has(entry.name))
+  ]
 
-    for (const skill of official) {
-      if (!skill.installed) {
-        continue
-      }
-
-      installedIdentifiers.add(skill.identifier)
-      const installed = installedByName.get(skill.name)
-
-      if (installed && skillsById.get(installed.id)?.provenance === 'hub') {
-        installedByIdentifier.set(skill.identifier, installed)
-      }
-    }
-
-    const officialFor = (entry: CatalogEntry) => {
-      if (entry.source !== 'optional') {
-        return undefined
-      }
-
-      const identifier = entry.installIdentifier ?? entry.identifier
-      const exact = officialByIdentifier.get(identifier)
-
-      if (exact) {
-        return exact
-      }
-
-      if (identifier !== entry.name && identifier !== `official/${entry.name}`) {
-        return undefined
-      }
-
-      // Old public snapshots omit optional identifiers. Only the official
-      // optional namespace can use this fallback, never community lookalikes.
-      return officialEntries.find(skill => skill.name === entry.name && skill.category === entry.category)
-    }
-
-    const matchInstalled = (entry: CatalogEntry): CatalogEntry | undefined => {
-      const exact = installedByIdentifier.get(entry.installIdentifier ?? entry.identifier)
-
-      if (exact) {
-        return exact
-      }
-
-      if (entry.source === 'built-in') {
-        const bundled = installedByName.get(entry.name)
-
-        if (bundled && skillsById.get(bundled.id)?.provenance === 'bundled') {
-          return bundled
-        }
-      }
-
-      const optional = officialFor(entry)
-
-      return optional ? (installedByIdentifier.get(optional.identifier) ?? optional) : undefined
-    }
-
-    // CatalogBrowser merges these supplemental rows with the public feed.
-    // Optional rows remain available even offline / ahead of the snapshot;
-    // membership here is NOT installation — isInstalled owns that decision.
-    const entries = [
-      ...localEntries,
-      ...officialEntries.filter(entry => !installedByIdentifier.has(entry.identifier) && !skillsByName.has(entry.name))
-    ]
-
-    return { entries, skillsById, skillsByName, installedIdentifiers, matchInstalled, officialFor }
-
+  return { entries, skillsById, skillsByName, installedIdentifiers, matchInstalled, officialFor }
 }

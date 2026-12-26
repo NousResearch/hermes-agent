@@ -29,7 +29,15 @@ export interface SourceMore {
 
 /** A provider's "Load more" in the shelf idiom: under the rows it extends, for the sources with a page left
  *  (`sources` narrows them to one shelf; a list ends with every source it shows). */
-export function ProviderMoreButton({ more, sources, labels }: { more: SourceMore | undefined; sources?: string[]; labels?: Record<string, string> }) {
+export function ProviderMoreButton({
+  more,
+  sources,
+  labels
+}: {
+  more: SourceMore | undefined
+  sources?: string[]
+  labels?: Record<string, string>
+}) {
   const { t } = useI18n()
   const pending = (sources ?? more?.sources ?? []).filter(source => more?.sources.includes(source))
 
@@ -38,12 +46,17 @@ export function ProviderMoreButton({ more, sources, labels }: { more: SourceMore
   }
 
   return (
-    <Button className="mt-4" disabled={pending.some(source => more.pending.includes(source))} onClick={() => more.onMore(pending)} size="sm" variant="text">
+    <Button
+      className="mt-4"
+      disabled={pending.some(source => more.pending.includes(source))}
+      onClick={() => more.onMore(pending)}
+      size="sm"
+      variant="text"
+    >
       {t.catalog.provider.more(pending.map(source => labels?.[source] ?? source).join(', '))}
     </Button>
   )
 }
-
 
 /** A shelf ranks by its most-starred entry, so the strongest categories lead. */
 const topStars = (items: CatalogEntry[]) => items.reduce((top, entry) => Math.max(top, entry.stars ?? -1), -1)
@@ -84,9 +97,10 @@ const currentWeek = () => Math.floor(Date.now() / WEEK_MS)
 
 /** Partition once: provider shelves must not add one whole-feed scan per source. */
 function providerSections(entries: CatalogEntry[], kind: CatalogKind, sources?: Record<string, string>) {
-  const shelves = kind === 'skills'
-    ? Object.entries(sources ?? {}).map(([source, label]) => ({ source, label, items: [] as CatalogEntry[] }))
-    : []
+  const shelves =
+    kind === 'skills'
+      ? Object.entries(sources ?? {}).map(([source, label]) => ({ source, label, items: [] as CatalogEntry[] }))
+      : []
   const buckets = new Map(shelves.map(shelf => [shelf.source, shelf.items]))
 
   if (!buckets.size) {
@@ -163,7 +177,18 @@ const discoveryShelves = memoArgs(
   }
 )
 
-export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, card, onCategory, onSource, sources, sourceMore, actions, narrowed, byCategory }: {
+export const CatalogDiscovery = memo(function CatalogDiscovery({
+  entries,
+  kind,
+  card,
+  onCategory,
+  onSource,
+  sources,
+  sourceMore,
+  actions,
+  narrowed,
+  byCategory
+}: {
   entries: CatalogEntry[]
   kind: CatalogKind
   card: (entry: CatalogEntry, index: number, variant: CatalogCardVariant, placement?: React.CSSProperties) => ReactNode
@@ -188,7 +213,12 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
   const moreShelvesRef = useRef<HTMLDivElement>(null)
   const title = kind === 'plugins' ? t.skills.tabPlugins : t.skills.tabSkills
   const { featured, tiers, sections, providerShelves } = discoveryShelves(
-    entries, kind, Boolean(narrowed), Boolean(byCategory), currentWeek(), sources
+    entries,
+    kind,
+    Boolean(narrowed),
+    Boolean(byCategory),
+    currentWeek(),
+    sources
   )
   const tiered = tiers.map(({ tier, items }) => ({ tier, ...t.catalog.tiers[tier], items }))
 
@@ -246,7 +276,12 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
       )}
       {providerShelves.map(({ source, label, items }, index) => {
         const expanded = expandedSources.includes(source)
-        const packed = packBento(items, BENTO_COLUMNS, expanded ? Math.max(3, Math.ceil(items.length / BENTO_COLUMNS)) : undefined, index % 2 === 1)
+        const packed = packBento(
+          items,
+          BENTO_COLUMNS,
+          expanded ? Math.max(3, Math.ceil(items.length / BENTO_COLUMNS)) : undefined,
+          index % 2 === 1
+        )
         const shelfMore = sourceMore && {
           ...sourceMore,
           onMore: (named: string[]) => {
@@ -321,7 +356,9 @@ export const CatalogDiscovery = memo(function CatalogDiscovery({ entries, kind, 
                     {catalogLabel(label)}
                   </Button>
                 </h2>
-                <p>{kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}</p>
+                <p>
+                  {kind === 'plugins' ? PLUGIN_CATEGORIES[category]?.blurb : t.catalog.skillsFor(catalogLabel(label))}
+                </p>
               </div>
               {items.length > packed.length && (
                 <Button onClick={() => onCategory(category)} size="inline" variant="text">

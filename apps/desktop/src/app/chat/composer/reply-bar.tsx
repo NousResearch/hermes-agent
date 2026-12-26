@@ -18,15 +18,7 @@ export function ComposerReplyBar({ sessionKey }: { sessionKey: null | string | u
   return reply && sessionKey ? <ReplyBarBody copy={copy} reply={reply} sessionKey={sessionKey} /> : null
 }
 
-function ReplyBarBody({
-  copy,
-  reply,
-  sessionKey
-}: {
-  copy: ThreadCopy
-  reply: ReplyTarget
-  sessionKey: string
-}) {
+function ReplyBarBody({ copy, reply, sessionKey }: { copy: ThreadCopy; reply: ReplyTarget; sessionKey: string }) {
   const author = reply.author === 'user' ? copy.replyTargetUser : copy.replyTargetAgent
 
   return (

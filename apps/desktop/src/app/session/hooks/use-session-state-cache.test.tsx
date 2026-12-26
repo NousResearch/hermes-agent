@@ -1370,7 +1370,9 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     fillToCap(cache, 24)
 
     // A status poll marks the chat running in the published store only.
-    act(() => $sessionStates.set({ ...$sessionStates.get(), [runtime]: { ...$sessionStates.get()[runtime]!, busy: true } }))
+    act(() =>
+      $sessionStates.set({ ...$sessionStates.get(), [runtime]: { ...$sessionStates.get()[runtime]!, busy: true } })
+    )
     act(() => setZoneParkedTiles('parked-zone', [stored]))
 
     expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(false)

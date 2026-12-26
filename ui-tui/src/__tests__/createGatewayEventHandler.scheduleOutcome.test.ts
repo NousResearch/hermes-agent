@@ -32,7 +32,11 @@ const setup = () => {
   const emit = (type: string, payload: unknown, session_id = 'mine') => onEvent({ payload, session_id, type } as any)
   const lines = () => transcript.map(m => `${m.role}: ${m.text}`)
 
-  return { emit, lines, outcome: (session_id?: string) => emit('status.update', { kind: 'schedule_outcome', text: LINE }, session_id) }
+  return {
+    emit,
+    lines,
+    outcome: (session_id?: string) => emit('status.update', { kind: 'schedule_outcome', text: LINE }, session_id)
+  }
 }
 
 describe('schedule outcome', () => {

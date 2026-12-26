@@ -100,7 +100,13 @@ describe('renamed bots stay taggable', () => {
   })
 
   it('tags an untitled default by its real machine name and still resolves hermes/default', () => {
-    const spark = row({ connectionId: 'cloud', connectionLabel: 'Spark', handle: 'hermes', name: 'default', remoteSource: true })
+    const spark = row({
+      connectionId: 'cloud',
+      connectionLabel: 'Spark',
+      handle: 'hermes',
+      name: 'default',
+      remoteSource: true
+    })
 
     expect(botMentionTag(spark)).toBe('spark')
     expect(resolveRosterMentions('@spark', [spark])).toEqual([spark])

@@ -30,7 +30,6 @@ const CHOICES = [{ agent: { displayName: '', name: 'coder' }, name: 'coder' }]
 /** The write that adds the agents on the cloud machine. */
 const ADDS = (req: HermesApiRequest) => req.path === '/api/ops/transfer/profiles' && req.method === 'POST'
 
-
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
 vi.mock('@/api/client', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -52,7 +51,8 @@ function savedGateway() {
 }
 
 it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/profiles', '/api/ops/transfer/profiles/undo'])(
-  'pins %s when the saved address changes after the registry snapshot', async path => {
+  'pins %s when the saved address changes after the registry snapshot',
+  async path => {
     const row = savedGateway()
     const backend = fakeBackends(new Uint8Array(2))
     const current = () => $agentTransfers.get()[transferKey(SOURCE)]
@@ -128,7 +128,9 @@ it('undoes every copy run to the machine, the first and its retry, not only the 
   const current = () => $agentTransfers.get()[transferKey(SOURCE)]
   vi.useFakeTimers()
   try {
-    vi.mocked(transferRequest).mockImplementation(fakeBackends(new Uint8Array(2), { importFails: true, undoArchive: 'run-A' }).request)
+    vi.mocked(transferRequest).mockImplementation(
+      fakeBackends(new Uint8Array(2), { importFails: true, undoArchive: 'run-A' }).request
+    )
     startTransfer(SOURCE, agent, CHOICES)
     await vi.runAllTimersAsync()
     vi.mocked(transferRequest).mockImplementation(fakeBackends(new Uint8Array(2), { undoArchive: 'run-B' }).request)
@@ -273,11 +275,14 @@ it('keeps resuming an accepted run after lost polls, and takes a first answer th
 })
 
 it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
-  'pins the confirmed source through Retry: %s', async mode => {
+  'pins the confirmed source through Retry: %s',
+  async mode => {
     const source = { connectionId: 'remote', profile: 'work' }
     const row = { id: 'remote', kind: 'remote', label: 'Original', url: 'https://SOURCE.example:443/' }
     const destination = savedGateway()
-    vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [row, destination] }) } } })
+    vi.stubGlobal('window', {
+      hermesDesktop: { connections: { list: async () => ({ connections: [row, destination] }) } }
+    })
     const current = () => $agentTransfers.get()[transferKey(source)]
     const backend = fakeBackends(new Uint8Array(2), { importFails: mode === 'recovery' })
     const sent: string[] = []
@@ -287,8 +292,10 @@ it.each(['edited', 'label', 'chunk dispatch', 'backup dispatch', 'recovery'])(
         throw new Error('offline')
       }
       if (owner.connectionId === row.id) {
-        if ((mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
-            (mode === 'backup dispatch' && req.path === '/api/ops/transfer/pack')) {
+        if (
+          (mode === 'chunk dispatch' && req.path.includes('/backup/chunk')) ||
+          (mode === 'backup dispatch' && req.path === '/api/ops/transfer/pack')
+        ) {
           row.url = 'https://second.example'
         }
         checkTransferDestination(req.expectedTransferUrl, row.url)
@@ -330,7 +337,9 @@ it.each(['unchanged', 'host edited at chunk dispatch'])('pins a confirmed SSH so
   const source = { connectionId: 'box', profile: 'work' }
   const row = { host: 'one.example', id: 'box', kind: 'ssh', label: 'Box', user: 'me' }
   const destination = savedGateway()
-  vi.stubGlobal('window', { hermesDesktop: { connections: { list: async () => ({ connections: [{ ...row }, destination] }) } } })
+  vi.stubGlobal('window', {
+    hermesDesktop: { connections: { list: async () => ({ connections: [{ ...row }, destination] }) } }
+  })
   const current = () => $agentTransfers.get()[transferKey(source)]
   const backend = fakeBackends(new Uint8Array(2))
   const read: string[] = []
@@ -468,7 +477,11 @@ it('prevents overlapping restores when different dashboards resolve to the same 
   vi.useFakeTimers()
   try {
     startTransfer(SOURCE, agent, CHOICES)
-    startTransfer({ ...SOURCE, profile: 'work' }, { ...agent, id: 'new', dashboardUrl: 'https://new.cloud.example' }, CHOICES)
+    startTransfer(
+      { ...SOURCE, profile: 'work' },
+      { ...agent, id: 'new', dashboardUrl: 'https://new.cloud.example' },
+      CHOICES
+    )
     await vi.runAllTimersAsync()
     expect(backend.calls.filter(({ req }) => ADDS(req))).toHaveLength(1)
     expect(polls).toEqual([cloudEndpoint('saved')])

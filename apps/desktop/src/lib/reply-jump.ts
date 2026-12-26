@@ -18,9 +18,7 @@ function targetElement(
     ? container
     : (container?.closest(THREAD_CONTENT_SELECTOR) ?? document)
   const byRow =
-    target.rowId !== undefined
-      ? root.querySelector<HTMLElement>(`[data-reply-row-id="${target.rowId}"]`)
-      : null
+    target.rowId !== undefined ? root.querySelector<HTMLElement>(`[data-reply-row-id="${target.rowId}"]`) : null
 
   if (byRow) {
     return byRow

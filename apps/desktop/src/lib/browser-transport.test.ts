@@ -64,10 +64,18 @@ afterEach(() => {
 
 describe('browser transport typed errors', () => {
   it('pins a transfer only on its relay and recognizes the relay refusal', async () => {
-    const request = { connectionId: 'one', expectedTransferUrl: 'https://one.example/', method: 'POST' as const, path: '/api/ops/import' }
-    const send = vi.fn().mockResolvedValue(new Response('{}', {
-      headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' }, status: 409
-    }))
+    const request = {
+      connectionId: 'one',
+      expectedTransferUrl: 'https://one.example/',
+      method: 'POST' as const,
+      path: '/api/ops/import'
+    }
+    const send = vi.fn().mockResolvedValue(
+      new Response('{}', {
+        headers: { 'X-Hermes-Relay-Refusal': 'transfer_target_changed' },
+        status: 409
+      })
+    )
     vi.stubGlobal('fetch', send)
     const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
     await expect(browserApi(relay, request)).rejects.toBeInstanceOf(TransferTargetChanged)

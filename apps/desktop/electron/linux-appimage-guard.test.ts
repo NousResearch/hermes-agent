@@ -543,10 +543,7 @@ describe('guardLinuxAppImageLaunch', () => {
       appImagePath: string
     }
     expect(marker.appImagePath).toBe('/home/u/Apps/Hermes.AppImage')
-    expect(gatewaySpy).toHaveBeenCalledWith(
-      payloadRoot,
-      '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload'
-    )
+    expect(gatewaySpy).toHaveBeenCalledWith(payloadRoot, '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload')
   })
 
   it('warns on downgrade even when the older AppImage overwrote the same filename in place', async () => {
@@ -634,7 +631,10 @@ describe('guardLinuxAppImageLaunch', () => {
     const currentDir = path.join(bundlesRoot, '0.25.0-current')
     fs.mkdirSync(path.join(oldDir, 'agent-payload'), { recursive: true })
     fs.mkdirSync(path.join(currentDir, 'agent-payload'), { recursive: true })
-    fs.writeFileSync(path.join(oldDir, 'agent-payload', 'install-stamp.json'), JSON.stringify(makeStableStamp('v0.24.0')))
+    fs.writeFileSync(
+      path.join(oldDir, 'agent-payload', 'install-stamp.json'),
+      JSON.stringify(makeStableStamp('v0.24.0'))
+    )
     fs.writeFileSync(
       path.join(currentDir, 'agent-payload', 'install-stamp.json'),
       JSON.stringify(makeStableStamp('v0.25.0'))
@@ -678,7 +678,10 @@ describe('guardLinuxAppImageLaunch', () => {
     fs.writeFileSync(sharedPath, 'current-0.25.0-binary')
     const currentDir = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.25.0-current')
     fs.mkdirSync(path.join(currentDir, 'agent-payload'), { recursive: true })
-    fs.writeFileSync(path.join(currentDir, 'agent-payload', 'install-stamp.json'), JSON.stringify(makeStableStamp('v0.25.0')))
+    fs.writeFileSync(
+      path.join(currentDir, 'agent-payload', 'install-stamp.json'),
+      JSON.stringify(makeStableStamp('v0.25.0'))
+    )
     fs.writeFileSync(
       path.join(currentDir, 'complete.json'),
       JSON.stringify({ key: '0.25.0-current', version: '0.25.0', appImagePath: sharedPath, channel: 'stable' })
@@ -1002,39 +1005,42 @@ describe('guardLinuxAppImageLaunch', () => {
   it.each([
     ['Try again', 0, false],
     ['Quit', 1, true]
-  ] as const)('after a supervised update, %s leaves the rollback request in place: %s, %s', async (_label, response, kept) => {
-    const checkStateCompat = vi
-      .fn<NonNullable<LinuxAppImageGuardDeps['checkStateCompat']>>(compatOk)
-      .mockResolvedValueOnce(unverifiedStateCompat('saved-state compatibility check timed out'))
-    const { deps, dialog, appImagePath } = makeDeps({ runningBuildKey: '0.25.0-rebuild', checkStateCompat })
-    const name = `.${path.basename(appImagePath)}.hermes-rollback-12345678-1234-1234-1234-123456789abc`
-    const backup = path.join(path.dirname(appImagePath), name)
-    const request = `${backup}.rollback-requested`
-    fs.mkdirSync(path.dirname(backup), { recursive: true })
-    fs.writeFileSync(backup, 'old')
-    deps.env = { ...deps.env, HERMES_APPIMAGE_ROLLBACK_BACKUP: name }
-    deps.detectInstalledBundle = async () => ({
-      version: '0.25.0',
-      buildKey: '0.25.0-original',
-      payloadDir: null,
-      appImagePath,
-      source: 'bundle-store'
-    })
-    let requestedDuringDialog = false
-    dialog.showMessageBox.mockImplementation(async () => {
-      requestedDuringDialog = fs.existsSync(request)
+  ] as const)(
+    'after a supervised update, %s leaves the rollback request in place: %s, %s',
+    async (_label, response, kept) => {
+      const checkStateCompat = vi
+        .fn<NonNullable<LinuxAppImageGuardDeps['checkStateCompat']>>(compatOk)
+        .mockResolvedValueOnce(unverifiedStateCompat('saved-state compatibility check timed out'))
+      const { deps, dialog, appImagePath } = makeDeps({ runningBuildKey: '0.25.0-rebuild', checkStateCompat })
+      const name = `.${path.basename(appImagePath)}.hermes-rollback-12345678-1234-1234-1234-123456789abc`
+      const backup = path.join(path.dirname(appImagePath), name)
+      const request = `${backup}.rollback-requested`
+      fs.mkdirSync(path.dirname(backup), { recursive: true })
+      fs.writeFileSync(backup, 'old')
+      deps.env = { ...deps.env, HERMES_APPIMAGE_ROLLBACK_BACKUP: name }
+      deps.detectInstalledBundle = async () => ({
+        version: '0.25.0',
+        buildKey: '0.25.0-original',
+        payloadDir: null,
+        appImagePath,
+        source: 'bundle-store'
+      })
+      let requestedDuringDialog = false
+      dialog.showMessageBox.mockImplementation(async () => {
+        requestedDuringDialog = fs.existsSync(request)
 
-      return { response, checkboxChecked: false }
-    })
+        return { response, checkboxChecked: false }
+      })
 
-    await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ action: kept ? 'exit' : 'continue' })
-    expect(requestedDuringDialog).toBe(true)
-    expect(fs.existsSync(request)).toBe(kept)
-    expect(fs.existsSync(backup)).toBe(true)
-    expect(dialog.showMessageBox).toHaveBeenCalledWith(
-      expect.objectContaining({ detail: expect.stringContaining('Quit to go back to the version you had.') })
-    )
-  })
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ action: kept ? 'exit' : 'continue' })
+      expect(requestedDuringDialog).toBe(true)
+      expect(fs.existsSync(request)).toBe(kept)
+      expect(fs.existsSync(backup)).toBe(true)
+      expect(dialog.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ detail: expect.stringContaining('Quit to go back to the version you had.') })
+      )
+    }
+  )
 
   it.each([
     ['state_compat_unverified', true],

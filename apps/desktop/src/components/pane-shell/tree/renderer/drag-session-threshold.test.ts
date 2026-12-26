@@ -23,7 +23,13 @@ function dragHandle(): HTMLElement {
 }
 
 function pointerDown(handle: HTMLElement, x: number, y: number): ReactPointerEvent<HTMLElement> {
-  return { button: 0, clientX: x, clientY: y, currentTarget: handle, pointerId: 1 } as unknown as ReactPointerEvent<HTMLElement>
+  return {
+    button: 0,
+    clientX: x,
+    clientY: y,
+    currentTarget: handle,
+    pointerId: 1
+  } as unknown as ReactPointerEvent<HTMLElement>
 }
 
 function pointerMove(x: number, y: number) {

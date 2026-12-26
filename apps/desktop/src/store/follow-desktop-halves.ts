@@ -7,10 +7,7 @@ import { notify } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-type FollowableRow = Pick<
-  AgentPluginRow,
-  'has_desktop_half' | 'installed_sha' | 'installed_source' | 'key' | 'name'
->
+type FollowableRow = Pick<AgentPluginRow, 'has_desktop_half' | 'installed_sha' | 'installed_source' | 'key' | 'name'>
 
 /** Failures already told, so an unreachable repository is not announced on every reconnect. */
 const told = new Set<string>()
@@ -40,8 +37,7 @@ const bridge = () => (typeof window === 'undefined' ? undefined : window.hermesD
 
 /** True when this window can follow anything: native Desktop, with at least one plugin page of a package. */
 export const canFollowDesktopHalves = () =>
-  Boolean(bridge()) &&
-  Object.values($pluginRecords.get()).some(record => record.packageName)
+  Boolean(bridge()) && Object.values($pluginRecords.get()).some(record => record.packageName)
 
 /** Ask the window's own agent, by name, which commits its plugins are at, and follow them. */
 export async function checkDesktopHalves(request: GatewayRequest): Promise<void> {
@@ -57,10 +53,7 @@ export async function checkDesktopHalves(request: GatewayRequest): Promise<void>
 
 /** Move the pages this app already has to the commits `rows` report, then reload the ones that changed.
  *  Electron decides whether a page follows this agent at all (`electron/desktop-plugin-follow.ts`). */
-export async function followDesktopHalves(
-  rows: readonly FollowableRow[],
-  follower: null | string
-): Promise<void> {
+export async function followDesktopHalves(rows: readonly FollowableRow[], follower: null | string): Promise<void> {
   const follow = bridge()
 
   if (!follow || !follower) {

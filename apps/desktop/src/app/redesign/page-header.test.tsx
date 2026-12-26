@@ -242,7 +242,6 @@ it('leaves the bar unpinned at rest in a pane too short to show the sentinel', (
   expect(bar().getAttribute('data-pinned')).toBe('')
 })
 
-
 it('keeps the sticky bar free of a second compact navigation trigger (HADESK-999)', () => {
   const { container } = render(<PageStickyBar title="Capabilities" />)
   const bar = container.querySelector<HTMLElement>('[data-slot="page-sticky-bar"]')!

@@ -1,7 +1,7 @@
 name: timeline-location-history
 title: Timeline Location History
 repo: https://github.com/marcelmarais/timeline-mcp
-sha: 1bf7c125ab2bf86ff36584c7e410fa26a8e9df98
+sha: 875985c916d1ee1269806907a97ab12e95a9fbd1
 subdir: hermes-plugin
 version: "1.0.0"
 description: >-
@@ -10,11 +10,13 @@ description: >-
   one skill that covers which tool to use, how to treat guessed places and gaps, and how to react when
   you arrive at or leave a place. Needs an iPhone and Timeline Pro, a paid subscription with a free
   first week. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only.
-  Disclosure: made by the developer of Timeline. Every tool call goes to timeline.place, signed in as
-  the user; Hermes stores and refreshes the OAuth tokens. Results contain location history and reach
-  the user's model provider. Write-capable tools: add_note, choose_place (which can also remove a false
-  stop) and choose_travel. The server provides the tool list at run time, so the pinned commit doesn't
-  cover it.
+  Disclosure: Location history returned by Timeline's hosted server enters Hermes and reaches the user's model provider.
+  Made by the developer of Timeline. Every tool call goes to timeline.place, signed in as the user;
+  Hermes stores and refreshes the OAuth tokens. Write-capable tools: add_note, choose_place (which can
+  also remove a false stop) and choose_travel. The package does not mark the server untrusted, so Hermes
+  does not ask before each call; write tools can be hidden locally as described in the README. The server
+  provides the tool list at run time, so the pinned commit doesn't cover it. Optional arrival and departure
+  events are off by default; each starts an unattended run when enabled.
 maintainer: Marcel Marais
 tier: community
 category: tools

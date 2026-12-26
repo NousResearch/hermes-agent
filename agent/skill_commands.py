@@ -206,6 +206,18 @@ def ambiguous_skill_label(identifier: str, payload: dict) -> Optional[str]:
     return f"{AMBIGUOUS_SKILL_PREFIX}{identifier}: use one of {', '.join(load_names)}" if load_names else None
 
 
+def skill_load_error(info: Mapping[str, Any]) -> str:
+    """Why the listed skill command *info* failed to load, "" when unknown (failure path only: re-asks skill_view)."""
+    try:
+        from tools.skills_tool import skill_view
+        from agent.skill_utils import normalize_skill_lookup_name
+        identifier = normalize_skill_lookup_name(str(info.get("skill_identifier") or info.get("skill_dir") or ""))
+        payload = json.loads(skill_view(identifier, preprocess=False))
+    except Exception as exc:  # health: allow BLE001 -- the exception is the answer; the caller shows or logs it
+        return str(exc) or type(exc).__name__
+    return "" if payload.get("success") else str(payload.get("error") or "").rstrip(". ")
+
+
 def _missing_skill_label(identifier: str) -> str:
     """Display form of an identifier that failed to load (failure path only: re-asks skill_view)."""
     try:

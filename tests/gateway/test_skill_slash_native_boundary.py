@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from gateway.config import Platform
 from gateway.session import SessionSource
 
@@ -76,3 +78,28 @@ def test_messaging_stacked_skills_never_load_plugin_skill_bodies(tmp_path, monke
         assert "Plugin body." not in event.text
         reply, _event = _rewrite("/stack-probe:guide do it", tmp_path, monkeypatch, plugin_home)
         assert reply is not None and "Unknown command" in reply
+
+
+@pytest.mark.parametrize("target, broken", [
+    ("tools.skills_tool.skill_view", {"return_value": '{"success": false, "error": "unreadable: /private/path"}'}),
+    ("agent.skill_commands._render_skill_block", {"side_effect": NameError("x")}),
+])
+def test_listed_skill_that_fails_to_load_is_answered_not_sent_to_the_model(tmp_path, monkeypatch, target, broken):
+    home = tmp_path / "home"
+    home.mkdir()
+    _make_local_skill(tmp_path, "local-skill", "Local body.")
+    with patch(target, **broken):
+        reply, event = _rewrite("/local-skill do it", tmp_path, monkeypatch, home)
+    assert reply == "Failed to load skill for /local-skill"
+    assert event.text == "/local-skill do it"
+
+
+def test_stacked_skills_that_fail_to_render_are_answered_not_sent_to_the_model(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("local-skill", "other-skill"):
+        _make_local_skill(tmp_path, name, "Local body.")
+    with patch("agent.skill_commands._render_skill_block", side_effect=NameError("x")):
+        reply, event = _rewrite("/local-skill /other-skill do it", tmp_path, monkeypatch, home)
+    assert reply == "Failed to load stacked skills for /local-skill."
+    assert event.text == "/local-skill /other-skill do it"

@@ -9,7 +9,7 @@ import os
 import threading
 import time
 import weakref
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -38,12 +38,16 @@ from tui_gateway.hosted_room_peer_transport import (
 from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, EventCursorConflictError, HostedPlacement, HostedTaskIdentity,
     InvalidTaskTransitionError, OwedRevokesFullError, PolicySnapshot, RoomConflictError, RoomStopPendingError,
-    SHOWN_TASK_STATUSES, grant_digest)
+    grant_digest)
 from persistence_assembly import Persistence, store_location
 
 _HOSTED_ROOM_IDLE_FALLBACK_SECONDS = 5.0
 _HOSTED_ROOM_ACTIVE_POLL_SECONDS = 0.25
 _HOSTED_ROOM_TERMINAL_GRACE_SECONDS = 30.0
+# An unchanged idle room is still prepared this often: retention pruning runs on the clock, not on a change.
+_IDLE_ROOM_RECHECK_SECONDS = 300.0
+# What a preparation acts on: the room's log position, roster revision and unfinished attempts, and its authority.
+_RoomSignal = tuple[driver.RoomChangeRows | None, HostedRoomBinding]
 
 _TERMINAL_STATUSES = ("deferred", "settled", "failed", "cancelled")
 _LIVE_STATUSES = ("queued", "running", "stopping")
@@ -228,9 +232,9 @@ class HostedRoomService:
         self.peer_route_lock = threading.Lock()
         self._disbanding_rooms: set[str] = set()
         self._prepare_stalls = prepare_stall.PrepareStallTracker()
-        # Rooms whose last full prepare found no actionable task, keyed to the log/roster/authority state
-        # they were prepared for: an idle poll skips snapshot, publication and planning until one moves (#175524).
-        self._idle_rooms: dict[str, tuple[int, int, int]] = {}
+        # Rooms whose last preparation had nothing to do and changed nothing: the state it read and when that
+        # expires. While it still reads the same, the worker leaves the room alone (``due_rooms``, #175524).
+        self._idle_rooms: dict[str, tuple[_RoomSignal, float]] = {}
         self._router_calls = router_call.RouterCalls(self.store, self.placement)
         try:
             self._load_stored_links()
@@ -253,7 +257,7 @@ class HostedRoomService:
             task_progress=functools.partial(record_task_progress, owner=self.progress_owner),
             retire_task_progress=functools.partial(forget_task_progress, owner=self.progress_owner),
             remote_member=self._member_is_peer, confirm_deferred_stop=self._stop_deferred_peer,
-            maintain=self._maintain,
+            maintain=self._maintain, due_rooms=self.due_rooms,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
             active_poll_interval_seconds=_HOSTED_ROOM_ACTIVE_POLL_SECONDS,
             turn_timeout_seconds=_hosted_room_turn_timeout_seconds())
@@ -793,31 +797,49 @@ class HostedRoomService:
                 "discussion_event_id": decision.discussion_event_id},
             authority_gateway_id=gateway_id, authority_epoch=epoch)
 
-    @staticmethod
-    def _room_idle_signature(room: Mapping[str, Any]) -> tuple[int, int, int]:
-        return int(room["latest_seq"]), int(room.get("revision") or 0), int(room.get("authority_epoch") or 0)
+    def due_rooms(self, bindings: Sequence[HostedRoomBinding]) -> list[HostedRoomBinding]:
+        """The rooms a worker pass has to visit, from one read of the store: every room but the unchanged idle
+        ones, those with a turn waiting to start first. Slots are few, so a quiet room must not hold one while
+        another room's message waits."""
+        rows = driver.room_change_rows(self.store, placement=self.placement)
+        blocked, now = set(self.runtime.status()["blocked_rooms"]), time.monotonic()
+        waiting, others = [], []
+        for binding in bindings:
+            row = rows.get(binding.room_id)
+            at_rest_as, expires_at = self._idle_rooms.get(binding.room_id, (None, 0.0))
+            if row is not None and any(task[1] == "queued" for task in row.tasks):
+                waiting.append(binding)
+            elif binding.room_id in blocked or (row, binding) != at_rest_as or now >= expires_at:
+                others.append(binding)
+        return waiting + others
 
-    def _has_actionable_tasks(self, room_id: str) -> bool:
-        """Whether the room has any task whose state can still need a prepare pass (one count query)."""
-        counts, _ = driver.room_task_summary(
-            self.store, placement=self.placement, room_id=room_id, statuses=())
-        return any(counts.get(status, 0) for status in SHOWN_TASK_STATUSES)
+    def _room_signal(self, binding: HostedRoomBinding) -> _RoomSignal:
+        return driver.room_change_rows(
+            self.store, placement=self.placement, room_id=binding.room_id).get(binding.room_id), binding
 
     def prepare_room(self, binding: HostedRoomBinding) -> None:
         with self._policy_lock:
-            room = self._room(binding.room_id)
-            signature = self._room_idle_signature(room)
-            actionable = self._has_actionable_tasks(binding.room_id)
-            if not actionable and self._idle_rooms.get(binding.room_id) == signature:
-                return
+            signal, now = self._room_signal(binding), time.monotonic()
             self._idle_rooms.pop(binding.room_id, None)
-            route_started = False
+            decided = self._prepare_changed_room(binding, self._room(binding.room_id))
+            # Only a pass that found nothing to do is remembered, and only if the room still reads as it did
+            # before the pass: a write that landed meanwhile, the pass's own included, gets the next pass.
+            # An unresolved attempt needs the worker even in a room with nothing to plan.
+            if (decided == "idle" and signal[0] is not None
+                    and all(task[1] == "deferred" for task in signal[0].tasks)
+                    and self._room_signal(binding) == signal):
+                self._idle_rooms[binding.room_id] = signal, now + _IDLE_ROOM_RECHECK_SECONDS
+
+    def _prepare_changed_room(
+            self, binding: HostedRoomBinding, room: Mapping[str, Any]) -> discussion.DecisionStatus | None:
+        """Publish finished turns and admit the next one; the planner's decision, or None when it did not run."""
+        with self._policy_lock:
             snapshot = self._policy_snapshot(room)  # sync() side effect feeds the publish below
             try:
                 changed = self._publish_terminal_tasks(room)
             except EventCursorConflictError:
                 # Rebuild publication next poll; the settled task is never readmitted.
-                return
+                return None
             if changed:
                 room = self._room(binding.room_id)
                 snapshot = self._policy_snapshot(room)
@@ -825,7 +847,7 @@ class HostedRoomService:
             driver.prune_published_terminal_tasks(
                 self.store, placement=self.placement, room_id=binding.room_id, clock=self.runtime.clock)
             if next(iter(self._list_tasks(binding.room_id, _LIVE_STATUSES)), None) is not None:
-                return
+                return None
             # The snapshot holds one active discussion; its latest user message opened it.
             source_seq = max(
                 (int(event["seq"]) for event in snapshot.events if event.get("kind") == "message.user"), default=None)
@@ -864,13 +886,7 @@ class HostedRoomService:
                 self._append_room_status(room, decision)
             elif decision.status == "route":
                 self._start_router(binding, room, snapshot, decision)
-                route_started = True
-            # Cache only a pass that neither prepared an actionable task nor raced another room write:
-            # a concurrent event must reach the next pass, and a pending router answer re-plans then.
-            if not actionable and not route_started and not self._has_actionable_tasks(binding.room_id):
-                final_signature = self._room_idle_signature(self._room(binding.room_id))
-                if final_signature == signature:
-                    self._idle_rooms[binding.room_id] = signature
+            return decision.status
 
     def profile_homes(self) -> Mapping[str, Path]:
         """Profile name -> home, for the router's member roles (``profile.yaml`` descriptions)."""

@@ -697,6 +697,7 @@ async def _gateway_ws_in_process(ws: WebSocket) -> None:
     # relay authorship. None on the legacy token path.
     identity = getattr(ws, "_hermes_auth_identity", None)
     authority = getattr(ws.app.state, "session_authority", None)
+    authenticated = identity is not None
     if authority is not None and identity is None:
         # The upgrade gate above has already verified the legacy token. Do not
         # infer owner permissions from an identityless connection downstream.
@@ -710,6 +711,7 @@ async def _gateway_ws_in_process(ws: WebSocket) -> None:
         identity = {**identity, 'profile_scope': 'host'}
     ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
     served = authority
+    profile_bound = False
     if ticket_home and authority is None:
         # Only the gateway mints a profile-bound ticket, and it unbinds its authority while the
         # listener stops: serving the launch profile now would answer the tab for the wrong one.
@@ -725,6 +727,43 @@ async def _gateway_ws_in_process(ws: WebSocket) -> None:
             return
         ws.scope['hermes.session_authority'] = served
         identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+        profile_bound = True
+    elif not ticket_home and identity is not None and authority is not None:
+        # A native Desktop remote connection (and a token-mode remote) dials ``/api/ws?profile=<name>``
+        # — the shared-remote connection descriptor appends it — but its OAuth/``ws-ticket`` credential
+        # names no profile home. Honor the query selector as the dashboard session relay does
+        # (``web_server_session_relay._home_for``), binding the socket to that profile's authority:
+        # a request that omits ``profile`` (the Desktop's primary-profile route does) then answers
+        # for the profile the client is showing instead of the launch profile, whose store has no
+        # such session (a 4001 ``not_found`` refusal on every prompt).
+        requested = (ws.query_params.get("profile") or "").strip()
+        profile_home = None
+        if requested and requested.lower() != "current":
+            try:
+                profile_home = str(_resolve_profile_dir(requested))
+            except HTTPException:  # unknown or invalid name: keep the launch authority, as before
+                _log.warning("gateway ws: ignored unknown ?profile=%s on a host-scoped socket",
+                             requested[:80])
+                profile_home = None
+        if profile_home is not None:
+            bound = _authority_for_ticket_home(authority, profile_home)
+            if bound is not None:
+                served = bound
+                ws.scope['hermes.session_authority'] = served
+                identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+                from gateway.session_controls import _profile_label
+                _log.info("gateway ws: bound socket to profile %s from ?profile=%s",
+                          _profile_label(served.profile_id), requested)
+                profile_bound = True
+    if authenticated and not profile_bound and identity is not None and authority is not None:
+        # The Desktop's single-remote dial (OAuth/``ws-ticket`` or ``?token=`` without a
+        # ``?profile=`` binding, and not the browser Webapp's ``native_dial=browser`` tab) speaks
+        # for every served profile through explicit per-RPC selectors; its 45 s silent-turn probe
+        # (``session.active_list`` with no params) names none. Mark that socket so the probe can
+        # read every served profile's live turns without changing profile-bound sockets (Webapp
+        # tabs, query/ticket-bound tabs, native bootstrap tickets), which answer for their own.
+        if (ws.query_params.get("native_dial") or "").strip() != "browser":
+            identity = {**identity, 'unbound_remote_socket': True}
     # The socket runs in the served profile's scope, as a native ticket's does (``gateway/run_api.py``):
     # legacy handlers (billing, usage, subscription) read that profile's secrets with no scope of
     # their own, and a multiplexed gateway refuses an unscoped read.

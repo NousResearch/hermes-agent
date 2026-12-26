@@ -120,9 +120,10 @@ def gateway(tmp_path, monkeypatch):
 class _Socket:
     """An accepted ``/api/ws`` connection carrying what the upgrade gate stamps on a Webapp ticket."""
 
-    def __init__(self, authority, frames, ticket_home=None):
+    def __init__(self, authority, frames, ticket_home=None, query_params=None):
         self.app = SimpleNamespace(state=SimpleNamespace(session_authority=authority))
         self.scope, self.client, self.closed, self.sent = {}, None, None, []
+        self.query_params = dict(query_params or {})
         self._hermes_auth_identity = {"user_id": "owner", "provider": "session-token"}
         self._hermes_ticket_profile_home = None if ticket_home is None else str(ticket_home)
         self._frames = [json.dumps(frame) for frame in frames]
@@ -178,3 +179,66 @@ def test_a_profile_ticket_with_no_authority_bound_is_refused_not_served_as_the_l
 
     assert ws.closed == 1013
     assert ws.sent == [] and gateway.portal_hits == []
+
+
+def _bill_over_socket(gateway, *, ticket_home=None, query_params=None):
+    from hermes_cli.web_routers import chat_ws
+    ws = _Socket(gateway.authority, [{"jsonrpc": "2.0", "id": "bill", "method": "billing.state", "params": {}}],
+                 ticket_home, query_params=query_params)
+    gateway.portal_hits.clear()
+    asyncio.run(chat_ws.gateway_ws(ws))
+    assert ws.closed is None, ws.closed
+    return ws.reply("bill"), list(gateway.portal_hits)
+
+
+def test_a_native_socket_without_a_profile_ticket_binds_the_profile_query_selector(gateway, caplog):
+    """A Desktop remote socket (OAuth ws-ticket, no profile_home) names its profile in the URL."""
+    with caplog.at_level(logging.WARNING):
+        reply, hits = _bill_over_socket(gateway, query_params={"profile": "b"})
+
+    assert reply["result"]["logged_in"] is True, reply
+    assert hits and set(hits) == {"b-portal.invalid"}, hits
+    assert "no profile secret scope" not in caplog.text
+
+
+@pytest.mark.parametrize("query_params", [{"profile": "no-such-profile"}, {"profile": "current"}, {}])
+def test_a_query_selector_that_names_no_served_profile_keeps_the_launch_authority(gateway, query_params):
+    reply, hits = _bill_over_socket(gateway, query_params=query_params)
+
+    assert reply["result"]["logged_in"] is True, reply
+    assert hits and set(hits) == {"launch-portal.invalid"}, hits
+
+
+def _socket_identity(gateway, monkeypatch, *, ticket_home=None, query_params=None):
+    from hermes_cli.web_routers import chat_ws
+    import tui_gateway.ws as ws_module
+
+    captured = {}
+
+    async def fake_handle_ws(ws, **kwargs):
+        captured.update(kwargs.get("auth_identity") or {})
+
+    monkeypatch.setattr(ws_module, "handle_ws", fake_handle_ws)
+    ws = _Socket(gateway.authority, [], ticket_home, query_params=query_params)
+    asyncio.run(chat_ws.gateway_ws(ws))  # ty: ignore[invalid-argument-type]
+    assert ws.closed is None, ws.closed
+    return captured
+
+
+def test_a_remote_socket_without_a_profile_binding_is_marked_unbound(gateway, monkeypatch):
+    identity = _socket_identity(gateway, monkeypatch, query_params={"ticket": "fixture"})
+
+    assert identity.get("unbound_remote_socket") is True, identity
+
+
+@pytest.mark.parametrize("query_params", [{"native_dial": "browser"}, {"profile": "b"}])
+def test_a_browser_dial_or_profile_bound_socket_is_not_marked_unbound(gateway, monkeypatch, query_params):
+    identity = _socket_identity(gateway, monkeypatch, query_params=query_params)
+
+    assert identity.get("unbound_remote_socket") is not True, identity
+
+
+def test_a_profile_ticket_socket_is_not_marked_unbound(gateway, monkeypatch):
+    identity = _socket_identity(gateway, monkeypatch, ticket_home=gateway.b)
+
+    assert identity.get("unbound_remote_socket") is not True, identity

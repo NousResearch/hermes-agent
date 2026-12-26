@@ -150,6 +150,10 @@ def _dispatch_scope(authority, method):
     from gateway.session_authorities import async_owner_scope
     return async_owner_scope(authority)
 
+# Verbs that can target a stopped session through a profile-less host socket: their owner can
+# only be found through the persisted stores when no live authority holds the session.
+_COLD_SESSION_OWNER_METHODS = frozenset({'session.resume', 'prompt.submit', 'session.info'})
+
 
 def display_projection(history, profile_home, image_urls=True):
     """Main's TUI display rows for a snapshot's stored rows: the sidecar's own
@@ -308,6 +312,14 @@ class AuthorityConnection:
         return self._identity.get('profile_scope') == 'host'
 
     @property
+    def unbound_remote_socket(self):
+        """An authenticated remote socket with no profile binding of its own (no ticket profile
+        home, no ``?profile=`` selector, not a browser ``native_dial=browser`` tab): the Desktop's
+        single-remote ``/api/ws`` dial names its profile per session RPC, while its 45 s silence
+        probe (``session.active_list``) names none."""
+        return self.host_scoped and self._identity.get('unbound_remote_socket') is True
+
+    @property
     def client(self):
         """The label this connection announced (``client.capabilities``), or ``None``. A sibling
         profile's connection shares the transport, so it carries the same label."""
@@ -324,6 +336,50 @@ class AuthorityConnection:
             return True
         client = self.client
         return isinstance(client, dict) and client.get('kind') in {'desktop', 'webapp', 'tui'}
+
+    async def _unbound_session_profile(self, method, params):
+        """Owning profile of a session-scoped RPC whose host socket carries no profile.
+
+        The remote Desktop's single shared socket does not bind a profile (no ``?profile=``);
+        its session RPCs usually name one explicitly, but a profile-less prompt on the primary
+        profile after a reconnect relies on the server finding the owner from the session id.
+        ``session.create`` carries its own profile and every non-host-scoped socket keeps its
+        strict profile refusal. Live sessions win; only cold chattable verbs read the persisted
+        stores, and ambiguity falls back to the socket's own authority.
+        """
+        if not getattr(self, 'unbound_remote_socket', False) or method not in _PROFILE_IMPLICIT:
+            return None
+        session_id = params.get('session_id') if isinstance(params, dict) else None
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
+        if registry is None:
+            return None
+        serving = [authority for authority in registry.serving()
+                   if not getattr(authority, 'retiring', False)
+                   and not getattr(authority, 'retired', False)]
+        live = [_profile_label(authority.profile_id) for authority in serving
+                if session_id in getattr(authority, 'sessions', {})]
+        if live:
+            return live[0] if len(live) == 1 else None
+        if method not in _COLD_SESSION_OWNER_METHODS:
+            return None
+
+        def stored_owners():
+            found = []
+            for authority in serving:
+                try:
+                    row = authority_persistence(authority).sessions.get(session_id)
+                except Exception:  # health: allow BLE001 -- one unreadable store must not hide the owner
+                    logger.debug('session owner lookup skipped profile %s',
+                                 _profile_label(authority.profile_id), exc_info=True)
+                    continue
+                if row is not None:
+                    found.append(_profile_label(authority.profile_id))
+            return found
+
+        stored = await asyncio.to_thread(stored_owners)
+        return stored[0] if len(stored) == 1 else None
 
     def _sibling_for(self, profile):
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
@@ -494,6 +550,12 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         profile = params.get('profile')
+        if not (isinstance(profile, str) and profile):
+            owner = await self._unbound_session_profile(method, params)
+            if owner is not None:
+                profile = owner
+                params = {**params, 'profile': owner}
+                request = {**request, 'params': params}
         if isinstance(profile, str) and profile:
             try:
                 routed = self._sibling_for(profile)

@@ -208,6 +208,17 @@ def _apply_child_compression_cap(child, delegation_cfg: dict) -> None:
         cc._apply_threshold_tokens_cap()
 
 
+def _base_system_prompt(built: Optional[dict[tuple, str]], **inputs: Any) -> str:
+    """``_build_child_system_prompt(**inputs)``, built once per distinct *inputs* in *built*, the caller's own
+    fan-out. Each build re-reads the workspace's context files behind the read guard, once per sibling otherwise."""
+    if built is None:
+        return _build_child_system_prompt(**inputs)
+    key = tuple(sorted(inputs.items()))
+    if key not in built:
+        built[key] = _build_child_system_prompt(**inputs)
+    return built[key]
+
+
 def _build_child_agent(
     task_index: int,
     goal: str,
@@ -244,6 +255,7 @@ def _build_child_agent(
     subagent_id: Optional[str] = None,
     session_id: Optional[str] = None,
     expect_endpoint: Optional[tuple] = None,  # endpoint_identity it first ran on; a different one refuses
+    base_prompts: Optional[dict[tuple, str]] = None,  # one fan-out's base prompts by exact input (_base_system_prompt)
 ):
     """Build (don't run) a child AIAgent on the main thread. override_* (from delegation config) replace parent
     inheritance so children can run on a different provider:model pair. ``profile_home`` builds (and later runs,
@@ -277,8 +289,8 @@ def _build_child_agent(
     # already refused per task in resolve_task_routes (route_cap_error).
     child_toolsets, child_disabled_toolsets = _resolve_child_toolsets(
         parent_agent, toolsets or route_toolsets, effective_role)
-    child_prompt = _build_child_system_prompt(
-        workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
+    child_prompt = _base_system_prompt(
+        base_prompts, workspace_path=_resolve_workspace_hint(parent_agent), role=effective_role,
         max_spawn_depth=max_spawn, child_depth=child_depth,
     )
     if route_instructions:
@@ -574,6 +586,7 @@ def _build_children(
     from agent.subagents.live_log import wrap_progress_callback
     from agent.subagents.output_schema import append_output_contract
     children = []
+    base_prompts: dict[tuple, str] = {}  # this fan-out only: the next one reads the context files afresh
     for i, t in enumerate(task_list):
         route = routes[i]
         if route.error:
@@ -586,6 +599,7 @@ def _build_children(
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
+                base_prompts=base_prompts,
                 **_route_overrides(route),
                 # A spawn inherits the parent's toolsets (narrowed by a route cap); a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},

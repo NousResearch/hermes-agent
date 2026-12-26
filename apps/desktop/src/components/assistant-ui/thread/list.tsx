@@ -69,12 +69,18 @@ import {
 // The scroll/budget math moved to './list-scroll-math' to keep this file under
 // its line cap; the public surface stays re-exported for the list tests.
 export {
+  hasTranscriptTextSelection,
+  HIDDEN_TRANSCRIPT_CLAMP_DELAY_MS,
   HIDDEN_TRANSCRIPT_RENDER_BUDGET,
+  nextTranscriptBackfillBudget,
+  resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
   shouldRePinOnTranscriptReload,
-  transcriptBackfillFrameCount
+  shouldSnapOnRunStart,
+  transcriptBackfillFrameCount,
+  transcriptPaneBudget
 } from './list-scroll-math'
-import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
+import { applyPrependAnchorIfGrown, resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
@@ -1072,6 +1078,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // its own key (an empty-transcript instance still holds the PREVIOUS
   // session's live state and must not file it under the new key).
   const restoredContentKeyRef = useRef<string | null | undefined>(undefined)
+  const restoreCommit = useRestoreCommitTracker(paneVisible, renderBudget, structuralSignature)
 
   const foldReader = useThreadResizePin({
     clearanceRef,
@@ -1223,7 +1230,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // it again after holdSessionSwitching would lay out the styles that hold just invalidated, and
     // the baseline must describe the frame before the switch mask (HADESK-1008).
     const initialMetrics = readThreadScrollResizeMetrics(el, clearanceRef.current)
-    applyTarget(el, initialMetrics)
+    const initialAppliedTop = applyTarget(el, initialMetrics)
+    const initialScrollTop = initialAppliedTop ?? el.scrollTop
+    restoreCommit.markApplied(initialMetrics.scrollHeight)
 
     applyRestoreRef.current = () => {
       applyTarget(el)
@@ -1284,17 +1293,16 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // extra equal-height frames were another full layout of the transcript.
       if (clamped || stableFrames >= 1 || ++frame > 15) {
         settleActiveRef.current = false
-        releaseSwitching()
 
         if (target.kind === 'bottom') {
-          // Hand back to use-stick-to-bottom locked, so late async growth
-          // (images, highlight) keeps following the bottom.
-          // Don't re-arm the library behind an editor that blocked the restore.
+          // Lock stick-to-bottom before releasing the mask to avoid flushing style.
           if (appliedTop !== null) {
             void scrollToBottomUnlessSelecting('instant')
           }
           loadSettledRef.current = true
+          releaseSwitching()
         } else if (clamped) {
+          releaseSwitching()
           // Content hasn't finished arriving (the backfill transition is still
           // rendering). Park the offset in the anchor so the restore effect
           // re-applies it the moment the taller tree lands — otherwise the
@@ -1308,6 +1316,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           autoGrowPagesRef.current = 0
           setRestoreGrowTick(tick => tick + 1)
         } else {
+          releaseSwitching()
           loadSettledRef.current = true
         }
 
@@ -1417,7 +1426,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // on frame 1 would drop resize protection for the rest of the jump. An
     // upward move is a genuine takeover (wheel/touch/key/scrollbar) and still
     // cancels — the library's own scroll handler stops the animation too.
-    let lastObservedScrollTop = el.scrollTop
+    // Reuse the scrollTop captured before holdSessionSwitching so registering
+    // the scroll listener does not force a style/layout flush after masking.
+    let lastObservedScrollTop = initialScrollTop
 
     const onScroll = () => {
       const nextScrollTop = el.scrollTop
@@ -1539,6 +1550,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     hold,
     loadTargetRef,
     paneVisible,
+    restoreCommit,
     scrollRef,
     scrollStorageKey,
     scrollToBottomUnlessSelecting,
@@ -1547,9 +1559,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
-  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, {
-    loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget
-  })
+  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, { initialScrollHeight: restoreCommit.readAppliedScrollHeight, loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget })
   useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
@@ -1672,13 +1682,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   })
 
   useLayoutEffect(() => {
-    const el = scrollRef.current
-    const restoreFromBottom = prependLandingFromBottom(
-      restoreFromBottomRef.current,
-      liveScrollStateRef.current,
-      el?.clientHeight ?? 0,
-      { settled: loadSettledRef.current, target: loadTargetRef.current }
-    )
+    const appliedInCommit = restoreCommit.takeApplied()
 
     if (windowCommitRef.current === structuralSignature) {
       return
@@ -1686,32 +1690,18 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     windowCommitRef.current = null
 
-    // Apply load intent in the commit, without spending an unchanged anchor.
-    if (paneVisible && (restoreFromBottom == null || liveScrollStateRef.current.kind === 'bottom')) {
+    const restoreFromBottom = resolvePrependAnchorLanding(restoreFromBottomRef.current, liveScrollStateRef.current, scrollRef.current, { settled: loadSettledRef.current, target: loadTargetRef.current })
+
+    if (!appliedInCommit && paneVisible && (restoreFromBottom == null || liveScrollStateRef.current.kind === 'bottom')) {
       applyRestoreRef.current?.()
     }
 
-    if (
-      el &&
-      restoreFromBottom != null &&
-      el.scrollHeight > (anchorHeightRef.current ?? 0) &&
-      el.scrollHeight >= restoreFromBottom
-    ) {
-      // Keep the landing owned: the scroll it emits must not disconnect
-      // restore before deferred Markdown above the reply finishes growing.
-      if (applyRestoreRef.current) {
-        applyRestoreRef.current()
-      } else {
-        // A reader took over. Preserve their distance through the prepend.
-        el.scrollTop = el.scrollHeight - restoreFromBottom
-      }
+    if (applyPrependAnchorIfGrown(scrollRef.current, restoreFromBottom, anchorHeightRef.current, applyRestoreRef.current)) {
       restoreFromBottomRef.current = null
-      // Consuming a parked offset (clamped-exit) means the view just landed at
-      // its real reading position — the load is settled from here on.
       loadSettledRef.current = true
     }
     // renderBudget covers DOM pages; groups.length covers store-window expands.
-  }, [applyRestoreRef, loadTargetRef, scrollRef, renderBudget, structuralSignature, paneVisible])
+  }, [applyRestoreRef, loadTargetRef, scrollRef, renderBudget, restoreCommit, structuralSignature, paneVisible])
 
   // Regrow toward a parked reading offset through the existing paging path.
   // Keep its target intact until reachable; exhaustion releases it at the

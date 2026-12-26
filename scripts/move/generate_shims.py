@@ -66,7 +66,7 @@ COMPAT_ONLY: dict[str, str] = {
 }
 # External-plugin adapter bridges that legitimately hand a compat object to outside plugins.
 COMPAT_ONLY_ALLOWED_SITES: frozenset[tuple[str, str]] = frozenset({
-    ("agent/conversation_compression.py", "hermes_state"),
+    ("agent/compaction/conversation_compression_rotation.py", "hermes_state"),
 })
 CALLERS_EXEMPT = (
     "tests/",

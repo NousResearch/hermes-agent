@@ -5794,6 +5794,7 @@ export interface CanonicalCreateParams {
   api_key?: string | null
   toolsets?: string[] | null
   reasoning?: string | null
+  reasoning_effort?: string | null
   max_turns?: number | string | null
   ignore_rules?: boolean
   yolo?: boolean
@@ -5807,6 +5808,7 @@ export interface CanonicalCreateParams {
   title?: string | null
   hidden?: boolean
   follow_profile_config?: boolean | null
+  fast?: boolean | null
   service_tier?: string | null
   cwd_explicit?: boolean | null
   run_budget?: number | null

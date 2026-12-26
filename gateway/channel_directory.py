@@ -299,7 +299,6 @@ async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict
             if not cid or not name or cid in seen_ids:
                 continue
             seen_ids.add(cid)
-            # "dm", as their sessions are typed: a saved ``slack:<name> (dm)`` target keeps resolving.
             kind = "dm" if ch.get("is_mpim") else "private" if ch.get("is_private") else "channel"
             channels.append({"id": cid, "name": name, "type": kind})
         cursor = (response.get("response_metadata") or {}).get("next_cursor")
@@ -351,6 +350,11 @@ async def _build_slack(adapter) -> list[dict[str, Any]]:
     seen_ids: set = set()
     for team_id, client in team_clients.items():
         channels.extend(await _slack_team_channels(team_id, client, seen_ids))
+    # A group DM Hermes already talks in keeps its session's row (name, label, thread) so saved targets still
+    # resolve; the others are listed last, so a new one never takes over a name a session holds.
+    group_dms = [ch for ch in channels if ch["type"] == "dm"]
+    channels = [ch for ch in channels if ch["type"] != "dm"]
+    seen_ids.difference_update(ch["id"] for ch in group_dms)
     # Merge session-history DM/group entries, naming raw-ID entries from the
     # API-discovered channels where the base conversation ID is known.
     api_name_lookup = {ch["id"]: ch["name"] for ch in channels}
@@ -362,6 +366,7 @@ async def _build_slack(adapter) -> list[dict[str, Any]]:
             entry["name"] = api_name_lookup[_slack_base_id(eid)]
         channels.append(entry)
         seen_ids.add(eid)
+    channels.extend(ch for ch in group_dms if ch["id"] not in seen_ids)
     await _slack_resolve_raw_names(next(iter(team_clients.values())), channels)
     return channels
 

@@ -93,6 +93,10 @@ class WorkerOwnerUnavailable(WorkerPersistenceError):
     """Gateway discovery failed before a worker RPC request was sent."""
 
 
+class _WorkerOwnerNotReady(WorkerOwnerUnavailable):
+    """The owner is still starting, or its control channel timed out, before any frame was sent."""
+
+
 class WorkerReceiptTimeout(TimeoutError):
     """The owner did not answer a sent request within its receipt wait: its outcome is unknown.
 
@@ -237,6 +241,9 @@ class WorkerRPC:
         elif discovery.state == 'starting':
             raise WorkerOwnerStarting('owner_unavailable')
         elif discovery.state != 'draining' or self.endpoint is None:
+            reason = getattr(discovery, 'reason_code', None)
+            if reason == 'control_timeout' or (reason is None and discovery.state in ('absent', 'starting')):
+                raise _WorkerOwnerNotReady('owner_unavailable')
             raise WorkerOwnerUnavailable('owner_unavailable')
         from hermes_cli.gateway_runtime import control_home_for
         endpoint = self.endpoint
@@ -270,6 +277,18 @@ class WorkerRPC:
         self.link = _OwnerLink(ws, attachment)
         return self.link
 
+    def _adoption_connection(self):
+        # Only the connection is retried: nothing has been sent yet. Once worker.adopt is sent,
+        # its outcome belongs to the owner and is never resent here.
+        for _ in range(2):
+            try:
+                return self._connection()
+            except (ConnectionRefusedError, ConnectionResetError, _WorkerOwnerNotReady):
+                self.endpoint = None  # the retry must rediscover a ready owner, even during a drain
+                logger.warning('worker.adopt: owner not reachable before send; retrying')
+                time.sleep(_RECOVERY_REDIAL_PAUSE_S)
+        return self._connection()
+
     def _drop(self):
         link, self.link = self.link, None
         if link is not None:
@@ -301,7 +320,7 @@ class WorkerRPC:
                 link.send(request_id, message)
 
             try:
-                link = self._connection()
+                link = self._adoption_connection() if method == 'worker.adopt' else self._connection()
                 try:
                     send(link)
                 except ConnectionClosed:

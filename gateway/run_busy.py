@@ -1093,11 +1093,15 @@ class GatewayBusySessionMixin:
                 turn.ctx.reply_expected = turn.event.reply_expected
         return turn
 
-    async def _interrupt_running_agent_for_busy_event(self, event: MessageEvent, adapter, running_agent) -> None:
-        """Interrupt mode: abort in-flight tool calls; the agent loop exits at its next check point.
-        The event is already queued: a voice note is transcribed by its follow-up turn, not here."""
+    async def _interrupt_running_agent_for_busy_event(
+        self, event: MessageEvent, adapter, running_agent, *, turn_ctx=None, fifo_owned: bool = False,
+    ) -> None:
+        """Interrupt mode: abort in-flight tool calls; the follow-up owns transcription and delivery."""
         try:
-            running_agent.interrupt(self._busy_interrupt_text(event))
+            text = self._busy_interrupt_text(event)
+            interrupted = running_agent.interrupt(text)
+            if turn_ctx is not None and interrupted is not False:
+                turn_ctx.fifo_interrupt_message = text if fifo_owned else None
         except Exception:
             pass  # don't let interrupt failure block the ack
 
@@ -1265,19 +1269,11 @@ class GatewayBusySessionMixin:
         # the run and must NOT replay). FIFO gives each text its own turn (raw merge would join them).
         if not _steer.steered and not _steer.redirected:
             self._queue_or_replace_pending_event(session_key, event)
-        # Store the message so it's processed as the next turn after the current run finishes (or is
-        # interrupted). Skip this for a successful steer — the text already landed inside the run and must
-        # NOT also be replayed as a next-turn user message. Route through _queue_or_replace_pending_event
-        # (the same FIFO infrastructure used by busy queue-mode and /queue) rather than a raw
-        # merge_pending_message_event(merge_text=True). The raw merge newline-joins consecutive TEXT
-        # follow-ups into a SINGLE pending turn, destroying message boundaries — so two separate user
-        # messages sent while the agent was busy (interrupt mode, or a steer that fell back to queue)
-        # arrived as one mashed-together turn (#43066 sub-bug 2). The FIFO path gives each text its own turn
-        # in arrival order while still preserving photo-burst / album merge semantics for media.
+        # Preserve per-message FIFO order (#43066 sub-bug 2), with photo/album merge semantics.
         await self._busy_interrupt_and_ack(event, session_key, adapter, _busy_state, running_agent, _steer)
         return True
 
-    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer) -> None:
+    async def _busy_interrupt_and_ack(self, event, session_key, adapter, _busy_state, running_agent, _steer, *, fifo_owned: bool = False) -> None:
         """Interrupt-mode abort (voice transcribed) and the busy ack, after the steer/redirect resolution.
         Shared by the in-process busy handler and the session authority's busy preempt."""
         from gateway.run import _AGENT_PENDING_SENTINEL
@@ -1289,7 +1285,11 @@ class GatewayBusySessionMixin:
             effective_mode == "interrupt" and not redirected
             and running_agent and running_agent is not _AGENT_PENDING_SENTINEL
         ):
-            await self._interrupt_running_agent_for_busy_event(event, adapter, running_agent)
+            turn_ctx = (_busy_state.turn.ctx if _busy_state is not None
+                        and _busy_state.turn.agent is running_agent else None)
+            await self._interrupt_running_agent_for_busy_event(
+                event, adapter, running_agent, turn_ctx=turn_ctx, fifo_owned=fifo_owned,
+            )
 
         # Disabled ack: still process input. Checked before debounce so an undelivered ack never
         # stamps the "last ack" timestamp.

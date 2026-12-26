@@ -1416,7 +1416,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     async def _run_agent_drain_pending(
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
-        *, run_generation: Optional[int] = None,
+        *, run_generation: Optional[int] = None, fifo_interrupt_message: Optional[str] = None,
     ) -> tuple[Any, Optional[str]]:
         """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
 
@@ -1443,8 +1443,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                         session_key or "?", interrupt_message,
                     )
                 else:
-                    # FIFO already has this send.
-                    pending = None if executing_admission.get() else interrupt_message
+                    # FIFO owns this send, including an interrupt of a non-admitted wake.
+                    pending = None if executing_admission.get() or interrupt_message == fifo_interrupt_message else interrupt_message
             elif pending_event:
                 # Transcribe audio BEFORE it becomes the next user turn (not a path); admission does a handed-back one.
                 _pending_text = pending_event.text or ""
@@ -2031,7 +2031,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             adapter = self._delivery_adapter_for(source)
             await self._run_agent_finalize_streaming_tts(turn_ctx, adapter)
             pending_event, pending = await self._run_agent_drain_pending(
-                result, adapter, source, session_key, run_generation=turn_ctx.run_generation)
+                result, adapter, source, session_key, run_generation=turn_ctx.run_generation, fifo_interrupt_message=turn_ctx.fifo_interrupt_message)
             if pending_event or pending:
                 await settle_turn_senders(progress_task, _notify_task)  # their bubble ids join this turn's cleanup
                 return await self._run_agent_queued_followup(

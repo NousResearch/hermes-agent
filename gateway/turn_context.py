@@ -101,6 +101,8 @@ class TurnContext:
     needs_progress_queue: bool = False
     AIAgent: Any = None
     resolve_display_setting: Any = None
+    # Text used only to interrupt this turn; the admission path owns its delivery, even if refused.
+    fifo_interrupt_message: Optional[str] = None
     result_holder: list = field(default_factory=lambda: [None])
     tools_holder: list = field(default_factory=lambda: [None])
     stream_consumer_holder: list = field(default_factory=lambda: [None])

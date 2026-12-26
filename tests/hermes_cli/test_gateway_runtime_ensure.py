@@ -757,6 +757,27 @@ def test_a_host_that_fails_to_start_is_not_explained_by_the_profiles_own_gateway
     assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
 
 
+def test_a_start_seen_and_gone_before_this_calls_own_no_longer_explains_it(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    states = iter(["absent", "starting"])  # the second probe sees someone else's start; it is gone by the third
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+
+    def fails(host, home):
+        raise service.RuntimeStartError("service_start_failed")
+    home = _starts_its_host(tmp_path, monkeypatch, fails)
+    found, lookups = service.discover_existing_gateway_service, []
+
+    def looked_up(*a, **k):
+        lookups.append(1)
+        if len(lookups) == 2:
+            _refuse(home)
+        return found(*a, **k)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", looked_up)
+    assert runtime.ensure_gateway_runtime(home, timeout=20.0).reason_code == "service_start_failed"
+    assert len(lookups) == 2
+
+
 @pytest.mark.parametrize("refused,verdict", [
     ("after the start", ("inaccessible", REFUSAL_REASON)), ("before the start", ("starting", "deadline"))])
 def test_a_host_seen_holding_the_profile_is_awaited_there_from_its_own_start(tmp_path, monkeypatch, refused, verdict):

@@ -674,7 +674,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                     continue
                 # Before the start: a service manager may block on it until it fails.
                 asked_at = _awaited_since(service, asked_at)
-                waiting[target] = asked_at
+                waiting = {target: asked_at}  # a start seen earlier is gone, and is not this one
                 if service is not None:
                     start_existing_gateway_service(service, deadline=deadline)
                 else:

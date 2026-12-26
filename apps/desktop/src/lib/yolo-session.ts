@@ -1,6 +1,12 @@
 import { $gateway } from '@/store/gateway'
-import { $activeSessionId, setYoloActive } from '@/store/session'
-import { requestForOwnedSession, writeSessionState } from '@/store/session-states'
+import { $activeSessionId, $yoloActive, setYoloActive } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
+import {
+  $focusedRuntimeId,
+  $focusedSessionState,
+  requestForOwnedSession,
+  writeSessionState
+} from '@/store/session-states'
 
 export type GatewayRequester = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -41,6 +47,10 @@ export async function setSessionYolo(
   return active
 }
 
+/** The bypass state of the chat in front, which is what the ⌘K row shows and flips. */
+export const frontChatYolo = (): boolean =>
+  $focusedSessionIsTile.get() ? ($focusedSessionState.get()?.yolo ?? false) : $yoloActive.get()
+
 /**
  * Toggle GLOBAL YOLO (approval bypass) via gateway `config.set` with
  * `scope: 'global'`. This flips the persistent `approvals.mode` in config.yaml
@@ -73,7 +83,12 @@ export async function setGlobalYolo(requestGateway: GatewayRequester, enabled: b
  * `/yolo` in a fresh draft does.
  */
 export async function setYoloEnabled(enabled: boolean): Promise<boolean> {
-  const sessionId = $activeSessionId.get()
+  const tile = $focusedSessionIsTile.get()
+  const sessionId = tile ? $focusedRuntimeId.get() : $activeSessionId.get()
+
+  if (tile && !sessionId) {
+    return false // Still loading: never fall back to the first tab's chat.
+  }
 
   if (!sessionId) {
     setYoloActive(enabled)

@@ -527,6 +527,15 @@ class ShellFileOperations(FileOperations):
         self.searcher = Searcher(self.shell)
 
     @property
+    def _keeps_utf16(self) -> bool:
+        """UTF-16 bytes ride stdin as surrogateescape text. A backend whose stdin would damage them
+        keeps the old behaviour: ``write_file`` converts the file to UTF-8 and patches do not match."""
+        return getattr(self.env, "stdin_carries_bytes", True)
+
+    def _decode_utf16(self, data: bytes) -> Optional[tuple[str, str]]:
+        return _decode_utf16_bom(data) if self._keeps_utf16 else None
+
+    @property
     def _command_cache(self) -> dict[str, bool]:
         return self.shell._command_cache
 
@@ -1035,10 +1044,13 @@ class ShellFileOperations(FileOperations):
             return None
         end_line = offset + limit - 1
         truncated = total_lines > end_line
-        hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. " + (
-            "Text edits via patch/write_file keep the file UTF-16 with its byte-order mark."
-            if has_bom else
-            "No byte-order mark, so text edits via patch/write_file would re-encode as UTF-8.")]
+        if not self._keeps_utf16:
+            edits = "On this backend patch cannot edit it and write_file would re-encode it as UTF-8."
+        elif has_bom:
+            edits = "Text edits via patch/write_file keep the file UTF-16 with its byte-order mark."
+        else:
+            edits = "No byte-order mark, so text edits via patch/write_file would re-encode as UTF-8."
+        hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. {edits}"]
         if truncated:
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
@@ -1501,7 +1513,7 @@ class ShellFileOperations(FileOperations):
             return ReadResult(is_image=True, is_binary=True, file_size=file_size)
         is_binary, sample_bytes = self._detect_binary(path)
         binary = ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
-        if is_binary and not (sample_bytes and _utf16_bom_encoding(sample_bytes)):
+        if is_binary and not (self._keeps_utf16 and sample_bytes and _utf16_bom_encoding(sample_bytes)):
             return binary
         if file_size > _RAW_READ_MAX_BYTES:
             return ReadResult(
@@ -1513,7 +1525,7 @@ class ShellFileOperations(FileOperations):
             err_out = failed.stdout if failed is not None else "unknown error"
             return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
-        utf16 = _decode_utf16_bom(data)
+        utf16 = self._decode_utf16(data)
         if is_binary and utf16 is None:
             return binary
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
@@ -1739,7 +1751,7 @@ class ShellFileOperations(FileOperations):
             has_bom = self._file_has_bom(path, pre_content)
         else:
             has_bom = head_bytes.startswith(_UTF8_BOM.encode("utf-8"))
-            if _utf16_bom_encoding(head_bytes):
+            if self._keeps_utf16 and _utf16_bom_encoding(head_bytes):
                 utf16 = self._probe_utf16_target(path, pre_content, body_mode == "cat")
                 if utf16 is not None:
                     return utf16
@@ -1901,7 +1913,7 @@ class ShellFileOperations(FileOperations):
         data, _failed = self._read_exact_bytes(path)
         if data is None:
             return PatchResult(error=f"Post-write verification failed: could not re-read {path}")
-        utf16 = _decode_utf16_bom(data)
+        utf16 = self._decode_utf16(data)
         bomless = utf16[0] if utf16 else _strip_bom(data.decode("utf-8", "surrogateescape"))[0]
         on_disk = bomless.replace("\r\n", "\n").replace("\r", "\n")
         intended = new_content.replace("\r\n", "\n").replace("\r", "\n")
@@ -1929,7 +1941,7 @@ class ShellFileOperations(FileOperations):
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact
         # first-line match); the raw read becomes write_file's pre_content.
-        utf16 = _decode_utf16_bom(data)  # mark already removed: a leading U+FEFF left is data
+        utf16 = self._decode_utf16(data)  # mark already removed: a leading U+FEFF left is data
         raw_content = utf16[0] if utf16 else data.decode("utf-8", "surrogateescape")
         content = raw_content if utf16 else _strip_bom(raw_content)[0]
 

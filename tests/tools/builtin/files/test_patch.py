@@ -2,12 +2,14 @@
 
 import json
 import os
-from unittest.mock import patch
+import subprocess
+from unittest.mock import Mock, patch
 
 import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
+from terminal_backends.device import DeviceEnvironment
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import patch_tool, read_file_tool
@@ -19,6 +21,7 @@ from tools.builtin.files.v4a import (
     parse_v4a_patch,
     patch_shape,
 )
+from tui_gateway.ws import _sanitize_ws_text
 
 
 def _j(raw: str) -> dict:
@@ -279,6 +282,32 @@ def test_edits_keep_a_bom_marked_utf16_file_utf16(tmp_path, monkeypatch, native,
     w = ops.write_file(str(p), "one\ntwo č\n")
     assert w.error is None and w.verified
     assert p.read_bytes() == f"\ufeffone{nl}two č{nl}".encode(enc)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("enc", ["utf-16-le", "utf-16-be"])
+def test_utf16_file_on_a_desktop_device_is_never_damaged(tmp_path, monkeypatch, enc):
+    """``device.exec`` stdin is a JSON string and the socket replaces lone surrogates, so UTF-16 bytes
+    cannot cross it: write_file converts to readable UTF-8 and patch leaves the file alone."""
+    def request(method, params, **_kw):
+        assert method == "device.exec"
+        sent = json.loads(_sanitize_ws_text(json.dumps(params, ensure_ascii=False)))
+        ran = subprocess.run(["bash", "-c", sent["command"]], input=(sent.get("stdin") or "").encode("utf-8"),
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60, check=False)
+        return {"output": ran.stdout.decode("utf-8", "replace"), "exit_code": ran.returncode}
+
+    route = Mock(descriptor={"os": "linux", "cwd": str(tmp_path), "temp_dir": str(tmp_path)}, request=request)
+    route.grants.standing.return_value = "grant"
+    ops = ShellFileOperations(DeviceEnvironment(route, cwd="", timeout=60))
+    p = tmp_path / "script.ps1"
+    original = "\ufeffold é\r\n".encode(enc)
+    p.write_bytes(original)
+    assert ops.patch_replace(str(p), "old", "new").error
+    assert p.read_bytes() == original
+    assert "re-encode it as UTF-8" in ops.read_file(str(p)).hint
+    w = ops.write_file(str(p), "new é\n")
+    assert w.error is None and w.verified
+    assert p.read_bytes().decode("utf-8").split() == ["new", "é"]
 
 
 @pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])

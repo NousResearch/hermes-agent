@@ -377,13 +377,13 @@ def _model_provider_manifest_name(plugin_dir: Path, *, nested: bool = False) -> 
     provider (discovery skips it); an unreadable one raises ``ValueError``, so a default-on provider is never
     silently dropped from the dependency union.
     """
-    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+    from pm.plugin_declarations import _read_native_manifest_readonly, native_manifest_file
 
     manifest_file = native_manifest_file(plugin_dir)  # raises ValueError on anything but a missing file
     if manifest_file is None:
         return None
     try:
-        manifest = read_native_manifest(manifest_file)
+        manifest = _read_native_manifest_readonly(manifest_file)
     except ValueError as exc:
         if isinstance(exc.__cause__, FileNotFoundError):
             return None  # removed while being read

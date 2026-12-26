@@ -938,11 +938,11 @@ class Venv(StatePackage):
         h.update(_layout_digest(self.project_root()))
         h.update(",".join(sorted(extras)).encode())
         h.update(json.dumps(python).encode())
-        # Plugin members union into the venv — a changed member set must
-        # re-sync even when extras and core lock are unchanged.
+        # Plugin members union into the venv so member changes re-sync even when core lock is unchanged.
+        from pm.plugin_declarations import one_declaration_pass
         from pm.workspace import build_member_dirs, members_stamp
-
-        h.update(members_stamp(build_member_dirs(extras) if plugin_dirs is None else plugin_dirs).encode())
+        with one_declaration_pass():
+            h.update(members_stamp(build_member_dirs(extras) if plugin_dirs is None else plugin_dirs).encode())
         return h.hexdigest()
 
     def apply(self, extras: list[str], *, plugin_dirs=None, repair: bool = False, explicit: bool = False,

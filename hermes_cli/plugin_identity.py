@@ -250,6 +250,14 @@ def _same_dir(path: Path, tree: Path) -> bool:
         return False
 
 
+def _same_dir_stat(candidate_stat: os.stat_result, tree: Path) -> bool:
+    """*candidate_stat* is the directory *tree* (``os.path.samestat``: avoids re-stating *candidate*)."""
+    try:
+        return os.path.samestat(candidate_stat, tree.stat())
+    except OSError:
+        return False
+
+
 def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], *,
               installing: Optional[Path] = None) -> Optional[tuple[Path, frozenset[str]]]:
     """``(tree, identity)`` of the dir in *plugins_dir* that *entry* selects by its path, for a dir discovery loads
@@ -266,16 +274,19 @@ def path_tree(plugins_dir: Path, entry: str, trees: dict[Path, frozenset[str]], 
         candidate = Path(plugins_dir) / relative
         if installing is not None and candidate.resolve() == Path(installing).resolve():
             return candidate, plugin_identity(relative, entry if relative == entry else "")
-        if any(_same_dir(candidate, tree) for tree in trees):
+        if candidate in trees:
             continue  # a plugin discovery loads: it answers to its own names, not its path
         try:
-            present = stat.S_ISDIR(candidate.stat().st_mode)
+            candidate_stat = candidate.stat()
         except FileNotFoundError:
-            present = False
+            continue
         except OSError as exc:
             raise ValueError(f"could not inspect plugin directory: {candidate}") from exc
-        if present:
-            return candidate, plugin_identity(relative, entry if relative == entry else "")
+        if not stat.S_ISDIR(candidate_stat.st_mode):
+            continue
+        if any(_same_dir_stat(candidate_stat, tree) for tree in trees):
+            continue
+        return candidate, plugin_identity(relative, entry if relative == entry else "")
     return None
 
 

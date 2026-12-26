@@ -190,7 +190,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
     _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id")
-    _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", *_COMPLETION_BATCH_KEY_FIELDS[1:])
+    _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "origin_session_id", "task_failure_notice",
+                               *_COMPLETION_BATCH_KEY_FIELDS[1:])
 
     @dataclasses.dataclass
     class _CompletionClaim:
@@ -1524,16 +1525,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         evt.update({slot: parsed[slot] for slot in ("scope_id", "thread_id") if parsed.get(slot)})
 
     async def _deliver_async_delegation_group(self, group: list[dict]) -> Optional[bool]:
-        """Deliver a same-session batch of async completions as ONE turn: the primary carries the
-        consolidated text of every sibling THIS runner claimed (siblings owned elsewhere are excluded;
-        their claims are acked only after adapter acceptance). True after acceptance, False to requeue
-        the group, None when nothing is deliverable here (retry siblings requeued)."""
-        # The group shares one session_key, hence one profile: scope the pre-checks and sibling claims too.
+        """Deliver the siblings claimed in this profile as one turn, acknowledging only after acceptance.
+        True after acceptance, False to requeue, None when nothing is deliverable here."""
         scope = await completion_event_scope_or_refuse(self, group[0], "async delegation completions")
         if scope is None:
             return None  # dropped from the queue, not requeued: no retry storm
         async with scope:
-            return await self._deliver_async_delegation_group_scoped(group)
+            if not await self._prepare_delegation_replays(group, _raw_process_event_session_id(group[0])):
+                return False
+            return await self._deliver_async_delegation_group_scoped(group) if group else None
 
     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
         from gateway.run import _format_gateway_process_notification

@@ -16,6 +16,7 @@ from typing import Any, Optional, Sequence, cast
 from gateway.session import SessionEntry
 from gateway.session_lifecycle import chat_owned, is_delegate_child_row
 from persistence import STORE_FAILURES
+from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
 
 
 def _delegate_parent(config) -> str:
@@ -68,6 +69,37 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
 
 class GatewayNotificationOwnershipMixin:
     """Ownership proof and route resolution for pinned async and process completions."""
+
+    async def _prepare_delegation_replays(self, group: list[dict], raw_sid: str) -> bool:
+        """Hand local replays back before any sibling is claimed. False asks the watcher to retry."""
+        first = group[0]
+        if not raw_sid or first.get("origin_session_id") or first.get("platform"):
+            return True
+        restored = [evt for evt in group if evt.get("restored")]
+        if not restored:
+            return True
+        # A bare key can name either a local chat or a legacy API session. A recovered
+        # messaging route still takes precedence over the session's storage label.
+        runner = cast(Any, self)
+        if await asyncio.to_thread(runner._build_process_event_source, first) is not None:
+            return True
+        try:
+            store = runner.persistence
+            if store is None:
+                return False
+            row = await store.aio.sessions.get(raw_sid)
+        except STORE_FAILURES:
+            logger.debug("Delegation replay owner unavailable", exc_info=True)
+            return False
+        if row is None or row.source not in LEGACY_LOCAL_SOURCES:
+            return True
+        # Only the local poller can wake this chat. Remove these copies from the watcher's
+        # retry list too, even if a live sibling in the same drain needs another attempt.
+        from agent.subagents.background import return_completion_offer
+        for evt in restored:
+            return_completion_offer(evt)
+        group[:] = [evt for evt in group if not evt.get("restored")]
+        return True
 
     async def _resolve_compression_lineage_target(
         self, store_aio: Any, session_entry: Optional[SessionEntry], pinned_session_id: str,

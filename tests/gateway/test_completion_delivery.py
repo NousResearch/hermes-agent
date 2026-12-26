@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import queue
+import time
 from collections import OrderedDict
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -1493,6 +1494,66 @@ def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(isolated_registry
     adapter.handle_message.assert_not_awaited()
     row = async_delegation.get_durable_delegation(event["delegation_id"])
     assert (row["delivery_state"], row["delivery_attempts"]) == ("pending", 0)
+
+
+@pytest.mark.parametrize("source,local_ids,api_ids", [
+    ("desktop", ["first", "second"], []),
+    ("tui", ["local"], []),
+    ("cli", ["local"], []),
+    ("api_server", [], ["legacy"]),  # only a raw key
+    ("desktop", ["local"], ["explicit"]),  # same key, different consumers
+])
+def test_raw_delegation_replay_leaves_local_results_for_their_consumer(
+    tmp_path, monkeypatch, isolated_registry, source, local_ids, api_ids,
+):
+    """A messaging gateway sharing state.db must not acknowledge the local poller's work (#170202)."""
+    from agent.subagents import background as ad
+    from gateway.run_notifications_ledger import deliver_async_events
+    from persistence.authority.coordination import DELEGATION_ORPHAN_STALE_SECONDS
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_session
+
+    store = open_persistence(profile_scope(home=tmp_path))
+    try:
+        sid = seed_session(store, "raw-session", source)
+        runner = _runner(None)
+        runner.session_store.persistence = store
+        runner.adapters = {Platform.API_SERVER: SimpleNamespace(
+            supports_async_delivery=False, _ensure_store=lambda: store, _store_beside=lambda db: db)}
+        ids = local_ids + api_ids
+        for delegation_id in ids:
+            event = _distinct_async_event(delegation_id, sid)
+            event.update(parent_session_id=sid, dispatched_at=time.time(), completed_at=time.time())
+            if delegation_id == "explicit":
+                event["origin_session_id"] = sid
+            ad._persist_dispatch(event)
+            ad._persist_completion(event, {"summary": event["summary"]})
+        offered = queue.Queue()
+        assert ad.restore_undelivered_completions(offered) == len(ids)
+        group = [offered.get_nowait() for _ in ids]
+        asyncio.run(deliver_async_events(runner, group, isolated_registry, time.monotonic))
+
+        assert isolated_registry.completion_queue.empty()
+        rows = transcript_rows(store, sid)
+        assert [r["display_kind"] for r in rows] == ["async_delegation_complete"] * len(api_ids)
+        for delegation_id in ids:
+            row = ad.get_durable_delegation(delegation_id)
+            expected = ("pending", 0) if delegation_id in local_ids else ("delivered", 1)
+            assert (row["delivery_state"], row["delivery_attempts"]) == expected
+        # The next orphan sweep can offer each returned result to the local poller exactly once.
+        monkeypatch.setattr(ad, "_owner_liveness", lambda: lambda pid, started: False)
+        now = time.time() + DELEGATION_ORPHAN_STALE_SECONDS + 1
+        assert ad.sweep_orphaned_completions(offered, now=now) == len(local_ids)
+        while not offered.empty():
+            evt = offered.get_nowait()
+            assert evt["delegation_id"] in local_ids
+            claim = ad.claim_event_delivery(evt, "tui")
+            assert claim
+            ad.complete_event_delivery(evt, claim)
+            assert ad.claim_event_delivery(evt, "tui") is None
+    finally:
+        store.close()
 
 
 @pytest.mark.parametrize("unavailable", ["raw_adapter", "transport", "owner_db", "api_db"])

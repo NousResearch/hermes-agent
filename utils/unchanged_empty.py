@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from collections.abc import Callable, Hashable, Iterable
 
@@ -9,6 +10,9 @@ from utils.files import file_signature, mtime_is_racy
 
 # A move the file's stat cannot show (a coarse or lying filesystem clock) is still found this late.
 RECHECK_SECONDS = 60.0
+# Windows promises a file's write time only once every handle writing it has closed, and a live store stays open:
+# nothing is remembered there, so every poll reads.
+_STAT_SHOWS_OPEN_WRITES = sys.platform != "win32"
 
 
 class UnchangedEmpty:
@@ -30,7 +34,7 @@ class UnchangedEmpty:
         self._seen.pop(key, None)
         if read():
             return True
-        if settled:
+        if settled and _STAT_SHOWS_OPEN_WRITES:
             self._seen[key] = (signature, time.monotonic())
         return False
 

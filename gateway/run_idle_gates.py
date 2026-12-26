@@ -9,6 +9,7 @@ read or a corrupt row is "cannot prove emptiness", never "idle".
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -21,8 +22,11 @@ _watched_stores = UnchangedEmpty()
 
 
 def store_files(profile_home: Path) -> tuple[Path, Path]:
-    """The files a commit to *profile_home*'s store moves."""
-    return Path(profile_home) / "state.db", Path(profile_home) / "state.db-wal"
+    """The files a commit to *profile_home*'s store moves. SQLite keeps the WAL beside the real file of a linked store."""
+    db = Path(profile_home) / "state.db"
+    if db.is_symlink():
+        db = Path(os.path.realpath(db))
+    return db, db.with_name(f"{db.name}-wal")
 
 
 def _profile_session_db_probe(profile_home: Path) -> Optional[Any]:
@@ -105,6 +109,6 @@ async def scopes_with_work(runner: object, scopes: list, gate: Callable[[Path], 
 
     def select() -> list:
         return [(name, home) for name, home in scopes if home is None or _watched_stores.has_work(
-            (gate.__name__, str(home)), store_files(home), lambda home=home: gate(home))]
+            (gate, str(home)), store_files(home), lambda home=home: gate(home))]
 
     return await offload(select)

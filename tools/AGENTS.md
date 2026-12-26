@@ -72,11 +72,9 @@ Rules for tool code:
 
 ## Toolsets (`tools/toolsets.py`)
 
-Single `TOOLSETS` dict. Keys today: `browser, clarify, code_execution, cronjob, debugging,
-delegation, discord, discord_admin, file, image_gen,
-kanban, memory, messaging, moa, rl, safe, search, session_search, skills, terminal, todo,
-tts, video, vision, web` (don't assert the list in tests). Per-platform enable/disable via
-`hermes tools` (curses) or `tools.<platform>.enabled/disabled` in config.yaml. `browser_exec` is the
+Single `TOOLSETS` dict; read it for the current names and don't assert the list in tests.
+Per-platform selection is `platform_toolsets.<platform>` in config.yaml, written by `hermes tools`;
+`agent.disabled_toolsets` is subtracted last. `browser_exec` is the
 one core browser tool (beside `browser_cdp` / `browser_dialog` / `browser_vault`, all CDP).
 
 ## Browser runtime

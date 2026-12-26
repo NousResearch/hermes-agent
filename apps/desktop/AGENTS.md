@@ -40,7 +40,8 @@ From that, everything else follows: shared renderer state lives in small stores
 owned by the feature that owns the concern; request-shaped server data that wants
 invalidation lives in the query layer; short-lived interaction detail stays in
 the component; hot coordination that must not paint stays in a ref. Reach for the
-narrowest home that still lets the state be correct. A new global store is a
+narrowest home that still lets the state be correct. Routes live in `src/app`, atoms in
+`src/store`, pure helpers in `src/lib`; route roots stay thin. A new global store is a
 claim that many distant surfaces need it — earn that claim.
 
 Persisted state must declare its scope in its own key: is this global, or does it

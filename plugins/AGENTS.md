@@ -53,7 +53,7 @@ command. A hook with no concrete consumer is speculative infrastructure and is r
   `notice` adds a per-home sentence to every outcome (a credential source the plugin no longer reads).
 - **No new third-party-product plugins (June 2026).** Observability/metrics backends, vendor SaaS
   connectors, analytics dashboards, paid-service tie-ins ship as standalone plugin repos
-  (`~/.hermes/plugins/` or pip entry point) promoted in Discord `#plugins-skills-and-skins`. Reason:
+  listed by a `plugin-catalog/<name>.yaml` PR. Reason:
   every absorbed product is our maintenance burden against a fast-moving core for a backend we don't
   own. `kanban/`, `disk-cleanup/` are precedent, not an invitation (Langfuse already moved out to the
   official catalog plugin). Closing such a

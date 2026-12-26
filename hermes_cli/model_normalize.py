@@ -117,14 +117,42 @@ def _normalize_provider_alias(provider_name: str) -> str:
         return raw
 
 
-def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
+def _is_ollama_endpoint(base_url: Optional[str]) -> bool:
+    """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
+
+    Mirrors ``_looks_like_ollama_endpoint`` in the custom provider profile; that
+    module is plugin-loaded, not a plain import, so the signature is duplicated
+    here instead of depending on plugin registration order.
+    """
+    raw = (base_url or "").strip()
+    if not raw:
+        return False
+    from urllib.parse import urlparse
+
+    parsed = urlparse(raw if "://" in raw else f"//{raw}")
+    try:
+        if parsed.port == 11434:
+            return True
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return bool(host) and (
+        host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split(".")
+    )
+
+
+def _strip_matching_provider_prefix(
+    model_name: str, target_provider: str, *, base_url: Optional[str] = None
+) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
     form is Hermes's own ``provider:model`` switch syntax (``-m openai-codex:gpt-5.6-sol``); left intact
     it reaches the wire and the Codex backend rejects it with HTTP 400 (#64787). Only the FIRST separator
     counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
     not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
-    only a literal ``custom/`` / ``custom:`` prefix is redundant there."""
+    only a literal ``custom/`` / ``custom:`` prefix is redundant there — unless *base_url* is a known
+    Ollama endpoint, where an alias prefix (``ollama/``) is just the documented config form and the
+    bare name is what the wire expects (#175788)."""
     cut = min((i for i in (model_name.find("/"), model_name.find(":")) if i >= 0), default=-1)
     if cut < 0:
         return model_name
@@ -133,7 +161,11 @@ def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> st
         return model_name
     normalized_target = _normalize_provider_alias(target_provider)
     if normalized_target == "custom":
-        return remainder.strip() if prefix.strip().lower() == "custom" else model_name
+        if prefix.strip().lower() == "custom":
+            return remainder.strip()
+        if _is_ollama_endpoint(base_url) and _normalize_provider_alias(prefix) == "custom":
+            return remainder.strip()
+        return model_name
     normalized_prefix = _normalize_provider_alias(prefix)
     return remainder.strip() if normalized_prefix and normalized_prefix == normalized_target else model_name
 
@@ -193,9 +225,15 @@ def suggest_prefixed_model_id(provider: str, model_name: str) -> Optional[str]:
     return repaired if repaired != name else None
 
 
-def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
+def normalize_model_for_provider(
+    model_input: str, target_provider: str, *, base_url: Optional[str] = None
+) -> str:
     """Translate a model name (bare, vendor-prefixed or native) into what the target provider's API
-    expects. ``target_provider`` should already be canonical. Never raises."""
+    expects. ``target_provider`` should already be canonical. Never raises.
+
+    ``base_url`` only matters for the ``custom`` bucket: an alias prefix such as
+    ``ollama/`` is stripped only when the resolved endpoint is an Ollama
+    endpoint, so proxies serving real ``ollama/<id>`` ids are untouched."""
     name = (model_input or "").strip()
     if not name:
         return name
@@ -244,7 +282,7 @@ def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
         return bare if "/" in bare else _normalize_for_deepseek(bare)
 
     if provider in _MATCHING_PREFIX_STRIP_PROVIDERS:
-        result = _strip_matching_provider_prefix(name, provider)
+        result = _strip_matching_provider_prefix(name, provider, base_url=base_url)
         return result.lower() if provider in _LOWERCASE_MODEL_PROVIDERS else result
 
     # Unknown names (a local NIM container, a proxied model) pass through untouched.

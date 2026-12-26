@@ -6,6 +6,7 @@ import { Terminal } from '@xterm/xterm'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
+import { writeClipboardText } from '@/lib/clipboard'
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -15,7 +16,7 @@ import { useTheme } from '@/themes/context'
 import { $terminalInjection, $terminalTakeover } from '../store'
 
 import { makeTerminalReader, registerTerminalReader } from './buffer'
-import { mirrorSelection } from './clipboard'
+import { installOsc52ClipboardHandler, mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
@@ -349,6 +350,14 @@ export function useTerminalSession({
 
     const initialReviveBuffer = initialReviveBufferRef.current ?? ''
     const history = createReviveHistory(term, initialReviveBuffer, session.isPersistent)
+
+    // Full-screen CLIs (Claude Code, the Hermes TUI over SSH) copy selections with
+    // OSC 52. Accept writes to the system clipboard, never reads from the PTY, and
+    // skip copies inside replayed scrollback so reopening a tab keeps the clipboard.
+    const osc52Clipboard = installOsc52ClipboardHandler(term, writeClipboardText, {
+      isReplaying: () => history.isReplaying() || session.isReplaying()
+    })
+    cleanup.push(() => osc52Clipboard.dispose())
 
     if (!terminalApi.detach) {
       history.restore()

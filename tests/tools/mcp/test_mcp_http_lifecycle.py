@@ -474,16 +474,20 @@ def test_http_redirect_strips_auth_across_origins_and_oversized_body_fails() -> 
         big_srv.faults.force_oversized_bytes = 2048
         cap_transport = _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport(), limit=256)
 
-        async def _send_big() -> bytes:
+        async def _send_big() -> tuple[int, bytes]:
             async with httpx.AsyncClient(transport=cap_transport, timeout=5.0) as client:
                 resp = await client.post(
                     big_srv.url,
                     json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_item", "arguments": {}}},
                 )
-                return await resp.aread()
+                return resp.status_code, await resp.aread()
 
-        with pytest.raises(Exception):
-            asyncio.run(_send_big())
+        # Non-SSE oversized bodies now fail the single call with HTTP 413 + JSON-RPC error instead
+        # of raising mid-stream and tearing down the transport session.
+        status_code, body = asyncio.run(_send_big())
+        assert status_code == 413
+        err = json.loads(body)["error"]
+        assert "256" in err["message"] and "limit" in err["message"].lower()
 
 
 def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) -> None:

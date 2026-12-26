@@ -14,7 +14,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
-from hermes_cli.cli_output import print_truncated
+from hermes_cli.cli_output import fit_cells, print_truncated
 from hermes_cli.sessions_cmd_browse import _relative_time, _session_browse_picker
 from persistence.core.errors import PersistenceError, PermanentStoreError, AuthorityRefusal, SessionWriteGuarded
 from persistence.housekeeping.maintenance import PruneCriteria
@@ -385,9 +385,9 @@ def _cmd_list(args, *, persistence=None):
 
     def _ws(s):  # repo/dir basename, "—" when unbound
         key = _ws_key(s)
-        return ((os.path.basename(key.rstrip("/\\")) or key) if key else "—")[:16]
-    _title = lambda s, n: (s.get("title") or "—")[:n]
-    _preview = lambda s, n: s.get("preview", "")[:n]
+        return fit_cells((os.path.basename(key.rstrip("/\\")) or key) if key else "—", 16, 18)
+    _title = lambda s, n: fit_cells(s.get("title") or "—", n, n + 2)
+    _preview = lambda s, n: fit_cells(s.get("preview", ""), n, n + 2)
     _ago = lambda s: _relative_time(s.get("last_active"), session_id=s["id"])
 
     def _src(s):  # current routing platform; "<created>→<current>" when provenance diverged (#56439)
@@ -395,13 +395,13 @@ def _cmd_list(args, *, persistence=None):
         return f"{created}→{s['source']}" if created and created != s["source"] else s["source"]
     layouts = {  # (has_ws, has_titles): header, rule width, row formatter
         (True, True): (f"{'Title':<28} {'Workspace':<18} {'Last Active':<13} {'ID'}", 110,
-                       lambda s: f"{_title(s, 26):<28} {_ws(s):<18} {_ago(s):<13} {s['id']}"),
+                       lambda s: f"{_title(s, 26)} {_ws(s)} {_ago(s):<13} {s['id']}"),
         (True, False): (f"{'Preview':<38} {'Workspace':<18} {'Last Active':<13} {'Src':<16} {'ID'}", 110,
-                        lambda s: f"{_preview(s, 36):<38} {_ws(s):<18} {_ago(s):<13} {_src(s):<16} {s['id']}"),
+                        lambda s: f"{_preview(s, 36)} {_ws(s)} {_ago(s):<13} {_src(s):<16} {s['id']}"),
         (False, True): (f"{'Title':<32} {'Preview':<40} {'Last Active':<13} {'ID'}", 110,
-                        lambda s: f"{_title(s, 30):<32} {_preview(s, 38):<40} {_ago(s):<13} {s['id']}"),
+                        lambda s: f"{_title(s, 30)} {_preview(s, 38)} {_ago(s):<13} {s['id']}"),
         (False, False): (f"{'Preview':<50} {'Last Active':<13} {'Src':<16} {'ID'}", 105,
-                         lambda s: f"{_preview(s, 48):<50} {_ago(s):<13} {_src(s):<16} {s['id']}"),
+                         lambda s: f"{_preview(s, 48)} {_ago(s):<13} {_src(s):<16} {s['id']}"),
     }
     header, rule, fmt = layouts[(has_ws, has_titles)]
     print(header + "\n" + "─" * rule)
@@ -980,8 +980,8 @@ def _cmd_pinned(args, *, persistence=None):
     print(f"{'Title':<32} {'Last Active':<13} {'Src':<9} {'ID'}\n" + "─" * 100)
     for s in pinned_rows:
         sid = s.session.session_id
-        title = (s.session.title or s.preview or "—")[:30]
-        print(f"{title:<32} {_relative_time(s.last_active, session_id=sid):<13} {(s.session.source or '-'):<9} {sid}")
+        title = fit_cells(s.session.title or s.preview or "—", 30, 32)
+        print(f"{title} {_relative_time(s.last_active, session_id=sid):<13} {(s.session.source or '-'):<9} {sid}")
 
 
 def _cmd_retitle_skills(args, *, persistence=None):

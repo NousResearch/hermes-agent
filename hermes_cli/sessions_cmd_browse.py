@@ -3,6 +3,7 @@ delete-with-confirmation; numbered-list fallback when curses is unavailable (Win
 
 from typing import Optional
 
+from hermes_cli.cli_output import fit_cells
 from hermes_cli.curses_ui import read_key
 from hermes_cli.timefmt import relative_time as _relative_time
 from persistence.core.errors import SessionWriteGuarded
@@ -31,10 +32,6 @@ def _label(s: dict) -> str:
     return (s.get("title") or "").strip() or (s.get("preview") or "").strip() or s["id"]
 
 
-def _clip(text: str, n: int) -> str:
-    return text if len(text) <= n else text[: n - 3] + "..."
-
-
 def _msgs_str(s: dict) -> str:
     msgs = s.get("message_count")
     return str(msgs) if isinstance(msgs, int) else "-"
@@ -58,9 +55,9 @@ _FIXED_COLS = 3 + 5 + 2 + 5 + 2 + 12 + 6 + 18 + 6
 def _format_row(s: dict, max_x: int) -> str:
     name_width = max(20, max_x - _FIXED_COLS)
     sid = s["id"][:18]
-    name = ((s.get("title") or "").strip() or (s.get("preview") or "").strip())[:name_width] or sid
+    name = (s.get("title") or "").strip() or (s.get("preview") or "").strip() or sid
     return (
-        f"{name:<{name_width}}  {_session_status_tag(s.get('_status')):<5}  "
+        f"{fit_cells(name, name_width, name_width, by_character=True)}  {_session_status_tag(s.get('_status')):<5}  "
         f"{_msgs_str(s):>5}  {_relative_time(s.get('last_active'), session_id=s['id']):<10}  "
         f"{s.get('source', '')[:6]:<5} {sid}"
     )
@@ -135,7 +132,7 @@ class _CursesBrowser:
                     pass
         footer_attr = self._pair(4, c.A_DIM)
         if self.confirm_delete is not None:
-            footer = f"  Delete session '{_clip(_label(self.confirm_delete), 40)}'? [y/N]"
+            footer = f"  Delete session '{fit_cells(_label(self.confirm_delete), 40, marker='...', by_character=True)}'? [y/N]"
             footer_attr = c.A_BOLD | self._pair(5)
         elif self.flash:
             footer = f"  {self.flash}"
@@ -225,7 +222,7 @@ def _fallback_picker(sessions: list) -> Optional[str]:
     print("\n  Browse sessions  (enter number to resume, q to cancel)\n")
     for i, s in enumerate(sessions):
         print(
-            f"  {i + 1:>3}. {_clip(_label(s), 50):<50}  {_session_status_tag(s.get('_status')):<5}  "
+            f"  {i + 1:>3}. {fit_cells(_label(s), 50, 50, '...')}  {_session_status_tag(s.get('_status')):<5}  "
             f"{_msgs_str(s):>5}  {_relative_time(s.get('last_active'), session_id=s['id']):<10}  {s.get('source', '')[:6]}"
         )
     while True:

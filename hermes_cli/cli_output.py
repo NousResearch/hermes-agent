@@ -2,6 +2,8 @@
 
 import sys
 
+from wcwidth import iter_graphemes, wcswidth
+
 from agent.i18n import t
 from hermes_cli.colors import Colors, color
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -37,6 +39,28 @@ def print_truncated(more: int | None, hint: str = "") -> None:
     count = t("cli.shared.n_more", count=str(more)) if more is not None else t("cli.shared.more_not_shown")
     suffix = f" ({hint})" if hint else ""
     print(color(f"  … {count}{suffix}", Colors.DIM))
+
+
+def fit_cells(text: str, limit: int, width: int = 0, marker: str = "", *, by_character: bool = False) -> str:
+    """One table cell: ``text`` cut to ``limit`` terminal cells, then padded to ``width``.
+
+    ``str`` slicing and ``f"{text:<n}"`` count characters, but a CJK character takes two cells, so
+    the columns after it drift. ``marker`` ends a cut text and counts toward ``limit``.
+
+    Printed text is measured per grapheme: ``⚠️`` and a joined emoji are several characters drawn in
+    two cells. ``by_character`` is for curses, which adds up the characters' own widths.
+    """
+    units = list(text) if by_character else list(iter_graphemes(text))
+    sizes = [max(wcswidth(unit), 0) for unit in units]
+    used = sum(sizes)
+    if used > limit:
+        budget = limit - len(marker)
+        end = used = 0
+        while end < len(units) and used + sizes[end] <= budget:
+            used += sizes[end]
+            end += 1
+        text, used = "".join(units[:end]) + marker, used + len(marker)
+    return text + " " * (width - used)
 
 
 def line_input(prompt_text: str) -> str:

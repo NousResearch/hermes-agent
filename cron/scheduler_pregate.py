@@ -23,7 +23,7 @@ from typing import Any, Optional
 
 from cron.executions import FIRER_FINISHED_STATES, get_execution
 from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
-from cron.monitor import commit_staged_monitor_state, job_has_monitor
+from cron.monitor import commit_staged_monitor_state, job_has_monitor, publish_staged_monitor_state
 from cron import scheduler_authority as authority
 from cron.scheduler_authority import journal_path
 from hermes_constants import get_hermes_home
@@ -67,6 +67,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             s.logger.info("Job '%s': monitor change already published by another run, skipping agent", job_id)
             s.note_cron_skipped(job)
             return (True, "", s.SILENT_MARKER, None), None, None
+        job["_monitor_pending_token"] = to_commit.get("token")
     prerun_script = None
     if prepared is not None and prepared["prerun_script"] is not None:
         prerun_script = tuple(prepared["prerun_script"])
@@ -81,7 +82,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
             # A definitive script suppression: nothing will be admitted, so the firer itself commits
             # the monitor change it observed (under its claim and baseline), as main stores it.
             claim = job.get("fire_claim")
-            commit_staged_monitor_state(job_id, staged[0], claim.get("by") if isinstance(claim, dict) else None)
+            publish_staged_monitor_state(job_id, staged[0], claim.get("by") if isinstance(claim, dict) else None)
         if ran_ok and not s._parse_wake_gate(output):
             s.logger.info("Job '%s' (ID: %s): wakeAgent=false, skipping agent run", job_name, job_id)
             s.note_cron_skipped(job)

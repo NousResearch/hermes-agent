@@ -1509,6 +1509,8 @@ def _apply_monitor_gate(
     _mon = check_monitor(job, commit=staged is None)  # ``staged``: observe only, hand the new state back
     if staged is not None and _mon.staged is not None:
         staged.append(_mon.staged)
+    if _mon.token:
+        job["_monitor_pending_token"] = _mon.token
     _mon_now = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     header = _job_doc_header(job_name, job_id, _mon_now, "monitor")
     if not _mon.ok:
@@ -1532,6 +1534,25 @@ def _apply_monitor_gate(
     # Changed (or first run): pass monitor output through the runtime-data seam. Keep any manual
     # per-run prompt separate: it remains user input and is therefore still strict-scanned.
     return None, extra_prompt, _mon.context_block
+
+
+def _record_monitor_failure(job: dict) -> None:
+    """Persist a failed attempt for the staged monitor change this run handled (no-op otherwise)."""
+    token = job.get("_monitor_pending_token")
+    if not token:
+        return
+    from cron.monitor import record_monitor_failure
+    if record_monitor_failure(job["id"], token=token) is not None:
+        job["_monitor_attempt_failed"] = True
+
+
+def _finalize_monitor_success(job: dict) -> None:
+    """Publish the staged monitor change after the agent succeeded."""
+    token = job.get("_monitor_pending_token")
+    if not token:
+        return
+    from cron.monitor import finalize_monitor_change
+    finalize_monitor_change(job["id"], token=token)
 
 
 @dataclass
@@ -2415,6 +2436,10 @@ def run_job(
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event,
                                             owner_prepared(owner_execution, job, extra_prompt))
         if early is not None:
+            if early[0]:
+                _finalize_monitor_success(job)
+            else:
+                _record_monitor_failure(job)
             return early
         prompt_text = prompt or ""
         from run_agent import AIAgent
@@ -2463,12 +2488,15 @@ def run_job(
         )
         logger.info("Job '%s' completed successfully", job_name)
         _audit.write(dict(result, response_silent=_is_cron_silence_response(final_response or "")), None)
+        if final_response.strip() and _cron_failure_marker_error(final_response) is None:
+            _finalize_monitor_success(job)
         return True, output, final_response, None
 
     except (Exception, ConfigBackendUnavailable) as e:  # the plane being down fails THIS fire only
         if scope is None:
             # Preparation exceptions historically propagate to the owner, rather than becoming
             # a scheduler result. The finally still owns the admission row's end attempt.
+            _record_monitor_failure(job)
             raise
         from storage_user_copy import error_type_name
         error_msg = f"{error_type_name(e)}: {e!s}"
@@ -2495,6 +2523,7 @@ def run_job(
             _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt)
             + format_run_error(e)
         )
+        _record_monitor_failure(job)
         return False, output, "", error_msg
 
     finally:
@@ -2671,6 +2700,8 @@ def run_one_job(
                     error,
                     delivery_error=delivery_error,
                     **({"expected_fire_owner": owner} if owner else {}),
+                    **({"monitor_token": job["_monitor_pending_token"]}
+                       if job.get("_monitor_pending_token") else {}),
                     # A ladder re-run's occurrence already counted toward repeat.
                     **({"ladder_rung": True} if is_retry_run(job) else {}),
                 )
@@ -2736,11 +2767,18 @@ def _record_fire_ownership_lost(
     if fire_owner is not None and heartbeat_fire_claim(job_id, expected_owner=fire_owner):
         mark_job_run(
             job_id, False, _OWNERSHIP_LOST_INTERRUPTED, expected_fire_owner=fire_owner,
+            **({"monitor_token": job["_monitor_pending_token"]}
+               if job.get("_monitor_pending_token") else {}),
             **({"ladder_rung": True} if is_retry_run(job) else {}),
         )
         finish_execution(execution_id, success=False, error=_OWNERSHIP_LOST_INTERRUPTED)
     else:
         record_discarded_result(job, execution_id)
+
+
+def _monitor_failure_notice_allowed(job: dict) -> bool:
+    from cron.monitor import claim_failure_notice
+    return claim_failure_notice(job["id"])
 
 
 def _compose_run_delivery(
@@ -2773,6 +2811,9 @@ def _compose_run_delivery(
             job, error or "", output_file=output_file, failure_type="agent" if agent_declared else None
         )
         if incident_acked:
+            deliver_content = ""
+        elif (job.get("_monitor_attempt_failed") and not job.get("_quota_hold_seconds")
+              and not _monitor_failure_notice_allowed(job)):
             deliver_content = ""
         elif agent_declared:
             # The agent already diagnosed the failure in prose; the summarizer's substring
@@ -2986,6 +3027,9 @@ def _deliver_crash_failure(
     incident_acked, failure_incident_id = _upsert_incident_for_failure(job, err_text)
     if incident_acked:
         return None, "suppressed_acked"
+    if (job.get("_monitor_attempt_failed") and not job.get("_quota_hold_seconds")
+            and not _monitor_failure_notice_allowed(job)):
+        return None, "suppressed"
     delivery_error = None
     try:
         delivery_error = _deliver_result(
@@ -3176,6 +3220,8 @@ def _run_one_job_body(
             return True
 
         success, error, agent_declared = _apply_agent_failure_marker(job, success, error, final_response)
+        if not success:
+            _record_monitor_failure(job)
 
         # Agent is still live through delivery; wrap ALL of save/compose/deliver in try/finally so a
         # raise anywhere still tears the deferred agent down.
@@ -3198,6 +3244,8 @@ def _run_one_job_body(
 
         from cron.scheduler_bookkeeping import fail_empty_response
         fail_empty_response(d, final_response)
+        if not d.success:
+            _record_monitor_failure(job)
 
         if _fire_claim_ownership_lost():
             # #105861: the claim check is one sample; a miss AFTER a completed delivery must not
@@ -3261,6 +3309,8 @@ def _run_one_job_body(
         delivery_outcome = "suppressed"
         # Owner fencing: a stale worker whose claim was taken over (or transport-cancelled) must not
         # send a failure alert on top of the replacement run's; fall through to fenced bookkeeping.
+        if contained and not delivery_attempted and not _fire_claim_ownership_lost():
+            _record_monitor_failure(job)
         if (
             contained
             and not delivery_attempted
@@ -3277,6 +3327,8 @@ def _run_one_job_body(
                 mark_kwargs = {}
                 if fire_owner is not None:
                     mark_kwargs["expected_fire_owner"] = fire_owner
+                if job.get("_monitor_pending_token"):
+                    mark_kwargs["monitor_token"] = job["_monitor_pending_token"]
                 if contained:
                     mark_kwargs["delivery_error"] = delivery_error
                 from cron.unreachable_retry import is_retry_run

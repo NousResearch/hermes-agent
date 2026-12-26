@@ -12,9 +12,10 @@ A monitor job runs a cheap *monitor source* (``monitor_script`` or
 * source failure    → treated as an ERROR (alert delivered), never as a
   change — and the stored hash is NOT updated.
 
-State (`monitor_state.last_output_hash` / `last_changed_at`) lives on the
-job record in jobs.json plus a snapshot file, so suppression survives
-scheduler restarts.
+State (`monitor_state.last_output_hash` / `last_changed_at`, plus a pending
+change and bounded retry state while an agent run is outstanding) lives on the
+job record in jobs.json plus a snapshot file, so suppression and failed-change
+retries survive scheduler restarts.
 
 Inspired by: ChatGPT Work monitor tasks (idea-level, docs-only);
 enabler: #80774.
@@ -76,6 +77,9 @@ def _install_agent_stubs(monkeypatch, observed: dict):
         def run_conversation(self, prompt, *_a, **_kw):
             observed["agent_runs"] += 1
             observed["prompts"].append(prompt)
+            fail = observed.get("fail_with")
+            if fail is not None:
+                raise fail
             return {"final_response": "agent done", "messages": []}
 
         def get_activity_summary(self):
@@ -415,6 +419,178 @@ def test_monitor_script_failure_is_error_not_change(hermes_env, monkeypatch):
     assert observed["agent_runs"] == 1  # agent NOT invoked on source failure
     # Stored hash untouched — a later recovery to 'state A' still suppresses.
     assert get_job(job["id"])["monitor_state"]["last_output_hash"] == stored_hash
+
+
+def test_changed_output_success_then_unchanged_is_suppressed(hermes_env, monkeypatch):
+    from cron.jobs import get_job
+    from cron.scheduler import SILENT_MARKER, run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    run_job(job)
+
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+    success, _doc, _final, _error = run_job(get_job(job["id"]))
+    assert success is True and observed["agent_runs"] == 2
+
+    success, doc, final, error = run_job(get_job(job["id"]))
+    assert success is True and error is None and final == SILENT_MARKER
+    assert "no_change" in doc
+    assert observed["agent_runs"] == 2
+
+
+def test_agent_failure_retries_same_diff_on_next_tick(hermes_env, monkeypatch):
+    from cron.jobs import get_job
+    from cron.scheduler import run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    assert run_job(job)[0] is True
+
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+    observed["fail_with"] = RuntimeError("HTTP 402 Payment Required")
+    success, _doc, _final, error = run_job(get_job(job["id"]))
+    assert success is False and "402" in error
+    failed_prompt = observed["prompts"][-1]
+    assert "-state A" in failed_prompt and "+state B" in failed_prompt
+
+    # The failed change is not consumed: the next tick re-injects the same diff.
+    stored = get_job(job["id"])
+    assert stored["monitor_state"].get("pending", {}).get("hash")
+    assert stored["monitor_state"].get("last_output_hash") != stored["monitor_state"]["pending"]["hash"]
+    observed.pop("fail_with")
+    success, _doc, _final, error = run_job(stored)
+    assert success is True and error is None
+    retried_prompt = observed["prompts"][-1]
+    assert "-state A" in retried_prompt and "+state B" in retried_prompt
+    assert "state B" in retried_prompt
+    # Success publishes the new baseline: an unchanged tick suppresses again.
+    from cron.scheduler import SILENT_MARKER
+    success, _doc, final, _error = run_job(get_job(job["id"]))
+    assert success is True and final == SILENT_MARKER
+
+
+def test_first_run_failure_retries_on_next_tick(hermes_env, monkeypatch):
+    from cron.jobs import get_job
+    from cron.scheduler import run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'first state'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    observed["fail_with"] = RuntimeError("HTTP 429 Too Many Requests")
+    success, _doc, _final, error = run_job(job)
+    assert success is False and "429" in error
+    assert get_job(job["id"])["monitor_state"].get("last_output_hash") is None
+
+    observed.pop("fail_with")
+    success, _doc, _final, error = run_job(get_job(job["id"]))
+    assert success is True and error is None
+    assert "Monitor Baseline (first run)" in observed["prompts"][-1]
+    assert "first state" in observed["prompts"][-1]
+    assert get_job(job["id"])["monitor_state"]["last_output_hash"]
+
+
+def test_agent_failure_retry_survives_scheduler_restart(hermes_env, monkeypatch):
+    import importlib
+
+    from cron.scheduler import run_job
+
+    job = _make_monitor_job(hermes_env, "echo 'state A'\n")
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    run_job(job)
+
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+    observed["fail_with"] = RuntimeError("timeout while waiting for provider")
+    run_job(importlib.import_module("cron.jobs").get_job(job["id"]))
+
+    # Simulate a scheduler restart: module reload drops all in-memory state.
+    import cron.jobs
+    importlib.reload(cron.jobs)
+    import cron.monitor
+    importlib.reload(cron.monitor)
+    import cron.scheduler
+    importlib.reload(cron.scheduler)
+    _install_agent_stubs(monkeypatch, observed)
+    observed.pop("fail_with", None)
+
+    success, _doc, _final, error = cron.scheduler.run_job(cron.jobs.get_job(job["id"]))
+    assert success is True and error is None
+    assert "-state A" in observed["prompts"][-1]
+    assert "+state B" in observed["prompts"][-1]
+
+
+def test_monitor_failure_retries_back_off_and_notice_is_emitted_once(hermes_env, monkeypatch):
+    from datetime import datetime
+
+    from cron import monitor as cron_monitor, scheduler
+    from cron.jobs import create_job, get_job, mark_job_run
+    from cron.scheduler import _compose_run_delivery, run_job
+
+    _write_script(hermes_env, "mon.sh", "echo 'state A'\n")
+    job = create_job(
+        prompt="Summarize what changed", model="test-model",
+        schedule="every 24h", monitor_script="mon.sh", deliver="local",
+    )
+    observed: dict = {}
+    _install_agent_stubs(monkeypatch, observed)
+    monkeypatch.setattr(scheduler, "_upsert_incident_for_failure", lambda *a, **kw: (False, None))
+    assert run_job(job)[0] is True
+
+    _write_script(hermes_env, "mon.sh", "echo 'state B'\n")
+    observed["fail_with"] = RuntimeError("HTTP 402 Payment Required")
+    delays = cron_monitor.RETRY_DELAYS_SECONDS
+    for attempt, delay in enumerate(delays, start=1):
+        now = datetime.now().astimezone()
+        candidate = get_job(job["id"])
+        success, _doc, _final, _error = run_job(candidate)
+        assert success is False
+        token = candidate.get("_monitor_pending_token")
+        assert token
+        assert mark_job_run(
+            job["id"], False, "HTTP 402 Payment Required", monitor_token=token) is True
+        stored = get_job(job["id"])
+        retry = stored["monitor_state"]["retry"]
+        assert retry["attempts"] == attempt
+        retry_at = datetime.fromisoformat(retry["at"])
+        delta = (retry_at - now).total_seconds()
+        assert delay - 120 <= delta <= delay + 120
+        assert datetime.fromisoformat(stored["next_run_at"]) == retry_at
+        assert cron_monitor.claim_failure_notice(job["id"]) is False, "interim notice must be held"
+
+    # Fourth failure exhausts the bounded ladder: back to the natural 24h schedule.
+    now = datetime.now().astimezone()
+    candidate = get_job(job["id"])
+    success, _doc, _final, _error = run_job(candidate)
+    assert success is False
+    token = candidate.get("_monitor_pending_token")
+    assert mark_job_run(job["id"], False, "HTTP 402 Payment Required", monitor_token=token) is True
+    stored = get_job(job["id"])
+    retry = stored["monitor_state"]["retry"]
+    assert retry["attempts"] == len(delays) + 1
+    assert not retry.get("at")
+    assert (datetime.fromisoformat(stored["next_run_at"]) - now).total_seconds() > 3600
+
+    # The exhausted failure emits one notice; a repeat failure of the same pending change is silent.
+    fake_failed = dict(stored, _monitor_attempt_failed=True)
+    first, *_ = _compose_run_delivery(
+        fake_failed, success=False, error="HTTP 402 Payment Required",
+        final_response="", output_file=None)
+    second, *_ = _compose_run_delivery(
+        fake_failed, success=False, error="HTTP 402 Payment Required",
+        final_response="", output_file=None)
+    assert first.strip() and not second.strip()
+
+    candidate = get_job(job["id"])
+    run_job(candidate)
+    token = candidate.get("_monitor_pending_token")
+    mark_job_run(job["id"], False, "HTTP 402 Payment Required", monitor_token=token)
+    stored = get_job(job["id"])
+    assert stored["monitor_state"]["retry"]["attempts"] == len(delays) + 2
+    assert stored["monitor_state"]["retry"]["notified"] is True
+    assert cron_monitor.claim_failure_notice(job["id"]) is False
 
 
 # ---------------------------------------------------------------------------

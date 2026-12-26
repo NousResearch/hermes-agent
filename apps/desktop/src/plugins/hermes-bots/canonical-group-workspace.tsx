@@ -839,8 +839,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
     return <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={downloads}
       events={events} members={members} onReply={replyTo}
-      pause={{ busy, maxContinues, onContinue: id => historyActions.current.continueDiscussion(id), onStop: () => historyActions.current.stop(), stopping }} />
-  }, [avatarFor, binding, busy, downloads, events, maxContinues, members, stopping, visible])
+      pause={{ busy, maxContinues, onContinue: id => historyActions.current.continueDiscussion(id), onStop: () => historyActions.current.stop(), stopping }} scroller={scroller} />
+  }, [avatarFor, binding, busy, downloads, events, maxContinues, members, scroller, stopping, visible])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {

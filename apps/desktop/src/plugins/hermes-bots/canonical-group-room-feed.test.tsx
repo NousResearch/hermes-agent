@@ -102,31 +102,69 @@ afterEach(async () => {
 })
 
 it('bounds mounted history and lets the reader reveal older messages', async () => {
-  const room = { log: Array.from({ length: 101 }, (_, i) => message(i + 1)), changeEvents: true }
+  const room = { log: Array.from({ length: 81 }, (_, i) => message(i + 1)), changeEvents: true }
   serveRoom(room)
   render(<CanonicalGroupWorkspace binding={binding} />)
-  await screen.findByText('m101')
+  await screen.findByText('m81')
   expect(screen.queryByText('m1')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
   await screen.findByText('m1')
-  expect(screen.getByText('m101')).toBeTruthy()
+  expect(screen.getByText('m81')).toBeTruthy()
 })
 
 it('keeps revealed history mounted as new events arrive', async () => {
-  const room = { log: Array.from({ length: 121 }, (_, i) => message(i + 1)), changeEvents: true }
+  const room = { log: Array.from({ length: 91 }, (_, i) => message(i + 1)), changeEvents: true }
   serveRoom(room)
   render(<CanonicalGroupWorkspace binding={binding} />)
-  await screen.findByText('m121')
+  await screen.findByText('m91')
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
   expect(screen.queryByText('m1')).toBeNull()
   expect(screen.getByText('m2')).toBeTruthy()
 
-  room.log.push(message(122), message(123))
+  room.log.push(message(92), message(93))
   emit('groups.changed')
-  await screen.findByText('m123')
+  await screen.findByText('m93')
   expect(screen.getByText('m2')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
   expect(screen.getByText('m1')).toBeTruthy()
+})
+
+it('fills the mounted page with messages, not with bookkeeping events that draw nothing', async () => {
+  const log = Array.from({ length: 70 }, (_, i) => [
+    message(4 * i + 1, `said ${i + 1}`),
+    ...[2, 3, 4].map(offset => ({ ...message(4 * i + offset, ''), kind: 'turn.settled' }))
+  ]).flat()
+
+  serveRoom({ log, changeEvents: true })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('said 70')
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
+})
+
+it('drops old rows only while the reader is at the bottom, never the rows being read', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const room = { log: Array.from({ length: 30 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await vi.waitFor(() => expect(screen.getByText('m30')).toBeTruthy())
+  const scroller = view.container.querySelector('[data-room-transcript]')!
+  let height = 2000
+  Object.defineProperties(scroller, { clientHeight: { get: () => 500 }, scrollHeight: { get: () => height } })
+  scroller.scrollTop = 100
+
+  room.log.push(...Array.from({ length: 70 }, (_, i) => message(31 + i)))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m100')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.getByText('m1')).toBeTruthy()
+
+  height = 600
+  room.log.push(message(101))
+  emit('groups.changed')
+  await vi.waitFor(() => expect(screen.getByText('m101')).toBeTruthy())
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(30)
 })
 
 it('keeps history out of draft edits but renders incoming events with the draft intact', async () => {

@@ -24,8 +24,11 @@ import threading
 import time
 from collections import OrderedDict
 from contextvars import ContextVar
+from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Optional
+from urllib.error import URLError
 
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
@@ -647,11 +650,34 @@ def refresh_anthropic_oauth_pure(refresh_token: str, *, use_json: bool = False) 
     return _oauth_token_state(result, fallback_refresh_token=refresh_token)
 
 
-def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
-    """Refresh an expired Claude Code OAuth token, returning the new access token. Refresh tokens are single-use and
-    Claude Code refreshes on its own schedule, so we first re-read the live sources and adopt an already-rotated
-    token instead of racing it into ``invalid_grant``. Read, decision, POST and write-back share the pool's
-    path-keyed cross-process lock (else two profiles can spend one refresh token)."""
+class _OAuthRefreshStatus(Enum):
+    SUCCESS = "success"
+    OWNER_CHANGED = "owner_changed"
+    MISSING_REFRESH_TOKEN = "missing_refresh_token"
+    CONSUMED_UNCOMMITTED = "consumed_uncommitted"
+    DEAD_GRANT = "dead_grant"
+    KEYCHAIN_BLOCKED = "keychain_blocked"
+    TRANSIENT_ENDPOINT_FAILURE = "transient_endpoint_failure"
+    REFRESH_FAILED = "refresh_failed"
+    COMMIT_FAILED = "commit_failed"
+    LOCK_OR_READ_FAILURE = "lock_or_read_failure"
+
+
+@dataclass(frozen=True)
+class _OAuthRefreshResult:
+    # Never put access tokens in diagnostics (including repr(result)). The status
+    # describes the attempt; it does not authorize replaying a single-use token.
+    status: _OAuthRefreshStatus
+    access_token: Optional[str] = field(default=None, repr=False)
+
+
+def _refresh_oauth_token_result(creds: dict[str, Any]) -> _OAuthRefreshResult:
+    """Refresh an expired Claude Code OAuth token, preserving the outcome for diagnostics.
+
+    Refresh tokens are single-use and Claude Code refreshes on its own schedule, so we first re-read
+    the live sources and adopt an already-rotated token instead of racing it into ``invalid_grant``.
+    Read, decision, POST and write-back share the pool's path-keyed cross-process lock.
+    """
     try:
         from hermes_cli.auth import AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, env_float
         refresh_timeout_seconds = env_float("HERMES_ANTHROPIC_REFRESH_TIMEOUT_SECONDS", 20)
@@ -663,26 +689,26 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
             if current and not claude_code_owner_matches(
                 creds.get("_owner"), str(creds.get("accessToken") or ""), str(creds.get("refreshToken") or ""), current
             ):
-                return None  # The operator changed logins after this request selected its credential.
+                return _OAuthRefreshResult(_OAuthRefreshStatus.OWNER_CHANGED)
             current_token = current.get("accessToken", "")
             if (current_token and current_token != creds.get("accessToken", "")
                     and (current.get("expiresAt", 0) or 0) > 0 and is_claude_code_token_valid(current)):
                 logger.debug("Adopted Claude Code's already-refreshed OAuth token")
-                return current_token
+                return _OAuthRefreshResult(_OAuthRefreshStatus.SUCCESS, current_token)
 
             refresh_token = current.get("refreshToken", "") or creds.get("refreshToken", "")
             if not refresh_token:
                 logger.debug("No refresh token available — cannot refresh")
-                return None
+                return _OAuthRefreshResult(_OAuthRefreshStatus.MISSING_REFRESH_TOKEN)
             # Another process may have spent this token and lost the commit; its sidecar verdict is authoritative.
             if is_rotation_consumed_uncommitted(refresh_token, source_path=cred_path):
                 logger.debug("Refresh token was already consumed by an uncommitted rotation "
                              "- refusing to replay it; run 'hermes auth add anthropic'")
-                return None
+                return _OAuthRefreshResult(_OAuthRefreshStatus.CONSUMED_UNCOMMITTED)
             fingerprint = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()[:32]
             if fingerprint in _DEAD_REFRESH_TOKEN_FINGERPRINTS:
                 logger.debug("Claude Code refresh token was already rejected as terminally invalid - not replaying it")
-                return None
+                return _OAuthRefreshResult(_OAuthRefreshStatus.DEAD_GRANT)
             try:
                 refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=False)
             except ClaudeCodeKeychainTooLarge as blocked:
@@ -692,19 +718,24 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                 if blocked.owner and blocked.owner == creds.get("_owner"):
                     renewed = renewed_claude_code_login(blocked, current_token or selected)
                     if renewed and renewed["accessToken"] != selected:
-                        return renewed["accessToken"]
+                        return _OAuthRefreshResult(_OAuthRefreshStatus.SUCCESS, renewed["accessToken"])
                 if _keychain_blocked.get() is not None:
                     _keychain_blocked.set(True)
-                return None
-            except Exception as e:
+                return _OAuthRefreshResult(_OAuthRefreshStatus.KEYCHAIN_BLOCKED)
+            except Exception as e:  # health: allow BLE001 -- refresh failures must retain the resolver fallback
                 if is_terminal_anthropic_refresh_error(e):
                     _DEAD_REFRESH_TOKEN_FINGERPRINTS.add(fingerprint)
                     logger.warning(
                         "Claude Code OAuth refresh token is terminally invalid (%s); Hermes cannot use this "
                         "login. Run 'hermes auth add anthropic' to give Hermes its own login.", e)
-                else:
-                    logger.debug("Failed to refresh Claude Code token: %s", e)
-                return None
+                    return _OAuthRefreshResult(_OAuthRefreshStatus.DEAD_GRANT)
+                logger.debug("Failed to refresh Claude Code token: %s", e)
+                cause = e.reason if isinstance(e, URLError) else e
+                if isinstance(cause, (TimeoutError, ConnectionError)) or (
+                    isinstance(e, AnthropicOAuthError) and (e.status == 429 or 500 <= e.status < 600)
+                ):
+                    return _OAuthRefreshResult(_OAuthRefreshStatus.TRANSIENT_ENDPOINT_FAILURE)
+                return _OAuthRefreshResult(_OAuthRefreshStatus.REFRESH_FAILED)
             # The POST spent ``refresh_token``; this write is the commit step. On failure, fail closed and
             # mark the pre-rotation pair as spent.
             try:
@@ -712,7 +743,7 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                     refreshed["access_token"], refreshed["refresh_token"], refreshed["expires_at_ms"],
                     spent_refresh_token=refresh_token, **granted_scopes_kwargs(refreshed),
                 )
-            except Exception as e:
+            except Exception as e:  # health: allow BLE001 -- a spent single-use grant must be marked consumed on any commit failure
                 logger.error(
                     "Anthropic OAuth refresh rotated the single-use token but could not "
                     "commit it to %s (%s) — treating the refresh as failed; "
@@ -723,13 +754,24 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
                     refresh_token, creds.get("accessToken", ""), current.get("accessToken", ""),
                     current.get("refreshToken", ""), source_path=cred_path,
                 )
-                return None
+                return _OAuthRefreshResult(_OAuthRefreshStatus.COMMIT_FAILED)
             logger.debug("Successfully refreshed Claude Code OAuth token")
-            return refreshed["access_token"]
-    except Exception as e:
+            return _OAuthRefreshResult(_OAuthRefreshStatus.SUCCESS, refreshed["access_token"])
+    except Exception as e:  # health: allow BLE001 -- lock/read failures must retain the resolver fallback
         # Lock/read failures keep the resolver's fail-soft contract.
         logger.debug("Failed to acquire Claude Code refresh lock: %s", e)
-        return None
+        return _OAuthRefreshResult(_OAuthRefreshStatus.LOCK_OR_READ_FAILURE)
+
+
+def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
+    """Return a usable token or None, without misdiagnosing temporary failures as revoked grants."""
+    result = _refresh_oauth_token_result(creds)
+    if result.status is _OAuthRefreshStatus.MISSING_REFRESH_TOKEN:
+        logger.debug("Token refresh unavailable: no refresh token — run 'hermes auth add anthropic' "
+                     "to give Hermes its own login")
+    elif result.status is not _OAuthRefreshStatus.SUCCESS:
+        logger.debug("Claude Code OAuth refresh unavailable (%s)", result.status.value)
+    return result.access_token
 
 
 def _write_claude_code_credentials(
@@ -936,10 +978,7 @@ def _resolve_claude_code_token_from_credentials(creds: Optional[dict[str, Any]] 
     if not refresh:
         return None
     logger.debug("Claude Code credentials expired — attempting refresh")
-    refreshed = _refresh_oauth_token(creds)
-    if not refreshed:
-        logger.debug("Token refresh failed — run 'hermes auth add anthropic' to give Hermes its own login")
-    return refreshed or None
+    return _refresh_oauth_token(creds) or None
 
 
 def _prefer_refreshable_claude_code_token(env_token: str, creds: Optional[dict[str, Any]], claude_token) -> Optional[str]:

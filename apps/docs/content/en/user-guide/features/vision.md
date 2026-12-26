@@ -254,16 +254,20 @@ Responses-style backends (for example `openai-codex`) accept only inline JPEG, P
 
 ### Native embeds ride the session: `vision.embed_target_bytes` and `vision.max_calls_per_image`
 
-A native `vision_analyze` result bakes the image into the tool result, and that result is re-sent on every later API call of the session. Two `config.yaml` keys bound the recurring cost:
+A native `vision_analyze` result bakes the image into the tool result, and that result is re-sent on every later API call of the session. These `config.yaml` keys bound the recurring cost and control opt-in lossless PNG handling:
 
 ```yaml
 vision:
   embed_target_bytes: 262144   # per-embed byte budget; clamped 64 KiB..4 MiB (default 256 KB)
   max_calls_per_image: 3       # unset = 3 inside delegated subagents, unlimited for the main agent
+  lossless_passthrough: false  # opt in to skip 1568 px downscale & JPEG re-encode for eligible PNGs
+  lossless_max_bytes: 4194304  # base64 data-URL length cap for lossless PNGs; clamped 64 KiB..4 MiB
 ```
 
 - **`embed_target_bytes`** — images above the budget (or wider than 1568 px) are downscaled to a JPEG that fits. 256 KB keeps ordinary screenshots cheap; dense phone screenshots of tables can come out unreadable at that size, so raise it (say `1048576`) when the model keeps calling figures "unreadable". Browser screenshots delivered natively use the same budget.
 - **`max_calls_per_image`** — how often the *same* image (region crops of it included; local paths compare by resolved path) may be embedded per session. Once the cap is hit the tool returns `"vision_analyze refused: this image has already been loaded into context N time(s) …"` instead of another embed, so the model answers from what it already sees. Left unset, only delegated `delegate_task` subagents are capped (at 3): they run unattended and cannot be steered mid-loop from the CLI, and a re-load loop there once burned 158 calls on five files. Set a number to cap every session, or `0` for unlimited everywhere.
+- **`lossless_passthrough`** (default `false`) — opt-in setting for native `vision_analyze` embeds only (including `region` crops of **PNG sources**). When `true`, valid PNG sources whose base64 data-URL length fits within `vision.lossless_max_bytes` and whose dimensions do not exceed **4096 px per side** (covering `2560×1440` and `3840×2160` while staying under Anthropic's 8000 px hard limit and Codex's 30k-patch cap) bypass the 1568 px downscale and `force_jpeg` re-encode, preserving exact PNG bytes. Requests carrying any image larger than 2000 px still automatically switch to the strict 20-image outbound eviction ceiling (Anthropic's many-image threshold). Non-PNG sources (JPEG, WebP, GIF, BMP, TIFF, HEIC, SVG, etc.) never qualify even when normalization or region cropping produces a PNG. Any PNG over the byte or 4096 px limit and all other image paths (auxiliary vision, browser screenshots, `computer_use`, MCP, and HTTP 400/413 recovery) keep their existing behaviour. Decode validation and hard size ceilings still apply.
+- **`lossless_max_bytes`** (default `4194304`, i.e. 4 MiB) — maximum **base64 data-URL string length** allowed for lossless PNG passthrough, clamped to `64 KiB..4 MiB` (roughly ~3 MiB raw PNG before base64 expansion). Because native embeds are re-sent on every later turn, enabling lossless passthrough increases token and bandwidth usage.
 
 ### Images in follow-up turns: `vision.replay_recent_images`
 

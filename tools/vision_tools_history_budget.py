@@ -27,6 +27,10 @@ _DEFAULT_EMBED_TARGET_BYTES = 256 * 1024
 _MIN_EMBED_TARGET_BYTES = 64 * 1024
 _MAX_EMBED_TARGET_BYTES = 4 * 1024 * 1024
 
+# Opt-in lossless PNG passthrough defaults off so history-reuse cost stays unchanged unless chosen.
+_DEFAULT_LOSSLESS_PASSTHROUGH = False
+_DEFAULT_LOSSLESS_MAX_BYTES = _MAX_EMBED_TARGET_BYTES
+
 # Delegated subagents run unattended and cannot be steered mid-loop from the CLI, so they get a
 # cap by default; the main agent stays unlimited unless the user sets ``vision.max_calls_per_image``.
 _SUBAGENT_REPEAT_CAP = 3
@@ -45,16 +49,33 @@ def _cfg_vision(key: str, default=None):
         return default
 
 
-def resolve_embed_target_bytes() -> int:
-    """``vision.embed_target_bytes`` clamped to 64 KiB..4 MiB; the 256 KB default on a bad value."""
-    raw = _cfg_vision("embed_target_bytes", default=_DEFAULT_EMBED_TARGET_BYTES)
+def _resolve_clamped_bytes(key: str, default: int, minimum: int, maximum: int) -> int:
+    raw = _cfg_vision(key, default=default)
+    if isinstance(raw, bool) or (isinstance(raw, float) and not raw.is_integer()):
+        return default
     try:
-        if isinstance(raw, bool):
-            raise ValueError("boolean is not a byte budget")
         target = int(raw)
     except (TypeError, ValueError, OverflowError):
-        return _DEFAULT_EMBED_TARGET_BYTES
-    return min(max(target, _MIN_EMBED_TARGET_BYTES), _MAX_EMBED_TARGET_BYTES)
+        return default
+    return min(max(target, minimum), maximum)
+
+
+def resolve_embed_target_bytes() -> int:
+    """``vision.embed_target_bytes`` clamped to 64 KiB..4 MiB; the 256 KB default on a bad value."""
+    return _resolve_clamped_bytes(
+        "embed_target_bytes", _DEFAULT_EMBED_TARGET_BYTES, _MIN_EMBED_TARGET_BYTES, _MAX_EMBED_TARGET_BYTES)
+
+
+def resolve_lossless_passthrough() -> bool:
+    """``vision.lossless_passthrough`` as a strict boolean; ``False`` when unset or invalid."""
+    raw = _cfg_vision("lossless_passthrough", default=_DEFAULT_LOSSLESS_PASSTHROUGH)
+    return raw if isinstance(raw, bool) else _DEFAULT_LOSSLESS_PASSTHROUGH
+
+
+def resolve_lossless_max_bytes() -> int:
+    """``vision.lossless_max_bytes`` (base64 data-URL length) clamped to 64 KiB..4 MiB; 4 MiB on bad values."""
+    return _resolve_clamped_bytes(
+        "lossless_max_bytes", _DEFAULT_LOSSLESS_MAX_BYTES, _MIN_EMBED_TARGET_BYTES, _MAX_EMBED_TARGET_BYTES)
 
 
 def resolve_repeat_cap() -> int:

@@ -13,6 +13,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.image_eviction_policy import image_dimensions_from_bytes
 from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger("tools.vision_tools")
@@ -294,6 +295,20 @@ def _image_exceeds_dimension(image_path: Path, max_dimension: int) -> bool:
             return max(_img.size) > max_dimension
     except Exception:
         return False
+
+
+def _png_within_max_dimension(image_path: Path, max_dimension: int) -> bool:
+    """True when a PNG's IHDR dimensions are readable, positive, and <= ``max_dimension`` px on
+    both sides. Fails closed (False) on non-PNG/unreadable headers — works even without Pillow."""
+    try:
+        with image_path.open("rb") as fh:
+            header = fh.read(24)
+    except OSError:
+        return False
+    if not header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return False
+    dims = image_dimensions_from_bytes(header)
+    return dims is not None and dims[0] > 0 and dims[1] > 0 and max(dims) <= max_dimension
 
 
 def _crop_image_region(

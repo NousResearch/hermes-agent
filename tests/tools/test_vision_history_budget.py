@@ -224,3 +224,226 @@ class TestNativeTurnDedupe:
         assert json.loads(tool_results[0])["already_in_context"] is True
         # The scope ended with the turn: a later load (after compression) embeds again.
         assert _embedded(asyncio.new_event_loop().run_until_complete(_vision_analyze_native(same, "q")))
+
+
+def _embed_url(result) -> str:
+    return next(p["image_url"]["url"] for p in result["content"] if p.get("type") == "image_url")
+
+
+def _noise_patch_png(path, size, patch_size=(500, 500)):
+    """RGB PNG of ``size`` with an incompressible noise patch at (0, 0) so the file exceeds 256 KiB."""
+    import os
+
+    img = PIL.new("RGB", size, (30, 40, 50))
+    pw, ph = min(patch_size[0], size[0]), min(patch_size[1], size[1])
+    patch = PIL.frombytes("RGB", (pw, ph), os.urandom(pw * ph * 3))
+    img.paste(patch, (0, 0))
+    img.save(path, format="PNG")
+    return path
+
+
+class TestLosslessPngPassthrough:
+    """Opt-in ``vision.lossless_passthrough`` & ``vision.lossless_max_bytes`` invariants (#176482)."""
+
+    def test_defaults_disable_passthrough_and_cap_at_4_mib(self):
+        from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+        assert DEFAULT_CONFIG["vision"]["lossless_passthrough"] is False
+        assert DEFAULT_CONFIG["vision"]["lossless_max_bytes"] == 4 * 1024 * 1024
+        assert budget.resolve_lossless_passthrough() is False
+        assert budget.resolve_lossless_max_bytes() == 4 * 1024 * 1024
+
+    @pytest.mark.parametrize("raw", ['"true"', '"false"', '"yes"', "1", "0", "null", "[]", "{}"])
+    def test_invalid_lossless_passthrough_fails_closed(self, raw):
+        _write_config(f"vision:\n  lossless_passthrough: {raw}\n")
+        assert budget.resolve_lossless_passthrough() is False
+
+    @pytest.mark.parametrize("raw, expected", [("true", True), ("false", False)])
+    def test_valid_yaml_bool_lossless_passthrough_accepted(self, raw, expected):
+        _write_config(f"vision:\n  lossless_passthrough: {raw}\n")
+        assert budget.resolve_lossless_passthrough() is expected
+
+    @pytest.mark.parametrize("raw, expected", [
+        ("not-a-number", 4 * 1024 * 1024),
+        ("true", 4 * 1024 * 1024),
+        ("false", 4 * 1024 * 1024),
+        ("1.5", 4 * 1024 * 1024),
+        ("null", 4 * 1024 * 1024),
+        ("0", budget._MIN_EMBED_TARGET_BYTES),
+        ("-5", budget._MIN_EMBED_TARGET_BYTES),
+        (str(16 * 1024 * 1024), budget._MAX_EMBED_TARGET_BYTES),
+    ])
+    def test_lossless_max_bytes_rejects_bad_values_and_clamps(self, raw, expected):
+        _write_config(f"vision:\n  lossless_max_bytes: {raw}\n")
+        assert budget.resolve_lossless_max_bytes() == expected
+
+    def test_default_off_keeps_1568px_jpeg_fallback(self, tmp_path):
+        shot = _noise_patch_png(tmp_path / "shot.png", (1800, 1000))
+        res = _load(str(shot))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        assert "downscaled" in res["content"][0]["text"]
+
+    @pytest.mark.parametrize("size", [(1800, 1000), (2560, 1440), (3840, 2160)])
+    def test_enabled_passes_eligible_png_through_byte_identically(self, tmp_path, monkeypatch, size):
+        import base64
+        from io import BytesIO
+
+        from tools import vision_tools
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        shot = _noise_patch_png(tmp_path / f"shot_{size[0]}x{size[1]}.png", size)
+        raw_bytes = shot.read_bytes()
+        b64_estimate = len(raw_bytes) * 4 // 3
+        assert budget._DEFAULT_EMBED_TARGET_BYTES < b64_estimate <= 4 * 1024 * 1024
+
+        async def _fail_if_resized(*args, **kwargs):
+            raise AssertionError("_resize_prepared must not be called for an eligible lossless PNG")
+
+        monkeypatch.setattr(vision_tools, "_resize_prepared", _fail_if_resized)
+
+        res = _load(str(shot))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/png;base64,")
+        payload = base64.b64decode(url.partition(",")[2])
+        assert payload == raw_bytes
+        with PIL.open(BytesIO(payload)) as out:
+            assert out.size == size
+        assert "downscaled" not in res["content"][0]["text"]
+
+    def test_enabled_over_4_mib_data_url_falls_back_to_jpeg(self, tmp_path):
+        import os
+
+        _write_config("vision:\n  lossless_passthrough: true\n  lossless_max_bytes: 16777216\n")
+        # 1200x1200 noise <= 4096 px on both sides, but base64 data URL exceeds the 4 MiB clamp.
+        big = tmp_path / "big_under_4096.png"
+        PIL.frombytes("RGB", (1200, 1200), os.urandom(1200 * 1200 * 3)).save(big, format="PNG")
+        assert big.stat().st_size * 4 // 3 > 4 * 1024 * 1024
+
+        res = _load(str(big))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        assert len(url) <= budget._DEFAULT_EMBED_TARGET_BYTES
+
+    @pytest.mark.parametrize("size", [(4097, 100), (100, 4097)])
+    def test_enabled_over_4096px_falls_back_to_jpeg(self, tmp_path, size):
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        wide = tmp_path / f"over_{size[0]}x{size[1]}.png"
+        PIL.new("RGB", size, (40, 80, 120)).save(wide, format="PNG")
+
+        res = _load(str(wide))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        assert "downscaled" in res["content"][0]["text"]
+
+    @pytest.mark.parametrize("fmt, ext", [("JPEG", ".jpg"), ("WEBP", ".webp")])
+    def test_enabled_leaves_non_png_behavior_unchanged(self, tmp_path, fmt, ext):
+        import os
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        path = tmp_path / f"photo{ext}"
+        img = PIL.frombytes("RGB", (1800, 1000), os.urandom(1800 * 1000 * 3))
+        img.save(path, format=fmt)
+
+        res = _load(str(path))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        assert "downscaled" in res["content"][0]["text"]
+
+    def test_region_crops_follow_same_eligibility_and_fallback_rules(self, tmp_path):
+        import base64
+        from io import BytesIO
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        canvas = _noise_patch_png(tmp_path / "canvas.png", (4500, 1200))
+
+        # Eligible crop: 1800x1000 (<= 4096 px, > 256 KiB, <= 4 MiB) stays lossless PNG.
+        ok_res = _load(str(canvas), region=[0, 0, 1800, 1000])
+        assert _embedded(ok_res)
+        ok_url = _embed_url(ok_res)
+        assert ok_url.startswith("data:image/png;base64,")
+        with PIL.open(BytesIO(base64.b64decode(ok_url.partition(",")[2]))) as out:
+            assert out.size == (1800, 1000)
+        ok_text = ok_res["content"][0]["text"]
+        assert "cropped region" in ok_text
+        assert "downscaled" not in ok_text
+
+        # Ineligible crop: 4100x1000 (> 4096 px) falls back to JPEG with both notes.
+        big_res = _load(str(canvas), region=[0, 0, 4100, 1000])
+        assert _embedded(big_res)
+        big_url = _embed_url(big_res)
+        assert big_url.startswith("data:image/jpeg;base64,")
+        big_text = big_res["content"][0]["text"]
+        assert "cropped region" in big_text
+        assert "downscaled" in big_text
+
+    @pytest.mark.parametrize("fmt, ext", [("JPEG", ".jpg"), ("WEBP", ".webp")])
+    def test_normalized_non_png_sources_do_not_qualify(self, tmp_path, monkeypatch, fmt, ext):
+        import os
+
+        from tools import vision_tools_image_prep
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        # Force normalization to PNG (mirrors managed llama-server rejecting WebP).
+        monkeypatch.setattr(vision_tools_image_prep, "_supported_media_types", lambda: frozenset({"image/png"}))
+        path = tmp_path / f"normalized{ext}"
+        img = PIL.new("RGB", (1800, 1000), (30, 40, 50))
+        img.paste(PIL.frombytes("RGB", (500, 500), os.urandom(500 * 500 * 3)), (0, 0))
+        img.save(path, format=fmt)
+
+        res = _load(str(path))
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        assert "downscaled" in res["content"][0]["text"]
+
+    @pytest.mark.parametrize("fmt, ext", [("JPEG", ".jpg"), ("WEBP", ".webp")])
+    def test_non_png_region_crops_do_not_qualify(self, tmp_path, fmt, ext):
+        import os
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        path = tmp_path / f"canvas{ext}"
+        img = PIL.new("RGB", (2400, 1200), (30, 40, 50))
+        img.paste(PIL.frombytes("RGB", (500, 500), os.urandom(500 * 500 * 3)), (0, 0))
+        img.save(path, format=fmt)
+
+        # Crop is 1800x1000 saved as PNG by _crop_image_region, but original source is not PNG.
+        res = _load(str(path), region=[0, 0, 1800, 1000])
+        assert _embedded(res)
+        url = _embed_url(res)
+        assert url.startswith("data:image/jpeg;base64,")
+        text = res["content"][0]["text"]
+        assert "cropped region" in text
+        assert "downscaled" in text
+
+    def test_corrupt_png_and_hard_limit_still_rejected_when_enabled(self, tmp_path, monkeypatch):
+        import base64
+        import os
+
+        from tools import vision_tools
+
+        _write_config("vision:\n  lossless_passthrough: true\n")
+        tiny_png = base64.b64decode(
+            b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        )
+        truncated = tmp_path / "truncated.png"
+        truncated.write_bytes(tiny_png[:-22])
+        bad_res = _load(str(truncated))
+        assert isinstance(bad_res, str)
+        assert json.loads(bad_res)["success"] is False
+
+        # Hard base64 ceiling still rejects unshrinkable payloads even with passthrough enabled.
+        big = tmp_path / "huge.png"
+        PIL.frombytes("RGB", (600, 600), os.urandom(600 * 600 * 3)).save(big, format="PNG")
+        monkeypatch.setattr(vision_tools, "_MAX_BASE64_BYTES", 50_000)
+        monkeypatch.setattr(vision_tools, "_import_pillow_for_resize", lambda: None)
+        over_res = _load(str(big))
+        assert isinstance(over_res, str)
+        payload = json.loads(over_res)
+        assert payload["success"] is False
+        assert "too large" in payload["error"].lower()

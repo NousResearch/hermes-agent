@@ -401,7 +401,7 @@ def get_sessions(
                 # Skip the system_prompt blob inside SQLite too (pairs with
                 # _strip_session_list_rows below).
                 compact_rows=not full,
-                include_pinned=True,
+                include_pinned=offset == 0,
                 **scope)
             total = _session_count(store, **scope)
             now = time.time()

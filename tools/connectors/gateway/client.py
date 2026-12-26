@@ -591,7 +591,8 @@ class ConnectorClient:
     ) -> Optional[dict[str, Any]]:
         """``None`` when the gateway rejected the single-call form itself (an older gateway)."""
         body = wire.ConnectorExecuteSingleRequest(
-            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments),
+            call=wire.ConnectorExecuteCall(connector=plan.connector, tool=plan.tool, arguments=plan.arguments,
+                                           account=plan.account),
             return_to=return_to, op=op,
         ).model_dump(by_alias=True, exclude_none=True)
         url = self._url(wire.CONNECTOR_EXECUTE_PATH)
@@ -632,6 +633,8 @@ class ConnectorClient:
         attempts: _Attempts,
     ) -> list[dict[str, Any]]:
         """The array form an older gateway accepts: a 200 envelope with per-call errors inside."""
+        if any(plan.account for plan in planned):  # a gateway this old may ignore the pin and read another account
+            raise GatewayUnavailable("this gateway cannot run a call on one chosen account", code="ACCOUNT_PIN_UNSUPPORTED")
         body = wire.ConnectorExecuteRequest(
             tools=[
                 wire.ConnectorExecuteCall(

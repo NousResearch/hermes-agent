@@ -112,3 +112,13 @@ def test_disconnect_can_remove_a_retired_account_by_its_label(portal):
 
     assert rc == 0
     assert portal == [("conn-retired", "deleted")]
+
+
+def test_disconnect_stops_watching_the_account(portal, capsys):
+    from awareness import consent
+    from hermes_cli.config import save_config
+
+    save_config({"tools": {"connectors": {"watch": ["gmail/work@conn-work"]}}})
+    assert cmd_connectors(_parse("connectors", "disconnect", "gmail", "--alias", "work", "--yes")) == 0
+    assert "stopped watching" in capsys.readouterr().out
+    assert consent.watched() == []

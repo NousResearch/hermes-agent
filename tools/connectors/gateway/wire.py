@@ -288,6 +288,8 @@ class ConnectorExecuteCall(_Wire):
     connector: str
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
+    # One of the caller's connection ids: the gateway runs the call on that account or refuses it.
+    account: Optional[str] = None
 
 
 class ConnectorExecuteRequest(_Wire):

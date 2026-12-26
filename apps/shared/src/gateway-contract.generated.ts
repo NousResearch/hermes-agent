@@ -7,6 +7,37 @@
 export interface ProfileParams {
   profile?: string | null
 }
+export interface AwarenessStatusResult {
+  accounts: AwarenessAccount[]
+  watchable_apps: string[]
+  alerts_today: number
+  waiting_for_digest: number
+  next_digest_at?: string | null
+  watch_refusal?: string | null
+}
+export interface AwarenessAccount {
+  key: string
+  label: string
+  app?: string | null
+  connection_id?: string | null
+  mcp_server?: string | null
+  last_ok_at?: string | null
+  error?: string | null
+  sign_in?: boolean
+  paused: boolean
+}
+export interface AwarenessWatchSetParams {
+  profile?: string | null
+  account: string
+  on: boolean
+}
+export interface AwarenessWatchSetResult {
+  key: string
+  label: string
+  watching: boolean
+  changed: boolean
+  warning?: string | null
+}
 /** ``_serialize_usage_model`` — also embedded as ``usage`` in the billing / subscription states, where the fail-open form is a bare ``{available: false}`` (no ``ok``). */
 export interface UsageModel {
   ok?: boolean | null
@@ -7198,6 +7229,10 @@ export interface RpcMethods {
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
   /** Save an expired approval's proposed rule for next time; never runs the expired action. */
   'approval.save_rule': { params: ApprovalSaveRuleParams; result: ApprovalSaveRuleResult }
+  /** The watched accounts of the scoped profile, their last check, and today's alerts. */
+  'awareness.status': { params: ProfileParams; result: AwarenessStatusResult }
+  /** Turn watching of one account on or off, as ``hermes connectors watch`` does. */
+  'awareness.watch.set': { params: AwarenessWatchSetParams; result: AwarenessWatchSetResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7746,6 +7781,8 @@ export const RPC_METHODS = [
   'approval.received',
   'approval.respond',
   'approval.save_rule',
+  'awareness.status',
+  'awareness.watch.set',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

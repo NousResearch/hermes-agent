@@ -1,0 +1,186 @@
+"""The adapters: what counts as new, and where the cursor stands after a read that could not finish."""
+
+import json
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from awareness import feeds
+from tools.connectors.read import ConnectorReadError
+
+
+def _reader(answer):
+    """A ``Reader`` over *answer(tool, arguments)*."""
+    read = feeds.Reader("app", None, lambda: False)
+    return type("Scripted", (), {"__call__": lambda self, tool, **args: feeds._payload({"data": answer(tool, args)}),
+                                 "data_use": read.data_use})()
+
+
+def _kept(page):
+    return [item.id for item in page.items if not item.skip]
+
+
+def test_gmail_stops_the_cursor_before_a_message_it_could_not_read(apps):
+    read = feeds.Reader("mcp:mail", None, lambda: False)
+    apps.add("a")
+    apps.add("b", broken=True)
+    page = feeds.gmail(read, "0", 0.0)
+    assert (_kept(page), page.cursor) == (["a"], "1")
+    with pytest.raises(ConnectorReadError):
+        feeds.gmail(read, "1", 0.0)
+
+
+@pytest.mark.parametrize("wrote, kept", [(True, ["m"]), (False, [])])
+def test_bulk_mail_is_kept_only_in_a_thread_the_user_wrote_in(wrote, kept):
+    headers = [{"name": "List-Unsubscribe", "value": "<x>"}, {"name": "In-Reply-To", "value": "<y>"}]
+    answers = {"GMAIL_LIST_HISTORY": {"historyId": "2", "history": [{"id": "2", "messagesAdded": [{"message": {"id": "m"}}]}]},
+               "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID": {"labelIds": ["INBOX"], "threadId": "t", "payload": {"headers": headers}},
+               "GMAIL_FETCH_MESSAGE_BY_THREAD_ID": {"messages": [{"labelIds": ["SENT"] if wrote else ["INBOX"]}]}}
+    assert _kept(feeds.gmail(_reader(lambda tool, _: answers[tool]), "1", 0.0)) == kept
+
+
+def test_an_expired_gmail_cursor_restarts_from_the_last_good_check():
+    def answer(tool, args):
+        if tool == "GMAIL_LIST_HISTORY":
+            raise ConnectorReadError("PROVIDER_ERROR", "404 Requested entity was not found.")
+        if tool == "GMAIL_GET_PROFILE":
+            return {"historyId": "900"}
+        assert args["query"] == "in:inbox after:1000"
+        return {"messages": [{"messageId": "m", "labelIds": ["INBOX"], "subject": "s", "messageText": "t"}]}
+
+    page = feeds.gmail(_reader(answer), "5", 1000.0)
+    assert (_kept(page), page.cursor) == (["m"], "900")
+
+
+def test_mail_from_a_long_break_is_all_read_before_the_cursor_moves_on():
+    """Gmail forgot the changes since the cursor; the mail received since fills more pages than one check reads."""
+    total, stale = 180, set()
+
+    def answer(tool, args):
+        if tool == "GMAIL_LIST_HISTORY":
+            if args["start_history_id"] != "900":
+                raise ConnectorReadError("PROVIDER_ERROR", "404 Requested entity was not found.")
+            return {"historyId": "901", "history": []}
+        if tool == "GMAIL_GET_PROFILE":
+            return {"historyId": "900"}
+        assert args["query"] == "in:inbox after:1000"  # the same question on every check
+        first = int(args.get("page_token") or 0)
+        if first in stale:
+            raise ConnectorReadError("PROVIDER_ERROR", "400 Invalid pageToken")
+        rows = [{"messageId": f"m{n}", "labelIds": ["INBOX"]} for n in range(first, min(first + args["max_results"], total))]
+        return {"messages": rows, **({"nextPageToken": str(first + len(rows))} if first + len(rows) < total else {})}
+
+    first = feeds.gmail(_reader(answer), "5", 1000.0)
+    second = feeds.gmail(_reader(answer), first.cursor, 2000.0)
+    assert 0 < len(first.items) < total
+    assert {*_kept(first), *_kept(second)} == {f"m{n}" for n in range(total)}
+    assert feeds.gmail(_reader(answer), second.cursor, 3000.0).cursor == "901"
+    stale.add(len(first.items))  # the kept page expired: ask again from the first page
+    assert "m0" in _kept(feeds.gmail(_reader(answer), first.cursor, 2000.0))
+
+
+def test_calendar_resumes_its_pages_and_ignores_a_mere_answer_to_an_invitation():
+    start = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    event = {"id": "e", "sequence": 1, "status": "confirmed", "start": {"dateTime": start}, "summary": "Review",
+             "organizer": {"email": "dana@acme.example"}}
+    asked = []
+    expired = None
+
+    def answer(_tool, args):
+        asked.append(args)
+        number = int(args.get("pageToken") or 0)
+        if number == expired:
+            raise ConnectorReadError("PROVIDER_ERROR", "400 Invalid page token value.")
+        rows = [{**event, "updated": f"2026-01-01T00:00:0{number % 10}Z"}, {**event, "id": f"own{number}", "organizer": {"self": True}}]
+        return {"items": rows, **({"nextPageToken": str(number + 1)} if number < 6 else {})}
+
+    first = feeds.googlecalendar(_reader(answer), feeds.googlecalendar(_reader(answer), None, 0.0).cursor, 0.0)
+    assert len(set(_kept(first))) == 1  # every later copy only changed "updated"
+    second = feeds.googlecalendar(_reader(answer), first.cursor, 0.0)
+    assert "page" not in json.loads(second.cursor)
+    assert asked[-1]["updatedMin"] == asked[1]["updatedMin"] and int(asked[-1]["pageToken"]) == 6
+    expired = 5  # the page kept in the first cursor: the same question starts over instead of failing for good
+    assert _kept(feeds.googlecalendar(_reader(answer), first.cursor, 0.0)) and asked[-1]["pageToken"] == "4"
+
+
+def test_a_cancelled_occurrence_names_its_meeting_and_the_users_own_is_dropped():
+    """Google sends such an occurrence with no title and no organizer; both are on the series."""
+    begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    series = {"mine": {"summary": "Gym", "organizer": {"self": True}},
+              "dana": {"summary": "Budget review", "organizer": {"email": "dana@acme.example"}}}
+    asked = []
+
+    def answer(tool, args):
+        if tool == "GOOGLECALENDAR_EVENTS_GET":
+            asked.append(args)
+            if args["event_id"] not in series:
+                raise ConnectorReadError("PROVIDER_ERROR", "404 notFound")
+            return {"id": args["event_id"], **series[args["event_id"]]}
+        return {"items": [{"id": f"{name}_{n}", "status": "cancelled", "recurringEventId": name,
+                           "originalStartTime": {"dateTime": begins}} for name in ("mine", "dana", "gone") for n in (1, 2)]}
+
+    page = feeds.googlecalendar(_reader(answer), json.dumps({"floor": begins, "since": begins}), 0.0)
+    told = [item.summary for item in page.items if not item.skip]
+    assert [(row["subject"], row["from"], row["change"], row["starts"]) for row in told] == [
+        ("Budget review", "dana@acme.example", "cancelled", begins)] * 2
+    assert len(asked) == 3  # one lookup per series
+
+
+def test_a_new_room_or_link_is_a_change():
+    begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    event = {"id": "e", "sequence": 1, "status": "confirmed", "start": {"dateTime": begins}, "summary": "Review",
+             "organizer": {"email": "dana@acme.example"}}
+    versions = [event, {**event, "location": "Room 4"}, {**event, "description": "Join: https://meet.example/x"}]
+    answered = {**event, "updated": "2026-01-01T00:00:00Z", "attendees": [{"self": True, "responseStatus": "accepted"}]}
+    cursor = json.dumps({"floor": begins, "since": begins})
+    ids = [feeds.googlecalendar(_reader(lambda *_, row=row: {"items": [row]}), cursor, 0.0).items[0].id
+           for row in [*versions, answered]]
+    assert len(set(ids[:3])) == 3 and ids[3] == ids[0]
+
+
+def test_slack_rereads_a_little_for_late_messages_but_never_before_the_start():
+    base = time.time()
+
+    def message(age, **extra):
+        return {"ts": f"{base - age:.6f}", "text": "hi", "username": "dana", "channel": {"id": "D1", "is_im": True}, **extra}
+
+    listed = [message(100)]
+    read = _reader(lambda _tool, _args: {"messages": {"matches": listed, "paging": {"pages": 1}}})
+    cursor = feeds.slack(read, None, 0.0).cursor
+    listed[:0] = [message(10), message(20, channel={"id": "C1", "name": "general"})]
+    page = feeds.slack(read, cursor, 0.0)
+    assert _kept(page) == [f"D1:{listed[0]['ts']}"]
+    listed.insert(1, message(15))  # indexed late, older than the newest one seen
+    assert len(_kept(feeds.slack(read, page.cursor, 0.0))) == 2
+
+
+def test_slack_stops_listing_an_old_message_before_its_row_is_dropped():
+    """A told item's row lives a week; a quiet workspace must not list it as new after that."""
+    base = time.time()
+    old = {"ts": f"{base - 5 * 86400:.6f}", "text": "hi", "channel": {"id": "D1", "is_im": True}}
+    read = _reader(lambda _tool, _args: {"messages": {"matches": [old], "paging": {"pages": 1}}})
+    page = feeds.slack(read, f"{base - 9 * 86400:.6f} {base - 9 * 86400:.6f}", 0.0)
+    assert len(_kept(page)) == 1
+    assert _kept(feeds.slack(read, page.cursor, 0.0)) == []
+
+
+def test_slack_reads_a_whole_backlog_over_several_checks():
+    base = time.time()
+    listed = []
+    read = _reader(lambda _tool, args: {"messages": {
+        "matches": listed[(args["page"] - 1) * args["count"]:args["page"] * args["count"]],
+        "paging": {"pages": -(-len(listed) // args["count"])}}})
+
+    def message(number):
+        return {"ts": f"{base + 3 * number:.6f}", "text": "hi", "channel": {"id": "D1", "is_im": True}}
+
+    listed[:] = [message(0)]
+    cursor, seen = feeds.slack(read, None, 0.0).cursor, set()
+    listed[:] = [message(number) for number in range(1150, -1, -1)]
+    for check in range(4):
+        page = feeds.slack(read, cursor, 0.0)
+        cursor = page.cursor
+        seen.update(_kept(page))
+        listed.insert(0, message(1151 + check))  # still arriving meanwhile
+    assert seen == {f"D1:{message(number)['ts']}" for number in range(1, 1154)}

@@ -1,0 +1,187 @@
+"""Items and cursors of the watched accounts: ``cron/awareness.db``.
+
+A file of its own, not ``cron/executions.db``: these rows hold text from the user's mail, the ledger is shared
+with every scheduler process, and turning the last account off can leave nothing of it behind.
+
+Item states: ``new`` (not sorted) -> ``now`` or ``digest`` (waiting to be told) -> ``handed`` (given to a run)
+-> ``done``. Only a run that succeeded finishes its items; a failed one puts them back.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator, Mapping, Optional
+
+from cron import executions
+from cron.jobs import _ensure_cron_dir
+from hermes_cli.sqlite_util import open_db, transaction
+from hermes_constants import get_hermes_home
+
+KEEP_SECONDS = 7 * 86400
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS items (
+    account TEXT NOT NULL, item_id TEXT NOT NULL, app TEXT NOT NULL, state TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '', summary TEXT NOT NULL, data_use TEXT NOT NULL DEFAULT '[]',
+    happened_at REAL NOT NULL, seen_at REAL NOT NULL, run_id TEXT, was TEXT, PRIMARY KEY (account, item_id));
+CREATE INDEX IF NOT EXISTS items_state ON items (state);
+CREATE TABLE IF NOT EXISTS accounts (
+    account TEXT PRIMARY KEY, app TEXT, cursor TEXT, last_ok_at REAL, last_check_at REAL, error TEXT,
+    sign_in INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0, told_on TEXT, told_by TEXT);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT NOT NULL, kind TEXT NOT NULL, day TEXT NOT NULL, state TEXT NOT NULL, at REAL NOT NULL,
+    PRIMARY KEY (id, kind));
+"""
+
+
+def _create(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+
+
+def _open() -> sqlite3.Connection:
+    path = get_hermes_home() / "cron" / "awareness.db"
+    _ensure_cron_dir(path.parent)
+    return open_db(path, db_label="cron/awareness.db", initialize=_create)
+
+
+@contextmanager
+def _write() -> Iterator[sqlite3.Connection]:
+    with transaction(_open(), immediate=True) as conn:
+        yield conn
+
+
+def _rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    with transaction(_open()) as conn:
+        return [dict(row) for row in conn.execute(sql, args)]
+
+
+def account_row(account: str) -> dict[str, Any]:
+    return next(iter(_rows("SELECT * FROM accounts WHERE account=?", account)), {})
+
+
+def commit_check(account: str, page: Any, day: str) -> None:
+    """The items of one read and the cursor after them, in one transaction. ``page`` is a ``feeds.Page``.
+    A problem already told today stays told, so an account that flaps is reported once a day."""
+    now = time.time()
+    with _write() as conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO items (account, item_id, app, state, reason, summary, data_use, happened_at, seen_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
+            [(account, item.id, page.app, "done" if item.skip else "new", item.skip,
+              "{}" if item.skip else json.dumps(item.summary, ensure_ascii=False), json.dumps(sorted(page.data_use)),
+              item.at or now, now) for item in page.items])
+        conn.execute(
+            "INSERT INTO accounts (account, app, cursor, last_ok_at, last_check_at) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(account) DO UPDATE SET app=excluded.app, cursor=excluded.cursor,"
+            " last_ok_at=excluded.last_ok_at, last_check_at=excluded.last_check_at, error=NULL, sign_in=0, failures=0,"
+            " told_on=CASE told_on WHEN ? THEN told_on END",
+            (account, page.app, page.cursor, now, now, day))
+
+
+def record_failure(account: str, error: str, sign_in: bool) -> None:
+    with _write() as conn:
+        conn.execute(
+            "INSERT INTO accounts (account, last_check_at, error, sign_in, failures) VALUES (?,?,?,?,1)"
+            " ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at, error=excluded.error,"
+            " sign_in=excluded.sign_in, failures=failures+1",
+            (account, time.time(), error, sign_in))
+
+
+def note_cut_short(account: str) -> None:
+    with _write() as conn:
+        conn.execute("INSERT INTO accounts (account, last_check_at) VALUES (?,?)"
+                     " ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at", (account, time.time()))
+
+
+def untold_failures() -> list[dict[str, Any]]:
+    """Accounts that failed twice in a row and whose problem the user was not told."""
+    return _rows("SELECT * FROM accounts WHERE failures >= 2 AND told_on IS NULL")
+
+
+def told_by(run_id: str) -> list[dict[str, Any]]:
+    return _rows("SELECT * FROM accounts WHERE told_by=?", run_id)
+
+
+def open_run(run_id: str) -> Optional[str]:
+    """The kind of *run_id* while it still holds the items it was given."""
+    return next((row["kind"] for row in _rows("SELECT kind FROM runs WHERE id=? AND state='open'", run_id)), None)
+
+
+def items(state: str, limit: int, run_id: Optional[str] = None) -> list[dict[str, Any]]:
+    rows = _rows("SELECT * FROM items WHERE state=? AND (? IS NULL OR run_id=?) ORDER BY happened_at LIMIT ?",
+                 state, run_id, run_id, limit)
+    return [{**row, "summary": json.loads(row["summary"]), "data_use": json.loads(row["data_use"])} for row in rows]
+
+
+def count(state: str) -> int:
+    return _rows("SELECT COUNT(*) AS n FROM items WHERE state=?", state)[0]["n"]
+
+
+def set_verdicts(verdicts: Iterable[tuple[Mapping[str, Any], str, str]]) -> None:
+    """``(item, state, reason)`` for each sorted item; an ignored one keeps no text."""
+    with _write() as conn:
+        conn.executemany("UPDATE items SET state=?, reason=?, summary=CASE ? WHEN 'done' THEN '{}' ELSE summary END"
+                         " WHERE account=? AND item_id=? AND state='new'",
+                         [(state, reason, state, item["account"], item["item_id"]) for item, state, reason in verdicts])
+
+
+def move_now_to_digest() -> None:
+    with _write() as conn:
+        conn.execute("UPDATE items SET state='digest' WHERE state='now'")
+
+
+def hand_over(run_id: str, kind: str, day: str, batch: Iterable[Mapping[str, Any]], problems: Iterable[str]) -> None:
+    """Give *batch* (and the failure notices for *problems*) to the agent run *run_id*, whose end decides."""
+    with _write() as conn:
+        conn.execute("INSERT OR IGNORE INTO runs VALUES (?,?,?,'open',?)", (run_id, kind, day, time.time()))
+        conn.executemany("UPDATE items SET was=state, state='handed', run_id=? WHERE account=? AND item_id=?",
+                         [(run_id, item["account"], item["item_id"]) for item in batch])
+        conn.executemany("UPDATE accounts SET told_on=?, told_by=? WHERE account=?",
+                         [(day, run_id, account) for account in problems])
+
+
+def settle_runs() -> None:
+    """Close each handed-over run by what cron's ledger says about it: done, or everything back."""
+    for run in _rows("SELECT * FROM runs WHERE state='open'"):
+        ledger = executions.get_execution(run["id"])
+        status = ledger["status"] if ledger else "unknown"
+        if status in ("claimed", "running"):
+            continue
+        with _write() as conn:
+            ok = status == "completed"
+            conn.execute("UPDATE runs SET state=? WHERE id=?", ("ok" if ok else "failed", run["id"]))
+            if ok:
+                conn.execute("UPDATE items SET state='done', summary='{}' WHERE state='handed' AND run_id=?", (run["id"],))
+            else:
+                conn.execute("UPDATE items SET state=was, run_id=NULL WHERE state='handed' AND run_id=?", (run["id"],))
+                conn.execute("UPDATE accounts SET told_on=NULL, told_by=NULL WHERE told_by=?", (run["id"],))
+
+
+def note_run(run_id: str, kind: str, day: str) -> None:
+    with _write() as conn:
+        conn.execute("INSERT INTO runs VALUES (?,?,?,'ok',?)", (run_id, kind, day, time.time()))
+
+
+def runs(kind: str, day: str) -> dict[str, int]:
+    """How many runs of *kind* the local *day* had, by state."""
+    return {row["state"]: row["n"] for row in
+            _rows("SELECT state, COUNT(*) AS n FROM runs WHERE kind=? AND day=? GROUP BY state", kind, day)}
+
+
+def prune() -> None:
+    """Drop what is a week old. An item counts from its account's last good read, not from today: an app may list
+    it again after Hermes was off for long, and only its row says it was told."""
+    before = time.time() - KEEP_SECONDS
+    with _write() as conn:
+        conn.execute("DELETE FROM items WHERE state='done' AND seen_at <"
+                     " (SELECT last_ok_at FROM accounts WHERE accounts.account = items.account) - ?", (KEEP_SECONDS,))
+        conn.execute("DELETE FROM runs WHERE state != 'open' AND at < ?", (before,))
+
+
+def forget(account: str) -> None:
+    with _write() as conn:
+        conn.execute("DELETE FROM items WHERE account=?", (account,))
+        conn.execute("DELETE FROM accounts WHERE account=?", (account,))

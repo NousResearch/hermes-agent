@@ -1,5 +1,5 @@
 """``hermes connectors``: list, connect, rename and remove hosted connector accounts, turn apps on or
-off for one profile (agent), and run one read-only call for a script."""
+off for one profile (agent), watch accounts for new items, and run one read-only call for a script."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+from datetime import datetime
 from typing import Any, Callable, NoReturn
 
 _POLL_SECONDS = 2.0
@@ -221,7 +222,9 @@ def _disconnect(args) -> int:
             print("Nothing removed.")
             return 0
     PortalConnectorClient().delete_account(row["connectionId"])
-    print(f"Removed {app} account {name}.")
+    from awareness.consent import account_removed
+
+    print(f"Removed {app} account {name}.{' Hermes stopped watching it.' if account_removed(row['connectionId']) else ''}")
     return 0
 
 
@@ -256,9 +259,54 @@ def _call(args) -> int:
     return rc
 
 
-# Actions that need no Nous sign-in, or (call) report a missing one themselves.
+def _local_time(iso: str) -> str:
+    return datetime.fromisoformat(iso).astimezone().strftime("%a %H:%M")
+
+
+def _watch_list() -> int:
+    from awareness.status import status
+
+    state = status()
+    if state["watch_refusal"]:
+        _fail(state["watch_refusal"])
+    if not state["accounts"]:
+        print("No accounts are watched. Turn one on with `hermes connectors watch gmail on`.")
+        return 0
+    width = max(len(row["label"]) for row in state["accounts"])
+    for row in state["accounts"]:
+        checked = f"last checked {_local_time(row['last_ok_at'])}" if row["last_ok_at"] else "not checked yet"
+        problem = f"  Problem: {row['error']}" if row["error"] else ""
+        print(f"{row['label'].ljust(width)}  {'paused, ' if row['paused'] else ''}{checked}{problem}")
+    print(f"Alerts today: {state['alerts_today']}. Waiting for the daily summary "
+          f"({_local_time(state['next_digest_at'])}): {state['waiting_for_digest']}.")
+    return 0
+
+
+def _watch(args) -> int:
+    from awareness.consent import WatchRefused, set_watching
+
+    if not args.account:
+        return _watch_list()
+    if not args.state:
+        _fail(f"Say on or off: `hermes connectors watch {args.account} on`.")
+    try:
+        account, changed = set_watching(args.account, args.state == "on")
+    except WatchRefused as exc:
+        _fail(str(exc))
+    if args.state == "off":
+        print(f"Stopped watching {account.label}." if changed else f"{account.label} is not watched.")
+        return 0
+    print(f"Watching {account.label}. Hermes checks it about every 5 minutes while it is running." if changed
+          else f"{account.label} is already watched.")
+    if account.warning:
+        print(account.warning)
+    return 0
+
+
+# Actions that need no Nous sign-in, or (call, watch) report a missing one themselves.
 _LOCAL_ACTIONS: dict[str, Callable[[Any], int]] = {
     "call": _call,
+    "watch": _watch,
     "enable": lambda args: _set_allowed(args, True),
     "disable": lambda args: _set_allowed(args, False),
 }

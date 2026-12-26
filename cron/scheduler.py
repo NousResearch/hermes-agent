@@ -39,6 +39,7 @@ _checkout_root = Path(__file__).resolve().parent.parent
 if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
+from cron.builtin import builtin_turn_fields
 from cron.worker_bootstrap import WORKER_MARKER, finish_worker_boot
 from hermes_constants import get_hermes_home, hermes_home_key
 from hermes_cli.observability.shared_metrics_gateway import note_cron_execution, note_cron_skipped
@@ -483,6 +484,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     the full default set (#111380). The raise reaches ``run_job``'s failure path, which records the
     error on the job and opens an incident, so the operator sees it instead of a widened run.
     """
+    if job.get("builtin"):  # its context is third-party text (cron/builtin.py)
+        return []
     per_job = job.get("enabled_toolsets")
     defaulted = per_job is not None and job.get(TOOLSETS_DEFAULTED) is True
     if per_job is not None and not defaulted:
@@ -1904,7 +1907,7 @@ def _run_agent_with_watchdog(
     # Carry scheduler-scoped ContextVar state (e.g. env passthrough) into the worker thread.
     _cron_context = contextvars.copy_context()
     _cron_future = _cron_pool.submit(
-        _cron_context.run, agent.run_conversation, prompt, task_id=task_id)
+        _cron_context.run, agent.run_conversation, prompt, task_id=task_id, **builtin_turn_fields(job))
     if worker_state is not None:
         worker_state["future"] = _cron_future
     _inactivity_timeout = False

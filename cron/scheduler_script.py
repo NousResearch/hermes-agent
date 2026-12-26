@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from cron.builtin import run_builtin
 from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from pathlib import Path
@@ -583,6 +584,8 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        if not job.get("script") and job.get("builtin"):
+            return run_builtin(job, cancel_event)
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
                                interpreter=job.get("interpreter"))
 

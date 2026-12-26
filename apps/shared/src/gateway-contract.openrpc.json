@@ -97,6 +97,42 @@
       }
     },
     {
+      "name": "awareness.status",
+      "summary": "The watched accounts of the scoped profile, their last check, and today's alerts.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwarenessStatusResult"
+        }
+      }
+    },
+    {
+      "name": "awareness.watch.set",
+      "summary": "Turn watching of one account on or off, as ``hermes connectors watch`` does.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AwarenessWatchSetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwarenessWatchSetResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -6810,6 +6846,228 @@
         ],
         "title": "AutoReloadCardKind",
         "type": "string"
+      },
+      "AwarenessAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "App"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          },
+          "mcp_server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Server"
+          },
+          "last_ok_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Ok At"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          },
+          "sign_in": {
+            "default": false,
+            "title": "Sign In",
+            "type": "boolean"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "paused"
+        ],
+        "title": "AwarenessAccount",
+        "type": "object"
+      },
+      "AwarenessStatusResult": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AwarenessAccount"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "watchable_apps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Watchable Apps",
+            "type": "array"
+          },
+          "alerts_today": {
+            "title": "Alerts Today",
+            "type": "integer"
+          },
+          "waiting_for_digest": {
+            "title": "Waiting For Digest",
+            "type": "integer"
+          },
+          "next_digest_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Digest At"
+          },
+          "watch_refusal": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Watch Refusal"
+          }
+        },
+        "required": [
+          "accounts",
+          "watchable_apps",
+          "alerts_today",
+          "waiting_for_digest"
+        ],
+        "title": "AwarenessStatusResult",
+        "type": "object"
+      },
+      "AwarenessWatchSetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "account": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Account",
+            "type": "string"
+          },
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account",
+          "on"
+        ],
+        "title": "AwarenessWatchSetParams",
+        "type": "object"
+      },
+      "AwarenessWatchSetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "watching": {
+            "title": "Watching",
+            "type": "boolean"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "watching",
+          "changed"
+        ],
+        "title": "AwarenessWatchSetResult",
+        "type": "object"
       },
       "BatteryCategory": {
         "description": "``agent/battery.py::battery_category`` colour bucket.",

@@ -38,7 +38,7 @@ from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, begin_turn_token, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
-    data_use_requirement, MERGED_TURN_PREFIX,
+    data_use_requirement, lift_data_use, MERGED_TURN_PREFIX,
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
@@ -910,6 +910,7 @@ def _stage_turn_user_message(
         user_msg["display_kind"] = persist_user_display_kind
     if persist_user_display_metadata:
         user_msg["display_metadata"] = persist_user_display_metadata
+        lift_data_use(user_msg)
     from session_rules.display_kinds import declare_user_presentation
     if metadata := declare_user_presentation(user_msg.get("display_kind"), user_msg.get("display_metadata")):
         user_msg["display_metadata"] = metadata

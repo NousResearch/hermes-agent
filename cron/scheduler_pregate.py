@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from cron.builtin import pre_check_source
 from cron.executions import FIRER_FINISHED_STATES, get_execution
 from cron.jobs import EMPTY_PAYLOAD_ERROR, job_payload_is_empty
 from cron.monitor import commit_staged_monitor_state, job_has_monitor
@@ -48,7 +49,7 @@ def run_pre_agent_gates(job: dict, job_id: str, job_name: str, extra_prompt: Opt
     # Legacy / hand-edited job with nothing to run: pause it instead of waking the LLM every fire.
     if job_payload_is_empty(job):
         return s._block_and_pause_job(job_id, job_name, EMPTY_PAYLOAD_ERROR), None, None
-    script_path = job.get("script")
+    script_path = pre_check_source(job)
     to_commit = None
     if prepared is not None and prepared["monitor_ok"]:
         monitor_context, to_commit = prepared["monitor_context"], prepared["monitor_state"]
@@ -135,7 +136,7 @@ def pregate_and_submit(job: dict, *, extra_prompt: Optional[str], cancel_event, 
         from cron.scheduler import SILENT_MARKER  # health: allow PLC0415 -- scheduler imports this module
         completed = row["status"] == "completed"
         kwargs["booked"] = (completed, "", SILENT_MARKER if completed else "", row["error"])
-    elif not admitted and (job_has_monitor(job) or str(job.get("script") or "").strip()):
+    elif not admitted and (job_has_monitor(job) or str(pre_check_source(job) or "").strip()):
         kwargs["pregate"] = lambda: _firer_gates(job, extra_prompt, cancel_event)
     return authority.run_canonical_job(job, extra_prompt=extra_prompt, cancel_event=cancel_event,
                                        execution_id=execution_id, **kwargs)

@@ -191,8 +191,32 @@ def _seconds_since(now: float, raw) -> Optional[float]:
         return None
 
 
+def parse_retention_days(value: object) -> Optional[int]:
+    """Keep quoted integers and whole days. Truncating fractions or False can erase history."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if isinstance(value, str):
+        try:
+            value = int(value)
+        except ValueError:
+            return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def maintenance_retention_days(value: object) -> Optional[int]:
+    days = parse_retention_days(value)
+    if days is None:
+        logger.warning(
+            "state.db auto-maintenance skipped: sessions.retention_days=%r is outside the allowed "
+            "range (a whole number of days >= 0); set sessions.auto_prune: false to disable pruning",
+            value)
+    return days
+
+
 def run_auto_prune_and_vacuum(
-    store, admin: StoreAdmin | AdminUnsupported | None, *, store_home, media_root: str, retention_days: int = 90, min_interval_hours: int = 24, vacuum: bool = True,
+    store, admin: StoreAdmin | AdminUnsupported | None, *, store_home, media_root: str, retention_days: object = 90, min_interval_hours: int = 24, vacuum: bool = True,
     sessions_dir: Optional[Path] = None, min_vacuum_interval_days: int = 30,
     min_vacuum_freelist_ratio: float = AUTO_VACUUM_MIN_FREELIST_RATIO,
 ) -> dict[str, Any]:
@@ -203,13 +227,8 @@ def run_auto_prune_and_vacuum(
     *admin* is the store's physical admin handle, or ``AdminUnsupported`` (or None) when the backend has none. With it, the pass holds the auto-maintenance lock (held elsewhere: skipped) and may VACUUM: only when rows were freed, ``min_vacuum_interval_days`` passed since ``last_vacuum``, no other holder blocks it and the freelist ratio is above ``min_vacuum_freelist_ratio``. Without it, the lock and VACUUM steps are skipped. Returns ``{"skipped", "pruned", "reaped_open_empty", "closed", "vacuumed"}`` plus ``"freelist_ratio"`` when a VACUUM was considered, ``"vacuum_skipped_holders"`` when holders blocked it and ``"error"`` on failure.
     """
     result: dict[str, Any] = {"skipped": False, "pruned": 0, "reaped_open_empty": 0, "closed": 0, "vacuumed": False}
-    if retention_days is None or retention_days < 0:
-        # A negative retention would build a future cutoff and match every ended
-        # session; auto_prune=false is the disable switch, not a negative bound.
-        logger.warning(
-            "state.db auto-maintenance skipped: sessions.retention_days=%r is outside the allowed "
-            "range (a whole number of days >= 0); set sessions.auto_prune: false to disable pruning",
-            retention_days)
+    retention_days = maintenance_retention_days(retention_days)
+    if retention_days is None:
         result["skipped"] = True
         return result
     if isinstance(admin, AdminUnsupported):

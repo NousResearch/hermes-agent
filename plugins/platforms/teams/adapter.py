@@ -29,7 +29,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Any, Callable, Coroutine, Dict, Iterator, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 from weakref import WeakSet
 
 try:
@@ -565,6 +565,14 @@ def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
     return body
 
 
+# SDK option (and ``platforms.teams.extra`` key) → env var
+_FILE_CREDENTIAL_ENV = {
+    "client_certificate_path": "TEAMS_CLIENT_CERTIFICATE_PATH",
+    "client_certificate_password": "TEAMS_CLIENT_CERTIFICATE_PASSWORD",
+    "managed_identity_client_id": "TEAMS_MANAGED_IDENTITY_CLIENT_ID"}
+_SHAREPOINT_HOST_SUFFIXES = (".sharepoint.com", ".sharepoint.us", ".sharepoint-mil.us", ".sharepoint.cn")
+
+
 class TeamsAdapter(BasePlatformAdapter):
     """Microsoft Teams adapter using the microsoft-teams-apps SDK."""
     # Answers /p/<profile>/... on the default listener for a served secondary (shared_ingress).
@@ -582,6 +590,11 @@ class TeamsAdapter(BasePlatformAdapter):
         # _bf_token_lock so concurrent attachments can't stampede the STS.
         self._bf_token_cache: Optional[tuple] = None
         self._bf_token_lock: Optional[asyncio.Lock] = None
+        # SharePoint refuses client-secret tokens, so file downloads have a credential of their own. The bot's
+        # other tokens keep using the client secret.
+        self._file_credential = {
+            option: str(value) for option, env in _FILE_CREDENTIAL_ENV.items()
+            if (value := _extra_or_secret(self._extra, option, env, ""))}
         self._port = coerce_port(self._extra.get("port") or _get_scoped_secret("TEAMS_PORT", str(_DEFAULT_PORT)), _DEFAULT_PORT)
         _raw_host = self._extra.get("host") or _get_scoped_secret("TEAMS_HOST", "") or _DEFAULT_HOST  # falsy → dual-stack None
         self._host: Optional[str] = str(_raw_host) if _raw_host else None
@@ -633,7 +646,11 @@ class TeamsAdapter(BasePlatformAdapter):
             self._app = App(
                 client_id=self._client_id, client_secret=self._client_secret, tenant_id=self._tenant_id,
                 http_server_adapter=bridge,
-                client=ClientOptions(headers={"User-Agent": "Hermes"}))
+                client=ClientOptions(headers={"User-Agent": "Hermes"}), **self._file_credential)
+            if not self._file_credential:
+                logger.warning(
+                    "[teams] No certificate or managed identity is set for file downloads. From March 1, 2027 Microsoft "
+                    "refuses them without one: set TEAMS_CLIENT_CERTIFICATE_PATH (see the Teams setup docs)")
             # Handlers (ours, then plugin on_* decorators) must be wired before initialize(),
             # which registers POST /api/messages on aiohttp_app via the bridge's register_route().
             @self._app.on_message
@@ -699,15 +716,31 @@ class TeamsAdapter(BasePlatformAdapter):
             self._bf_token_cache = (payload["access_token"], expires_at)
             return self._bf_token_cache[0]
 
-    async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0) -> bytes:
-        """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token;
-        redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
+    async def _sharepoint_token(self, url: str, tenant_id: Optional[str]) -> Optional[str]:
+        """App-only token for a file's SharePoint host, or None. Until March 1, 2027 a ``tempauth`` URL also works
+        without one, so a failure is logged (once, by the SDK) and the download still tried."""
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if not (self._file_credential and self._app and parts.scheme == "https" and host.endswith(_SHAREPOINT_HOST_SUFFIXES)):
+            return None
+        try:
+            token = await self._app._token_manager.get_sharepoint_token(f"https://{host}/.default", tenant_id or None)
+            return str(token) if token else None
+        except Exception as e:
+            logger.debug("[teams] No SharePoint token for %s: %s", host, e, exc_info=True)
+            return None
+
+    async def _fetch_attachment_bytes(self, url: str, timeout: float = 30.0, *, bearer: Optional[str] = None) -> bytes:
+        """Download attachment bytes with SSRF protection. Connector URLs get the bot's bearer token,
+        SharePoint file URLs the caller's ``bearer``; redirects and body size go through the shared guards (as the cache_*_from_url helpers)."""
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         from gateway.platforms.base import ssrf_redirect_guard, read_httpx_body_with_limit
         if not is_safe_url(url):
             raise ValueError("Blocked unsafe attachment URL (SSRF protection)")
         headers = {"User-Agent": "Mozilla/5.0 (compatible; HermesAgent/1.0)"}
-        if _is_botframework_attachment_url(url):
+        if bearer:
+            headers["Authorization"] = f"Bearer {bearer}"
+        elif _is_botframework_attachment_url(url):
             try:
                 headers["Authorization"] = f"Bearer {await self._get_botframework_token()}"
             except Exception as e:
@@ -760,7 +793,7 @@ class TeamsAdapter(BasePlatformAdapter):
         attachments = getattr(activity, "attachments", None) or []
         if attachments and await authorization_ready(self) and self._is_sender_authorized(source.user_id, source.chat_type, source.chat_id) is not True:
             attachments = []
-        media: list = [m for m in [await self._cache_attachment(a) for a in attachments] if m]
+        media: list = [m for m in [await self._cache_attachment(a, activity) for a in attachments] if m]
         media_kinds = [kind for _, _, kind in media]  # media items are (path, media_type, kind)
         msg_type = next((t for kind, t in _MEDIA_KIND_PRECEDENCE if kind in media_kinds), MessageType.TEXT)
         await self.handle_message(MessageEvent(
@@ -777,7 +810,7 @@ class TeamsAdapter(BasePlatformAdapter):
             return "<at>" in text
         return any(str(getattr(getattr(e, "mentioned", None), "id", "")) in bot_ids for e in mentions)
 
-    async def _cache_attachment(self, att: Any) -> Optional[tuple]:
+    async def _cache_attachment(self, att: Any, activity: Any = None) -> Optional[tuple]:
         """Download + cache one inbound attachment → ``(path, media_type, kind)`` or ``None``."""
         content_url = getattr(att, "content_url", None)
         content_type = (getattr(att, "content_type", None) or "").lower()
@@ -787,7 +820,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if (content_type in ("text/html", "text/plain") and not content_url) or content_type.startswith("application/vnd.microsoft.card"):
             return None
         if content_type == "application/vnd.microsoft.teams.file.download.info":
-            # Consent-free download: content carries a pre-authed SharePoint downloadUrl + file type.
+            # Consent-free download: content carries the SharePoint downloadUrl, its tenant and the file type.
             content = getattr(att, "content", None)
             if not isinstance(content, dict):
                 content = getattr(content, "__dict__", None) or {}
@@ -797,7 +830,13 @@ class TeamsAdapter(BasePlatformAdapter):
                 return None
             filename = att_name or (f"document.{file_type}" if file_type else "document")
             try:
-                data = await self._fetch_attachment_bytes(download_url)
+                # Off Teams the sender picks the URL, which would aim the bot's token at any file it can read.
+                bearer = None
+                if str(getattr(activity, "channel_id", "")).split(":", 1)[0] == "msteams":
+                    bearer = await self._sharepoint_token(
+                        download_url, content.get("tenantId") or content.get("tenant_id")
+                        or getattr(getattr(activity, "conversation", None), "tenant_id", None))
+                data = await self._fetch_attachment_bytes(download_url, bearer=bearer)
                 cached = await cache_media_bytes_async(data, filename=filename, mime_type="")
                 if not cached:
                     logger.warning("[teams] Unsupported document type for attachment '%s', skipping", filename)

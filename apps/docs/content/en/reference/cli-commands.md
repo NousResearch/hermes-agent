@@ -382,7 +382,7 @@ local client that dials the gateway itself (a third-party chat UI, for example).
 is minted; it goes to stdout for the calling process only and is never logged. A plain call only
 discovers the gateway; `--start` starts it when none serves the agent; `--recover` discovers
 first and starts (or replaces an older Hermes's gateway) only when it is not ready. An unmanaged
-gateway that `attach` starts (no service installed) stops itself once it has been idle for a while.
+gateway that `attach` starts stops itself once it has been idle for a while.
 With no gateway to attach,
 the JSON carries `message` (the `gateway <state>: <reason>` lines, with the remedy when there is
 one), the same text goes to stderr, and the exit code is `ensure`'s for that verdict. The Ink TUI

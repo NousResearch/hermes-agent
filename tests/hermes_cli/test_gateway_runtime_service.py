@@ -383,11 +383,7 @@ def test_task_discovery_skips_listing_lines_that_are_not_task_rows(tmp_path, mon
         assert found is None and len(queries) == 1
 
 
-@pytest.mark.platforms("posix")
-@pytest.mark.parametrize("gui_code,user_code", [(125, 113), (125, 125), (113, 113), (5, 113)])
-@pytest.mark.parametrize("installed", [False, True])
-def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatch, gui_code, user_code, installed):
-    """Exercise launchctl response classification directly, without pretending to be macOS."""
+def _launchd_home(tmp_path, monkeypatch, *, installed):
     import plistlib
     import pwd
     from types import SimpleNamespace
@@ -406,7 +402,17 @@ def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatc
             ProgramArguments=[sys.executable, "-m", "hermes_cli.main", "gateway", "run"],
             EnvironmentVariables=dict(HERMES_HOME=str(home), HERMES_SUPERVISED_CHILD="1")))
         plist.write_bytes(original)
+    return home, label, plist, original
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("gui_code,user_code", [(125, 113), (125, 125), (113, 113), (5, 113)])
+@pytest.mark.parametrize("installed", [False, True])
+def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatch, gui_code, user_code, installed):
+    """Exercise launchctl response classification directly, without pretending to be macOS."""
+    from hermes_cli import gateway_runtime_service as service
+
+    home, label, plist, original = _launchd_home(tmp_path, monkeypatch, installed=installed)
     peer = tmp_path / "launchctl_peer.py"
     peer.write_text("import sys\n" +
                     f"sys.exit({gui_code} if sys.argv[-1].startswith('gui/') else {user_code})\n",
@@ -415,6 +421,9 @@ def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatc
     calls = []
 
     def boundary(argv, **kwargs):
+        if argv[:2] == ["launchctl", "print-disabled"]:
+            assert installed
+            return subprocess.CompletedProcess(argv, 0, f'"{label}-other" => disabled\n', "")
         assert argv[:2] == ["launchctl", "print"]
         calls.append(argv)
         return actual([sys.executable, str(peer), *argv[1:]], **kwargs)
@@ -435,6 +444,54 @@ def test_launchd_domain_absence_preserves_installed_service(tmp_path, monkeypatc
             assert found is None
         assert [argv[2] for argv in calls] == [f"{domain}/{os.getuid()}/{label}" for domain in ("gui", "user")]
     assert plist.read_bytes() == original if installed else not plist.exists()
+
+
+@pytest.mark.platforms("macos")
+@pytest.mark.parametrize("scope,override,probe_rc", [
+    ("gui", "disabled", 0), ("user", "true", 0), ("gui", "enabled", 0), ("gui", "disabled", 1),
+])
+def test_ensure_starts_on_demand_only_for_a_confirmed_disabled_launchagent(
+        tmp_path, monkeypatch, scope, override, probe_rc):
+    from types import SimpleNamespace
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+
+    home, label, plist, original = _launchd_home(tmp_path, monkeypatch, installed=True)
+    domain = f"{scope}/{os.getuid()}"
+    calls = []
+    spawned = []
+
+    def launchctl(argv, deadline, **kwargs):
+        assert argv[0] == "launchctl"
+        calls.append(argv[1])
+        if argv[1] == "print":
+            unsupported = scope == "user" and argv[2].startswith("gui/")
+            return subprocess.CompletedProcess(argv, 125 if unsupported else 113, "", "")
+        if argv[1] == "print-disabled":
+            assert argv[2] == domain
+            return subprocess.CompletedProcess(argv, probe_rc, f'\t"{label}" => {override}\n', "")
+        return subprocess.CompletedProcess(argv, 5, b"", b"Bootstrap failed: 5: Input/output error")
+
+    def spawn(target, **kwargs):
+        spawned.append(target)
+        return SimpleNamespace(poll=lambda: None, pid=123)
+
+    def discover(target, **kwargs):
+        return runtime.GatewayDiscovery("ready" if target in spawned else "absent")
+
+    monkeypatch.setattr(service, "_run", launchctl)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway", spawn)
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint", discover)
+    result = runtime.ensure_gateway_runtime(home, timeout=5)
+    if probe_rc or override == "enabled":
+        assert result.reason_code == "service_start_failed"
+        assert calls[-1] == "bootstrap"
+        assert not spawned
+    else:
+        assert result.state == "ready"
+        assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
+        assert spawned == [home]
+        assert calls == ["print", "print", "print-disabled"]
+    assert plist.read_bytes() == original
 
 
 @pytest.mark.platforms("macos")

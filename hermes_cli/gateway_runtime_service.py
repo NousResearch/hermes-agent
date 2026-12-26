@@ -211,7 +211,9 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
     account = pwd.getpwuid(os.getuid())  # windows-footgun: ok — native launchd only
     account_home = Path(account.pw_dir)
     plist = account_home / "Library/LaunchAgents" / f"{label}.plist"
-    from hermes_cli.gateway_runtime_service_identity import verify_launchd_loaded, verify_launchd_plist, read_definition
+    from hermes_cli.gateway_runtime_service_identity import (
+        launchd_label_disabled, read_definition, verify_launchd_loaded, verify_launchd_plist,
+    )
     installed = _exists(plist)
     domains = [f"gui/{os.getuid()}", f"user/{os.getuid()}"]  # windows-footgun: ok — native launchd only
     found = []
@@ -239,7 +241,14 @@ def _launchd(home: Path, deadline: float) -> ExistingService | None:
         _verify_binding(verify_launchd_plist, definition, label, home)
         # Load ONLY the existing file, never bootout/rewrite or kickstart -k.
         # Same domain the installer picks (``gateway_launchd``): user/<uid> when gui/<uid> can't host.
-        return ExistingService("launchd", ("launchctl", "bootstrap", (hosting or domains[1:])[0], str(plist)))
+        domain = (hosting or domains[1:])[0]
+        # launchctl disable persists outside the plist. Bootstrap alone reports only EIO.
+        overrides = _run(["launchctl", "print-disabled", domain], deadline)
+        if overrides.returncode == 0 and launchd_label_disabled(overrides.stdout, label):
+            # Use the same on-demand startup as Desktop's login switch being off.
+            # Leave the verified plist and its persistent disable override alone.
+            return None
+        return ExistingService("launchd", ("launchctl", "bootstrap", domain, str(plist)))
     return None
 
 

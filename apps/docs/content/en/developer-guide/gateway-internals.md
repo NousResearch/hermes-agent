@@ -479,8 +479,11 @@ runtime with `hermes gateway ensure --json --timeout 60`; the summary is in the
 The timeout is a finite, positive total deadline in seconds (default `60`, enough for a
 cold daemon boot on a loaded host). An
 existing reservation or starting owner is waited for, not replaced. When absence
-is established, an existing service takes precedence; an unmanaged process is
-requested only when no service is found. This command never installs or rewrites
+is established, an available service takes precedence. Otherwise, the client
+starts an unmanaged gateway on demand. On macOS this includes an unloaded,
+verified LaunchAgent that `launchctl print-disabled` marks disabled in its
+startup domain. The plist and login preference stay unchanged. A failed
+bootstrap never triggers this fallback. This command never installs or rewrites
 service definitions, enables linger, elevates privileges, or clears update fences.
 One exception: on Windows it re-renders the gateway launcher scripts (the `.vbs` the
 Scheduled Task and the Startup entry run, and the `.cmd` beside it) when they are
@@ -672,7 +675,7 @@ same discovery, start, recovery and verdicts.
 | `--recover` | Discover; when the owner is not ready (it crashed, ended by its idle exit, was stopped, or an older Hermes's gateway answers), ensure it. Bound how often a client uses this, as Ink does with `OWNER_RECOVERY_LIMIT`, so a crash-looping owner is not restarted without pause. |
 | `--timeout S` | Start deadline for `--start`/`--recover` (default `60`). Discovery and the ticket mint each add at most 5 seconds. `--start` and `--recover` are mutually exclusive. |
 
-When no service is installed, `attach` starts an unmanaged gateway with the idle exit: it stops
+When no service is available, `attach --start` starts an unmanaged gateway with the idle exit. It stops
 itself once no client, adapter or job needs it, and the next `attach --start` starts a new one. An
 installed service that `attach` starts keeps running, as with `ensure`. A restart's after-turn
 wait (`draining`/`restart_wait`) is attachable, so a client can still answer a parked prompt.

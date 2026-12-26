@@ -30,7 +30,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from agent.file_safety import (
     HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, deny_key, deny_path_under, get_nt_namespace_error,
-    get_write_denied_error, is_write_approval_required, resolved_home_credential_stores, stores_near,
+    get_write_denied_error, is_write_approval_required, resolved_home_credential_stores,
 )
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -59,11 +59,12 @@ from hermes_cli.web_models import (
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes
 
-# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
-# credential_locations existed.
+# A gateway updated in place still holds the agent.file_safety it loaded at boot, from before these names
+# existed (v0.23.3 and earlier for the first two). Without stores_near a listing checks every store.
 _file_safety = importlib.import_module("agent.file_safety")
 hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
 credential_locations = getattr(_file_safety, "credential_locations", resolved_home_credential_stores)
+stores_near = getattr(_file_safety, "stores_near", lambda stores, base: stores)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)

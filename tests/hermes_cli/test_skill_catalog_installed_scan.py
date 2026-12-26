@@ -1,13 +1,16 @@
-"""GET /api/skills scans the catalog once, and reads the installed plugins' manifests at most once, only
-when a skill carries a provider marker."""
+"""GET /api/skills scans the catalog once. Only when a skill carries a provider marker does it read the
+installed plugins' manifests: once for every marked skill together, and once to discover providers."""
 from __future__ import annotations
 
 import json
 import os
-from types import SimpleNamespace
+import sys
+from types import ModuleType
 
 import pytest
 
+from hermes_cli import skill_catalog
+from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog import installed, provenance
 from hermes_cli.skill_catalog.identity import source_id
 from hermes_constants import get_hermes_home
@@ -41,8 +44,8 @@ def calls(monkeypatch):
         return run
 
     monkeypatch.setattr(skills_tool, "_skill_catalog", counted("catalog", skills_tool._skill_catalog))
-    monkeypatch.setattr(installed, "installed_plugins", counted(
-        "plugins", lambda: {"team-plugin": SimpleNamespace(capabilities=["skills.catalog"])}))
+    monkeypatch.setattr(provenance, "installed_plugins", counted(
+        "plugins", lambda: {"team-plugin": PluginManifest(name="team-plugin", capabilities=["skills.catalog"])}))
     return calls
 
 
@@ -62,14 +65,30 @@ def test_unmarked_skills_cost_one_catalog_scan_and_no_manifest_read(calls):
     assert calls == dict(catalog=1, plugins=0)
 
 
-def test_many_marked_skills_share_one_manifest_read(calls):
+def test_manifest_reads_do_not_grow_with_the_marked_skills(calls):
     for i in range(5):
         _skill(f"team-{i}", _marker())
     _skill("local")
     rows = _get_skills()
     assert [rows[f"team-{i}"]["provenance"] for i in range(5)] == ["provider"] * 5
     assert rows["local"]["provenance"] == "agent"
-    assert calls == dict(catalog=1, plugins=1)
+    assert calls == dict(catalog=1, plugins=2)  # who owns the marked skills, then provider discovery
+
+
+def test_the_listing_works_on_a_provenance_module_loaded_before_an_update(monkeypatch):
+    """A gateway updated in place keeps the ``provenance`` its skill tools imported at boot, and imports the
+    new ``installed`` on the first listing."""
+    booted = ModuleType(provenance.__name__)
+    vars(booted).update({k: v for k, v in vars(provenance).items() if k != "managed_among"})
+    booted.managed = lambda directory: (
+        json.loads((directory / MARKER).read_text()) if (directory / MARKER).exists() else None)
+    monkeypatch.setitem(sys.modules, provenance.__name__, booted)
+    monkeypatch.setattr(skill_catalog, "provenance", booted)
+    monkeypatch.setattr(skill_catalog, "installed", installed)  # restored after the import below replaces it
+    monkeypatch.delitem(sys.modules, installed.__name__)
+    _skill("team", _marker())
+    _skill("local")
+    assert {name: row["provenance"] for name, row in _get_skills().items()} == {"team": "provider", "local": "agent"}
 
 
 def test_a_row_without_a_path_is_still_found_by_load_name(calls):

@@ -1,8 +1,9 @@
 """MiniMax provider profiles (international, China, OAuth).
 
 Default routes use anthropic_messages (base URLs end in /anthropic). Users can
-opt MiniMax models into OpenAI-compatible /v1 routes. M4 and M3.1-Flash
-accept top-level reasoning_effort; the global route also uses reasoning_split.
+opt MiniMax models into OpenAI-compatible /v1 routes. M4, M4-Highspeed and
+M3.1-Flash accept top-level reasoning_effort; US hosting supports only M4 and
+M4-Highspeed. Existing global split-thinking controls are preserved.
 """
 
 from typing import Any
@@ -14,8 +15,10 @@ from providers.base import ProviderProfile
 
 
 _MINIMAX_ADAPTIVE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-_MINIMAX_ADAPTIVE_MODELS = {"minimax-m4", "minimax-m3.1-flash"}
-_MINIMAX_OPENAI_HOSTS = {"api.minimax.io", "api.minimaxi.com", "api.minimax.cn"}
+_MINIMAX_US_MODELS = {"minimax-m4", "minimax-m4-highspeed"}
+_MINIMAX_ADAPTIVE_MODELS = _MINIMAX_US_MODELS | {"minimax-m3.1-flash"}
+_MINIMAX_OPENAI_HOSTS = {"api.minimax.io", "api.minimaxi.com", "api.minimax.cn", "api-us.minimax.io"}
+_MINIMAX_GLOBAL_SPLIT_MODELS = {"minimax-m3", "minimax-m4", "minimax-m3.1-flash"}
 
 
 def _minimax_openai_host(base_url: str | None) -> str:
@@ -36,20 +39,23 @@ class MiniMaxProfile(ProviderProfile):
         host = _minimax_openai_host(base_url)
         if not host or name not in _MINIMAX_ADAPTIVE_MODELS | {"minimax-m3"}:
             return {}, {}
+        # US hosting documents only the M4 variants, not M3 or M3.1-Flash.
+        if host == "api-us.minimax.io" and name not in _MINIMAX_US_MODELS:
+            return {}, {}
 
         config = reasoning_config if isinstance(reasoning_config, dict) else {}
         disabled = config.get("enabled") is False
         extra_body: dict[str, Any] = {}
         top_level: dict[str, Any] = {}
-        # Preserve the original global route's split-thinking request shape.
-        if host == "api.minimax.io":
+        # Keep split-thinking controls only where the profile already used them.
+        if host == "api.minimax.io" and name in _MINIMAX_GLOBAL_SPLIT_MODELS:
             extra_body["reasoning_split"] = True
             if name == "minimax-m3" and disabled:
                 extra_body["thinking"] = {"type": "disabled"}
             elif reasoning_config is not None:
                 extra_body["thinking"] = {"type": "adaptive"}
 
-        # M4 and M3.1-Flash always think. Explicit disable requests use the
+        # M4 variants and M3.1-Flash always think. Explicit disable requests use the
         # minimum supported effort, while unset config leaves the server default.
         if name in _MINIMAX_ADAPTIVE_MODELS:
             effort = "low" if disabled else str(config.get("effort") or "").strip().lower()

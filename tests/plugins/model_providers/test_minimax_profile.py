@@ -162,11 +162,19 @@ class TestMinimaxOauthAliases:
             assert resolved is not None and resolved.name == "minimax-oauth", alias
 
 
-@pytest.mark.parametrize("model", ["MiniMax-M4", "minimax/MiniMax-M3.1-Flash"])
-@pytest.mark.parametrize("provider_id,base_url", [
-    ("minimax", "https://api.minimax.io/v1"),
-    ("minimax-cn", "https://api.minimaxi.com/v1"),
-    ("minimax-cn", "https://api.minimax.cn/v1/"),
+@pytest.mark.parametrize("request_path", ["main", "auxiliary"])
+@pytest.mark.parametrize("model,provider_id,base_url,split", [
+    ("MiniMax-M4", "minimax", "https://api.minimax.io/v1", True),
+    ("minimax/MiniMax-M3.1-Flash", "minimax", "https://api.minimax.io/v1", True),
+    ("MiniMax-M4-Highspeed", "minimax", "https://api.minimax.io/v1", False),
+    ("MiniMax-M4", "minimax-cn", "https://api.minimaxi.com/v1", False),
+    ("minimax/MiniMax-M3.1-Flash", "minimax-cn", "https://api.minimaxi.com/v1", False),
+    ("MiniMax-M4-Highspeed", "minimax-cn", "https://api.minimaxi.com/v1", False),
+    ("MiniMax-M4", "minimax-cn", "https://api.minimax.cn/v1/", False),
+    ("minimax/MiniMax-M3.1-Flash", "minimax-cn", "https://api.minimax.cn/v1/", False),
+    ("MiniMax-M4-Highspeed", "minimax-cn", "https://api.minimax.cn/v1/", False),
+    ("MiniMax-M4", "minimax", "https://api-us.minimax.io/v1", False),
+    ("minimax/MiniMax-M4-Highspeed", "minimax", "https://api-us.minimax.io/v1/", False),
 ])
 @pytest.mark.parametrize("reasoning_config,expected", [
     ({"enabled": True, "effort": "low"}, "low"),
@@ -182,30 +190,36 @@ class TestMinimaxOauthAliases:
     ({}, None),
     ({"enabled": True}, None),
 ])
-def test_adaptive_minimax_openai_route_effort(model, provider_id, base_url, reasoning_config, expected):
+def test_adaptive_minimax_openai_route_effort(
+    model, provider_id, base_url, split, reasoning_config, expected, request_path,
+):
     import providers
+    from agent.auxiliary_client import _build_call_kwargs
     from agent.transports.chat_completions import ChatCompletionsTransport
 
-    profile = providers.get_provider_profile(provider_id)
-    kwargs = ChatCompletionsTransport().build_kwargs(
+    request = dict(
         model=model,
         messages=[{"role": "user", "content": "ping"}],
-        tools=None,
-        provider_profile=profile,
         reasoning_config=reasoning_config,
         base_url=base_url,
     )
+    if request_path == "auxiliary":
+        kwargs = _build_call_kwargs(provider=provider_id, **request)
+    else:
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            tools=None, provider_profile=providers.get_provider_profile(provider_id), **request,
+        )
     assert kwargs.get("reasoning_effort") == expected
     if expected is None:
         assert "reasoning_effort" not in kwargs
-    if provider_id == "minimax":
+    if split:
         expected_body = {"reasoning_split": True}
         if reasoning_config is not None:
             expected_body["thinking"] = {"type": "adaptive"}
         assert kwargs["extra_body"] == expected_body
     else:
-        # The China route already returns separate reasoning; keep its existing
-        # request shape except for the documented top-level effort parameter.
+        # Newly covered routes need only the documented effort field, not
+        # the legacy global split-thinking request shape.
         assert "thinking" not in kwargs.get("extra_body", {})
         assert "reasoning_split" not in kwargs.get("extra_body", {})
 
@@ -218,6 +232,12 @@ def test_adaptive_minimax_openai_route_effort(model, provider_id, base_url, reas
     ("MiniMax-M3.1-Flash", "https://api.minimax.cn/anthropic"),
     ("MiniMax-M3.1-Flash", "https://example.invalid/v1"),
     ("MiniMax-M4-other", "https://api.minimax.io/v1"),
+    ("MiniMax-M3.1-Flash", "https://api-us.minimax.io/v1"),
+    ("MiniMax-M3", "https://api-us.minimax.io/v1"),
+    ("MiniMax-M4-Highspeed", "https://api-us.minimax.io/anthropic"),
+    ("MiniMax-M4-Highspeed", "https://api-us.minimax.io.evil.example/v1"),
+    ("MiniMax-M4-Highspeed", "https://api.minimax.io/v1/chat/completions"),
+    ("MiniMax-M4-Highspeed", "https://example.invalid/v1"),
 ])
 def test_minimax_effort_does_not_spill_to_other_routes(model, base_url):
     import providers

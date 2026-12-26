@@ -398,6 +398,25 @@ When the FAL image pass runs, it uses these settings:
 
 If upscaling fails (network issue, rate limit), the original image is returned automatically. The response reports `upscaled: true/false` so the agent knows which resolution it got.
 
+## Keep the soundtrack when editing a video
+
+With Seedance 2.5 or 2.6 selected, try: “Replace both dancers in the clip I attached
+with the character in my photo. Keep the music. Tell me how many renders first.”
+Reuse the original local attachment paths when permitted. No public link or manual
+cutting is needed. Use 2.5 for 480p; 2.6 starts at 720p.
+
+For `video_generate`, pass one local clip in `reference_video_urls`, optional
+`reference_image_urls`, and `model_options: {"task":"editing","edit_sequence":0}`.
+Omit duration, aspect ratio and audio. Zero plans locally without a render. After
+approval, repeat with the exact number of jobs instead of zero. A 35-second clip
+needs two. Input and output seconds are both billed. A clip shorter than four
+seconds is slowed to four for rendering, then restored to its original timing.
+
+Hermes uses FFmpeg to split the picture, apply the same prompt and references to
+each part and return one 24 fps MP4 with the original soundtrack. Describe the
+change across shots rather than giving absolute timestamps. Separate renders can
+differ at cuts. For native generated audio or extensions, omit `edit_sequence`.
+
 ## How It Works Internally
 
 1. **Model resolution** — `_resolve_fal_model()` reads `image_gen.model` from `config.yaml`, falls back to the `FAL_IMAGE_MODEL` env var, then to `fal-ai/flux-2/klein/9b`.

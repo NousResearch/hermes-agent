@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from typing import Any, Optional
 
@@ -29,11 +30,12 @@ _DEFAULT_SENSITIVE_PATTERNS: tuple[str, ...] = (
     # investment / trading / brokerage
     "robinhood", "coinbase", "binance", "kraken", "webull", "etrade", "e trade",
     "interactive brokers", "fidelity investments", "charles schwab", "thinkorswim",
+    "trader workstation",
     # cryptocurrency wallets
-    "ledger live", "trezor", "exodus", "electrum", "metamask", "sparrow wallet",
+    "ledger live", "ledgerlive", "ledger wallet", "trezor", "exodus", "electrum", "metamask", "sparrow wallet",
     # credential vaults / password managers
-    "1password", "bitwarden", "keepass", "keepassxc", "lastpass", "dashlane",
-    "keychain access", "seahorse",
+    "1password", "bitwarden", "keepass", "keepass2", "keepassxc", "lastpass", "dashlane",
+    "keychain access", "passwords", "seahorse",
 )
 
 
@@ -48,7 +50,8 @@ def _cfg() -> dict[str, Any]:
 
 
 def _tokens(name: str) -> list[str]:
-    return [t for t in re.split(r"[^a-z0-9]+", str(name).lower()) if t]
+    """Words of any script; normalized, as macOS can store an accented name decomposed."""
+    return [t for t in re.split(r"[\W_]+", unicodedata.normalize("NFKC", str(name)).casefold()) if t]
 
 
 def _matches(app_tokens: Sequence[str], pattern: str) -> bool:
@@ -60,6 +63,8 @@ def _matches(app_tokens: Sequence[str], pattern: str) -> bool:
 
 
 def _str_list(value: Any) -> list[str]:
+    """A config list; a plain string is a list of one."""
+    value = [value] if isinstance(value, str) else value
     return [str(v) for v in value if str(v).strip()] if isinstance(value, (list, tuple)) else []
 
 

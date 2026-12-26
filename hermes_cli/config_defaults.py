@@ -424,25 +424,25 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Cloud provider: LAN/localhost URLs open in a local Chromium (ignores allow_private_urls; False refuses)
         "auto_local_for_private_urls": True,
         "cdp_url": "",  # persistent CDP endpoint for attaching to an existing Chromium/Chrome
-        # Consent to browse with the user's REAL logins locally: runs on a Hermes-managed SNAPSHOT
-        # of the ACTIVE default-Chromium profile (Local State -> profile.last_used; cookies, logins,
-        # prefs copied and re-synced per fresh session) driven by Hermes' packaged Chromium. The
-        # snapshot dir sidesteps Chrome 136+'s default-profile debugging block and never contends
-        # with the running browser. Turning off deletes ~/.hermes/browser-profile/ so credentials
-        # don't outlive consent. Chromium-family only; a profile that can't be copied (Firefox default,
-        # Windows browser holding its cookies) gives a fresh, signed-out browser plus a note saying why.
-        # Also gates the browser_exec `local` arg (real-profile session under a cloud backend). Desktop Settings -> Browser.
+        # Consent to browse with the user's REAL logins locally: their own browser binary runs on a Hermes-managed
+        # SNAPSHOT of the active profile (cookies, logins, prefs; re-synced per fresh session), which sidesteps
+        # Chrome 136+'s default-profile debugging block and never contends with the running browser. Turning off
+        # deletes ~/.hermes/browser-profile/. Chromium-family only; a profile that can't be copied gives a fresh,
+        # signed-out browser plus a note why. Also gates the browser_exec `local` arg. Desktop Settings -> Browser.
         "use_real_profile": False,
-        # Windows only: a running Chrome/Edge/Brave locks its cookie DB (the last snapshot is reused;
-        # with none yet, a fresh browser runs). When on, the agent ASKS first; on approval it runs
-        # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a new session
-        # can copy it. No effect on macOS/Linux: only the password/autofill DBs lock there, and are skipped.
+        # Windows only: a running browser locks its cookie DB (the last snapshot is reused; with none yet, a fresh
+        # browser runs). When on, the agent ASKS first; on approval `hermes browser close-profile` kills that
+        # profile's browser tree (unsaved tabs lost) so a new session can copy it. No effect on macOS/Linux.
         "real_profile_autoclose": False,
         # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge; empty = OS default)
         # and its profile directory (e.g. "Profile 2"; empty = last used). A choice that can't be used never
         # falls back to another identity: the session gets a fresh, signed-out browser.
         "real_profile_browser": "",
         "real_profile_pin": "",
+        # Domains whose cookies and saved logins are deleted from the copy before a browser launches on it
+        # ("example.com" covers its subdomains). If that fails, the session gets a fresh, signed-out browser.
+        "real_profile_exclude_sensitive": False,  # built-in list: banking/payments, webmail, SSO
+        "real_profile_cookie_excludes": [],  # your own domains
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
         # apps/docs/content/en/developer-guide/browser-supervisor.md.

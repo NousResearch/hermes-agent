@@ -381,6 +381,42 @@ That fresh browser never uses `browser.user_data_dir`, which may be signed in. W
 a cloud browser is configured and the agent asked for your local one, Hermes runs
 nothing instead if the only other local browser keeps its own sign-ins.
 
+### Keep sensitive sites out of the snapshot
+
+You can exclude specific domains — banking, email, single sign-on — from
+real-profile browsing while keeping everything else signed in. Excluded domains'
+cookies and saved logins are **deleted from the Hermes-owned snapshot copy**
+after every auth re-sync, before the browser launches on it. Your real browser
+profile is never modified.
+
+```yaml
+# ~/.hermes/config.yaml
+browser:
+  use_real_profile: true
+  # Opt in to the curated built-in list: major banks/payment providers,
+  # webmail hosts, and SSO/identity providers (accounts.google.com,
+  # login.microsoftonline.com, okta.com, ...). Off by default.
+  real_profile_exclude_sensitive: true
+  # Your own exclusions — always applied when non-empty. "example.com"
+  # also matches "www.example.com" (never "notexample.com"). A URL,
+  # "*.example.com" or "example.com:8443" counts as its domain.
+  real_profile_cookie_excludes:
+    - mybank.example
+    - internal.corp.example
+```
+
+If exclusions can't be applied (a corrupt copied database, an entry that is
+not a domain, an unreadable `config.yaml`), the agent gets a fresh browser without your logins instead of one
+carrying credentials you excluded. A real-profile browser that is already running
+keeps its logins; restart Hermes to apply a changed list right away. The curated
+email entries target webmail hosts (`mail.google.com`); excluding a provider's
+whole session (all Google apps) means listing the root domain (`google.com`)
+yourself. Excluding `accounts.google.com` or `google.com` also removes the
+browser's own Google sign-in tokens from the copy. Local Storage and autofill are
+still copied, so a site that keeps its login there can stay signed in.
+
+### Turning it off
+
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied
 credentials don't linger after you revoke consent.

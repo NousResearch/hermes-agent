@@ -154,6 +154,24 @@ def test_probed_facts_and_description_survive_edits_but_facts_never_follow_the_r
     assert "facts" not in store.find_connection("spark2")
 
 
+def test_notes_survive_an_older_apps_save_and_never_reach_the_next_machine_of_that_name(monkeypatch, tmp_path, capsys):
+    """An older Desktop or Webapp rewrites the registry from the fields it knows, so nothing it would drop may
+    live there; and a machine added again under a recycled name starts with no note."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    assert _run_cli(["add", "farm", "me@farm.lan", "--description", "nights only", "--no-test"], capsys)[0] == 0
+    store.save_machine_facts(store.find_connection("farm"), {"os": "Linux", "cores": 8})
+    on_disk = json.loads(store.store_path().read_text())
+    assert not {"description", "facts"} & set(next(c for c in on_disk["connections"] if c["id"] == "farm"))
+    store.save_connection({"kind": "ssh", "label": "Other", "host": "other.lan"})
+    row = store.find_connection("farm")
+    assert (row["description"], row["facts"]["cores"]) == ("nights only", 8)
+
+    assert _run_cli(["remove", "farm"], capsys)[0] == 0
+    assert _run_cli(["add", "farm", "me@farm.lan", "--no-test"], capsys)[0] == 0
+    row = store.find_connection("farm")
+    assert "description" not in row and "facts" not in row
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

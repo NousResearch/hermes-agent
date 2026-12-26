@@ -1,11 +1,10 @@
 """What a machine is, in the few facts the agent routes work by: OS, architecture, CPU, cores, memory,
 GPUs, host, user and home, plus the user's own description.
 
-One shape serves saved SSH machines (measured over SSH by ``hermes machines add|test``, stored on the
-registry row as ``facts``), the user's computer (declared by the Desktop app as ``hardware``) and this
+One shape serves saved SSH machines (measured over SSH by ``hermes machines add|test``, kept in
+``hermes_cli.machine_notes``), the user's computer (declared by the Desktop app as ``hardware``) and this
 host. OS versions, installed tools and live load are deliberately absent: they are not needed to pick a
-machine, and a changing value would rebuild cached prompts. The TypeScript twin of the normalizers is
-``apps/desktop/electron/machine-facts.ts``.
+machine, and a changing value would rebuild cached prompts.
 """
 from __future__ import annotations
 

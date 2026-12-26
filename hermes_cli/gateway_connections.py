@@ -48,13 +48,14 @@ from hermes_cli.gateway_connections_normalize import (
     normalize_registry,
     normalize_remote_base_url,
     remove_connection as _remove,
-    same_ssh_host,
     sanitize_header_value,
     set_connection_launch_mode,
     set_last_used_connection,
     set_primary_connection,
     upsert_connection,
 )
+from hermes_cli.machine_facts import normalize_description
+from hermes_cli.machine_notes import ssh_target, update_note, with_notes
 from utils import atomic_json_write
 
 __all__ = [
@@ -159,8 +160,10 @@ def _replace(path: Path, doc: dict, corrupt: bool, still_ours: Callable[[], bool
 
 def read_registry(path: Optional[Path] = None) -> dict:
     """The normalized registry, secrets included (server-internal), plus ``revision``."""
-    doc, _corrupt = _read_doc(path or store_path())
-    return {**normalize_registry(doc), "revision": _revision(doc)}
+    path = path or store_path()
+    doc, _corrupt = _read_doc(path)
+    registry = normalize_registry(doc)
+    return {**registry, "connections": with_notes(registry["connections"], path.parent), "revision": _revision(doc)}
 
 
 def find_connection(connection_id: object) -> Optional[dict]:
@@ -318,18 +321,18 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
         return upsert_connection(registry, entry), entry
 
     registry, entry = _mutate(change)
-    return _public_connection(entry), registry
+    root = store_path().parent
+    if entry["kind"] == "ssh" and ("description" in payload or not payload.get("id")):
+        update_note(entry["id"], root, replace=not payload.get("id"),
+                    description=normalize_description(payload.get("description")))
+    registry["connections"] = with_notes(registry["connections"], root)
+    return _public_connection(with_notes([entry], root)[0]), registry
 
 
 def save_machine_facts(measured: dict, facts: dict) -> None:
-    """Record what a probe of the ssh row *measured* found; dropped when the row is gone or names another
-    host by now."""
-    def change(registry: dict):
-        rows = [{**row, "facts": facts} if row["id"] == measured["id"] and row["kind"] == "ssh"
-                and same_ssh_host(row, measured) else row for row in registry["connections"]]
-        return {**registry, "connections": rows}, None
-
-    _mutate(change)
+    """Record what a probe of the ssh row *measured* found, bound to the address it was reached on."""
+    if find_connection(measured["id"]) is not None:
+        update_note(measured["id"], store_path().parent, facts=facts, target=ssh_target(measured))
 
 
 def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
@@ -341,7 +344,9 @@ def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
 def remove_connection(connection_id: str) -> dict:
     if find_connection(connection_id) is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
-    return _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
+    registry = _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
+    update_note(connection_id, store_path().parent, replace=True)
+    return {**registry, "connections": with_notes(registry["connections"], store_path().parent)}
 
 
 def set_primary(connection_id: str) -> dict:

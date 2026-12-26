@@ -49,6 +49,9 @@ A small, deterministic Electron suite that guards three issue classes end to end
   so orphans reparented to init are counted); relaunch the same home 3× → one
   backend per boot, zero after each quit, transcript cold-hydrates once.
 
+- **Resume by name** — `resume-by-name.spec.ts`: `/resume <name>` and the
+  popped-out pet's mail icon leave the chosen chat on screen, a chat open in
+  another tab keeps its tab, and an unknown id leaves the current chat (#175892).
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3
   round trips + reload) never renders the other session's turn or a duplicate

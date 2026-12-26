@@ -82,6 +82,7 @@ export function Harness({
   onReady,
   onSeedState,
   openMemoryGraph,
+  openPickedSession,
   refreshSessions,
   requestGateway,
   resumeStoredSession,
@@ -108,6 +109,7 @@ export function Harness({
   onReady: (handle: HarnessHandle) => void
   onSeedState?: (state: Record<string, unknown>) => void
   openMemoryGraph?: () => void
+  openPickedSession?: (storedSessionId: string) => void
   refreshSessions: () => Promise<void>
   requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
   resumeStoredSession?: (storedSessionId: string) => Promise<void> | void
@@ -190,6 +192,7 @@ export function Harness({
     getRouteToken: getRouteToken ?? (() => 'token'),
     handleSkinCommand: () => '',
     openMemoryGraph: openMemoryGraph ?? (() => undefined),
+    openPickedSession: openPickedSession ?? (() => undefined),
     refreshSessions,
     // Older fixture peers acknowledged successful submits with an empty object.
     // Keep those peers successful under the durable protocol; receipt tests opt

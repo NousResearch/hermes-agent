@@ -63,6 +63,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
@@ -84,6 +85,8 @@ import type {
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import type { BranchTarget } from '../use-session-actions/options'
+import { rememberedOwnerForResume } from '../use-session-actions/remembered-owner'
+import { probeStoredSession } from '../use-session-actions/utils'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'
@@ -187,9 +190,10 @@ interface SlashCommandDeps {
     options?: { onProgress?: (state: string) => void; sessionId?: string }
   ) => Promise<{ ok: boolean; error?: string }>
   openMemoryGraph: () => void
+  /** Puts a saved chat in front, as picking it in the Chats window does. */
+  openPickedSession: (storedSessionId: string) => void
   refreshSessions: () => Promise<void>
   requestGateway: GatewayRequest
-  resumeStoredSession: (storedSessionId: string) => Promise<void> | void
   selectedStoredSessionIdRef: MutableRefObject<string | null>
   startFreshSessionDraft: (options?: { title?: string }) => void
   submitPromptText: (rawText: string, options?: SubmitTextOptions) => Promise<boolean>
@@ -341,9 +345,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     handleSkinCommand,
     handoffSession,
     openMemoryGraph,
+    openPickedSession,
     refreshSessions,
     requestGateway: ambientRequestGateway,
-    resumeStoredSession,
     selectedStoredSessionIdRef,
     startFreshSessionDraft,
     submitPromptText: ambientSubmitPromptText,
@@ -1740,18 +1744,23 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           sessions.find(session => (session.preview ?? '').toLowerCase().includes(lower))
 
         if (!match) {
-          if (isSessionIdCandidate(query)) {
-            await resumeStoredSession(query)
+          const focused = $focusedStoredSessionId.get()
 
-            return
+          // Opening an id nobody has would trade the current chat for a blank one, so look it up first.
+          if (
+            !isSessionIdCandidate(query) ||
+            (await probeStoredSession(query, rememberedOwnerForResume(query))).status === 'gone'
+          ) {
+            notify({ kind: 'error', message: copy.resumeFailed })
+          } else if ($focusedStoredSessionId.get() === focused) {
+            // The lookup can be slow: a user who moved to another chat meanwhile stays there.
+            openPickedSession(query)
           }
-
-          notify({ kind: 'error', message: copy.resumeFailed })
 
           return
         }
 
-        await resumeStoredSession(match.id)
+        openPickedSession(match.id)
       }
 
       // The whole dispatcher: resolve the command's desktop surface, then act on
@@ -1865,9 +1874,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       handleSkinCommand,
       handoffSession,
       openMemoryGraph,
+      openPickedSession,
       refreshSessions,
       ambientRequestGateway,
-      resumeStoredSession,
       selectedStoredSessionIdRef,
       startFreshSessionDraft,
       ambientSubmitPromptText,

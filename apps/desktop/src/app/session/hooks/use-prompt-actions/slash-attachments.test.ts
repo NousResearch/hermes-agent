@@ -74,7 +74,6 @@ function harness(
       getRoutedStoredSessionId: () => (deps.runtimeId === null ? null : 'stored-a'),
       getRuntimeIdForStoredSession: () => (deps.runtimeId === null ? null : 'runtime-a'),
       requestGateway,
-      resumeStoredSession: vi.fn(),
       updateSessionState: vi.fn((_sid, updater) => updater(createClientSessionState())),
       submitPromptText,
       syncAttachmentsForSubmit: syncAttachmentsForSubmit as never,
@@ -83,6 +82,7 @@ function harness(
       handleSkinCommand: () => '',
       handoffSession: async () => ({ ok: true }),
       openMemoryGraph: vi.fn(),
+      openPickedSession: vi.fn(),
       refreshSessions: async () => undefined,
       startFreshSessionDraft: vi.fn()
     })

@@ -287,10 +287,29 @@ _CLOUD_PLACEHOLDER_MARKERS = script_reader.CLOUD_PLACEHOLDER_MARKERS
 
 # Executables whose arguments are DATA (search patterns, SQL, log filters) and cannot execute their
 # argument text. Deliberately conservative: no `awk` (system()), no `sed` (`s///e`), no
-# `echo`/`printf` (routinely piped into a shell), no `mysql` (`\\!` and `system` escapes).
+# `mysql` (`\\!` and `system` escapes).
 _DATA_SINK_EXECUTABLES = frozenset(
     {"grep", "egrep", "fgrep", "rg", "ag", "ack", "journalctl", "sqlite3", "psql"}
 )
+# Executables whose OPERANDS are data the program stores or prints, never executes: `echo`/`printf`
+# labels, `git` commit messages, `cat` file/heredoc bodies (Dec 2026 live FP: a docs commit whose
+# message quotes `hermes gateway restart` was blocked, though git stores the message as data).
+# Argument-sink masking is strictly conditional — every escape route fails closed to the plain
+# regex verdict:
+#   * substitution markers (`$(`, backtick) anywhere in the segment;
+#   * redirect operators (`>`, `>>`, `&>`, `<<`, …) — output may be executed later;
+#   * a transparent wrapper in front (`sudo git …` — the sink is not in command position);
+#   * `_PIPE_TO_INTERPRETER` (echo/printf are routinely piped into a shell; the pipe disqualifies
+#     the whole line before tokenizing).
+# `git` is an executable store/retrieve tool, not a sink in the grep sense: only its
+# message/pattern option VALUES are data; every other git argument stays visible, and any
+# unknown flag disqualifies the segment.
+_DATA_SINK_ARGUMENT_OPTIONS: dict[str, frozenset[str]] = {
+    "echo": frozenset(),
+    "printf": frozenset(),
+    "cat": frozenset(),
+    "git": frozenset({"-m", "--message", "--grep", "-F", "--regexp", "--author", "--committer"}),
+}
 # Argument shapes that smuggle execution back INTO a data sink (command/process substitution, psql
 # `\!`). Any hit disables masking for the whole segment — fail closed to the plain regex verdict.
 _UNSAFE_DATA_ARG_MARKERS = ("`", "$(", "<(", ">(", "\\!")
@@ -755,6 +774,11 @@ def _mask_data_sink_arguments(text: str) -> str:
     and a match that survives is a real command. Strictly fail-closed: masking is skipped when the
     line pipes into a shell/interpreter, any argument carries an execution marker, or the line
     cannot be tokenized. Masking can only ALLOW what the plain regex would block, never block more.
+
+    ``_DATA_SINK_ARGUMENT_OPTIONS`` extends the class to executables whose operands are data they
+    store or print (``echo``, ``printf``, ``cat``, ``git`` message/pattern option values). That
+    masking is strictly conditional (see ``_try_mask_argument_sink``): a redirect, a wrapper, a
+    substitution marker, or an unknown flag all fail closed to the plain regex verdict.
     """
     lines_out: list[str] = []
     changed = False
@@ -768,23 +792,101 @@ def _mask_data_sink_arguments(text: str) -> str:
             lines_out.append(line)
             continue
 
+        # Redirect operators can split across segments (`&>` tokenizes as `&` + `>`), so the
+        # per-segment check in _try_mask_argument_sink would miss them. Scan the whole line's
+        # tokens once: if any redirect operator appears anywhere, no argument-sink masking runs
+        # for this line (fail closed — the output may be executed later).
+        line_has_redirect = any(
+            tok[:1] in "<>" or tok.startswith("&>")
+            for tok in tokens
+        )
+
         rebuilt: list[str] = []
         for segment in _split_segments(tokens, keep_controls=True):
             index = _command_token_index(segment)
-            if index is not None and Path(segment[index]).name in _DATA_SINK_EXECUTABLES:
-                arguments = segment[index + 1 :]
-                if not any(
-                    _DOT_COMMAND_ARGUMENT.match(argument)
-                    or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
-                    for argument in arguments
-                ):
-                    changed = True
-                    rebuilt.extend(segment[: index + 1])
-                    rebuilt.extend("arg" for _ in arguments)
-                    continue
+            if index is not None:
+                name = Path(segment[index]).name
+                if name in _DATA_SINK_EXECUTABLES:
+                    arguments = segment[index + 1 :]
+                    if not any(
+                        _DOT_COMMAND_ARGUMENT.match(argument)
+                        or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
+                        for argument in arguments
+                    ):
+                        changed = True
+                        rebuilt.extend(segment[: index + 1])
+                        rebuilt.extend("arg" for _ in arguments)
+                        continue
+                elif name in _DATA_SINK_ARGUMENT_OPTIONS and not line_has_redirect:
+                    masked = _try_mask_argument_sink(segment, index, name)
+                    if masked is not None:
+                        changed = True
+                        rebuilt.extend(masked)
+                        continue
             rebuilt.extend(segment)
         lines_out.append(" ".join(rebuilt))
     return "\n".join(lines_out) if changed else text
+
+
+def _try_mask_argument_sink(segment: list[str], index: int, name: str) -> Optional[list[str]]:
+    """Masked segment when the argument sink at *index* qualifies, else None (fail closed).
+
+    Disqualifiers, all fail-closed to the plain regex verdict: the sink is not in command
+    position (a wrapper sits in front), any token carries a substitution marker, any token is a
+    redirect operator, or an option the sink does not know carries a value.
+    """
+    if index != 0:
+        return None  # a wrapper (sudo/env/…) sits in front: not the sink's own command position
+    arguments = segment[index + 1 :]
+    if not arguments:
+        return None
+    if any(marker in tok for tok in segment for marker in _UNSAFE_DATA_ARG_MARKERS):
+        return None
+    if any(
+        tok[:1] in "<>" or tok in ("&>", "&>>") or tok.startswith("&>")
+        for tok in arguments
+    ):
+        return None  # a redirect: the output may be executed later
+    if name == "git":
+        return _mask_git_data_arguments(segment, index, arguments)
+    # echo/printf/cat: every operand is data. An unknown flag disqualifies (fail closed).
+    if any(tok.startswith("-") and tok not in ("-", "--") for tok in arguments):
+        return None
+    return list(segment[: index + 1]) + ["arg"] * len(arguments)
+
+
+def _mask_git_data_arguments(segment: list[str], index: int, arguments: list[str]) -> Optional[list[str]]:
+    """Mask only ``git`` message/pattern option VALUES; every other argument stays visible.
+
+    ``--opt value`` and ``--opt=value`` forms both mask the value. A bare token (subcommand,
+    pathspec) stays visible. An option ``git`` does not know disqualifies the segment.
+    """
+    value_options = _DATA_SINK_ARGUMENT_OPTIONS["git"]
+    result: list[str] = list(segment[: index + 1])
+    has_data = False
+    position = 0
+    while position < len(arguments):
+        tok = arguments[position]
+        attached = next(
+            (opt for opt in value_options if tok.startswith(opt + "=")), None
+        )
+        if attached is not None:
+            has_data = True
+            result.append(f"{attached}=arg")
+            position += 1
+            continue
+        if tok in value_options:
+            if position + 1 >= len(arguments):
+                return None  # option with no value: fail closed
+            has_data = True
+            result.extend((tok, "arg"))
+            position += 2
+            continue
+        if tok.startswith("-"):
+            return None  # unknown flag: fail closed
+        result.append(tok)  # subcommand / pathspec: stays visible
+        position += 1
+    return result if has_data else None
 
 
 def _lifecycle_command_scan_with_data_exemption(text: str) -> bool:

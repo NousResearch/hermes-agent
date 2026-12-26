@@ -15,7 +15,7 @@ import hermes_yaml as yaml
 import pytest
 
 from hermes_cli.update_channel import artifact_version, release_version
-from scripts.releases import darwin, downloads_page, handoff, light, linux, r2, stable
+from scripts.releases import channel_page, darwin, handoff, light, linux, r2, stable
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias suppresses F811 for the fixture parameter
 
 COMMIT = "d71a65744c569c1cd01a713692542a8d163e106b"
@@ -88,9 +88,13 @@ def _stage_all(tmp_path: Path, tag: str = TAG) -> None:
 
 def _serve_canary_page(server, tag: str = TAG) -> None:
     prefix = f"releases/tag/{tag}/HermesBundled-{artifact_version(release_version(tag))}"
-    assets = downloads_page.parse_assets([f"{prefix}-mac-arm64.dmg", f"{prefix}-win-x64.msixbundle"])
-    page = downloads_page.render_page(tag, assets, BASE, channel_page=True)
+    page = channel_page.render_channel_page(tag, [f"{prefix}-mac-arm64.dmg", f"{prefix}-win-x64.msixbundle"], BASE)
     server.store[r2.channel_page_key_for("canary")] = (page.encode(), '"page"')
+
+
+def _light_section(server) -> str:
+    page = server.store[r2.channel_page_key_for("canary")][0].decode()
+    return page.split('<section id="light">')[1].split("</section>")[0]
 
 
 def _live_light(server) -> set[str]:
@@ -150,12 +154,9 @@ def test_publish_moves_every_ready_platform_and_lists_it_on_the_canary_page(tmp_
     assert descriptor.get("Uri") == f"{BASE}/{light.WINDOWS_FEED}"
     assert descriptor.find("{*}MainBundle").get("Uri").removeprefix(f"{BASE}/") in r2_server.store
 
-    page = r2_server.store[r2.channel_page_key_for("canary")][0].decode()
-    assert page.index("<h2>Hermes Desktop</h2>") < page.index("<h2>Hermes Light (remote-only client)</h2>") < page.index("smoke</h2>")
-    section = page.split("<h2>Hermes Light (remote-only client)</h2>")[1].split("</table>")[0]
     # Only what an install smoke ran: on Windows that is the universal bundle, which App Installer installs.
     prefix = f"{BASE}/releases/tag/{TAG}"
-    assert re.findall(r'href="([^"]+)"', section) == [
+    assert re.findall(r'href="([^"]+)"', _light_section(r2_server)) == [
         f"{prefix}/{_name(TAG, 'mac-arm64.dmg')}", f"{BASE}/{light.WINDOWS_FEED}",
         f"{prefix}/{_name(TAG, 'linux-x86_64.AppImage')}", f"{prefix}/{_name(TAG, 'linux-arm64.AppImage')}"]
     assert not any(key.endswith(("-win-x64.msixbundle", "-win-arm64.msixbundle")) for key in r2_server.store)
@@ -204,8 +205,8 @@ def test_the_page_never_lists_a_platform_still_serving_an_older_canary(tmp_path,
 
     light.publish(_claim(), {"macos": True})
 
-    section = r2_server.store[r2.channel_page_key_for("canary")][0].decode().split("(remote-only client)</h2>")[1].split("</table>")[0]
-    assert section.count("<tr><td>") == 1 and "mac-arm64.dmg" in section
+    [offered] = re.findall(r'href="([^"]+)"', _light_section(r2_server))
+    assert offered.endswith("mac-arm64.dmg")
 
 
 @pytest.mark.parametrize("platform", sorted(LIVE_LIGHT))
@@ -257,27 +258,3 @@ def test_retention_keeps_the_older_canary_a_held_light_feed_still_serves(tmp_pat
     assert unreferenced not in r2_server.store
     assert set(serving) <= set(r2_server.store)
     assert _live_light(r2_server) == set().union(*LIVE_LIGHT.values())
-
-
-@pytest.mark.parametrize("first", ["linux", "light"])
-def test_the_canary_page_ends_the_same_whichever_job_edits_it_first(first):
-    version = artifact_version(release_version(TAG))
-    prefix = f"releases/tag/{TAG}"
-    page = downloads_page.render_page(TAG, downloads_page.parse_assets([f"{prefix}/HermesBundled-{version}-mac-arm64.dmg"]), BASE, channel_page=True)
-    appimages = ("linux-x86_64.AppImage", "linux-arm64.AppImage")
-
-    def add_linux(html):
-        return downloads_page.insert_linux_rows_into_channel_page(
-            html, tag=TAG, linux_keys=[f"{prefix}/HermesBundled-{version}-{name}" for name in appimages], base_url=BASE)
-
-    def add_light(html):
-        return downloads_page.insert_light_section_into_channel_page(
-            html, tag=TAG, light_keys=[f"{prefix}/HermesLight-{version}-{name}" for name in appimages],
-            windows_appinstaller_key=None, base_url=BASE)
-
-    steps = (add_linux, add_light) if first == "linux" else (add_light, add_linux)
-    result = steps[1](steps[0](page))
-    assert result == add_light(add_linux(page))
-    full, remote_only = result.split("<h2>Hermes Light (remote-only client)</h2>")
-    assert full.count(".AppImage\"") == remote_only.count(".AppImage\"") == 2
-    assert "HermesLight" not in full and "HermesBundled" not in remote_only.split("</table>")[0]

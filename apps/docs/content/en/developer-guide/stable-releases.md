@@ -72,6 +72,9 @@ the R2 public origin, alongside `releases/darwin/stable/stable-mac.yml` and
 `releases/canary/index.html`, and a commit build owns only its claim archive's
 page, `releases/tag/commit.<stamp>-v<version>/index.html`. Pages list only
 staged, receipt-backed objects; an older run cannot regress a protected channel.
+`scripts/releases/channel_page.py` renders both channel pages. The canary page
+carries its own data as JSON, so the Linux and Hermes Light jobs, which publish
+later, add their downloads to that data and rebuild the page.
 Only the publication controller promotes stable. The standalone
 `python -m scripts.bundles.release_artifacts promote` refuses a stable candidate
 because it skips the published-release check, and
@@ -643,7 +646,7 @@ and metadata names there, so `scripts/releases/light.py` stages Light's under a
 `light-` prefix. After `publish-canary`, `publish-light` moves
 `releases/{darwin,win32,linux}/light/canary/` one platform at a time, each only
 if its packages staged and passed an install smoke against a real gateway, and
-adds a Hermes Light table to the canary downloads page. The Mac arch and the Windows bundle
+adds Hermes Light to the canary downloads page. The Mac arch and the Windows bundle
 stage a receipt, and each install arm starts from its own receipt as soon as
 its own bytes are staged. `acceptance` is the one join that blocks publication.
 

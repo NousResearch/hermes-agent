@@ -11,11 +11,12 @@ GitHub release carries the notes only; the binaries live in the R2 bucket
 under releases/tag/<tag>/, and the download links point at the R2 public
 URL (CLOUDFLARE_R2_PUBLIC_URL / --r2-base-url).
 
-Every run also publishes the same rows as a tiny HTML page in the bucket,
-so a build can be read straight from the download origin:
+Every run also publishes HTML pages in the bucket, so a build can be read
+straight from the download origin:
 
   releases/tag/<tag>/index.html     every admitted tag, including failed builds
-  releases/<channel>/index.html     latest successful stable or canary build;
+  releases/<channel>/index.html     latest successful stable or canary build
+                                    (scripts/releases/channel_page.py);
                                     failed prerequisites leave it unchanged
   releases/commit/<sha>/index.html  commit mode: every expected binary of
                                     one commit build, built or not
@@ -55,6 +56,7 @@ from urllib.parse import quote
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.releases import handoff, job_groups, r2, stable
+from scripts.releases.channel_page import file_sizes, render_channel_page
 from scripts.releases.desktop_targets import TARGETS as DESKTOP_TARGETS
 from scripts.releases.downloads_page import (
     DEFAULT_REPO,
@@ -62,7 +64,6 @@ from scripts.releases.downloads_page import (
     _link,
     _page,
     _table,
-    channel_windows_appinstaller_key,
     commit_claim_rows,
     filter_names_for_version,
     parse_assets,
@@ -342,27 +343,40 @@ def existing_page(key: str) -> str | None:
         raise
 
 
-def write_channel_page(tag: str, assets_by_app: dict, base_url: str,
+PAST_CANARIES = 5
+
+
+def published_canaries_before(tag: str, repo: str) -> tuple[str, ...]:
+    """The newest published canaries older than canary ``tag``. The page also links the full list,
+    so a failed lookup only leaves the short one out."""
+    from hermes_cli.update_channel import canary_timestamp
+
+    gh = shutil.which("gh") or "gh"
+    try:
+        listed = subprocess.run(
+            [gh, "release", "list", "--repo", repo, "--limit", "50", "--json", "tagName,isDraft"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=60,
+        )
+    except subprocess.SubprocessError as err:
+        print(f"::warning::gh release list failed, so the canary page lists no past builds: {err}")
+        return ()
+    stamps = {row["tagName"]: canary_timestamp(row["tagName"]) for row in json.loads(listed.stdout) if not row["isDraft"]}
+    current = canary_timestamp(tag) or ""
+    older = [name for name, stamp in stamps.items() if stamp and stamp < current]
+    return tuple(sorted(older, key=lambda name: stamps[name] or "", reverse=True)[:PAST_CANARIES])
+
+
+def write_channel_page(tag: str, names: list[str], base_url: str,
                        *, repo: str = DEFAULT_REPO, smoke_results: dict | None = None,
-                       windows_autoupdate_verified: bool = False) -> str | None:
+                       sizes: dict[str, int | None] | None = None, past: tuple[str, ...] = ()) -> str | None:
     """Publish releases/<channel>/index.html for the tag's own channel."""
-    channel = r2.channel_for_tag(tag)
-    key = r2.channel_page_key_for(channel)
+    key = r2.channel_page_key_for(r2.channel_for_tag(tag))
     if not supersedes(existing_page(key), tag):
         print(f"::warning::{key} already describes a newer release; leaving it unchanged")
         return None
     return write_page(
         key,
-        render_page(
-            tag,
-            assets_by_app,
-            base_url,
-            repo=repo,
-            smoke_results=smoke_results,
-            windows_autoupdate_verified=windows_autoupdate_verified,
-            windows_appinstaller_key=channel_windows_appinstaller_key(channel, assets_by_app),
-            channel_page=True,
-        ),
+        render_channel_page(tag, names, base_url, repo=repo, smoke_results=smoke_results, sizes=sizes, past=past),
         base_url,
     )
 
@@ -633,13 +647,15 @@ def main() -> int:
     release = json.loads(view.stdout)
     body = release.get("body") or ""
     if not args.pending_run_url and not args.dry_run and not incomplete and names and not args.no_channel_page:
+        canary = r2.channel_for_tag(args.tag) == "canary"
         write_channel_page(
             args.tag,
-            assets,
+            names,
             args.r2_base_url,
             repo=args.repo,
             smoke_results=smoke_results,
-            windows_autoupdate_verified=windows_autoupdate_verified,
+            sizes=file_sizes(candidate) if candidate is not None else None,
+            past=published_canaries_before(args.tag, args.repo) if canary else (),
         )
     if MARKER not in body:
         print("::warning::release body has no HERMES_BUILDS_TABLE marker; leaving it unchanged")

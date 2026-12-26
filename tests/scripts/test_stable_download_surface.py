@@ -202,12 +202,11 @@ def test_stable_promotion_publishes_unversioned_dmg_and_downloads_page(
     page = r2_server.store[STABLE_PAGE_KEY][0].decode("utf-8")
     assert '<meta name="hermes-build" content="v1.2.3">' in page
     assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-mac-arm64.dmg" in page
-    assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-x64.msix" in page
-    assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-arm64.msix" in page
+    assert f"{https_origin.base}/{STABLE_APPINSTALLER_KEY}" in page
     assert "Attempt builds are not upgrade-safe" not in page
     assert orphan not in page
     assert "Hermes Light" not in page
-    assert page.count("Passed") == len(SMOKE_RESULTS)
+    assert "was installed, opened and used to send a chat" in page
 
     r2_server.requests.clear()
     artifacts.promote(manifest, tmp_path / "promote-retry", https_origin.base)

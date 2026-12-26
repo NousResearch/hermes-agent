@@ -143,6 +143,7 @@ import {
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
+import { applyChromiumFlags, crashPageRecovery } from './chromium-flags'
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
@@ -647,6 +648,7 @@ import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } f
 import { createSshTeardownTracker } from './ssh-teardown'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
+import { readLatestSyncReceipt } from './sync-receipt'
 import { installSystemCaTrust } from './system-ca'
 import { terminalGatewayTarget } from './terminal-gateway-target'
 import { registerTerminalIpc } from './terminal-ipc'
@@ -861,6 +863,9 @@ if (REMOTE_DISPLAY_REASON) {
   )
 }
 
+// Switches the crash page saved ("Restart with software rendering"), see chromium-flags.ts.
+const SOFTWARE_RENDERING_REASON = applyChromiumFlags(app) ? 'chromium-flags.json' : REMOTE_DISPLAY_REASON
+
 // #108047: a local Windows renderer crash loop with STATUS_STACK_BUFFER_OVERRUN
 // (0xC0000409) is recovered by disabling GPU — NOT by dropping the sandbox
 // (that path stays owned by STATUS_BREAKPOINT / #38216). Must run before app
@@ -966,7 +971,7 @@ const nvidiaEglRecovery = createNvidiaEglRecovery({
   env: process.env,
   platform: process.platform,
   isWsl: IS_WSL,
-  remoteDisplayReason: REMOTE_DISPLAY_REASON,
+  remoteDisplayReason: SOFTWARE_RENDERING_REASON,
   primary: isPrimaryInstance,
   log: message => {
     console.warn(`[hermes] ${message}`)
@@ -1001,7 +1006,8 @@ let linuxGpuFallbackSticky = false
 let linuxGpuRelaunchAttempted = false
 
 const LINUX_GPU_SOFTWARE_ACTIVE =
-  Boolean(REMOTE_DISPLAY_REASON) || NVIDIA_EGL_FALLBACK.enable || alreadyHasDisableGpu(process.argv, process.env)
+  Boolean(SOFTWARE_RENDERING_REASON) || NVIDIA_EGL_FALLBACK.enable ||
+  alreadyHasDisableGpu(process.argv, process.env)
 
 if (process.platform === 'linux') {
   const linuxGpuUserData = app.getPath('userData')
@@ -1011,7 +1017,7 @@ if (process.platform === 'linux') {
     env: process.env,
     marker: readLinuxGpuMarker(linuxGpuUserData),
     appVersion: app.getVersion(),
-    remoteDisplayReason: REMOTE_DISPLAY_REASON,
+    remoteDisplayReason: SOFTWARE_RENDERING_REASON,
     nvidiaFallbackActive: NVIDIA_EGL_FALLBACK.enable
   })
 
@@ -12763,7 +12769,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
           reason: details?.reason,
           exitCode: details?.exitCode,
           alreadyGpuDisabled:
-            Boolean(REMOTE_DISPLAY_REASON) ||
+            Boolean(SOFTWARE_RENDERING_REASON) ||
             windowsGpuStackCookieFallbackActive ||
             alreadyHasDisableGpu(process.argv, process.env),
           relaunchAttempted: windowsGpuStackCookieRelaunchAttempted,
@@ -12883,7 +12889,21 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
         if (mainWindow) { void loadRendererLoadErrorPage(mainWindow, {
             title: 'Hermes desktop UI was terminated',
             errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
-            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString()
+            reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString(),
+            recovery: crashPageRecovery({
+              argv: process.argv.slice(1),
+              gpuAlreadyOff:
+                LINUX_GPU_SOFTWARE_ACTIVE ||
+                linuxGpuFallbackActive ||
+                windowsGpuStackCookieFallbackActive ||
+                app.commandLine.hasSwitch('disable-gpu'),
+              log: rememberLog,
+              relaunch: args => {
+                relaunchApp(relauncher, { args })
+                void exitAfterBackendShutdown(0)
+              },
+              userData: app.getPath('userData')
+            })
           }) }
       }
     },
@@ -16139,28 +16159,7 @@ ipcMain.handle('hermes:app:relaunch', async () => {
   void exitAfterBackendShutdown(0)
 })
 
-/** The latest pm/venv/plugin-operation receipt — the machine-readable
- *  surface every medium reads (CLI: `hermes pm status`). Returned as one
- *  parsed JSON object: { kind, outcome, venv_rebuild, plugin_bisect,
- *  plugin_checks, ... } or null when no operation has run yet. The file
- *  lives at <HERMES_HOME>/logs/update_receipts/latest.json — written by
- *  pm syncs (bisect disables, failed rebuilds), plugin update checks,
- *  and (embedded) updates. */
-function readLatestSyncReceipt(): Record<string, unknown> | null {
-  const receiptPath = path.join(HERMES_HOME, 'logs', 'update_receipts', 'latest.json')
-
-  try {
-    const text = fs.readFileSync(receiptPath, 'utf8')
-    // tolerate a BOM (hermes writes plain, but editors touch configs)
-    const stripped = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-
-    return JSON.parse(stripped)
-  } catch {
-    return null
-  }
-}
-
-ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())
+ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt(HERMES_HOME))
 
 // Python's Path.resolve() equivalent for install-id derivation: realpath when
 // the path exists, plain resolve otherwise. Must stay byte-compatible with

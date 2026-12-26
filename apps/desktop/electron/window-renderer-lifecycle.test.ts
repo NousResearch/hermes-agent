@@ -76,6 +76,9 @@ function flushDeferred(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve))
 }
 
+// Budget tests count reloads: collapse the back-off onto the next setImmediate tick.
+const immediate = (fn: () => void) => void setImmediate(fn)
+
 test('shouldReloadAfterRendererGone reloads crashed/oom/killed on a live window', () => {
   assert.deepEqual(shouldReloadAfterRendererGone({ reason: 'crashed', isDestroyed: false, recentReloadTimes: [] }), {
     reload: true
@@ -186,7 +189,8 @@ test('installWindowRendererLifecycle suppresses a peer crash loop after the budg
   const { logs, options } = makeOptions(win, 'instance', {
     reloadWindowMs: 60_000,
     reloadMax: 3,
-    now: () => 1000
+    now: () => 1000,
+    schedule: immediate
   })
 
   installWindowRendererLifecycle(win, options)
@@ -214,14 +218,16 @@ test('windows share one crash-loop budget via recentReloadTimesRef', async () =>
     reloadWindowMs: 60_000,
     reloadMax: 3,
     now: () => 1000,
-    recentReloadTimesRef: shared
+    recentReloadTimesRef: shared,
+    schedule: immediate
   })
 
   const { logs: secondaryLogs, options: secondaryOptions } = makeOptions(secondary, 'secondary', {
     reloadWindowMs: 60_000,
     reloadMax: 3,
     now: () => 1000,
-    recentReloadTimesRef: shared
+    recentReloadTimesRef: shared,
+    schedule: immediate
   })
 
   installWindowRendererLifecycle(main, mainOptions)
@@ -241,7 +247,7 @@ test('windows share one crash-loop budget via recentReloadTimesRef', async () =>
   await flushDeferred()
   assert.equal(main.reloadCalls.length, 2)
   assert.match(mainLogs[mainLogs.length - 1], /suppressing reload/)
-  assert.equal(secondaryLogs.length, 1)
+  assert.ok(!secondaryLogs.some(line => /suppressing reload/.test(line)))
 })
 
 test('log-only mode never reloads', () => {
@@ -614,4 +620,71 @@ test('onRendererGone observes a live-window renderer loss but never teardown, an
   tearingDown.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 9 })
 
   assert.deepEqual(gone, ['crashed'])
+})
+
+test('reloads inside one window wait progressively longer instead of retrying at once', async () => {
+  const win = makeFakeWindow()
+  const scheduled: number[] = []
+
+  const { options } = makeOptions(win, 'main', {
+    reloadWindowMs: 60_000,
+    reloadMax: 4,
+    now: () => 1000,
+    schedule: (fn: () => void, delayMs: number) => {
+      scheduled.push(delayMs)
+      setImmediate(fn)
+    }
+  })
+
+  installWindowRendererLifecycle(win, options)
+
+  for (let index = 0; index < 4; index += 1) {
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 3 })
+  }
+
+  await flushDeferred()
+
+  assert.deepEqual(scheduled, [0, 2_000, 6_000, 6_000])
+  assert.equal(win.reloadCalls.length, 4)
+})
+
+test('the wait counts only this window, and a reload that is no longer needed is dropped', () => {
+  const shared = { current: [] as number[] }
+  const crash = { reason: 'crashed', exitCode: 3 }
+
+  const open = () => {
+    const win = makeFakeWindow()
+    const pending: { delayMs: number; run: () => void }[] = []
+
+    const { options } = makeOptions(win, 'main', {
+      reloadWindowMs: 60_000,
+      reloadMax: 4,
+      now: () => 1000,
+      recentReloadTimesRef: shared,
+      schedule: (run: () => void, delayMs: number) => void pending.push({ delayMs, run })
+    })
+
+    installWindowRendererLifecycle(win, options)
+
+    return { pending, win }
+  }
+
+  const first = open()
+  const second = open()
+
+  first.win.webContents.emit('render-process-gone', {}, crash)
+  second.win.webContents.emit('render-process-gone', {}, crash)
+  assert.deepEqual([first.pending[0].delayMs, second.pending[0].delayMs], [0, 0], 'each window crashed once')
+
+  first.win.webContents.emit('render-process-gone', {}, crash)
+  assert.equal(first.pending[1].delayMs, 2_000)
+
+  // A frame inside the page or a #route change is not a recovery; a new page is.
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+  first.pending[0].run()
+  assert.equal(first.win.reloadCalls.length, 1)
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  first.pending[1].run()
+  assert.equal(first.win.reloadCalls.length, 1, 'the user reloaded during the wait')
 })

@@ -1057,6 +1057,14 @@ bootstrap marker does not force installation when that launcher works.
 
 On Linux, Chromium's own errors go to `HERMES_HOME/logs/desktop-chromium.log`, and a crash of the shell itself leaves a minidump under the app's `Crashpad/` directory (inside Electron's user-data directory, next to `connection.json`). If the window vanishes with `SIGTRAP` in the journal, the `FATAL:` line in that log names the check that fired; attach it to the bug report. Nothing is uploaded.
 
+If the window's UI process keeps dying (a GPU driver fault, out of memory), Hermes reloads it up to three times a minute, waiting longer each time: at once, then 2 seconds, then 6. After that the window names the reason and offers three buttons:
+
+- **Reload** tries the UI again in place.
+- **Restart Hermes** relaunches the whole app.
+- **Restart with software rendering** relaunches with the GPU off and keeps it off for later launches. Try it first when the crashes keep coming back: on one machine they are often the GPU driver. It is offered only while the GPU is still on.
+
+The last choice is saved as `chromium-flags.json` in the app's user-data directory (`~/Library/Application Support/Hermes/` on macOS, `%APPDATA%\Hermes\` on Windows, `~/.config/Hermes/` on Linux). Delete the file to turn the GPU back on. To set other Chromium switches yourself, use `desktop.electron_flags`.
+
 On Ubuntu 23.10 and later, `kernel.apparmor_restrict_unprivileged_userns=1` blocks Chromium's user-namespace sandbox for any program without an AppArmor profile. `hermes desktop` checks this through the Hermes binary itself and then uses Chromium's setuid `chrome-sandbox` helper (root-owned, mode 4755), which asks for `sudo` again after each rebuild. That helper is the recommended route. If the helper cannot be set up either, Desktop starts with `--no-sandbox` and the launcher prints both commands, the helper first.
 
 `hermes desktop --install-apparmor-profile` is the opt-in alternative that survives rebuilds: it installs a profile under `/etc/apparmor.d/` (sudo required) that grants user namespaces to this app's path. Chrome and VS Code get the same grant, but for root-owned binaries. This app's path is usually in a checkout your account can write, so any program running as you could put its own binary there and get the user namespaces the restriction withholds. For your account, that is about the same as turning the restriction off. The command refuses install paths containing AppArmor pattern characters (`? * [ ] { } ^ " \` and non-printable characters; see apparmor.d(5) "Globbing"). It checks the profile with `apparmor_parser --skip-kernel-load` before writing anything, and removes the file again if loading it fails.

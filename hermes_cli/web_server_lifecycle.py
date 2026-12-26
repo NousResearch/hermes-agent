@@ -690,4 +690,5 @@ def build_listener_server(served_app, host: str, port: int, *, auth_required: bo
         timeout_graceful_shutdown=timeout_graceful_shutdown,
         lifespan=lifespan,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))

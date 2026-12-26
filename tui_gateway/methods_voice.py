@@ -521,6 +521,8 @@ def _(rid, params: dict) -> dict:
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
+        if isinstance(e, ValueError):  # the wake_word config names a model or provider that cannot run
+            return refused("misconfigured", hint=str(e))
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface

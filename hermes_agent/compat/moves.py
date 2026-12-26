@@ -144,7 +144,11 @@ MOVES: dict[str, str] = {
     "agent.context_compressor_summary": "agent.compaction.context_compressor_summary",
     "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
     "agent.context_compressor_window": "agent.compaction.context_compressor_window",
+    "agent.context_compressor_prune": "agent.compaction.context_compressor_prune",
     "agent.prepared_compaction": "agent.compaction.prepared_compaction",
     "agent.replay_cleanup": "agent.compaction.replay_cleanup",
+    "agent.turn_context_compaction": "agent.compaction.turn_context_compaction",
+    "agent.turn_preflight": "agent.compaction.turn_preflight",
+    "agent.turn_preflight_gate": "agent.compaction.turn_preflight_gate",
     "agent.turn_proactive_prune": "agent.compaction.turn_proactive_prune",
 }

@@ -278,6 +278,26 @@ def _worker_workspace(frame):
         clear_session_vars(tokens)
 
 
+def _credential_failure_meta(exc):
+    """Structured ``(failure_reason, failure_resets_at)`` for a rate-limited credential ``AuthError``."""
+    import math
+    import time
+    from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, AuthError) and is_rate_limited_auth_error(exc):
+            retry_after = getattr(exc, 'retry_after', None)
+            resets_at = (
+                time.time() + float(retry_after)
+                if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool)
+                and math.isfinite(retry_after) and retry_after > 0 else None
+            )
+            return 'rate_limit', resets_at
+        exc = exc.__cause__ or exc.__context__
+    return None, None
+
+
 def _run_worker_turns(agent, frame, history):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
@@ -299,9 +319,14 @@ def _run_worker_turns(agent, frame, history):
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
     code, last_output, steer = 1, '', None
+    failure_reason, failure_resets_at = None, None
+    provider = getattr(agent, 'provider', None)
+    model = getattr(agent, 'model', None)
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
+        provider = getattr(agent, 'provider', None) or provider
+        model = getattr(agent, 'model', None) or model
         if isinstance(result, dict):
             # Redact before the tail cut: a cut through a PEM header or a token prefix
             # leaves a body the redactor no longer recognises.
@@ -310,12 +335,25 @@ def _run_worker_turns(agent, frame, history):
             # A steer the closed claim kept from running (``_run_card_turn``) is named on the attempt's
             # own record as well as returned on the result; nothing runs it.
             steer = kb.redact_review_value(str(result.get('pending_steer') or '').strip()) or None
+            raw_reason = result.get('failure_reason')
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                failure_reason = raw_reason.strip()
+            raw_resets = result.get('failure_resets_at')
+            if isinstance(raw_resets, (int, float)) and not isinstance(raw_resets, bool):
+                failure_resets_at = float(raw_resets)
         return result
     except Exception as exc:
-        code = turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc))
+        flags = credential_failure_flags(exc)
+        code = turn_exit_code(None, kanban_worker=True, **flags)
+        if flags.get('credentials_rate_limited'):
+            failure_reason, failure_resets_at = _credential_failure_meta(exc)
         raise
     finally:
-        _record_worker_result(context, code, last_output, steer)
+        _record_worker_result(
+            context, code, last_output, steer,
+            failure_reason=failure_reason, failure_resets_at=failure_resets_at,
+            provider=provider, model=model,
+        )
 
 
 def record_start_failure(frame, exc):
@@ -325,22 +363,49 @@ def record_start_failure(frame, exc):
     if context is None:
         return
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '')
+    flags = credential_failure_flags(exc)
+    failure_reason, failure_resets_at = (
+        _credential_failure_meta(exc) if flags.get('credentials_rate_limited') else (None, None)
+    )
+    policy = frame.get('policy') or {}
+    _record_worker_result(
+        context, turn_exit_code(None, kanban_worker=True, **flags), '',
+        failure_reason=failure_reason, failure_resets_at=failure_resets_at,
+        provider=policy.get('provider'), model=policy.get('model'),
+    )
 
 
-def _record_worker_result(context, code, last_output, pending_steer=None):
+def _record_worker_result(
+    context, code, last_output, pending_steer=None, *,
+    failure_reason=None, failure_resets_at=None, provider=None, model=None,
+):
     _TURNS_DONE.set()
+    import math
     import os
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
+    payload = {
+        'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
+        'last_output': last_output,
+    }
+    if pending_steer:
+        payload['pending_steer'] = pending_steer
+    if isinstance(failure_reason, str) and failure_reason:
+        payload['failure_reason'] = failure_reason
+    if (isinstance(failure_resets_at, (int, float)) and not isinstance(failure_resets_at, bool)
+            and math.isfinite(failure_resets_at) and failure_resets_at > 0):
+        payload['failure_resets_at'] = float(failure_resets_at)
+    if isinstance(provider, str) and provider:
+        payload['provider'] = provider
+    if isinstance(model, str) and model:
+        payload['model'] = model
+    if isinstance(context.get('profile'), str) and context['profile']:
+        payload['agent'] = context['profile']
     with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
         if _bound_worker_matches(conn, context):
             # Closing a run clears its claim/PID and replaces metadata; keep the
             # result in the immutable attempt event stream instead.
-            kb._append_event(conn, context['task_id'], 'worker_result',
-                {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-                 'last_output': last_output, **({'pending_steer': pending_steer} if pending_steer else {})},
-                run_id=context['run_id'])
+            kb._append_event(conn, context['task_id'], 'worker_result', payload, run_id=context['run_id'])
 
 
 def record_worker_loss(policy, reason, *, pid=None, bound=False):

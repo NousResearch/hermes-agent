@@ -64,7 +64,7 @@ def test_device_search_falls_back_when_injected_rg_function_disappears(monkeypat
                 return {"output": "rg: command not found\n", "returncode": 127}
             engines_used.append("rg")
             return {"output": "/work/a.txt\n", "returncode": 0}
-        if command.startswith("set -o pipefail; grep "):
+        if "grep -rnHE " in command:
             engines_used.append("grep")
             return {"output": "/work/a.txt:1:needle\n", "returncode": 0}
         if command.startswith("set -o pipefail; find "):

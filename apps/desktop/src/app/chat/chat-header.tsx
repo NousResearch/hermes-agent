@@ -82,7 +82,8 @@ export function ChatHeader({
   // Without the owner the menu's "Move to project" lists the ambient (local)
   // connection's projects, which is empty for a remote session. Resolved here
   // because hooks cannot follow the early return below.
-  const ownerRoute = useSessionOwnerRoute(selectedSessionId || activeSessionId || '')
+  const menuSessionId = selectedSessionId || activeSessionId || ''
+  const ownerRoute = useSessionOwnerRoute(menuSessionId)
 
   // Pins live on the durable lineage-root id, but selectedSessionId is the live
   // (tip) id — resolve through the loaded row so the menu reflects the pin
@@ -118,7 +119,7 @@ export function ChatHeader({
           ownerRoute={ownerRoute}
           pinned={selectedIsPinned}
           profile={activeStoredSession?.profile}
-          sessionId={selectedSessionId || activeSessionId || ''}
+          sessionId={menuSessionId}
           sideOffset={8}
           surface="tab"
           title={title}

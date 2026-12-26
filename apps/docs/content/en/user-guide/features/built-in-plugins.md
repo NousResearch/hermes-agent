@@ -58,6 +58,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
+| `protected-results` | hooks + CLI command | Screen tool results on this device before the model sees them: mask names and emails, refuse restricted fields, hold images and unreadable attachments |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
@@ -115,6 +116,41 @@ Auto-tracks and removes ephemeral files created during sessions — test scripts
 **Enabling:** `hermes plugins enable disk-cleanup` (or check the box in `hermes plugins`).
 
 **Disabling again:** `hermes plugins disable disk-cleanup`.
+
+### protected-results
+
+Screens every tool result on this device before it is added to the conversation sent to your model provider. The rules are deterministic: no local model runs and nothing is sent anywhere to make the decision. Earlier turns are never rewritten; only new results are screened.
+
+Each result gets one decision:
+
+| Decision | When | What the model receives |
+|---|---|---|
+| `hold` | The result is an image, contains embedded image data, is binary or unreadable, has an unsupported format, or screening itself failed | A short note that the result was held on this device. Nothing from the result. |
+| `refuse` | The result carries a field listed in `restricted_fields`: a JSON key at any depth, or a `field:` / `field =` line | A note naming the restricted field. Nothing from the result. |
+| `mask` | The result mentions a listed name or an email address | The result with each value replaced by an alias such as `[PERSON-1]` or `[EMAIL-1]`. The same value gets the same alias for the whole session, in any letter case. |
+| `release` | None of the above | The result, unchanged |
+
+**Configuring** (`config.yaml`):
+
+```yaml
+plugins:
+  enabled: [protected-results]
+  entries:
+    protected-results:
+      settings:
+        names: ["Avery Quill", "Rowan Fenn"]   # masked as [PERSON-n]
+        restricted_fields: [ssn, diagnosis]    # any hit refuses the whole result
+        mask_emails: true                      # default true
+        hold_images: true                      # default true
+```
+
+**Previewing a decision:** `hermes protected-results preview <file>` prints the decision, the rule labels and the exact text that would be released, without sending anything.
+
+**Logs:** the plugin logs the tool name, the decision and rule labels (`mask:name`, `refuse:ssn`, `hold:image content`), never the matched values.
+
+**Limits:** names must be listed; there is no automatic name detection. Other plugins' `post_tool_call` observers run before this screen and still see the raw result. When several plugins rewrite tool results, the first one's rewrite wins.
+
+**Enabling:** `hermes plugins enable protected-results`. **Disabling:** `hermes plugins disable protected-results`.
 
 ### security-guidance
 

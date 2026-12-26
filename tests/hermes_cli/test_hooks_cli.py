@@ -13,6 +13,7 @@ import pytest
 
 from agent import shell_hooks
 from hermes_cli import hooks as hooks_cli
+from hermes_cli.config import atomic_config_write, get_config_path
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +44,28 @@ def _run(sub_args: SimpleNamespace) -> str:
 
 
 class TestHooksList:
+
+    @pytest.mark.parametrize(("home", "display_home"), [
+        ("user/home", "~/home"),
+        ("user/.hermes/profiles/my profile", "~/.hermes/profiles/my profile"),
+        ("external", None),
+    ])
+    @pytest.mark.parametrize("with_outbound", [False, True])
+    def test_no_shell_hooks_names_active_config(
+        self, tmp_path, monkeypatch, home, display_home, with_outbound
+    ):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "user")
+        active_home = tmp_path / home
+        active_home.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(active_home))
+        if with_outbound:
+            target = {"url": "https://example.com/hook", "events": ["on_session_end"]}
+            atomic_config_write(get_config_path(), {"hooks": {"outbound": [target]}})
+
+        out = _run(SimpleNamespace(hooks_action="list"))
+
+        assert f"{display_home or active_home}/config.yaml" in out
+        assert ("https://example.com/hook" in out) == with_outbound
 
     def test_shows_configured_and_consent_status(self, tmp_path):
         script = _hook_script(

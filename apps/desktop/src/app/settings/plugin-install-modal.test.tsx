@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The host tab lists installed plugins on mount; only an `install` action counts as installing.
@@ -150,6 +150,70 @@ describe('A reviewed catalog pick', () => {
     await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
     expect(installCalls()).toHaveLength(1)
     expect(installCalls()[0]?.[1]).toMatchObject({ catalog_name: 'blender', enable: true, force: false })
+  })
+
+  it('opens the installed plugin settings from Set it up when its schema owns the missing key', async () => {
+    let installed = false
+
+    function LocationProbe() {
+      const { pathname, search } = useLocation()
+
+      return <output data-testid="location-probe">{pathname + search}</output>
+    }
+
+    requestGateway.mockImplementation(async (method, params) => {
+      if (method === 'plugins.manage' && params?.action === 'install') {
+        installed = true
+
+        return { ok: true, plugin_name: 'blender', enabled: true, missing_env: ['BLENDER_API_KEY'] }
+      }
+
+      return {
+        plugins: installed
+          ? [
+              {
+                name: 'blender',
+                key: 'blender',
+                version: '1.0.0',
+                source: 'git',
+                status: 'enabled',
+                settings_schema: [
+                  {
+                    key: 'api_key',
+                    label: 'Blender key',
+                    description: '',
+                    type: 'secret',
+                    env: 'BLENDER_API_KEY',
+                    required: true,
+                    has_value: false
+                  }
+                ]
+              }
+            ]
+          : []
+      }
+    })
+    render(
+      <MemoryRouter initialEntries={['/capabilities?tab=plugins']}>
+        <QueryClientProvider client={queryClient}>
+          <PluginsTab profile={null} />
+          <PluginInstallModal />
+          <LocationProbe />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    act(() => openPluginInstallRequest(BLENDER))
+    await waitFor(() => expect(probePluginRepo).toHaveBeenCalled())
+    fireEvent.click(installButton())
+    await waitFor(() => expect($pluginInstallRequest.get()).toBeNull())
+
+    const warning = $notifications.get().find(note => note.kind === 'warning' && note.message.includes('BLENDER_API_KEY'))
+
+    expect(warning?.action?.label).toBe('Set it up')
+    act(() => warning?.action?.onClick())
+    await waitFor(() =>
+      expect(screen.getByTestId('location-probe').textContent).toBe('/settings?tab=plugins&agent=blender&profile=default')
+    )
   })
 
   it('closing a running install hides the dialog and the install still lands (HADESK-51)', async () => {

@@ -16,6 +16,8 @@ import {
 import { notify } from '@/store/notifications'
 import type { PluginInstallRequest } from '@/store/plugin-install-request'
 
+import { openPluginCredentialSettings } from './plugin-credential-setup'
+
 export type ProbeResult = Awaited<ReturnType<NonNullable<NonNullable<Window['hermesDesktop']>['probePluginRepo']>>> &
   Pick<AgentPluginInspection, 'capabilities'>
 
@@ -166,17 +168,24 @@ function installOutcome(m: InstallModalCopy, live: AgentPluginLiveNow, nextChat:
   ]
 }
 
-function notifyAgentFollowUps(result: AgentPluginInstallResult, name: string, deps: InstallDeps): void {
-  const firstVar = result.missingEnv?.[0]
+function notifyAgentFollowUps(
+  result: AgentPluginInstallResult,
+  name: string,
+  profile: string,
+  deps: InstallDeps
+): void {
+  const missingEnv = result.missingEnv ?? []
+  const firstVar = missingEnv[0]
 
   if (firstVar) {
     notify({
       kind: 'warning',
-      message: deps.copy.missingEnv(name, result.missingEnv!.join(', ')),
-      // Deep-link straight to the credential card instead of leaving the user to hunt through Settings.
+      message: deps.copy.missingEnv(name, missingEnv.join(', ')),
       action: {
         label: deps.copy.missingEnvAction,
-        onClick: () => deps.navigate(`/settings?tab=keys&key=${encodeURIComponent(firstVar)}`)
+        onClick: () => {
+          void openPluginCredentialSettings(result.pluginName, missingEnv, profile, deps)
+        }
       }
     })
   }
@@ -221,7 +230,7 @@ async function installAgentHalf(plan: InstallPlan, deps: InstallDeps, report: Re
   report.successes.push(
     [deps.copy.agentSuccess(name), ...installOutcome(deps.copy, result.live, result.nextChat)].join(' · ')
   )
-  notifyAgentFollowUps(result, name, deps)
+  notifyAgentFollowUps(result, name, plan.profile, deps)
 
   return result
 }

@@ -1916,6 +1916,8 @@ export interface HermesPreviewTarget {
 export interface HermesReadFileTextResult {
   binary?: boolean
   byteSize?: number
+  /** The gateway's write-text can write text as sent (`exact`). Missing on gateways that write in text mode. */
+  exactWrites?: boolean
   language?: string
   mimeType?: string
   path: string

@@ -30,7 +30,7 @@ _ZAI_CODING_OVERLOAD_SHORT_ATTEMPTS = 3
 
 
 def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
-    """Parse a ``Retry-After`` value (numeric / HTTP-date) or a headers mapping (both casings tried) into
+    """Parse a ``Retry-After`` value (numeric / HTTP-date) or a headers mapping (case-insensitive for dicts) into
     seconds, clamped at 0.0; None when absent / unparseable."""
     raw = value_or_headers
     if raw is not None and not isinstance(raw, (str, int, float)):
@@ -41,6 +41,12 @@ def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
             raw = getter("Retry-After")
             if raw is None:
                 raw = getter("retry-after")
+            if raw is None and isinstance(value_or_headers, dict):
+                # Plain dictionaries can preserve arbitrary HTTP field casing.
+                for key, value in value_or_headers.items():
+                    if isinstance(key, str) and key.lower() == "retry-after":
+                        raw = value
+                        break
         except Exception:
             return None
     if raw is None or isinstance(raw, bool):

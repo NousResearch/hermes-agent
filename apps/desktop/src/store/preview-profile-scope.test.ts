@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $previewTabs,
+  commitBrowserTabLocation,
   dropPreviewTabsForProfile,
   newBrowserTab,
   openPreview,
@@ -64,6 +65,30 @@ describe('preview per-profile cookie scoping (#150283)', () => {
     } finally {
       setPreviewScope('default')
       dropPreviewTabsForProfile('work')
+    }
+  })
+
+  it('saves the last page of an evicted Browser in its owning profile', () => {
+    const profile = 'background-browser'
+    const lastUrl = 'https://example.test/last'
+
+    try {
+      setPreviewScope(profile)
+      newBrowserTab()
+      const id = $previewTabs.get().at(-1)!.id
+
+      setPreviewScope('default')
+      const foreground = $previewTabs.get()
+      commitBrowserTabLocation(id, lastUrl, 'Last page', profile)
+      expect($previewTabs.get()).toBe(foreground)
+
+      setPreviewScope(profile)
+      expect($previewTabs.get().find(tab => tab.id === id)?.target).toMatchObject({
+        label: 'Last page',
+        url: lastUrl
+      })
+    } finally {
+      dropPreviewTabsForProfile(profile)
     }
   })
 

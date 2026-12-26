@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { getPreviewScope } from '@/store/preview'
 import {
   $selectedStoredSessionId,
   $sessions,
@@ -34,6 +35,25 @@ afterEach(() => {
   _resetSessionOwnerHoldsForTests()
   _resetSessionOwnerHintsForTests({ storage: true })
   vi.useRealTimers()
+})
+
+it('scopes the preview rail to the selected bot before its runtime binds', () => {
+  setSessionOwnerHint('browser-alpha', { connectionId: 'local', profile: 'alpha' })
+  setSessionOwnerHint('browser-beta', { connectionId: 'local', profile: 'beta' })
+  recordSessionEventScope({ connectionId: 'local', profile: 'beta', session_id: 'browser-runtime-beta' })
+  setActiveSessionId('browser-runtime-beta')
+  $selectedStoredSessionId.set('browser-beta')
+  expect(getPreviewScope()).toBe('beta')
+
+  $selectedStoredSessionId.set('browser-alpha')
+  expect(getPreviewScope()).toBe('alpha')
+  setActiveSessionId(null)
+  expect(getPreviewScope()).toBe('alpha')
+
+  $selectedStoredSessionId.set('browser-beta')
+  expect(getPreviewScope()).toBe('beta')
+  $selectedStoredSessionId.set('browser-alpha')
+  expect(getPreviewScope()).toBe('alpha')
 })
 
 describe('foregroundSessionScopes: owner hold across the create → foreground gap', () => {

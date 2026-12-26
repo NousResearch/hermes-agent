@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import { createLocalSkinPayloadReader, localSkinHome, readLocalDisplaySkin, readLocalSkinPayload } from './local-skin'
 
@@ -267,6 +267,47 @@ test('invalidates the boot payload when a configured skin file is created later'
 
     assert.notEqual(created, missing)
     assert.equal(created?.skin.colors?.ui_accent, '#ff33aa')
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// A config that exists but fails to read right now (EBUSY, EACCES, a Windows
+// sharing violation) is transient. The reader must not memoize that failure
+// against the unchanged mtime, or every later window open stays skinless.
+test('retries after a transient config read error instead of caching the null', () => {
+  const home = makeHome()
+  const configFile = path.join(home, 'config.yaml')
+
+  try {
+    fs.mkdirSync(path.join(home, 'skins'))
+    fs.writeFileSync(configFile, 'display:\n  skin: neon\n')
+    fs.writeFileSync(path.join(home, 'skins', 'neon.yaml'), 'name: neon\ncolors:\n  ui_accent: "#ff33aa"\n')
+
+    const readFileSync = fs.readFileSync
+    let failures = 1
+    const spy = vi
+      .spyOn(fs, 'readFileSync')
+      .mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+        if (failures > 0 && String(file) === configFile) {
+          failures -= 1
+
+          throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+        }
+
+        return (readFileSync as (...args: unknown[]) => unknown)(file, ...rest)
+      }) as typeof fs.readFileSync)
+
+    try {
+      const read = createLocalSkinPayloadReader(home)
+
+      // The config's mtime is visible, but this read lost the race.
+      assert.equal(read(null, null), null)
+      // Unchanged mtime: only a real retry can find the skin again.
+      assert.equal(read(null, null)?.skin.name, 'neon')
+    } finally {
+      spy.mockRestore()
+    }
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
   }

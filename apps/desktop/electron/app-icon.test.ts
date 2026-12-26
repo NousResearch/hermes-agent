@@ -3,7 +3,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
+
+// The shipped probe decodes through Electron's own decoder; this stub lets the
+// tests count how often a resolver asks it to read the file.
+const electron = vi.hoisted(() => ({
+  createFromPath: vi.fn((): { isEmpty: () => boolean; id?: string } => ({ isEmpty: () => false }))
+}))
+
+vi.mock('electron', () => ({ nativeImage: electron }))
 
 import { appIconCandidates, createAppIconResolver, decodingFileProbe, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 
@@ -172,4 +180,29 @@ test('createAppIconResolver decodes nothing when every candidate fails', () => {
 
   assert.equal(icons.image(), undefined)
   assert.equal(decodes, 0)
+})
+
+// The default probe decodes the candidate to prove it is a real image. The
+// resolver must reuse that decode for the first window instead of calling
+// `createFromPath` a second time on first use.
+test('createAppIconResolver decodes once with the shipped probe', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-icon-once-'))
+  const iconFile = path.join(dir, 'apple-touch-icon.png')
+
+  try {
+    fs.writeFileSync(iconFile, 'png-bytes')
+    const decodedImage = { isEmpty: () => false, id: 'decoded' }
+
+    electron.createFromPath.mockClear()
+    electron.createFromPath.mockReturnValue(decodedImage)
+
+    const icons = createAppIconResolver([iconFile])
+    const first = icons.image()
+
+    assert.equal(icons.image(), decodedImage)
+    assert.equal(icons.image(), first)
+    assert.equal(electron.createFromPath.mock.calls.length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

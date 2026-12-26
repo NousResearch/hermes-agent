@@ -80,6 +80,25 @@ const parseRecord = (source: string | null): UnknownRecord | null => {
   }
 }
 
+/** Read a profile home's `config.yaml`: an absent file is a stable, cacheable
+ *  "no config"; any other read failure (EBUSY, EACCES, a sharing violation on
+ *  Windows) is transient and must not be memoized as if the config were absent. */
+const readConfigRecord = (home: string): { record: UnknownRecord | null; unreadable: boolean } => {
+  const filePath = path.join(home, 'config.yaml')
+
+  try {
+    const stat = fs.statSync(filePath)
+
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) {
+      return { record: null, unreadable: false }
+    }
+
+    return { record: parseRecord(fs.readFileSync(filePath, 'utf8')), unreadable: false }
+  } catch (error) {
+    return { record: null, unreadable: (error as NodeJS.ErrnoException)?.code !== 'ENOENT' }
+  }
+}
+
 const MAX_CUSTOM_CSS_CHARS = 32_768
 
 const text = (value: unknown): string | null => {
@@ -160,20 +179,26 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
 
 /** A profile home's `config.yaml` as a record; null when missing, too large or not a mapping. */
 export function readLocalConfigRecord(home: string): UnknownRecord | null {
-  return parseRecord(readText(path.join(home, 'config.yaml'), MAX_CONFIG_BYTES))
+  return readConfigRecord(home).record
 }
 
 /** A display skin plus the YAML file it was read from (null for built-ins and refused links). */
 interface LocalDisplaySkin {
   skin: HermesSkin | null
   skinPath: null | string
+  /** The config exists but could not be read right now; the result is not cacheable. */
+  unreadable?: boolean
 }
 
 function readLocalSkinDefinition(hermesHome: string, profile: null | string): LocalDisplaySkin {
   const home = localSkinHome(hermesHome, profile)
-  const config = readLocalConfigRecord(home)
+  const { record: config, unreadable } = readConfigRecord(home)
   const display = config && isRecord(config.display) ? config.display : null
   const configuredName = text(display?.skin)
+
+  if (unreadable) {
+    return { skin: null, skinPath: null, unreadable: true }
+  }
 
   if (!configuredName || !SKIN_FILE_NAME_RE.test(configuredName)) {
     return { skin: null, skinPath: null }
@@ -270,8 +295,14 @@ export function createLocalSkinPayloadReader(
       return entry.payload
     }
 
-    const { skin, skinPath } = readLocalSkinDefinition(hermesHome, profile)
+    const { skin, skinPath, unreadable } = readLocalSkinDefinition(hermesHome, profile)
     const payload = skin ? { profile, skin } : null
+
+    // A config that exists but failed to read (EBUSY, EACCES) is transient: a
+    // later window open retries instead of serving this null from cache.
+    if (unreadable) {
+      return null
+    }
 
     cached.set(key, {
       configMtimeMs,

@@ -169,6 +169,9 @@ class MCPServerTask:
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
+        # Set by a tools/list_changed that lands while a refresh is live; the live refresh
+        # runs one follow-up tools/list instead of the burst queueing one RPC each.
+        self._refresh_requested: bool = False
         # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
         self._pending_call_context: Optional[contextvars.Context] = None
@@ -222,11 +225,25 @@ class MCPServerTask:
         self.session = None
 
     def _schedule_tools_refresh(self) -> asyncio.Task:
+        """Refresh tools in the background. Notifications that land while a refresh is live share it:
+        one follow-up ``tools/list`` picks up whatever changed meanwhile, so a server flooding
+        ``tools/list_changed`` cannot queue one paginated list per notification."""
+        live = next((t for t in self._pending_refresh_tasks if not t.done()), None)
+        if live is not None:
+            self._refresh_requested = True
+            return live
+
         async def _run():
-            try:
-                await self._refresh_tools()
-            except Exception:
-                logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
+            while True:
+                self._refresh_requested = False
+                try:
+                    await self._refresh_tools()
+                except Exception:
+                    logger.exception("MCP server '%s': dynamic tool refresh failed", self.name)
+                # No await between this check and the task finishing: a notification either set the
+                # flag (go again) or finds this task done and starts a fresh one.
+                if not self._refresh_requested:
+                    return
 
         task = asyncio.create_task(_run())
         self._pending_refresh_tasks.add(task)

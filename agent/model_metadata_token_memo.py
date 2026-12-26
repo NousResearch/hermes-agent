@@ -1,4 +1,4 @@
-"""Storage and release for the per-message token-estimate memo (``agent.model_metadata``).
+"""Memo lifecycle and JSON-aware message estimation for ``agent.model_metadata``.
 
 Each entry holds its string values until eviction or release by its inserting agent. The memo is
 bounded two ways, both least-recently-used first so a conversation that is still running never pays:
@@ -20,12 +20,13 @@ conversations hold anyway, so the overshoot costs only fingerprint structure.
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
 import weakref
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Callable
 
 # fingerprint -> (pins, text tokens, image count). Order is recency: a hit moves its entry to the end, and an
 # OrderedDict evicts from the front in O(1) where a plain dict rescans its deleted slots on every eviction.
@@ -47,6 +48,63 @@ def _current_owner() -> Any:
     lifecycle = sys.modules.get("agent.subagent_lifecycle")
     current = getattr(lifecycle, "get_active_subagent_parent", None)
     return current() if current else None
+
+
+def _estimate_json_value_tokens(value: Any, rough_tokens: Callable[[str], int]) -> int:
+    """Count JSON syntax units and estimate only the text inside string and numeric scalars."""
+    if isinstance(value, dict):
+        return (
+            2 + len(value) + max(0, len(value) - 1)
+            + sum(_estimate_json_value_tokens(key, rough_tokens)
+                  + _estimate_json_value_tokens(item, rough_tokens)
+                  for key, item in value.items())
+        )
+    if isinstance(value, list):
+        return 2 + max(0, len(value) - 1) + sum(
+            _estimate_json_value_tokens(item, rough_tokens) for item in value
+        )
+    if isinstance(value, str):
+        return rough_tokens(value) + 2
+    if isinstance(value, bool) or value is None:
+        return 1
+    if isinstance(value, (int, float)):
+        return max(1, rough_tokens(str(value)))
+    return 0
+
+
+def _estimate_structured_tool_result_tokens(
+    content: Any, rough_tokens: Callable[[str], int],
+) -> int | None:
+    """Return a structure-aware estimate for a valid JSON object/array, else None."""
+    if not isinstance(content, str) or content.lstrip()[:1] not in ("{", "["):
+        return None
+    try:
+        value = json.loads(content)
+        if not isinstance(value, (dict, list)):
+            return None
+        return _estimate_json_value_tokens(value, rough_tokens) + content.count("\\")
+    except (json.JSONDecodeError, RecursionError, ValueError):
+        return None
+
+
+def estimate_tool_message_tokens(
+    msg: Any,
+    wire_message_shadow: Callable[[Any], Any],
+    rough_tokens: Callable[[str], int],
+    audio_tokens: Callable[[Any], int],
+) -> int:
+    """Apply structured JSON accounting only to valid tool outputs on the memo's cold path."""
+    shadow = wire_message_shadow(msg) if isinstance(msg, dict) else msg
+    baseline = rough_tokens(str(shadow))
+    if isinstance(shadow, dict):
+        field = "output" if shadow.get("type") == "function_call_output" else "content"
+        if field == "output" or shadow.get("role") == "tool":
+            structured = _estimate_structured_tool_result_tokens(shadow.get(field), rough_tokens)
+            if structured is not None:
+                # Parsing can shorten numbers and discard whitespace still sent on the wire.
+                envelope = rough_tokens(str({**shadow, field: ""}))
+                baseline = max(baseline, envelope + structured)
+    return baseline + audio_tokens(msg)
 
 
 class MemoPins(list):

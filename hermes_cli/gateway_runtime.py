@@ -50,7 +50,8 @@ class GatewayDiscovery:
     reason_code: str | None = None
     # Human-readable cause behind a bounded ``reason_code`` when the owner published one (the
     # multiplexer's park reason), or the redacted output tail of a start this call made that died
-    # (``runtime_exited``), or the unsafe local control node a discovery refused (path, owner uid or
+    # (``runtime_exited``), or the saved state that start refused and the way back
+    # (``incompatible_saved_state``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
 
@@ -513,6 +514,41 @@ def _spawn_mode(sessions_only: bool) -> dict:
     return {"sessions_only": True} if sessions_only else {}
 
 
+# Verdicts that say a start failed but not why: a service manager keeps the exit to itself.
+_UNEXPLAINED_FAILURES = frozenset({"deadline", "service_start_failed"})
+
+
+def _refused_saved_state(home: Path) -> GatewayDiscovery | None:
+    """The verdict when a start for *home* failed because this build cannot take over the store of the
+    gateway that serves it, its own or its host's (``session_rules.state_compat``), else None. Asked only
+    after a start failed, never to prevent one: an installed service may run a build that reads the store."""
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root
+    from hermes_cli.update_state_compat import REFUSAL_REASON, saved_state_refusal
+    for owner in filter(None, (home, implied_host_root(home))):
+        if detail := saved_state_refusal(owner):
+            return GatewayDiscovery("inaccessible", reason_code=REFUSAL_REASON, detail=detail)
+    return None
+
+
+def _failed_start(home: Path, was_starting: bool, child, status: int | None, child_home: Path,
+                  child_offset: int) -> GatewayDiscovery | None:
+    """The verdict for a start that ended without leaving an owner, else None to keep waiting.
+
+    *status* is the exit of the one this call spawned: waiting out the deadline cannot change that, and
+    this call never launches a second one. Its own (redacted) output is the answer the user needs, not a
+    pointer to a file. *was_starting*: the previous pass saw a start that is gone now. Its service manager
+    may start it again, so only a cause every start meets ends the wait."""
+    if status is None and not was_starting:
+        return None
+    if refused := _refused_saved_state(home):
+        return refused
+    if status is None:
+        return None
+    from hermes_cli.gateway_runtime_start import startup_failure_report
+    return GatewayDiscovery("inaccessible", reason_code="runtime_exited",
+                            detail=startup_failure_report(child_home, child_offset, status, child.pid))
+
+
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
                            idle_exit: bool = False, sessions_only: bool = False,
                            replace_existing: bool = True) -> GatewayDiscovery:
@@ -520,8 +556,11 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     discoveries it runs for the resolved owner home reuse that decision. Update rollback sets
     ``replace_existing=False``: it may restore an absent gateway, never stop a new owner."""
     with lock_decision(profile_home) as repair:
-        return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
-                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
+        verdict = _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
+                                          sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
+        if verdict.reason_code not in _UNEXPLAINED_FAILURES:
+            return verdict
+        return _refused_saved_state(_overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)) or verdict
 
 
 def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
@@ -568,7 +607,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     # A gateway ending through its own idle exit is not a refusal: wait for it to go (its lock is
     # still held for a moment after its control socket closes, which reads as "starting"), then
     # start the replacement this call owes the client.
-    retiring = False
+    retiring = was_starting = False
     replaced: set[Path] | None = set() if replace_existing else None
     delay = 0.025
     try:
@@ -602,13 +641,10 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 from hermes_cli.gateway_runtime_service import refresh_ready_owner_launcher
                 refresh_ready_owner_launcher(home, observed)
                 return observed
-            if status is not None and observed.state == "absent":
-                # The one start this invocation requested died without leaving an owner: waiting
-                # out the deadline cannot change that, and this call never launches a second one.
-                # Its own (redacted) output is the answer the user needs, not a pointer to a file.
-                from hermes_cli.gateway_runtime_start import startup_failure_report
-                return GatewayDiscovery("inaccessible", reason_code="runtime_exited",
-                                        detail=startup_failure_report(child_home, child_offset, status, child.pid))
+            if observed.state == "absent" and (failed := _failed_start(home, was_starting, child, status,
+                                                                       child_home, child_offset)):
+                return failed
+            was_starting = observed.state == "starting"
             if observed.state == "starting" and not retiring:
                 requested = True
                 waiting[home] = None

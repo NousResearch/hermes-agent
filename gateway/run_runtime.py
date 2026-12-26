@@ -20,7 +20,7 @@ import threading
 import uuid
 
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
-from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
+from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
 
 logger = logging.getLogger(__name__)
@@ -80,12 +80,9 @@ async def _build_profile_authority(runner, name, home, *, register):
 
 
 def _warn_unreadable_saved_state(name, home, exc):
-    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back.
-    An unreadable writer stamp blocks no feature, and every build with this check refuses it: only a restore helps."""
-    back = ("Go back to the release that wrote this saved state to finish or cancel that work, or restore"
-            if exc.verdict.blocking_features else "Restore")
-    logger.warning("Profile '%s' (%s) not started: %s. %s the state from before the update: %s",
-                   name, home, exc.verdict.reason, back, ROLLBACK_DOCS_URL)
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
+    logger.warning("Profile '%s' (%s) not started: %s. %s",
+                   name, home, exc.verdict.reason, saved_state_way_back(exc.verdict.blocking_features))
 
 
 def open_profile_store(runner, home):

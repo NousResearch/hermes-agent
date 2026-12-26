@@ -32,6 +32,7 @@ from session_rules.state_compat import (
 STATE_COMPAT_BLOCKED_EXIT = 4
 STATE_COMPAT_UNVERIFIED_STOP = "state_compat_unverified"
 DEFAULT_TIMEOUT_S = 5.0
+_UNREADABLE_WRITER = "unreadable"  # a report's ``source_version`` when the store's writer stamp does not parse
 
 _STATE_COMPAT_RELPATH = "session_rules/state_compat.py"
 _SCHEMA_DDL_RELPATH = "persistence/sqlite/_schema_ddl.py"
@@ -477,7 +478,7 @@ def _evaluate_store_facts(
     if source is None:
         return _profile_report(
             label=label, home=home, db=db, status=CompatStatus.UNVERIFIED,
-            source_version="unreadable", target_version=target_version,
+            source_version=_UNREADABLE_WRITER, target_version=target_version,
             declared_features=declared_tuple, schema_version=schema_version, runtime_epoch=runtime_epoch,
             reason=f"saved state could not be read: {WRITER_KEY}",
         )
@@ -628,20 +629,35 @@ def _evaluate_profiles(
     )
 
 
+def _running_target() -> TargetReleaseRead:
+    from persistence_assembly import store_schema_version
+
+    schema = store_schema_version()
+    if type(schema) is not int:
+        return TargetReleaseRead("error", error="running build reports no integer store schema version")
+    return TargetReleaseRead("ok", release=release_for(schema, STATE_FEATURES))
+
+
+def saved_state_refusal(home: Path, *, timeout_s: float = 1.0) -> str | None:
+    """Why the owner takeover refuses *home*'s store on this build, with the way back, on one line; None when it
+    does not. A store that could not be checked (locked, damaged, another backend) is None too: that is no
+    evidence of a refusal."""
+    from hermes_cli.update_downgrade_guard import saved_state_way_back
+
+    report = _check_profile(home.name, home, _running_target(), timeout_s=timeout_s)
+    if not (report.blocking_features or report.source_version == _UNREADABLE_WRITER):
+        return None
+    return (f"this version of Hermes cannot use {report.db_path}: {report.reason}. "
+            f"{saved_state_way_back(report.blocking_features)}")
+
+
 def check_state_compat_for_running_build(
     *,
     home: Path | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
 ) -> StateCompatReport:
     """Check every profile's saved state against the currently running build."""
-    from persistence_assembly import store_schema_version
-
-    schema = store_schema_version()
-    if type(schema) is not int:
-        target = TargetReleaseRead("error", error="running build reports no integer store schema version")
-    else:
-        target = TargetReleaseRead("ok", release=release_for(schema, STATE_FEATURES))
-    return _evaluate_profiles(target, home=home, timeout_s=timeout_s)
+    return _evaluate_profiles(_running_target(), home=home, timeout_s=timeout_s)
 
 
 def check_state_compat_for_git_ref(

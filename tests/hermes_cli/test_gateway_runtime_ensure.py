@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -12,6 +13,8 @@ import pytest
 
 import hermes_dir_acl
 from hermes_cli.gateway_runtime_service import remaining
+from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
+from session_rules.state_compat import FEATURE_MARKER_PREFIX, WRITER_KEY
 
 _REAL_PROCESS_IS_ELEVATED = hermes_dir_acl.process_is_elevated
 
@@ -579,6 +582,84 @@ def test_dead_unmanaged_start_is_a_prompt_terminal_verdict(tmp_path, monkeypatch
     assert secret not in result.detail and "OLD_RUN_TRACEBACK" not in result.detail
     assert "gateway-stdio.log" in result.detail
 
+
+def _profile_with_store(tmp_path, meta=None):
+    """A profile home with a real store, holding *meta* (a ``state_meta`` row) when given."""
+    from persistence_assembly import open_persistence, profile_scope
+    home = tmp_path / "profile"
+    (home / "logs").mkdir(parents=True, mode=0o700)
+    open_persistence(profile_scope(home=home), eager=True).close()
+    if meta is not None:
+        with sqlite3.connect(home / "state.db") as conn:
+            conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)", meta)
+    return home
+
+
+_NEWER_MARKER = (FEATURE_MARKER_PREFIX + "pending_wait", "{}")
+
+
+@pytest.mark.parametrize("meta,named,release_helps", [
+    (_NEWER_MARKER, "pending_wait", True),
+    ((WRITER_KEY, "{torn"), WRITER_KEY, False),  # every build refuses it: only a restore helps
+])
+def test_a_start_that_died_on_unreadable_saved_state_names_it_and_the_way_back(
+        tmp_path, monkeypatch, meta, named, release_helps):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    home = _profile_with_store(tmp_path, meta)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway",
+                        lambda *a, **k: subprocess.Popen([sys.executable, "-c", "raise SystemExit(1)"]))
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert (result.state, result.reason_code) == ("inaccessible", "incompatible_saved_state")
+    assert named in result.detail and ROLLBACK_DOCS_URL in result.detail
+    assert ("release that wrote" in result.detail) is release_helps
+    assert "\n" not in result.detail  # Desktop shows the first line only
+
+
+def test_a_start_that_died_beside_a_store_that_cannot_be_checked_keeps_its_own_output(tmp_path, monkeypatch):
+    """Only the refusal the takeover itself makes is a cause; a store this check cannot open is not evidence of one."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service, gateway_runtime_start as start
+    home = _profile_with_store(tmp_path)
+    (home / "state.db").write_bytes(b"not a database" * 400)
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
+    monkeypatch.setattr(start, "spawn_unmanaged_gateway",
+                        lambda *a, **k: subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"]))
+    result = runtime.ensure_gateway_runtime(home, timeout=20.0)
+    assert result.reason_code == "runtime_exited" and "status 3" in result.detail
+
+
+@pytest.mark.parametrize("meta,timeout,verdict", [
+    (_NEWER_MARKER, 60.0, ("inaccessible", "incompatible_saved_state")),
+    (None, 1.0, ("starting", "deadline")),  # any other crash may clear on the service manager's next start
+])
+def test_a_service_start_that_dies_ends_the_wait_only_for_unreadable_saved_state(
+        tmp_path, monkeypatch, meta, timeout, verdict):
+    """A service manager hides the exit and starts it again (``Restart=always``), so the start is only seen to vanish."""
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _profile_with_store(tmp_path, meta)
+    # Before and after the service is looked up, then the start: reserving, and gone.
+    states = iter(["absent", "absent", "starting"])
+    monkeypatch.setattr(runtime, "discover_gateway_endpoint",
+                        lambda *a, **k: runtime.GatewayDiscovery(next(states, "absent")))
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda *a, **k: service.ExistingService("systemd", ("true",)))
+    monkeypatch.setattr(service, "start_existing_gateway_service", lambda *a, **k: None)
+    before = time.monotonic()
+    result = runtime.ensure_gateway_runtime(home, timeout=timeout)
+    assert (result.state, result.reason_code) == verdict
+    assert (time.monotonic() - before < timeout) is (meta is not None)
+
+
+def test_a_service_manager_that_reports_the_failed_start_still_names_unreadable_saved_state(tmp_path, monkeypatch):
+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
+    home = _profile_with_store(tmp_path, _NEWER_MARKER)
+
+    def failed(*a, **k):
+        raise service.RuntimeStartError("service_start_failed")
+    monkeypatch.setattr(service, "discover_existing_gateway_service",
+                        lambda *a, **k: service.ExistingService("systemd", ("true",)))
+    monkeypatch.setattr(service, "start_existing_gateway_service", failed)
+    assert runtime.ensure_gateway_runtime(home, timeout=5.0).reason_code == "incompatible_saved_state"
 
 
 @pytest.fixture

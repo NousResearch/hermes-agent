@@ -534,3 +534,20 @@ def test_a_gateway_that_keeps_restarting_backs_off_a_failing_platform_install_an
 
     assert len(tries) == 2, tries
     assert len([m for m in told if "waits longer between automatic tries" in m]) == 1, told
+
+
+def test_read_config_parses_the_config_once_until_the_file_changes(tmp_path, monkeypatch):
+    """A startup pass asks :func:`_read_config` once per migration row and again from most feature
+    predicates; each call used to re-parse the whole config.yaml (dozens of parses per start). The
+    signature cache keeps one parse, and a same-tick, same-size rewrite still re-reads."""
+    import hermes_yaml
+    real_safe_load = hermes_yaml.safe_load
+    parses: list[int] = []
+    monkeypatch.setattr(hermes_yaml, "safe_load", lambda stream: (parses.append(1), real_safe_load(stream))[1])
+    home = _home(tmp_path, config="model:\n  default: a\n")
+    assert lcm_homes._read_config(home)["model"]["default"] == "a"
+    assert lcm_homes._read_config(home)["model"]["default"] == "a"
+    assert len(parses) == 1
+    (home / "config.yaml").write_text("model:\n  default: b\n", encoding="utf-8")
+    assert lcm_homes._read_config(home)["model"]["default"] == "b"
+    assert len(parses) == 2

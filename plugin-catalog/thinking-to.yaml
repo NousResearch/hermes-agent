@@ -1,0 +1,42 @@
+name: thinking-to
+title: Thinking To
+repo: https://github.com/MasterErik/thinking_to
+sha: b6e2957d8423d285655fef64b7f6b840873c2731
+description: >-
+  Real-time CLI translation of LLM internal reasoning streams (kind="reasoning") into a
+  configured target language for hermes-cli, without modifying provider history or
+  reasoning signatures. Supports OpenAI-compatible chat-completions endpoints (including
+  OpenRouter, local models, and Google Gemini Flash-Lite) and DeepL API v2 Free/Pro with
+  XML code/URL/path masking, adaptive chunking, per-session language auto-detection,
+  /thinking-to commands, and the set_thinking_language tool. Requires
+  display.platforms.cli.show_reasoning: false, plugins.stream_reasoning_deltas: true, and
+  plugins.isolation: in_process. Disclosure — sends model reasoning text (plus a short
+  trailing source context) over HTTP/HTTPS to the user-configured OpenAI-compatible
+  translator_url or DeepL API v2 (zero calls when disabled, inactive, or when no reasoning
+  deltas are emitted); stores recent translated entries (default 50, 0 disables) in SQLite
+  under plugin-data/thinking-to/ and optionally appends to live.log when write_live_log is
+  enabled; runs bounded daemon worker threads for async translation; resolves the configured
+  api_key_env exclusively through agent.secret_scope.get_secret; runtime code runs no shell
+  commands or telemetry (the optional manual install.py helper runs hermes config set only
+  when invoked by the user).
+maintainer: MasterErik
+tier: community
+category: general
+requires_hermes: ">=0.23.0"
+version: "0.2.0"
+docs_url: https://github.com/MasterErik/thinking_to/blob/b6e2957d8423d285655fef64b7f6b840873c2731/README.md
+readme: true
+platforms: []
+known_issues:
+  - "Requires display.platforms.cli.show_reasoning: false, plugins.stream_reasoning_deltas: true, and plugins.isolation: in_process; stays inactive while native CLI show_reasoning is enabled."
+capabilities:
+  provides_tools:
+    - set_thinking_language
+  provides_hooks:
+    - on_stream_start
+    - on_stream_delta
+    - on_stream_end
+    - on_session_end
+    - pre_llm_call
+  provides_middleware: []
+  requires_env: []

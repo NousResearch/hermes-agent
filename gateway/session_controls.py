@@ -18,7 +18,7 @@ from gateway.session_contract import (
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import cancel_turn_warmup
-from hermes_constants import profile_name_for_home
+from hermes_constants import hermes_home_key, profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
@@ -299,7 +299,12 @@ class AuthorityConnection:
         self.reconnects = set()
         self.handed_back = set()  # sessions this live client detached without closing (the TUI's switcher)
         self._identity, self._operator, self._siblings = identity, operator, {}
+        # session_id -> the subscription id the client has for a chat it opened at the profile's previous owner.
+        self._carried, self._attach_carried = {}, asyncio.Lock()
         authority.events[self.actor.transport_id] = transport
+
+    _primary = None  # the connection the socket was opened with, on every other one of that socket
+    _carried = {}
 
     @property
     def host_scoped(self):
@@ -325,45 +330,67 @@ class AuthorityConnection:
         client = self.client
         return isinstance(client, dict) and client.get('kind') in {'desktop', 'webapp', 'tui'}
 
+    def _own_home(self, profile):
+        """Whether *profile* names the home this connection was opened on; None does."""
+        from hermes_cli.profiles import profile_matches_home
+        return not profile or profile_matches_home(profile, Path(self.authority.profile_id))
+
+    def _served_from(self, profile):
+        """A test for the home that serves *profile*. Our own is told by its path: the folder a linked
+        profile resolves to can have any name."""
+        from hermes_cli.profiles import profile_matches_home
+        if self._own_home(profile):
+            own = hermes_home_key(self.authority.profile_id)
+            return lambda home: hermes_home_key(home) == own
+        return lambda home: profile_matches_home(profile, Path(home))
+
     def _sibling_for(self, profile):
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
         home. Only a host-scoped grant (the Desktop's shared-primary socket, the dashboard gate)
         reaches a sibling; a profile-bound ticket naming any other profile is a mismatch, exactly
-        like a profile nobody here serves. Never a fallback, never a rewritten profile_id."""
-        from hermes_cli.profiles import profile_matches_home
-        if profile_matches_home(profile, Path(self.authority.profile_id)):
+        like a profile nobody here serves. Never a fallback, never a rewritten profile_id.
+        Our own home (also a *profile* of None) counts as a sibling once its authority retired: a
+        host-scoped grant follows the profile to the authority that serves it now."""
+        own = self._own_home(profile)
+        if own and not (self.host_scoped and getattr(self.authority, 'retired', False)):
             return None
         if not self.host_scoped:
             raise AuthorityRefusal('profile_mismatch')
+        serves, primary = self._served_from(profile), self._primary or self
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
         for sibling in (registry or ()):
-            if sibling is not self.authority and profile_matches_home(profile, Path(sibling.profile_id)):
-                connection = self._siblings.get(sibling.profile_id)
+            if sibling is not self.authority and serves(sibling.profile_id):
+                if sibling is primary.authority:
+                    return primary
+                # The socket's one connection to that profile, whichever of its connections asks.
+                connection = primary._siblings.get(sibling.profile_id)
                 # A re-served profile is a new authority under the same id: never keep routing to
                 # the retired one (it refuses every admission for the rest of this socket's life).
                 if connection is None or connection.authority is not sibling:
                     previous = connection
                     identity = dict(self._identity, profile_id=sibling.profile_id, instance_id=sibling.instance_id)
                     connection = AuthorityConnection(sibling, self.transport, identity, operator=self._operator)
-                    self._siblings[sibling.profile_id] = connection
+                    connection._primary = primary
+                    replaced = previous or (self if own else None)
+                    if replaced is not None:
+                        connection._carried = {**replaced.subscriptions, **replaced._carried}
+                    primary._siblings[sibling.profile_id] = connection
                     if previous is not None:
                         _retire_sibling(previous)
                 return connection
-        if registry is not None and registry.starting(profile) is not None:
+        if registry is not None and any(map(serves, registry.starting_homes())):
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
-        raise AuthorityRefusal('profile_mismatch')
+        raise AuthorityRefusal('runtime_retired' if own else 'profile_mismatch')
 
     def serving_connection(self, params):
         """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
         served ``profile`` names (``_sibling_for``); None when dispatch would refuse the profile."""
         profile = params.get('profile') if isinstance(params, dict) else None
-        if not (isinstance(profile, str) and profile):
-            return self
         try:
-            return self._sibling_for(profile) or self
+            return self._sibling_for(profile if isinstance(profile, str) else None) or self
         except AuthorityRefusal:
             return None
 
@@ -371,15 +398,17 @@ class AuthorityConnection:
         """Whether a shared socket holds *request* off its serial lane: ``(key, started)`` when a
         host-scoped frame names a profile hot-serve is still building (``started`` is set once the
         build ends), ``(key, None)`` when it names one of *held*, the starts whose earlier frames the
-        socket still holds, so it queues behind them. None for every other frame."""
+        socket still holds, so it queues behind them. A frame without a profile means our own, which can
+        only be starting once its authority here retired. None for every other frame."""
         params = request.get('params') if isinstance(request, dict) else None
         profile = params.get('profile') if isinstance(params, dict) else None
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
-        if not (self.host_scoped and isinstance(profile, str) and profile and registry is not None):
+        profile = profile if isinstance(profile, str) else None
+        if not (self.host_scoped and registry is not None and (profile or getattr(self.authority, 'retired', False))):
             return None
-        from hermes_cli.profiles import profile_matches_home
-        key = next((key for key in held if profile_matches_home(profile, Path(key))), None)
-        return (key, None) if key is not None else registry.starting(profile)
+        serves = self._served_from(profile)
+        key = next(filter(serves, held), None)
+        return (key, None) if key is not None else registry.starting(serves)
 
     def handlers(self):
         """Method → handler for every verb ``dispatch`` serves outside the group controls; each
@@ -494,15 +523,15 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         profile = params.get('profile')
+        try:
+            routed = self._sibling_for(profile if isinstance(profile, str) else None)
+        except AuthorityRefusal as exc:
+            _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
+        if routed is not None:
+            return await routed.dispatch(request)
         if isinstance(profile, str) and profile:
-            try:
-                routed = self._sibling_for(profile)
-            except AuthorityRefusal as exc:
-                _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
-                return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                    'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-            if routed is not None:
-                return await routed.dispatch(request)
             # Our own home: the scope is implicit for the strict session verbs, which refuse
             # unknown keys; every other handler validates ``profile`` itself.
             if method in _PROFILE_IMPLICIT:
@@ -559,6 +588,7 @@ class AuthorityConnection:
             async with _dispatch_scope(self.authority, method):
                 if getattr(self.authority, 'retired', False):
                     raise AuthorityRefusal('runtime_retired')
+                await self._attach_open_chat(ref, method)
                 if method in GROUP_METHODS or method == 'profiles.list':
                     result = await dispatch_group_control(self, method, params)
                 elif method not in handlers and (plugin := await resolve_plugin_rpc(self, method)) is not None:
@@ -907,6 +937,18 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
+    async def _attach_open_chat(self, ref, method):
+        """Attach a chat the client opened at the profile's previous owner, before its first request here: the
+        client resumes a chat once for each socket, and this socket stayed open. A refusal is the request's answer."""
+        if method == 'session.resume' or not isinstance(ref.session_id, str) or ref.session_id not in self._carried:
+            return  # a resume is the client's own attach
+        async with self._attach_carried:
+            held = self._carried.get(ref.session_id)
+            if held is not None and ref.session_id not in self.subscriptions:
+                self.reconnects.add(ref.session_id)  # a view the client already had, not a new open
+                await self.resume(ref, {'session_id': ref.session_id, 'omit_messages': True})
+                self._carried[ref.session_id] = held
+
     @answers_client
     async def resume(self, ref, params):
         requested = ref.session_id
@@ -993,6 +1035,7 @@ class AuthorityConnection:
             if reconnect:
                 self.reconnects.discard(requested)
             self.subscriptions[ref.session_id] = snapshot.subscription_id
+            self._carried.pop(ref.session_id, None)  # the client gets the new id
             self.handed_back.discard(ref.session_id)
             self._spawn_notice(ref)
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
@@ -1060,11 +1103,14 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params')
         result = {'session_id': session_id, 'subscription_id': subscription_id,
                   'detached': False}
-        if self.subscriptions.get(session_id) != subscription_id:
+        if self._carried.get(session_id) == subscription_id:
+            subscription_id = self.subscriptions.get(session_id)
+        if subscription_id is None or self.subscriptions.get(session_id) != subscription_id:
             return result
         await self.authority.detach(self.actor, subscription_id, end_reason=end_reason, reset_to=reset_to)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
+            self._carried.pop(session_id, None)
         self.staged_images.pop(session_id, None)
         for key in [k for k in self._admitted_staged if k[0] == session_id]:
             self._admitted_staged.pop(key, None)
@@ -1417,7 +1463,8 @@ class AuthorityConnection:
             # Deletion may already have evicted a subscribed session; its membership died
             # with it, and one retired ID must not leave the others (or the transport) attached.
             # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
-            if self.subscriptions or self.handed_back:
+            # A retired authority's store is closed: nothing can be read or ended there any more (``_release``).
+            if (self.subscriptions or self.handed_back) and not getattr(self.authority, 'retired', False):
                 from gateway.session_authorities import async_owner_scope
                 async with async_owner_scope(self.authority):
                     for session_id, subscription in list(self.subscriptions.items()):
@@ -1466,6 +1513,12 @@ class AuthorityConnection:
     def _release(self):
         from gateway.session_local_migration import unbind_native_transport
         unbind_native_transport(self.authority, self.actor)
+        if getattr(self.authority, 'retired', False):
+            # Another window can keep a retired authority in memory: leave its chats there without its store.
+            for session_id, subscription in self.subscriptions.items():
+                live = self.authority.sessions.get(session_id)
+                if live is not None and live.subscribers.pop(subscription, None) is not None:
+                    live.event_stream.fanout.detach(self.transport)
         self.subscriptions.clear()
         getattr(self, 'staged_images', {}).clear()
         getattr(self, '_admitted_staged', {}).clear()

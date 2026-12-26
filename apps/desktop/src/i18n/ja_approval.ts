@@ -69,7 +69,8 @@ export const jaApproval: Partial<ApprovalCopy> = {
   },
   runsOn: {
     device: 'あなたのコンピューターで実行',
-    deviceHint: 'このアプリ経由で、エージェントのマシンやサンドボックスの外で実行されます。このコンピューターで行ってよい操作だけを許可してください。',
+    deviceHint:
+      'このアプリ経由で、エージェントのマシンやサンドボックスの外で実行されます。このコンピューターで行ってよい操作だけを許可してください。',
     ssh: 'エージェントのSSHホストで実行',
     docker: 'エージェントのDockerコンテナで実行',
     sandbox: 'エージェントのクラウドサンドボックスで実行',
@@ -81,8 +82,14 @@ export const jaApproval: Partial<ApprovalCopy> = {
     toolHost: 'エージェントのツールホスト',
     device: 'このコンピューター',
     availabilityLabel: '利用可否',
-    availability: { verified: '今確認済み', configured: '設定済み（未確認）', unavailable: '利用不可', unknown: '不明' },
-    unavailableNotice: '現在利用できません。このコマンドは実行されず、Hermes が別の場所で代わりに実行することもありません。',
+    availability: {
+      verified: '今確認済み',
+      configured: '設定済み（未確認）',
+      unavailable: '利用不可',
+      unknown: '不明'
+    },
+    unavailableNotice:
+      '現在利用できません。このコマンドは実行されず、Hermes が別の場所で代わりに実行することもありません。',
     filesLabel: 'ファイル',
     files: { host: 'そのマシン全体', device: 'このコンピューター全体', unknown: '報告なし' },
     filesNone: 'マウントされたフォルダーなし',

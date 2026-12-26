@@ -130,9 +130,16 @@ export interface LinuxAppImageGuardDeps {
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
-  replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => { activeAppImage: string; replaced: boolean }
+  replaceAppImageFile?: (
+    runningAppImage: string,
+    previousAppImage: string
+  ) => { activeAppImage: string; replaced: boolean }
   /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
-  pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
+  pruneStalePayloads?: (
+    bundlesRoot: string,
+    currentBuildDir: string,
+    supersededBuildKey: string | null
+  ) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
   checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
   log: (message: string) => void
@@ -256,7 +263,9 @@ export async function detectInstalledLinuxStableBundle(opts: {
   const env = opts.env ?? process.env
   const root = payloadCopiesRoot(env, opts.homeDir)
   // Exclude payloads staged for an unfinished upgrade so a failed stop/swap can retry cleanly.
-  const builds = (await listCompletedAppImageBuilds(root)).filter(build => buildMatchesStableChannel(build) && !build.staged)
+  const builds = (await listCompletedAppImageBuilds(root)).filter(
+    build => buildMatchesStableChannel(build) && !build.staged
+  )
   const byKey = new Map(builds.map(build => [build.key, build]))
 
   // 1. Prefer the build currently linked from ~/.local/bin/hermes.
@@ -396,7 +405,9 @@ async function handleLinuxDowngrade(
     detail:
       `This AppImage is version ${runningVersion}, which is older than your installed version ${existing.version}. ` +
       'Downgrading is blocked to protect your data and CLI links. ' +
-      (existing.appImagePath ? `Launch ${existing.appImagePath} instead.` : `Launch version ${existing.version} instead.`),
+      (existing.appImagePath
+        ? `Launch ${existing.appImagePath} instead.`
+        : `Launch version ${existing.version} instead.`),
     buttons,
     defaultId: 0,
     cancelId: 0,
@@ -441,11 +452,7 @@ async function handleLinuxSameVersion(
   return { action: 'continue', reason: 'same-version-installed', suppressCliProvision: true }
 }
 
-function buildLinuxUpgradeDetail(
-  appName: string,
-  existing: ExistingLinuxBundleInfo,
-  runningVersion: string
-): string {
+function buildLinuxUpgradeDetail(appName: string, existing: ExistingLinuxBundleInfo, runningVersion: string): string {
   const pathSuffix = existing.appImagePath ? ` (${existing.appImagePath})` : ''
   const replaceClause = !existing.appImagePath
     ? ','
@@ -478,7 +485,9 @@ async function stopLinuxInstalledForUpgrade(
     ? `The running ${deps.appName} has an active task. Finish or stop it, then launch the new AppImage again.`
     : `Could not stop the running ${deps.appName}${stopResult.error ? ` (${stopResult.error})` : ''}. Quit it manually, then try again.`
 
-  deps.log(`[install] Linux AppImage upgrade paused because installed app could not stop: ${stopResult.error ?? 'busy'}`)
+  deps.log(
+    `[install] Linux AppImage upgrade paused because installed app could not stop: ${stopResult.error ?? 'busy'}`
+  )
   await deps.dialog.showMessageBox({
     type: 'info',
     title: `Could not update ${deps.appName}`,
@@ -867,7 +876,9 @@ async function performLinuxUpgrade(
         `Your existing ${deps.appName} ${existing.version} installation was left untouched. ` +
         'Free up disk space and try launching the new AppImage again.'
 
-      deps.log(`[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): payload copy unavailable`)
+      deps.log(
+        `[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): payload copy unavailable`
+      )
       await deps.dialog.showMessageBox({
         type: 'error',
         title: `Could not update ${deps.appName}`,

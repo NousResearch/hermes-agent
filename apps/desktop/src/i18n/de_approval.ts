@@ -73,7 +73,8 @@ export const deApproval: Partial<ApprovalCopy> = {
   },
   runsOn: {
     device: 'Läuft auf deinem Computer',
-    deviceHint: 'Über diese App, außerhalb des Rechners oder der Sandbox des Agenten. Erlaube nur, was auf diesem Computer passieren soll.',
+    deviceHint:
+      'Über diese App, außerhalb des Rechners oder der Sandbox des Agenten. Erlaube nur, was auf diesem Computer passieren soll.',
     ssh: 'Läuft auf dem SSH-Host des Agenten',
     docker: 'Läuft im Docker-Container des Agenten',
     sandbox: 'Läuft in der Cloud-Sandbox des Agenten',
@@ -85,8 +86,14 @@ export const deApproval: Partial<ApprovalCopy> = {
     toolHost: 'Der Tool-Host des Agenten',
     device: 'Dein Computer',
     availabilityLabel: 'Verfügbar',
-    availability: { verified: 'Jetzt geprüft', configured: 'Konfiguriert, noch nicht geprüft', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' },
-    unavailableNotice: 'Gerade nicht verfügbar. Dieser Befehl wird nicht ausgeführt, und Hermes führt ihn auch nicht anderswo aus.',
+    availability: {
+      verified: 'Jetzt geprüft',
+      configured: 'Konfiguriert, noch nicht geprüft',
+      unavailable: 'Nicht verfügbar',
+      unknown: 'Unbekannt'
+    },
+    unavailableNotice:
+      'Gerade nicht verfügbar. Dieser Befehl wird nicht ausgeführt, und Hermes führt ihn auch nicht anderswo aus.',
     filesLabel: 'Dateien',
     files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
     filesNone: 'Keine Ordner eingebunden',

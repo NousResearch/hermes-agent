@@ -1176,12 +1176,24 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:submit')
         from gateway.session_inbox import continue_if_inbox
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        from gateway import session_client_env
+        client_env = session_client_env.admit(
+            params, native_owner=self.native_owner,
+            allow=session_client_env.profile_patterns(self.authority) if 'client_env' in params else ())
+        # Stashed BEFORE the admission commits: the drain may claim it before submit returns.
+        session_client_env.stash(ref.session_id, submission.request_id, client_env)
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         # A session closed and restored during those waits is a new ``LiveSession`` with its own Stop count.
-        receipt = await self.authority.submit(
-            self.actor, submission, queue_while_restarting=self._operator is True, resumes_hold=True,
-            stops=stops if self.authority.sessions.get(ref.session_id) is live else None)
+        try:
+            receipt = await self.authority.submit(
+                self.actor, submission, queue_while_restarting=self._operator is True, resumes_hold=True,
+                stops=stops if self.authority.sessions.get(ref.session_id) is live else None)
+        except BaseException:
+            session_client_env.discard(ref.session_id, submission.request_id)
+            raise
+        if receipt.status == 'terminal':
+            session_client_env.discard(ref.session_id, submission.request_id)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
@@ -1253,12 +1265,19 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside', 'hud_origin',
                                    'display_kind', 'title_preview', 'reply_to',
-                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer'}
+                                   'turn_author', 'api_text', 'goal_resume', 'model_override', 'clarify_batch', 'observe_computer',
+                                   'client_env'}
         if forbidden or (params.get('observe_computer') and not self.native_owner):
             raise AuthorityRefusal('invalid_params')
         request_id = params.get('submission_id') or params.get('input_id')
         if not isinstance(request_id, str) or not request_id:
             raise AuthorityRefusal('invalid_params')
+        from gateway import session_client_env
+        # Validated here for every admission shape (a malformed map is invalid_params); the values are
+        # never part of the durable payload: submit() holds them in memory for its execution only.
+        session_client_env.admit(
+            params, native_owner=self.native_owner,
+            allow=session_client_env.profile_patterns(self.authority) if 'client_env' in params else ())
         from gateway.session_finite import admit_finite
         from gateway.session_display import submit_display_fields
         from gateway.session_surface import submit_surface_fields

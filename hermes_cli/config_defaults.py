@@ -2019,6 +2019,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
         "api_port": 0,  # native clients' private loopback listener; 0 = ephemeral, pin it for an OS sandbox
+        "client_env_passthrough": [],  # names (exact or PREFIX*) a ``chat -q`` client may forward to its turn's tools
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).
         "signal_interrupt_grace_timeout": 1,
         "service_install_choice": None,  # null | install | decline; never authorizes ordinary launch installation.
@@ -2038,10 +2039,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # systemd/launchd revives the process instead of leaving a wedged-but-alive zombie.
         # Set to false to disable. See #69089.
         "loop_watchdog": True,
-        # Watchdog tuning (defaults mirror gateway/shutdown_watchdog.py): probe_interval = seconds
-        # between probes; probe_timeout = seconds before an unprocessed probe counts as a miss;
-        # max_strikes = consecutive misses before hard-exit 75 (~90-120s of sustained loop block at
-        # the defaults).
+        # Watchdog tuning (defaults mirror gateway/shutdown_watchdog.py): probe_interval = seconds between
+        # probes; probe_timeout = seconds before an unprocessed probe counts as a miss; max_strikes =
+        # consecutive misses before hard-exit 75 (~90-120s of sustained loop block at the defaults).
         "loop_watchdog_probe_interval_s": 30.0,
         "loop_watchdog_probe_timeout_s": 10.0,
         "loop_watchdog_max_strikes": 3,

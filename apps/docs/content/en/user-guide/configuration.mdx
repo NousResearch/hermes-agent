@@ -3612,6 +3612,21 @@ gateway:
 
 The pinned port has to be free: a port another process holds fails the start, like any other bind. Use a port other than `webapp.port`, which is unaffected. A value that is not a port (non-numeric text, an unexpanded `${VAR}`, `false`, a fraction, a number outside 1-65535) stops the gateway's start with an error naming `gateway.api_port` (exit status 78, which the generated service units do not restart). The value is checked before `--replace` stops a running gateway. Restart the gateway after changing it.
 
+### Per-run environment for `hermes chat -q`
+
+The gateway runs a `hermes chat -q` turn, so the turn's tools see the gateway's environment, not the environment of the process that started the run. A scheduler that starts one `hermes chat -q` per job can forward that job's own values by name:
+
+```yaml
+gateway:
+  client_env_passthrough: ["MY_JOB_*"]   # exact names, or a PREFIX* pattern; default: [] (forward nothing)
+```
+
+- Only a `chat -q` turn from a local client forwards values. The client and the profile that owns the session both apply the list.
+- The gateway holds the values in memory for that one turn. It does not write them to the session, the shell snapshot or the logs, and a turn that is replayed after a gateway restart runs without them.
+- Credentials are allowed, so list only names that the turn's tools need. `PATH`, `HOME`, `HERMES_HOME`, `LD_*`, `DYLD_*` and similar names are always refused.
+
+`terminal.client_env_passthrough` is a different setting: it takes non-secret toolchain names from the shell that opened the session and keeps them for the whole session.
+
 These settings are always read from the config of the gateway serving the agent: the default agent's `config.yaml` for multiplexed agents, or a standalone agent's own `config.yaml`.
 
 ## Dashboard

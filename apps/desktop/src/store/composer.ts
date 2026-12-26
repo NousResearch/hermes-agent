@@ -589,6 +589,27 @@ export function stashedDraftScopes(): string[] {
   return [...draftsBySession.keys()].filter(key => !isFreshDraftScope(key))
 }
 
+export interface SavedChatDraft {
+  /** The stored chat id the draft belongs to. */
+  sessionId: string
+  text: string
+  /** When it was last saved (ms); 0 for one carried over from the unstamped v3 list. */
+  at: number
+}
+
+/** Every stored chat holding unsent text, newest save first. A fresh new-chat draft is left
+ *  out: it has no chat to open, and the sidebar already lists it as its own row. */
+export function savedChatDrafts(): SavedChatDraft[] {
+  return stashedDraftScopes()
+    .map(sessionId => ({
+      at: persistedDrafts.get(sessionId)?.at ?? 0,
+      sessionId,
+      text: draftsBySession.get(sessionId)?.text ?? ''
+    }))
+    .filter(draft => draft.text.trim())
+    .sort((a, b) => b.at - a.at)
+}
+
 /**
  * Move a stashed composer draft from one session key onto another.
  *

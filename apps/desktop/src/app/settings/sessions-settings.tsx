@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ import { formatCombo } from '@/lib/keybinds/combo'
 import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
+import { $sessionsChangeTick } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection, applyConfiguredDefaultProjectDir, ensureDefaultWorkspaceCwd } from '@/store/session'
 import { untombstoneSessions } from '@/store/session-removal'
@@ -50,6 +51,10 @@ function newSessionShortcut(): null | string {
   return combo ? formatCombo(combo) : null
 }
 
+// A session tick can also be a live chat writing messages. Batch archive
+// scans at the same cadence as the sidebar's session-list reconciliation.
+const ARCHIVE_CHANGE_REFRESH_MS = 10_000
+
 interface SessionsSettingsProps {
   subpage?: string
 }
@@ -73,8 +78,7 @@ function archivedSessionKey(session: Pick<SessionInfo, 'connection_id' | 'id' | 
   return `${(session.connection_id ?? '').trim()}\0${(session.profile ?? '').trim() || 'default'}\0${session.id}`
 }
 
-/** Every profile's archived chats, read once the first time `wanted` is true. Latched: Hide while
- *  the read runs keeps it going, so the next View shows its rows; only an unmount drops them. */
+/** Start reading on the first View. Hide preserves in-flight reads and defers new ones. */
 function useArchivedSessions(wanted: boolean, failedLoad: string) {
   const [sessions, setLocalSessions] = useState<SessionInfo[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -84,24 +88,107 @@ function useArchivedSessions(wanted: boolean, failedLoad: string) {
     setRequested(true)
   }
 
+  const mutationRevision = useRef(0)
+
+  const visible = useRef(wanted)
+  const deferred = useRef<null | (() => void)>(null)
+
   useEffect(() => {
-    if (!requested || loaded) {
+    visible.current = wanted
+    if (wanted && deferred.current) {
+      deferred.current()
+      deferred.current = null
+    }
+  }, [wanted])
+
+  const removeLocalSession = useCallback((rowKey: string) => {
+    mutationRevision.current++
+    setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+  }, [])
+
+  useEffect(() => {
+    if (!requested) {
       return
     }
 
-    let live = true
+    let mounted = true
+    let reading = false
+    let queued = false
+    let timer: number | undefined
 
-    listEveryArchivedSession()
-      .then(rows => live && setLocalSessions(rows))
-      .catch(err => live && notifyError(err, failedLoad))
-      .finally(() => live && setLoaded(true))
+    // A deep archive spans multiple requests. Serialize reads, retaining one
+    // trailing refresh if another change lands while a page is in flight.
+    const refresh = async () => {
+      queued = true
+
+      if (reading) {
+        return
+      }
+
+      reading = true
+
+      while (mounted && queued) {
+        queued = false
+        if (!visible.current) {
+          deferred.current = refresh
+          break
+        }
+        const revision = mutationRevision.current
+
+        try {
+          const rows = await listEveryArchivedSession()
+
+          if (mutationRevision.current !== revision) {
+            queued = true
+          } else if (mounted) {
+            setLocalSessions(rows)
+          }
+        } catch (err) {
+          if (mounted) {
+            notifyError(err, failedLoad)
+          }
+        }
+
+        if (mounted) {
+          setLoaded(true)
+        }
+      }
+
+      reading = false
+    }
+
+    const schedule = (delay: number) => {
+      if (document.hidden || (delay > 0 && timer !== undefined)) {
+        return
+      }
+
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        timer = undefined
+
+        if (!document.hidden) {
+          void refresh()
+        }
+      }, delay)
+    }
+
+    void refresh()
+    const refreshVisible = () => schedule(0)
+    const unsubscribe = $sessionsChangeTick.listen(() => schedule(ARCHIVE_CHANGE_REFRESH_MS))
+    window.addEventListener('focus', refreshVisible)
+    document.addEventListener('visibilitychange', refreshVisible)
 
     return () => {
-      live = false
+      mounted = false
+      deferred.current = null
+      unsubscribe()
+      window.clearTimeout(timer)
+      window.removeEventListener('focus', refreshVisible)
+      document.removeEventListener('visibilitychange', refreshVisible)
     }
-  }, [failedLoad, loaded, requested])
+  }, [failedLoad, requested])
 
-  return { loaded, sessions, setLocalSessions }
+  return { loaded, sessions, removeLocalSession }
 }
 
 function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
@@ -116,7 +203,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   // opens, so it reads every profile's archive only then: a deep archive is thousands of rows the
   // closed page never shows. Classic counts the archive in its fold's heading, so it reads on mount.
   const wantsList = archiveOpen || !redesign
-  const { loaded, sessions, setLocalSessions } = useArchivedSessions(wantsList, s.failedLoad)
+  const { loaded, sessions, removeLocalSession } = useArchivedSessions(wantsList, s.failedLoad)
   const loading = wantsList && !loaded
 
   const unarchive = useCallback(
@@ -127,7 +214,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       try {
         await setSessionArchived(session.id, false, sessionOwnerRouteFromRow(session) ?? session.profile)
         forgetArchivedSession(session.id, session)
-        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+        removeLocalSession(rowKey)
         // Surface it again in the sidebar without waiting for a full refresh, and
         // lift any optimistic eviction so the grouped tree shows it again too.
         untombstoneSessions([session.id, session._lineage_root_id], session)
@@ -140,7 +227,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s, setLocalSessions]
+    [removeLocalSession, s]
   )
 
   const remove = useCallback(
@@ -170,7 +257,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         // stored tip and the durable lineage root — the journal keys on the
         // stored id and the row may carry either.
         purgeInFlightTurnJournals([session.id, session._lineage_root_id])
-        setLocalSessions(prev => prev.filter(s => archivedSessionKey(s) !== rowKey))
+        removeLocalSession(rowKey)
         triggerHaptic('warning')
       } catch (err) {
         notifyError(err, s.deleteFailed)
@@ -178,7 +265,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
         setBusyKey(null)
       }
     },
-    [s, setLocalSessions]
+    [removeLocalSession, s]
   )
 
   const linkedSession = useDeepLinkHighlight({

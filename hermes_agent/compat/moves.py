@@ -121,7 +121,7 @@ MOVES: dict[str, str] = {
     "agent.compression_automation": "agent.compaction.compression_automation",
     "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
     "agent.context_compressor_handoff_drive": "agent.compaction.context_compressor_handoff_drive",
-    "agent.relay_compaction": "agent.compaction.relay_compaction",
+    "agent.relay_compaction": "agent.compaction.compaction_events",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
     "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",

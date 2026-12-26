@@ -98,7 +98,7 @@ async def test_media_download_from_loopback_plaintext_skips_the_installed_proxy(
 
 
 @pytest.mark.asyncio
-async def test_media_download_from_dotted_numeric_loopback_keeps_the_proxy_without_the_bearer(monkeypatch):
+async def test_media_download_from_dotted_numeric_loopback_sends_nothing(monkeypatch):
     # ``127.0.0.1.`` is a name for the resolver, not an IP literal: the installed proxy
     # still routes it, so the bearer must not go with it.
     proxy, proxy_port, via_proxy = await _capture_server(_BAD_GATEWAY)
@@ -114,7 +114,7 @@ async def test_media_download_from_dotted_numeric_loopback_keeps_the_proxy_witho
         connector.close()
 
     assert direct == []
-    assert len(via_proxy) == 1 and b"Authorization" not in via_proxy[0]
+    assert via_proxy == []  # not a re-host the bearer may reach, and not a public address either
 
 
 @pytest.mark.asyncio

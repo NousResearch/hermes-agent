@@ -7,6 +7,12 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 logger = logging.getLogger(__name__)
 
 
+def _is_web_url(url: str) -> bool:
+    """The wire names attachments by URL. Anything else (a bare path, ``file:``) must not stay in
+    ``media_urls``, where every later step reads an absolute path as a file already saved here."""
+    return url.lower().startswith(("http://", "https://"))
+
+
 async def localize_inbound_media(event, get_media_client) -> None:
     """Download connector re-hosted attachments to local temp paths — every NATIVE
     adapter presents inbound media as LOCAL FILE PATHS (vision/file tools consume
@@ -29,14 +35,14 @@ async def localize_inbound_media(event, get_media_client) -> None:
             if client is None:
                 # No connector origin to classify against: drop anything that could be
                 # a re-host (it would 401 downstream) rather than guess.
-                if "/relay/media/" not in url:
+                if "/relay/media/" not in url and _is_web_url(url):
                     localized.append((url, mime, name, inlined))
                 continue
             # The path is a random temp name; the original name rides beside it.
             got = await client.download_with_name(url, suggested_name=name or None)
             if got:
                 localized.append((got[0], mime, got[1], inlined))
-            elif not client.is_relay_media_url(url):
+            elif not client.is_relay_media_url(url) and _is_web_url(url):
                 # A public URL still has value as a URL; a dead re-host does not.
                 localized.append((url, mime, name, inlined))
         legacy_unflagged = not getattr(event, "media_text_inlined", None)

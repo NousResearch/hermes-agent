@@ -1376,11 +1376,12 @@ button.portal-section-title:hover {
   stroke-width: 1.5;
 }
 
-/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot. */
+/* HADESK-436: the caret flattens and flips vertically; it never rotates, spins or leaves its slot.
+   Omit permanent will-change: transform so idle sidebar carets do not promote sibling overlap layers;
+   useCaretFlip drives a WAAPI transform animation, which Chromium promotes while running. */
 .portal-caret-flip {
   display: inline-flex;
   transform-origin: center;
-  will-change: transform;
 }
 
 .portal-sidebar .portal-machine-row:focus-visible {

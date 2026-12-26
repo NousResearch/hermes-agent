@@ -554,8 +554,8 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
     if p in _TOOL_RESULT_MEDIA_PROVIDERS:
         return True
     if p in _GEMINI_PROVIDERS:
-        m = model.strip().lower() if isinstance(model, str) else ""
-        return any(tag in m for tag in ("gemini-3", "gemini-pro-3", "gemini-flash-3"))
+        from agent.gemini_model_family import gemini_supports_multimodal_tool_responses  # health: allow PLC0415 -- lazy import on Gemini check
+        return gemini_supports_multimodal_tool_responses(model)
     try:
         from providers import get_provider_profile
         profile = get_provider_profile(p)
@@ -714,6 +714,9 @@ async def _vision_analyze_native(
     or a JSON error string (the normal tool-result contract) on failure."""
     if not isinstance(image_url, str) or not image_url.strip():
         return tool_error("image_url is required", success=False)
+    from agent.file_safety import get_nt_namespace_error  # health: allow PLC0415 -- lazy import to avoid circular tool-load import
+    if nt_err := get_nt_namespace_error(image_url.strip(), verb="Read"):
+        return tool_error(nt_err, success=False)
     already_native = _native_turn_duplicate(image_url, region)
     if already_native is not None:
         return already_native
@@ -947,7 +950,7 @@ async def vision_analyze_tool(
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 
-def check_video_requirements() -> bool:
+def _has_aux_vision_client() -> bool:
     """True when ``call_llm(task="vision")`` could resolve a client.
 
     Mirrors its fallback chain: explicit ``auxiliary.vision.provider``, then auto (main
@@ -966,13 +969,21 @@ def check_video_requirements() -> bool:
         )
 
 
+def check_video_requirements() -> bool:
+    """Video/audio gate (``video_analyze``): native video/audio fast-path OR aux vision client."""
+    from tools.vision_tools_native_fast_path import (  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+        should_use_native_audio_fast_path,
+        should_use_native_video_fast_path,
+    )
+    return should_use_native_video_fast_path() or should_use_native_audio_fast_path() or _has_aux_vision_client()
+
+
 def check_vision_requirements() -> bool:
     """Image gate (``vision_analyze``): an aux vision client OR the native fast
     path. The handler attaches pixels straight to a vision-capable main model, so a main model on a
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
-    ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
-    return _should_use_native_vision_fast_path() or check_video_requirements()
+    return _should_use_native_vision_fast_path() or _has_aux_vision_client()
 
 
 from tools.registry import registry, tool_error
@@ -1151,24 +1162,35 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
 async def video_analyze_tool(
     video_url: str, user_prompt: str, model: str | None = None, task_id: Optional[str] = None) -> str:
     """Analyze a video via multimodal LLM. Returns JSON {success, analysis}."""
+    from tools.vision_tools_native_fast_path import (  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+        _read_and_encode_video_bounded,
+        materialize_media,
+    )
+
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
-        temp_video_path = await _materialize_video(video_url, task_id, temp_paths)
-        video_size_bytes = temp_video_path.stat().st_size
-        video_size_mb = video_size_bytes / (1024 * 1024)
-        logger.info("Video ready (%.1f MB)", video_size_mb)
+        temp_video_path = await materialize_media(video_url, task_id, temp_paths)
         detected_mime = _detect_video_mime_type(temp_video_path)
         if not detected_mime:
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
+        max_raw_bytes = ((_MAX_VIDEO_BASE64_BYTES - 64) * 3) // 4
+        video_size_bytes, video_data_url, err = await _run_encode_on_cpu_executor(
+            _read_and_encode_video_bounded,
+            temp_video_path,
+            detected_mime,
+            max_raw_bytes=max_raw_bytes,
+            max_base64_bytes=_MAX_VIDEO_BASE64_BYTES,
+            strict_container=False,
+            check_file_safety=temp_video_path not in temp_paths,
+            is_audio=False,
+        )
+        if err or not video_data_url:
+            raise ValueError(err or "Could not encode video file.")
+        video_size_mb = video_size_bytes / (1024 * 1024)
+        logger.info("Video ready (%.1f MB)", video_size_mb)
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
         if hosted := await analyze_video_via_hosted_read(temp_video_path, prompt, model):
             return hosted, None
-        video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
-        if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
-            raise ValueError(
-                f"Video too large for API: base64 payload is {len(video_data_url) / (1024 * 1024):.1f} MB "
-                f"(limit {_MAX_VIDEO_BASE64_BYTES / (1024 * 1024):.0f} MB). "
-                f"Compress or trim the video and retry.")
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
@@ -1187,11 +1209,12 @@ async def video_analyze_tool(
 VIDEO_ANALYZE_SCHEMA = {
     "name": "video_analyze",
     "description": (
-        "Analyze a video from a URL or local file path using a multimodal AI model. "
-        "Sends the video to a video-capable model (e.g. Gemini) for understanding. "
-        "Use this for video files — for images, use vision_analyze instead. "
-        "Supports mp4, webm, mov, avi, mkv, mpeg formats. "
-        "Note: large videos (>20 MB) may be slow; max ~50 MB."
+        "Analyze a video or audio file from a URL or local file path using a multimodal AI model. "
+        "Sends the video or audio directly to a multimodal model (e.g. Gemini) for understanding — "
+        "pass audio files directly without converting or wrapping them into video. "
+        "Use this for video and audio files — for images, use vision_analyze instead. "
+        "Supports video (mp4, webm, mov, avi, mkv, mpeg) and audio (mp3, wav, ogg, opus, flac, aac, m4a, aiff) formats. "
+        "Note: large files (>20 MB) may be slow; max ~50 MB."
     ),
     "parameters": {
         "type": "object",
@@ -1210,14 +1233,9 @@ VIDEO_ANALYZE_SCHEMA = {
 }
 
 
-def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
-    video_url, question = args.get("video_url", ""), args.get("question", "")
-    full_prompt = (
-        "Fully describe and explain everything happening in this video, "
-        "including visual content, motion, audio cues, text overlays, and scene "
-        f"transitions. Then answer the following question:\n\n{question}")
-    model = _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
-    return video_analyze_tool(video_url, full_prompt, model, task_id=kw.get("task_id"))
+def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[Any]:
+    from tools.vision_tools_native_fast_path import handle_video_analyze  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+    return handle_video_analyze(args, **kw)
 
 
 registry.register(

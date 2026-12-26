@@ -86,15 +86,19 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
     thread channels store ``chat_id == thread_id``); none → None. An unfiltered scan returned
     the newest-started room of a threaded chat instead. Every probe runs against state.db
     before the sessions.json fallback, so a stale JSON entry never beats a live row.
+
+    A platform may declare alternate spellings of one chat id (``chat_id_variants_fn``): each
+    spelling takes the same probes, the raw id first, so exact matches keep winning.
     """
-    probes = (str(thread_id),) if thread_id is not None else ("1", "", str(chat_id))
+    forms = _chat_id_forms(platform, chat_id)
     try:
         from persistence_assembly import open_persistence, profile_scope
         with open_persistence(profile_scope()) as store:
-            for probe in probes:
-                session_id = store.routing.session_for_origin(platform=platform, chat_id=chat_id, thread_id=probe, user_id=user_id)
-                if session_id:
-                    return str(session_id)
+            for cid in forms:
+                for probe in _thread_probes(thread_id, cid):
+                    session_id = store.routing.session_for_origin(platform=platform, chat_id=cid, thread_id=probe, user_id=user_id)
+                    if session_id:
+                        return str(session_id)
     except Exception as e:
         logger.debug("Mirror state.db session lookup failed: %s", e)
 
@@ -105,11 +109,41 @@ def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = Non
         data = json.loads(sessions_index.read_text(encoding="utf-8-sig"))
     except Exception:
         return None
-    for probe in probes:
-        session_id = _find_in_sessions_index(data, platform, chat_id, probe, user_id)
-        if session_id:
-            return session_id
+    for cid in forms:
+        for probe in _thread_probes(thread_id, cid):
+            session_id = _find_in_sessions_index(data, platform, cid, probe, user_id)
+            if session_id:
+                return session_id
     return None
+
+
+def _thread_probes(thread_id: Optional[str], chat_id: str) -> tuple[str, ...]:
+    """Thread probes for one chat-id spelling: the explicit thread, else the General room
+    (thread "1"), the flat session (""), then a thread keyed on its own id (Discord thread
+    channels store ``chat_id == thread_id``)."""
+    return (str(thread_id),) if thread_id is not None else ("1", "", chat_id)
+
+
+def _chat_id_forms(platform: str, chat_id: str) -> list[str]:
+    """``[chat_id, *variants]`` — spellings of one conversation that the platform declares.
+
+    iMessage DMs are keyed ``any;-;+E.164`` inbound (the session identity) while operator-written
+    targets carry the bare ``+E.164`` the sidecar accepts for sends; an exact-match lookup on the
+    other spelling drops the delivery mirror and the reply loses its context. Platforms without
+    the hook yield one form, so every pre-existing lookup is unchanged.
+    """
+    forms = [str(chat_id)]
+    try:
+        from gateway.platform_registry import platform_registry
+        entry = platform_registry.get(platform)
+        variants_fn = getattr(entry, "chat_id_variants_fn", None) if entry is not None else None
+        for variant in variants_fn(chat_id) if variants_fn else ():
+            variant = str(variant)
+            if variant and variant not in forms:
+                forms.append(variant)
+    except Exception:
+        logger.debug("Mirror chat-id variant lookup failed for platform %s", platform, exc_info=True)
+    return forms
 
 
 def _find_in_sessions_index(data: dict, platform: str, chat_id: str, thread_id: str,

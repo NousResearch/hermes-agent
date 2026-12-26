@@ -1,0 +1,27 @@
+name: cartesia-voice
+title: Cartesia Voice (Sonic TTS & Ink STT)
+repo: https://github.com/UtkarshDixit-py/hermes-cartesia-voice-plugin
+sha: f8940cdb40ea0b65c3675c6b467193c2353286ed
+description: >-
+  Cartesia Sonic text-to-speech (tts.provider: cartesia) with 24 kHz raw PCM streaming and voice-bubble
+  support, plus Cartesia Ink speech-to-text (stt.provider: cartesia) with batch file transcription and
+  16 kHz live WebSocket streaming, and a 'hermes cartesia voices' CLI command.
+  Disclosure — sends text to https://api.cartesia.ai/tts/bytes, audio files to https://api.cartesia.ai/stt,
+  live 16 kHz PCM microphone frames to wss://api.cartesia.ai/stt/websocket, and voice-list queries (only on
+  'hermes cartesia voices') to https://api.cartesia.ai/voices. Reads CARTESIA_API_KEY exclusively through
+  Hermes profile secrets (services.secrets); never reads os.environ or credential files. No subprocesses,
+  background daemons, telemetry, or writes outside the requested TTS output_path.
+maintainer: UtkarshDixit-py
+tier: community
+category: voice
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/UtkarshDixit-py/hermes-cartesia-voice-plugin#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CARTESIA_API_KEY

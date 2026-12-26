@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
+import { Session } from 'node:inspector/promises'
+import { setImmediate } from 'node:timers/promises'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { clearTranscriptTailPaging } from '@/store/transcript-tail'
 import { deferred } from '@/test/deferred'
+import type { SessionMessagesResponse } from '@/types/hermes'
 
 vi.mock('@/lib/gateway-rpc', () => ({ isMissingRestEndpoint: () => false }))
-vi.mock('@/store/transcript-tail', () => ({
-  pageHonorsLatestOrder: () => true,
-  recordTranscriptTail: vi.fn()
-}))
 vi.mock('./client', () => ({
   ambientOwnerConnectionId: vi.fn(() => 'local'),
   capabilityScoped: vi.fn((scope: unknown) => (scope && typeof scope === 'object' ? scope : {})),
@@ -33,13 +34,14 @@ const response = (sessionId = 'sess-cache') =>
   }) as never
 
 beforeEach(() => {
-  vi.useFakeTimers({ now: 1_000 })
+  vi.useFakeTimers({ now: 1_000, toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   clearLatestSessionMessagesPrefetch()
   hermesApi.mockReset()
 })
 
 afterEach(() => {
   clearLatestSessionMessagesPrefetch()
+  clearTranscriptTailPaging()
   vi.useRealTimers()
 })
 
@@ -66,11 +68,64 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
   it('hands a settled click prefetch to exactly one resume', async () => {
     hermesApi.mockResolvedValue(response())
     await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    await vi.advanceTimersByTimeAsync(1_999)
     await getLatestSessionMessages('sess-cache', undefined, { handoff: 'consume' })
     expect(hermesApi).toHaveBeenCalledTimes(1)
 
     await getLatestSessionMessages('sess-cache', undefined, { handoff: 'consume' })
     expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases unclaimed transcript rows after the handoff window while idle', async () => {
+    // Click through three cold sessions before their route resumes claim the
+    // reads, then land in a fourth session. Each abandoned page has 24 turns.
+    async function seed(id: string): Promise<WeakRef<SessionMessagesResponse['messages'][number]>[]> {
+      const messages = Array.from({ length: 48 }, (_, index) => ({
+        content:
+          index % 2 ? `Response ${id}/${index}:\n${'A line of report output.\n'.repeat(160)}` : `Prompt ${index}`,
+        id: index + 1,
+        role: index % 2 ? 'assistant' : 'user',
+        timestamp: index + 1
+      }))
+
+      hermesApi.mockResolvedValueOnce({
+        messages,
+        pagination: {
+          has_more: false,
+          limit: 120,
+          next_cursor: null,
+          offset: 0,
+          order: 'latest',
+          returned: messages.length
+        },
+        session_id: id
+      })
+      const page = await getLatestSessionMessages(id, 'default', { handoff: 'seed' })
+      return page.messages.map(row => new WeakRef(row))
+    }
+
+    const rows = (await Promise.all(['first', 'second', 'third'].map(seed))).flat()
+    hermesApi.mockResolvedValueOnce(response('landed'))
+    await getLatestSessionMessages('landed', 'default', { handoff: 'consume' })
+    // The test transport must not keep the response promises alive itself.
+    hermesApi.mockClear()
+
+    const inspector = new Session()
+    inspector.connect()
+    try {
+      const retainedRows = async () => {
+        // WeakRef targets are kept alive until the end of the current JS job.
+        await setImmediate()
+        await inspector.post('HeapProfiler.collectGarbage')
+        return rows.filter(row => row.deref() !== undefined).length
+      }
+
+      expect(await retainedRows()).toBe(144)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(await retainedRows()).toBe(0)
+    } finally {
+      inspector.disconnect()
+    }
   })
 
   it('consumes an in-flight seed so a third read goes to the network', async () => {
@@ -136,8 +191,14 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
   it('clears settled handoffs on reset', async () => {
     hermesApi.mockResolvedValue(response())
     await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    await vi.advanceTimersByTimeAsync(1_000)
     clearLatestSessionMessagesPrefetch()
     await getLatestSessionMessages('sess-cache', undefined, { handoff: 'consume' })
     expect(hermesApi).toHaveBeenCalledTimes(2)
+
+    const newSeed = await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await getLatestSessionMessages('sess-cache', undefined, { handoff: 'consume' })).toBe(newSeed)
+    expect(hermesApi).toHaveBeenCalledTimes(3)
   })
 })

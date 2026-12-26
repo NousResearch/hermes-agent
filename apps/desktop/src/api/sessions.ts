@@ -1,11 +1,7 @@
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
-import {
-  pageHonorsLatestOrder,
-  recordTranscriptTail,
-  type TranscriptTailCaptureSink
-} from '@/store/transcript-tail'
+import { pageHonorsLatestOrder, recordTranscriptTail, type TranscriptTailCaptureSink } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
   ProjectMembershipEdit,
@@ -800,27 +796,42 @@ const LATEST_MESSAGES_HANDOFF_TTL_MS = 2_000
 const LATEST_MESSAGES_PREFETCH_MAX = 8
 
 interface LatestMessagesPrefetchEntry {
-  at: number
+  expiryTimer?: ReturnType<typeof setTimeout>
   handoff: boolean
   promise: Promise<SessionMessagesResponse>
-  settled: boolean
+  settledAt?: number
 }
 
 const latestMessagesPrefetch = new Map<string, LatestMessagesPrefetchEntry>()
 
-function latestMessagesPrefetchKey(
-  connectionId: string,
-  profile: string,
-  id: string,
-  passive: boolean
-): string {
+function latestMessagesPrefetchKey(connectionId: string, profile: string, id: string, passive: boolean): string {
   return JSON.stringify([connectionId, profile, id, passive])
 }
 
+function dropLatestMessagesPrefetch(key: string): void {
+  clearTimeout(latestMessagesPrefetch.get(key)?.expiryTimer)
+  latestMessagesPrefetch.delete(key)
+}
+
+function settleLatestMessagesPrefetch(key: string, entry: LatestMessagesPrefetchEntry): void {
+  if (latestMessagesPrefetch.get(key) !== entry) {
+    return // Reset or evicted while the request was in flight.
+  }
+  if (!entry.handoff) {
+    dropLatestMessagesPrefetch(key)
+    return
+  }
+  entry.settledAt = Date.now()
+  // An abandoned click may be the last read for hours. Don't keep the page
+  // reachable from its resolved promise until the next session switch.
+  entry.expiryTimer = setTimeout(() => dropLatestMessagesPrefetch(key), LATEST_MESSAGES_HANDOFF_TTL_MS)
+}
+
 function pruneLatestMessagesPrefetch(now: number): void {
+  // Keep the lookup fence: a hidden renderer's timers can fire late.
   for (const [key, entry] of latestMessagesPrefetch) {
-    if (entry.settled && now - entry.at > LATEST_MESSAGES_HANDOFF_TTL_MS) {
-      latestMessagesPrefetch.delete(key)
+    if (entry.settledAt !== undefined && now - entry.settledAt >= LATEST_MESSAGES_HANDOFF_TTL_MS) {
+      dropLatestMessagesPrefetch(key)
     }
   }
 
@@ -831,14 +842,16 @@ function pruneLatestMessagesPrefetch(now: number): void {
       break
     }
 
-    latestMessagesPrefetch.delete(oldest)
+    dropLatestMessagesPrefetch(oldest)
   }
 }
 
 /** Test/reset seam (also used by gateway teardown): forget every coalesced
  *  in-flight or settled click-prefetch handoff. */
 export function clearLatestSessionMessagesPrefetch(): void {
-  latestMessagesPrefetch.clear()
+  for (const key of latestMessagesPrefetch.keys()) {
+    dropLatestMessagesPrefetch(key)
+  }
 }
 
 export function getLatestSessionMessages(
@@ -906,7 +919,7 @@ export function getLatestSessionMessages(
     const cached = latestMessagesPrefetch.get(prefetchKey)
 
     if (cached) {
-      if (!cached.settled) {
+      if (cached.settledAt === undefined) {
         // Even an in-flight join consumes the seed: once this promise settles
         // the entry must disappear, so a later read goes to the network.
         if (handoff === 'consume') {
@@ -916,9 +929,8 @@ export function getLatestSessionMessages(
         return cached.promise
       }
 
-      if (handoff === 'consume' && cached.handoff) {
-        latestMessagesPrefetch.delete(prefetchKey)
-
+      dropLatestMessagesPrefetch(prefetchKey)
+      if (handoff === 'consume') {
         return cached.promise
       }
     }
@@ -960,29 +972,18 @@ export function getLatestSessionMessages(
   }
 
   const entry: LatestMessagesPrefetchEntry = {
-    at: Date.now(),
     handoff: handoff === 'seed',
-    promise: request,
-    settled: false
+    promise: request
   }
 
   latestMessagesPrefetch.set(prefetchKey, entry)
-  pruneLatestMessagesPrefetch(entry.at)
+  pruneLatestMessagesPrefetch(Date.now())
 
   request.then(
+    () => settleLatestMessagesPrefetch(prefetchKey, entry),
     () => {
-      // Only a click-time handoff stays adoptable after settling; a normal
-      // read must never be served stale to the next sequential caller.
-      entry.settled = true
-      entry.at = Date.now()
-
-      if (!entry.handoff && latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
-        latestMessagesPrefetch.delete(prefetchKey)
-      }
-    },
-    () => {
-      if (latestMessagesPrefetch.get(prefetchKey)?.promise === request) {
-        latestMessagesPrefetch.delete(prefetchKey)
+      if (latestMessagesPrefetch.get(prefetchKey) === entry) {
+        dropLatestMessagesPrefetch(prefetchKey)
       }
     }
   )

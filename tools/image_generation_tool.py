@@ -655,9 +655,11 @@ def _dispatch_to_plugin_provider(
         return None
     try:
         provider = _get_plugin_provider(configured)
-    except Exception as exc:
-        logger.debug("image_gen plugin dispatch skipped: %s", exc)
-        return None
+    except Exception:
+        logger.debug("Failed to load image_gen provider '%s'", configured, exc_info=True)
+        return _provider_error(
+            f"Could not load configured image provider '{configured}'. No fallback was attempted. "
+            "Check the plugin with `hermes plugins list`.", "provider_unavailable")
     if provider is None:
         # Long-lived sessions may have discovered plugins before a bundled backend
         # was patched in or config changed: retry once with a forced refresh.

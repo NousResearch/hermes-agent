@@ -1,6 +1,8 @@
-import { fileUrlToNativePath } from '../../shared/src/file-url'
+import { fileUrlToNativePath, isRootedPosixPath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
+import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { isMissingFileError } from './hardening'
 import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
 
@@ -19,6 +21,9 @@ const STREAMABLE_MEDIA_EXTENSIONS = [
 ] as const
 
 const FORWARDED_MEDIA_REQUEST_HEADERS = ['accept', 'if-modified-since', 'if-none-match', 'if-range', 'range'] as const
+
+// A scheme or drive, a root, or a home prefix: resolvable without a session.
+const ABSOLUTE_PATH_RE = /^(?:[a-z][a-z\d+.-]*:|[\\/~])/i
 
 export const MEDIA_PROTOCOL = 'hermes-media'
 
@@ -113,8 +118,12 @@ function mediaFileUrlPath(fileUrl: string): null | string {
   return fileUrlToNativePath(fileUrl.replace(/%(?![0-9a-f]{2})/gi, '%25'))
 }
 
+function nativeMediaPath(filePath: string): null | string {
+  return /^file:/i.test(filePath) ? mediaFileUrlPath(filePath) : filePath
+}
+
 export function isStreamableMediaPath(filePath: string): boolean {
-  const mediaPath = /^file:/i.test(filePath) ? mediaFileUrlPath(filePath) : filePath
+  const mediaPath = nativeMediaPath(filePath)
 
   if (mediaPath === null) {
     return false
@@ -176,6 +185,31 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
   return url.toString()
 }
 
+/** The gateway request for a clip, naming the profile and chat that own it. */
+function clipEndpoint(connection: MediaRemoteConnection, target: MediaProtocolTarget): string {
+  const onThisMachine = connection.mode !== 'remote'
+
+  // A `local` owner names its chat for its own gateway. An SSH/URL override may not know that chat
+  // and would refuse the clip, so there only a session-relative path still names it.
+  const namesSession =
+    onThisMachine || target.connectionId !== LOCAL_CONNECTION_ID || !ABSOLUTE_PATH_RE.test(target.filePath)
+
+  return remoteMediaEndpoint(
+    connection.baseUrl,
+    target.filePath,
+    // Shared backends serve every profile, so the clip names its owner's profile per request.
+    onThisMachine || connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
+    namesSession ? target.sessionId : undefined
+  )
+}
+
+/** Whether only the local gateway can have a clip this disk does not: a Docker agent's container path
+ *  (`/workspace/…`), which the gateway maps to the chat's sandbox (#174094). A refused read or a
+ *  network share is not one. */
+function isSandboxClip(target: MediaProtocolTarget, nativePath: null | string, error: unknown): boolean {
+  return Boolean(target.sessionId && nativePath && isRootedPosixPath(nativePath) && isMissingFileError(error))
+}
+
 export function createMediaProtocolHandler(dependencies: MediaProtocolDependencies) {
   return async (request: Pick<Request, 'headers' | 'method' | 'url'>): Promise<Response> => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -200,25 +234,28 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
     const headers = mediaRequestHeaders(request.headers)
 
-    const streamLocal = async (): Promise<Response> => {
-      // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
-      const filePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
+    // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
+    const nativePath = nativeMediaPath(target.filePath)
 
+    // Null when the local gateway must be asked. Disk first, so a real host file still wins.
+    const streamLocal = async (): Promise<null | Response> => {
       try {
-        const resolvedPath = await dependencies.resolveLocalFile(filePath ?? '')
+        const resolvedPath = await dependencies.resolveLocalFile(nativePath ?? '')
 
         if (!isStreamableMediaPath(resolvedPath)) {
           return new Response('Unsupported media type', { status: 415 })
         }
 
         return await dependencies.fetchLocal(resolvedPath, headers, method)
-      } catch {
-        return new Response('Media not found', { status: 404 })
+      } catch (error) {
+        return isSandboxClip(target, nativePath, error) ? null : new Response('Media not found', { status: 404 })
       }
     }
 
-    if (target.mode === 'stream') {
-      return streamLocal()
+    const local = target.mode === 'stream' ? await streamLocal() : null
+
+    if (local) {
+      return local
     }
 
     try {
@@ -229,17 +266,15 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
       // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
       // resolves to this machine reads the clip from local disk.
-      if (connection.mode !== 'remote') {
-        return await streamLocal()
+      if (connection.mode !== 'remote' && target.mode !== 'stream') {
+        const response = await streamLocal()
+
+        if (response) {
+          return response
+        }
       }
 
-      // Shared backends serve every profile, so the clip names its owner's profile per request.
-      const endpoint = remoteMediaEndpoint(
-        connection.baseUrl,
-        target.filePath,
-        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
-        target.sessionId
-      )
+      const endpoint = clipEndpoint(connection, target)
 
       // The gateway's configured extra headers (access-proxy gates) travel on
       // every remote request; forwarded range/cache negotiation headers win.

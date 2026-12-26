@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
+import { resolveAgentHostPath } from '@/lib/agent-path'
 import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
@@ -16,7 +17,11 @@ import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/
  * Download, and a bridge-less dev server can't classify. */
 type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: 'missing' } | null
 
-async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
+async function classifyLocalTarget(
+  rawTarget: string,
+  cwd: string | null | undefined,
+  sessionId: string
+): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
   // Only the Electron host's filesystem is knowable here; a remote backend's
@@ -36,7 +41,10 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
     }
 
     if (resolved.previewKind === 'missing') {
-      return { type: 'missing' }
+      // A docker agent's container path: the gateway knows the host file behind it (#143098).
+      const hostPath = await resolveAgentHostPath(rawTarget, { sessionId })
+
+      return hostPath ? { path: hostPath, type: 'file' } : { type: 'missing' }
     }
 
     if (resolved.previewKind === 'directory' && resolved.path) {
@@ -99,7 +107,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     let current = true
     setLocalTarget(null)
 
-    void classifyLocalTarget(target, cwd).then(state => {
+    void classifyLocalTarget(target, cwd, sessionId).then(state => {
       if (current) {
         setLocalTarget(state)
       }
@@ -108,7 +116,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [cwd, sessionId, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {

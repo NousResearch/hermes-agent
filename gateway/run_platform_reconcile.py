@@ -1305,6 +1305,7 @@ def reconcile_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):
 def _recover_beside_start() -> asyncio.Future:
     """The left-core / catalog plugin recovery for the homes the runner loads first, on its own thread."""
     from agent.memory_provider import spawn_context_thread
+    from gateway.run_catalog_recovery import start_recovery
     from gateway.run_startup import recover_left_core_at_gateway_start
     loop = asyncio.get_running_loop()
     future = loop.create_future()
@@ -1315,7 +1316,8 @@ def _recover_beside_start() -> asyncio.Future:
 
     def _run() -> None:
         try:
-            outcome, error = recover_left_core_at_gateway_start(), None
+            with start_recovery():
+                outcome, error = recover_left_core_at_gateway_start(), None
         except Exception as exc:  # health: allow BLE001 -- handed to the awaiting start, never lost
             outcome, error = None, exc
         if not loop.is_closed():

@@ -1,25 +1,26 @@
 name: smart-dictation
 title: Smart Dictation
 repo: https://github.com/metamindedu/hermes-smart-dictation
-sha: 875fdb995283bfc10953800cc396d6ed5c81d074
-version: "0.5.3"
-description: Local dictation with opt-in proofreading, contextual review, and read-only profile registration checks.
+sha: da5674c2413fe652ab7ac34d499c49a61feac104
+version: "0.6.0"
+description: Dictation and draft review with optional correction on local Desktop and opt-in contextual dictation for registered Hermes Cloud connections.
 maintainer: metamindedu
 tier: community
 category: desktop
 requires_hermes: ">=1.0.4"
 screenshots:
-  - https://raw.githubusercontent.com/metamindedu/hermes-smart-dictation/875fdb995283bfc10953800cc396d6ed5c81d074/docs/images/smart-dictation.png
+  - https://raw.githubusercontent.com/metamindedu/hermes-smart-dictation/da5674c2413fe652ab7ac34d499c49a61feac104/docs/images/smart-dictation.png
 readme: true
 platforms: [linux, macos, windows]
 onboarding: false
 known_issues:
-  - On supported decoder platforms v0.5.3 pins PyAV 18.1.1 instead of the withdrawn 18.1.0. Existing processes need to load the updated dependency before using the new decoder.
-  - Requires configured local faster-whisper and cached model weights. No automatic model download or cloud-STT fallback.
+  - Supports NumPy 2.5.4 and 2.5.5 on supported decoder platforms. PyAV stays at 18.1.1. The Windows Desktop Cloud workflow was tested offline against Hermes 1.0.8 sources; it requires session-aware composer and Cloud registry support.
+  - Requires faster-whisper and cached weights on the selected backend. No automatic model download or cloud-STT fallback.
   - Common Contextual mode is a UI preference, not backend activation. Registration checks are read-only and may connect to selected local backends; unsupported or unavailable backends remain unverified. Package activation and STT provider selection are per profile. No automatic enrollment; the copy-only guide never activates or sends anything.
   - Native correction is profile-wide. A default ON preference cannot authorize execution without recorded consent; explicit OFF is preserved. Text may go to the configured auxiliary model under Hermes' normal cost, recovery and logging policies. The registration check does not test inference or prove tool-free execution.
   - Native inherits core insertion and undo, not Contextual draft/session fences or successful raw/corrected comparison. Enabled correction failure inserts a warning plus the entire original transcript.
-  - Contextual requires a local route and sends transcript and explicitly selected reference context to its correction route. Local decoding means the selected Hermes backend host.
+  - Contextual supports local connections and registered Hermes Cloud machines, not arbitrary remote or SSH routes. Install matching Desktop and Cloud profile components. Cloud requires the smart_dictation provider, an explicit supported language, cached model, active correction task, separate Native correction consent and an explicit per-profile Contextual choice.
+  - For Cloud, review the destination in a saved chat and allow use in that view. Audio is uploaded to the Cloud agent for transcription. The transcript and selected references may go to an external correction model under normal Hermes billing, recovery and logging policies. Cancelling cannot recall transmitted data. When title lookup is enabled the Hermes metadata response may also contain a cached system prompt. The plugin only takes the title from it. The built-in microphone remains separate.
   - Local decoder excludes Windows ARM64 and Intel macOS. Model and reasoning-effort assignments use native Hermes settings; select the intended profile and save targets.
 capabilities:
   provides_tools: []

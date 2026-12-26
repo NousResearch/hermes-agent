@@ -1,7 +1,7 @@
 // Importing the apps barrel registers the reference widget apps at startup.
 import '../sdk/apps/index.js'
 
-import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
+import { AlternateScreen, Box, InputGate, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 
@@ -9,7 +9,7 @@ import { cancelBacktrackPrime } from '../app/backtrackStore.js'
 import { useGateway } from '../app/gatewayContext.js'
 import { $inputSelection } from '../app/inputSelectionStore.js'
 import type { AppLayoutProps } from '../app/interfaces.js'
-import { $isBlocked, $overlayState, patchOverlayState } from '../app/overlayStore.js'
+import { $isBlocked, $overlayState, agentsOwnInput, patchOverlayState } from '../app/overlayStore.js'
 import { $petBox } from '../app/petFlashStore.js'
 import { $uiState } from '../app/uiStore.js'
 import { usePet } from '../app/usePet.js'
@@ -726,24 +726,31 @@ export const AppLayout = memo(function AppLayout({
           {!overlay.agents && !overlay.journey && <AmbientRail side="right" />}
         </Box>
 
+        {/* The agents overlay hides the prompt and keeps it mounted: selection and draft survive. */}
+        {!overlay.journey && (
+          <InputGate.Provider value={() => agentsOwnInput(overlay.agents)}>
+            <Box display={overlay.agents ? 'none' : 'flex'} flexDirection="column" flexShrink={0}>
+              <PerfPane id="prompt">
+                <PromptZone
+                  cols={composer.cols}
+                  onApprovalChoice={actions.answerApproval}
+                  onApprovalTell={actions.answerApprovalTell}
+                  onApprovalType={text => composer.updateInput(value => value + text)}
+                  onClarifyCancel={actions.cancelClarify}
+                  onClarifyQuestionAnswer={actions.answerClarifyQuestion}
+                  onSecretSubmit={actions.answerSecret}
+                  onSudoSubmit={actions.answerSudo}
+                  onVaultCodeSubmit={actions.answerVaultCode}
+                  onVaultSaveLoginSubmit={actions.answerVaultSaveLogin}
+                  onVaultUnlockSubmit={actions.answerVaultUnlock}
+                />
+              </PerfPane>
+            </Box>
+          </InputGate.Provider>
+        )}
+
         {!overlay.agents && !overlay.journey && (
           <>
-            <PerfPane id="prompt">
-              <PromptZone
-                cols={composer.cols}
-                onApprovalChoice={actions.answerApproval}
-                onApprovalTell={actions.answerApprovalTell}
-                onApprovalType={text => composer.updateInput(value => value + text)}
-                onClarifyCancel={actions.cancelClarify}
-                onClarifyQuestionAnswer={actions.answerClarifyQuestion}
-                onSecretSubmit={actions.answerSecret}
-                onSudoSubmit={actions.answerSudo}
-                onVaultCodeSubmit={actions.answerVaultCode}
-                onVaultSaveLoginSubmit={actions.answerVaultSaveLogin}
-                onVaultUnlockSubmit={actions.answerVaultUnlock}
-              />
-            </PerfPane>
-
             <PerfPane id="composer">
               <ComposerPane
                 actions={actions}

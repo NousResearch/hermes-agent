@@ -82,6 +82,9 @@ export const $writingPastCard = computed(
   (overlay, composing) => composing && overlay.approval?.optional === true
 )
 
+/** Within one input batch, `rendered` lags an open and the store leads a close: either blocks. */
+export const agentsOwnInput = (rendered: boolean) => rendered || $overlayState.get().agents
+
 export const $isBlocked = computed([$overlayState, $writingPastCard], (overlay, writing) =>
   BLOCKING_KEYS.some(key => Boolean(overlay[key]) && !(writing && key === 'approval'))
 )

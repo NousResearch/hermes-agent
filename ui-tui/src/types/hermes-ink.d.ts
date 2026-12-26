@@ -31,6 +31,7 @@ declare module '@hermes/ink' {
     readonly isControlChord: boolean
     readonly key: Key
     readonly keypress: { readonly isPasted?: boolean; readonly name?: string; readonly raw?: string }
+    readonly stopImmediatePropagation: () => void
   }
 
   export type InputHandler = (input: string, key: Key, event: InputEvent) => void
@@ -150,6 +151,7 @@ declare module '@hermes/ink' {
   export type RunExternalProcess = () => Promise<void>
   export function useExternalProcess(): (run: RunExternalProcess) => Promise<void>
   export function withInkSuspended(run: RunExternalProcess): Promise<void>
+  export const InputGate: React.Context<() => boolean>
   export function useInput(handler: InputHandler, options?: { readonly isActive?: boolean }): void
   export function useSelection(): {
     readonly copySelection: () => Promise<string>

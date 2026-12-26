@@ -32,11 +32,12 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
     """The panel for ``state`` in ``available`` terminal rows. Title + body + choices always render;
     the description sits last and takes only the rows left over."""
     from cli import _panel_box_width, _wrap_panel_text_keep_ws
+    from hermes_cli.cli_render import _clip_cells
     wrap = _wrap_panel_text_keep_ws
     card = approval_card(state.get("kind"))
     command, description = card.subject(state["command"], state["description"])
     jobs = state.get("jobs")
-    title = t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)
+    title = state.get("title") or t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)
     if jobs:
         return _batch_layout(state, available, card, title)
     choices = state["choices"]
@@ -49,6 +50,7 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
         preview_lines.extend(wrap(f"{prefix}{card.choice_label(choice)}", 60, subsequent_indent="  "))
     box_width = _panel_box_width(title, preview_lines)
     inner_text_width = max(8, box_width - 2)
+    title = _clip_cells(title, inner_text_width)  # a caller's title can outgrow a narrow panel: keep it on one row
 
     cmd_wrapped = wrap(command, inner_text_width)
     if not state.get("show_full", False) and "view" in choices and len(cmd_wrapped) > 4:

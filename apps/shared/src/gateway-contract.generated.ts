@@ -5856,6 +5856,7 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  title?: string | null
   approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
   optional?: boolean | null
   edit?: Record<string, unknown> | null

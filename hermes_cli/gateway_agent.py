@@ -1432,6 +1432,8 @@ class GatewayAgent:
             # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
             kind = payload.get("approval_kind")
             extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("title") and callback_accepts(callback, "title"):  # else the panel titles it by kind
+                extra["title"] = payload["title"]
             if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
                 extra["jobs"] = payload["jobs"]
             if payload.get("why") and callback_accepts(callback, "why"):

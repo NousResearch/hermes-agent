@@ -1891,6 +1891,7 @@ export const ChatBar = memo(function ChatBar({
                       guidedChat={guidedChat}
                       hasComposerPayload={hasComposerPayload}
                       input={input}
+                      landing={Boolean(landing)}
                       model={state.model}
                       onEndConversation={endConversation}
                       onInsertText={insertText}

@@ -265,7 +265,8 @@ function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs
 }
 
 /** Append a visible user bubble when a peer client (e.g. Mobile) starts a turn on a session
- *  already open here. No-op when this window already holds the optimistic/queued prompt bubble. */
+ *  already open here, or a message queued here runs. No-op when this window already holds its bubble.
+ *  A deferred prompt is drawn too when the start names its text: settle replaces it with the stored row. */
 function appendPeerUserPrompt(
   messages: ChatMessage[],
   payload: GatewayEventPayload | undefined,
@@ -274,7 +275,7 @@ function appendPeerUserPrompt(
   turnId: string,
   occurredAt: number
 ): ChatMessage[] {
-  if (!payload || payload.display_kind || payload.user_prompt_deferred || alreadyHasPrompt) {
+  if (!payload || payload.display_kind || alreadyHasPrompt) {
     return messages
   }
 

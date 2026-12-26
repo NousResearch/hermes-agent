@@ -442,7 +442,7 @@ def _write_multiplex_flag(default_home: Path, value: bool) -> None:
 # --------------------------------------------------------------------------- preflight checks
 
 
-def _profile_gateway_config(home: Path):
+def _profile_gateway_config(home: Path, *, discover_plugins: Optional[bool] = None):
     """This profile's ``GatewayConfig`` read exactly the way the multiplexer reads it: under the
     profile's own secret scope with multiplexing active, so a missing token stays missing instead of
     borrowing the CLI process's ``os.environ`` (which holds the launch profile's ``.env``).
@@ -452,12 +452,20 @@ def _profile_gateway_config(home: Path):
     whose ``register()`` would otherwise run in the live gateway on every boot (#123386). Only its
     plugin-defined platforms fall out of the guard — their credentials cannot be evaluated without
     importing the plugin; builtin bot tokens still collide.
+
+    ``discover_plugins=False`` reads ANY profile without discovering its plugins — the read the
+    diagnostics want (``duplicate_credential_findings`` for ``doctor`` and ``gateway status``):
+    discovery costs seconds per profile on every such command (#172808) and only plugin-defined
+    platform credentials need it, the same trade-off the PARKED rule above makes. ``None`` keeps
+    that rule; the migration preflight (``_load_profile_configs``) keeps full discovery.
     """
     from gateway.config import load_gateway_config
     from gateway.run import _profile_runtime_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
     from hermes_cli.profiles import profile_is_parked
-    scope = suppress_plugin_discovery() if profile_is_parked(home) else contextlib.nullcontext()
+    if discover_plugins is None:
+        discover_plugins = not profile_is_parked(home)
+    scope = suppress_plugin_discovery() if not discover_plugins else contextlib.nullcontext()
     with _profile_runtime_scope(home), scope:
         return load_gateway_config()
 
@@ -556,13 +564,17 @@ def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optiona
 def duplicate_credential_findings() -> list[str]:
     """The preflight's duplicate-credential check read straight from the local profile homes, for
     diagnostics that have no migration plan (doctor, gateway status). A profile whose gateway config
-    does not load is skipped here — ``build_migration_plan`` reports that one as its own blocker."""
+    does not load is skipped here — ``build_migration_plan`` reports that one as its own blocker.
+    Profiles are read without plugin discovery (#172808: seconds per profile on every ``doctor``
+    and ``gateway status`` otherwise): plugin-defined platforms fall out of this diagnostic exactly
+    as for a PARKED profile — builtin bot tokens still collide — and the migration preflight keeps
+    full discovery."""
     configs: list[tuple[str, object]] = []
     homes = dict(_profile_homes())
     with _multiplex_read_mode():
         for name, home in homes.items():
             with contextlib.suppress(Exception):
-                configs.append((name, _profile_gateway_config(home)))
+                configs.append((name, _profile_gateway_config(home, discover_plugins=False)))
     return duplicate_credential_lines(configs, homes)
 
 

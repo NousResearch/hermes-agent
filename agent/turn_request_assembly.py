@@ -136,7 +136,7 @@ def assemble_api_request(
     # Context selection may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.media import apply_cached_image_shrinks
 
     apply_rejected_thinking_suppression(agent, api_messages)
     apply_cached_image_shrinks(agent, api_messages)
@@ -148,7 +148,7 @@ def assemble_api_request(
     # when prune fires, and the Anthropic adapter's keep-window never sees
     # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
     # place; persisted history is untouched.
-    from agent.compaction.context_compressor_media import evict_stale_outbound_tool_images
+    from agent.compaction.media import evict_stale_outbound_tool_images
     from agent.image_eviction_policy import outbound_retired_image_ids
 
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))

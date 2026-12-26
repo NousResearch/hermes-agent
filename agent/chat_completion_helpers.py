@@ -2092,7 +2092,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     for idx, pfm in enumerate(agent.prefill_messages or ()):
         api_messages.insert((1 if effective_system else 0) + idx, pfm.copy())
 
-    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.media import apply_cached_image_shrinks
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
     apply_cached_image_shrinks(agent, api_messages)  # same 413-shrunk image prefix as the main loop
     apply_rejected_thinking_suppression(agent, api_messages)  # the main loop's durable suppression

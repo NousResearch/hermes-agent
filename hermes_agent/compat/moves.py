@@ -140,7 +140,9 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_manual": "agent.compaction.conversation_compression_manual",
     # Same move; an open process that outlived an update imports these lazily on its next turn.
     "agent.conversation_compression_checkpoint": "agent.compaction.conversation_compression_checkpoint",
-    "agent.conversation_compression_image_shrink": "agent.compaction.conversation_compression_image_shrink",
+    "agent.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
+    "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
     "agent.context_compressor_summary": "agent.compaction.context_compressor_summary",
     "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
     "agent.context_compressor_window": "agent.compaction.context_compressor_window",

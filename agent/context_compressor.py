@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.context_compressor_durable import DurableStateMixin
-from agent.compaction.context_compressor_media import (
+from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
     _content_has_images,
     _image_part_label,

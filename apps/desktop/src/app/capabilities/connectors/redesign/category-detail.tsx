@@ -1,16 +1,14 @@
 import './connections.css'
 
-import { Button } from '@/components/ui/button'
-
 import { PageBreadcrumb } from '../../../redesign/page-breadcrumb'
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel } from '../types'
 
 import { useConnectionsCopy } from './connections-copy'
-import { ConnectorAppRow } from './connections-directory'
+import { ConnectorAppRow, DirectoryEmpty } from './connections-directory'
 import { ConnectionsToolbar } from './connections-filter'
-import { type ConnectionsFilterState, EMPTY_CONNECTIONS_FILTER, groupCardsBySubgroup } from './filter-logic'
+import { type ConnectionsFilterState, groupCardsBySubgroup } from './filter-logic'
 import { categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsCategoryDetailProps {
@@ -81,22 +79,7 @@ export function ConnectionsCategoryDetail({
       />
 
       {groups.length === 0 ? (
-        <PageCard className="conn-empty">
-          <p className="conn-empty-title">{copy.filters.noResultsTitle}</p>
-          <p className="conn-empty-body">
-            {scopedFilter.query.trim().length > 0
-              ? copy.filters.noResultsQuery(scopedFilter.query.trim())
-              : copy.filters.noResultsBody}
-          </p>
-          <Button
-            className="conn-chips-clear"
-            onClick={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)}
-            type="button"
-            variant="text"
-          >
-            {copy.filters.clear}
-          </Button>
-        </PageCard>
+        <DirectoryEmpty filter={scopedFilter} onFilterChange={onFilterChange} />
       ) : (
         <div className="conn-sections">
           {groups.map(group => (

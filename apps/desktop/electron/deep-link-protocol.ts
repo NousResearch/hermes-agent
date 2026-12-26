@@ -6,6 +6,82 @@
  * through argv / second-instance still route normally.
  */
 
+interface LinkContents {
+  isDestroyed(): boolean
+  isLoadingMainFrame?(): boolean
+  mainFrame: object
+  on(event: string, listener: (...args: any[]) => void): unknown
+}
+
+export function createDeepLinkReadiness(onReady?: () => void) {
+  let primary: LinkContents | null = null
+  let state: 'navigating' | 'active' | 'gone' = 'active'
+  let readyFrame: object | null = null
+
+  return {
+    bind(contents: LinkContents) {
+      primary = contents
+      state = 'active'
+      readyFrame = null
+      contents.on('render-process-gone', () => {
+        if (primary === contents) {
+          state = 'gone'
+          readyFrame = null
+        }
+      })
+      contents.on('did-start-navigation', details => {
+        if (primary === contents && details.isMainFrame && !details.isSameDocument) {
+          state = 'navigating'
+        }
+      })
+      contents.on('did-navigate', () => {
+        if (primary === contents) {
+          state = 'active'
+          readyFrame = null
+        }
+      })
+      // Downloads and 204 responses can stop without committing a new document.
+      // A superseded load must not reopen the gate during its replacement.
+      const resume = () => {
+        if (primary !== contents || state !== 'navigating' || contents.isDestroyed() || contents.isLoadingMainFrame?.()) {
+          return
+        }
+        state = 'active'
+        if (readyFrame && readyFrame === contents.mainFrame) {
+          onReady?.()
+        } else {
+          readyFrame = null
+        }
+      }
+      const onFailure = (_event: unknown, _code: number, _description: string, _url: string, isMainFrame: boolean) => {
+        if (isMainFrame) {
+          resume()
+        }
+      }
+      contents.on('did-fail-load', onFailure)
+      contents.on('did-fail-provisional-load', onFailure)
+      contents.on('did-stop-loading', resume)
+      contents.on('destroyed', () => {
+        if (primary === contents) {
+          primary = null
+          readyFrame = null
+          state = 'gone'
+        }
+      })
+    },
+    accept(sender: LinkContents, frame: object | null) {
+      if (sender !== primary || state !== 'active' || sender.isDestroyed() || !frame || frame !== sender.mainFrame) {
+        return false
+      }
+      readyFrame = frame
+      onReady?.()
+
+      return true
+    },
+    ready: () => state === 'active' && readyFrame !== null
+  }
+}
+
 export interface ProtocolRegistrar {
   setAsDefaultProtocolClient: (protocol: string, path?: string, args?: string[]) => boolean
 }

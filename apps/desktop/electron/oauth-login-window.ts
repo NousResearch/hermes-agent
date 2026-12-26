@@ -154,6 +154,9 @@ export function startOauthLoginWindow<S>(
     live.webContents.on('did-redirect-navigation', () => void checkCookie())
     live.webContents.on('did-frame-navigate', () => void checkCookie())
     deps.onWindowCreated?.(live)
+    live.webContents.on('render-process-gone', () => {
+      finish(new Error('The sign-in window stopped unexpectedly. Please sign in again.'))
+    })
     pollTimer = setInterval(() => void checkCookie(), pollMs)
 
     // Auto-SSO did not finish (no portal session, several providers, loop

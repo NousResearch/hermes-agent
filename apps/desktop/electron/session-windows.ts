@@ -147,7 +147,24 @@ function instanceWindowBounds(
   return { ...bounds, ...computeWindowOptions(bounds, displays) }
 }
 
-// A small registry keyed by sessionId that guarantees one window per chat:
+// A chat's gateway, profile and spectator mode are fixed when the renderer boots.
+interface SessionWindowScope {
+  connectionId: null | string
+  profile: null | string
+  watch: boolean
+}
+
+function resolveSessionWindowScope(options: SessionWindowScope, primaryProfile: () => string): SessionWindowScope {
+  const connectionId = options.connectionId?.trim() || null
+
+  return {
+    connectionId,
+    profile: options.profile?.trim() || (connectionId ? 'default' : primaryProfile()),
+    watch: options.watch
+  }
+}
+
+// A small registry that guarantees one window per chat and mode:
 // opening a session that already has a live window focuses it instead of
 // spawning a duplicate, and a window removes itself from the registry when it
 // closes. The actual BrowserWindow construction is injected (the `factory`) so
@@ -155,13 +172,16 @@ function instanceWindowBounds(
 function createSessionWindowRegistry() {
   const windows = new Map()
 
-  function openOrFocus(sessionId, factory) {
-    const key = typeof sessionId === 'string' ? sessionId.trim() : ''
+  function openOrFocus(sessionId, factory, scope?: SessionWindowScope) {
+    const id = typeof sessionId === 'string' ? sessionId.trim() : ''
 
-    if (!key) {
+    if (!id) {
       return null
     }
 
+    const key = scope
+      ? JSON.stringify([scope.connectionId?.trim() || null, scope.profile?.trim() || null, id, scope.watch])
+      : id
     const existing = windows.get(key)
 
     if (existing && !existing.isDestroyed()) {
@@ -179,7 +199,7 @@ function createSessionWindowRegistry() {
       return existing
     }
 
-    const win = factory(key)
+    const win = factory(id)
 
     if (!win) {
       return null
@@ -213,6 +233,7 @@ export {
   chatWindowWebPreferences,
   createSessionWindowRegistry,
   instanceWindowBounds,
+  resolveSessionWindowScope,
   SESSION_WINDOW_MIN_HEIGHT,
   SESSION_WINDOW_MIN_WIDTH
 }

@@ -23,7 +23,7 @@ export interface DesktopLogBufferDeps {
   directory: string
   /** Trailing delay before a buffered chunk is written. */
   flushMs: number
-  /** Length at which the buffer flushes without waiting for the timer. */
+  /** Batch threshold and backlog limit. An idle writer can take one larger entry. */
   maxChars: number
   appendFile(path: string, chunk: string): Promise<void>
   appendFileSync(path: string, chunk: string): void
@@ -49,12 +49,14 @@ export interface DesktopLogBuffer {
 export function createDesktopLogBuffer(deps: DesktopLogBufferDeps): DesktopLogBuffer {
   let buffer = ''
   let timer: ReturnType<typeof setTimeout> | null = null
-  // Serializes appends: a second write must not overtake the first.
-  let pending: Promise<void> = Promise.resolve()
+  // Keep one batch in flight and one available to the shutdown flush.
+  let pending: Promise<void> | null = null
+  let dropped = 0
 
   const take = (): string => {
-    const chunk = buffer
+    const chunk = dropped ? `${buffer}[desktop.log] dropped ${dropped} log entries\n` : buffer
     buffer = ''
+    dropped = 0
 
     return chunk
   }
@@ -67,7 +69,7 @@ export function createDesktopLogBuffer(deps: DesktopLogBufferDeps): DesktopLogBu
   }
 
   const flushSync = (): void => {
-    if (!buffer) {
+    if (!buffer && !dropped) {
       return
     }
 
@@ -82,22 +84,28 @@ export function createDesktopLogBuffer(deps: DesktopLogBufferDeps): DesktopLogBu
     }
   }
 
-  const flushAsync = (): Promise<void> => {
-    if (!buffer) {
-      return pending
+  const append = async (chunk: string): Promise<void> => {
+    try {
+      await deps.mkdir(deps.directory)
+      await deps.rotate()
+      await deps.appendFile(deps.path, chunk)
+    } catch {
+      // A failed append must not strand the next batch.
     }
+  }
 
-    const chunk = take()
+  const drain = async (): Promise<void> => {
+    while (buffer || dropped) {
+      await append(take())
+    }
+    pending = null
+  }
 
-    pending = pending
-      .then(async () => {
-        await deps.mkdir(deps.directory)
-        await deps.rotate()
-        await deps.appendFile(deps.path, chunk)
-      })
-      .catch(() => undefined)
-
-    return pending
+  const flushAsync = (): Promise<void> => {
+    if (!pending && (buffer || dropped)) {
+      pending = drain()
+    }
+    return pending ?? Promise.resolve()
   }
 
   const schedule = (): void => {
@@ -112,6 +120,16 @@ export function createDesktopLogBuffer(deps: DesktopLogBufferDeps): DesktopLogBu
   }
 
   const push = (chunk: string): void => {
+    const overflow = buffer.length + chunk.length > deps.maxChars
+    if (pending && overflow) {
+      dropped++
+      schedule()
+
+      return
+    }
+    if (buffer && overflow && chunk.length <= deps.maxChars) {
+      void flushAsync()
+    }
     buffer += chunk
 
     if (buffer.length >= deps.maxChars) {

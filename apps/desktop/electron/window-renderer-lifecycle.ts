@@ -38,6 +38,8 @@
 // (OAuth/portal windows, which install this helper for process events) from
 // spilling their console output — potentially tokens/PII — into desktop.log.
 
+import { type LoadErrorWindowLike, loadRendererLoadErrorPage, type RendererLoadErrorDetails } from './renderer-load-error-page'
+
 export interface RendererLifecycleDetails {
   reason?: string
   exitCode?: number | string | undefined
@@ -87,9 +89,8 @@ export interface WindowRendererLifecycleOptions {
     log: (message: string) => void
     /** Omitted → log-only mode (helper windows never reload). */
     reload?: () => void
-    /** Called when the shared crash-loop budget suppresses a reload — the
-     *  primary window uses it for the #38216 Windows sandbox relaunch check. */
-    onCrashLoopSuppressed?: (details?: RendererLifecycleDetails) => void
+    /** A true result means a relaunch or specialized error page handled the crash loop. */
+    onCrashLoopSuppressed?: (details?: RendererLifecycleDetails) => boolean | void
     /** Called when a main-frame load failure has exhausted the reload budget
      *  (`reloadOnFailedLoad`): the window would otherwise stay blank, so the
      *  caller should load a visible error page in its place. */
@@ -134,6 +135,62 @@ const DEFAULT_RELOAD_WINDOW_MS = 60_000
 const DEFAULT_RELOAD_MAX = 3
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
+
+// A failure of the recovery document itself must not start another loop.
+export function createRendererRecovery(win: LifecycleWindowLike & LoadErrorWindowLike) {
+  let recovering = false
+  win.webContents.on('did-start-navigation', details => {
+    if (details.isMainFrame && !details.isSameDocument && !details.url.startsWith('data:')) {
+      recovering = false
+    }
+  })
+
+  return (details: RendererLoadErrorDetails) => {
+    if (recovering || win.isDestroyed()) {
+      return
+    }
+    recovering = true
+    void loadRendererLoadErrorPage(win, details)
+  }
+}
+
+interface PeerWindow extends LoadErrorWindowLike {
+  destroy(): void
+  isDestroyed(): boolean
+  isVisible(): boolean
+  once(event: 'show', listener: () => void): unknown
+  webContents: LifecycleWindowLike['webContents'] & { reload(): void }
+}
+
+export function peerRendererCallbacks(
+  win: PeerWindow,
+  reloadUrl: string,
+  log: (message: string) => void
+): WindowRendererLifecycleOptions['callbacks'] {
+  let shown = win.isVisible()
+  win.once('show', () => {
+    shown = true
+  })
+
+  const showRecovery = createRendererRecovery(win)
+  const recover = (errorDescription: string, errorCode?: number | string) => {
+    if (shown) {
+      showRecovery({ errorDescription, errorCode, reloadUrl })
+    } else if (!win.isDestroyed()) {
+      // No surface ever appeared. Let the usual closed handlers release the
+      // registry entry so reopening the route starts a fresh window.
+      win.destroy()
+    }
+  }
+
+  return {
+    log,
+    reload: () => win.webContents.reload(),
+    onRendererTerminated: details =>
+      recover(`The desktop UI process stopped (${details?.reason || 'unknown'}). Reload to continue.`, details?.exitCode),
+    onFailedLoadBudgetExhausted: details => recover('The desktop UI failed to load repeatedly.', details?.errorCode)
+  }
+}
 
 function safeNow(now: (() => number) | undefined): number {
   return typeof now === 'function' ? now() : Date.now()
@@ -320,7 +377,9 @@ export function installWindowRendererLifecycle(
         log(
           `[renderer:${kind}] suppressing reload: ${budgetRef.current.length} crashes within ${reloadWindowMs}ms (likely a crash loop)`
         )
-        onCrashLoopSuppressed?.(details)
+        if (onCrashLoopSuppressed?.(details) === true) {
+          return
+        }
         // The budget is spent and the window is still live: end on the caller's
         // recovery affordance, not a dead window (#85048).
         onRendererTerminated?.(details)
@@ -357,6 +416,7 @@ export function installWindowRendererLifecycle(
         reload()
       } catch (error) {
         log(`[renderer:${kind}] reload after crash failed: ${error instanceof Error ? error.message : String(error)}`)
+        onRendererTerminated?.(details)
       }
     })
   }
@@ -389,7 +449,7 @@ export function installWindowRendererLifecycle(
 
     // Default policy is log-only (helper windows, remote OAuth pages). Only
     // windows that opt in get bounded auto-reload + visible-error surfacing.
-    if (!options.reloadOnFailedLoad) {
+    if (!options.reloadOnFailedLoad || win.isDestroyed() || options.isIntentionalTeardown?.()) {
       return
     }
 

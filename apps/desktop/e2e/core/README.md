@@ -48,6 +48,8 @@ A small, deterministic Electron suite that guards three issue classes end to end
   child → zero sandbox processes (/proc census on the sandbox `HERMES_HOME`,
   so orphans reparented to init are counted); relaunch the same home 3× → one
   backend per boot, zero after each quit, transcript cold-hydrates once.
+  `linux-session-end.spec.ts`: a system shutdown or a logout mid-reply closes
+  the app without the active-work question and leaves a clean run state.
 
 - **Session lineage** — `lineage-sidebar.spec.ts`: a branch child is born
   titled (#121062) and is its own sidebar row; switching branch ↔ parent (3

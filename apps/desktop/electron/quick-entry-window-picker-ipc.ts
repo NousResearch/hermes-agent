@@ -5,6 +5,7 @@ import { desktopCapturer, ipcMain, nativeImage, systemPreferences } from 'electr
 import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron'
 
 import { createScreenshotCapture } from './command-screenshot-capture'
+import { captureSelectedWindow } from './quick-entry-capture-win32'
 import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
 import { enumerateWindowsFrontToBack } from './window-below'
 import { readX11Windows } from './x11-windows'
@@ -19,10 +20,11 @@ export function installQuickEntryWindowPicker(
   writeImage: (png: Buffer) => Promise<string>
 ) {
   const picker = createQuickEntryWindowPicker({
-    capture: createScreenshotCapture({
-      getSources: options => desktopCapturer.getSources(options),
-      hasScreenPermission
-    }),
+    capture: createScreenshotCapture(
+      process.platform === 'win32'
+        ? { captureWindow: captureSelectedWindow, hasScreenPermission }
+        : { getSources: options => desktopCapturer.getSources(options), hasScreenPermission }
+    ),
     enumerate: async () => {
       if (!hasScreenPermission()) {
         return { reason: 'screen-permission' }

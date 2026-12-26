@@ -7,8 +7,7 @@ interface ScreenshotSource {
   thumbnail: { isEmpty(): boolean; toPNG(): Uint8Array }
 }
 
-interface CaptureDependencies {
-  hasScreenPermission(): boolean
+interface ThumbnailCapture {
   getSources(options: {
     types: ['window']
     thumbnailSize: { width: number; height: number }
@@ -16,8 +15,14 @@ interface CaptureDependencies {
   }): Promise<ScreenshotSource[]>
 }
 
+type CaptureDependencies = { hasScreenPermission(): boolean } & (
+  | ThumbnailCapture
+  | { captureWindow(id: number, signal?: AbortSignal): Promise<Uint8Array | null> }
+)
+
 /** A physical gesture grants one renderer one capture, not an arbitrary capture IPC. */
-export function createScreenshotCapture({ getSources, hasScreenPermission }: CaptureDependencies) {
+export function createScreenshotCapture(deps: CaptureDependencies) {
+  const { hasScreenPermission } = deps
   let pending: { id: string; owner: number; window: ScreenshotWindow; expires: number } | null = null
   let generation = 0
   let busy = false
@@ -37,7 +42,7 @@ export function createScreenshotCapture({ getSources, hasScreenPermission }: Cap
       generation += 1
       pending = null
     },
-    async take(owner: number, id: unknown): Promise<ScreenshotResult> {
+    async take(owner: number, id: unknown, signal?: AbortSignal): Promise<ScreenshotResult> {
       if (!pending || pending.id !== id || pending.owner !== owner) {
         return { ok: false, reason: 'expired' }
       }
@@ -59,11 +64,20 @@ export function createScreenshotCapture({ getSources, hasScreenPermission }: Cap
       busy = true
 
       try {
+        if ('captureWindow' in deps) {
+          const png = await deps.captureWindow(window.windowId, signal)
+          if (capturedGeneration !== generation || signal?.aborted) {
+            return { ok: false, reason: 'expired' }
+          }
+
+          return png?.length ? { ok: true, png } : { ok: false, reason: 'unavailable' }
+        }
+
         // Retina detail, bounded for very large windows. No display fallback:
         // sharing the desktop would expose content the gesture did not select.
         const scale = Math.min(2, 4096 / Math.max(window.width, window.height))
 
-        const sources = await getSources({
+        const sources = await deps.getSources({
           types: ['window'],
           thumbnailSize: { width: Math.ceil(window.width * scale), height: Math.ceil(window.height * scale) },
           fetchWindowIcons: false

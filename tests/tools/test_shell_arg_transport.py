@@ -39,11 +39,14 @@ def test_non_path_bytes_survive_real_shell_transport(tmp_path, monkeypatch, seri
     try:
         for value in ('', 'two words', "quote'and\"quote", '$() ` : ;',
                       'line\nbreak', *('a' + '\\' * length + '.b' for length in (1, 2, 3, 4, 8)),
-                      "a\\'b"):
+                      "a\\'b", 'x\\"y', 'x\\\\"y', 'tail\\', 'tail\\\\'):
             quoted = ops._escape_shell_arg(value, translate_path=False)
-            result = ops._exec(f"printf '%s' {quoted} | od -An -v -tx1")
-            assert result.exit_code == 0, (value, result.stdout)
-            assert bytes.fromhex(result.stdout) == value.encode('utf-8'), (serialized, value, result.stdout)
+            # The long command reaches Git Bash in a staged file, not in argv (LocalEnvironment._run_bash).
+            for padding in ('', '# ' + 'p' * 9_000 + '\n'):
+                result = ops._exec(f"{padding}printf '%s' {quoted} | od -An -v -tx1")
+                case = (serialized, len(padding), value, result.stdout)
+                assert result.exit_code == 0, case
+                assert bytes.fromhex(result.stdout) == value.encode('utf-8'), case
     finally:
         if isinstance(backend, LocalEnvironment):
             backend.cleanup()

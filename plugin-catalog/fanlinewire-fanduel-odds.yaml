@@ -1,0 +1,19 @@
+name: fanlinewire-fanduel-odds
+title: "FanLine Wire: FanDuel Odds API"
+repo: https://github.com/Fanlinewire/fanlinewire-mcp
+sha: d05d409c71fc639678271a1d202873031677a99e
+subdir: hermes-plugin
+description: "FanDuel odds API for Hermes: live and pre-match FanDuel odds, price drops and market counts with no key or sign-up. A free personal key, emailed to you when you ask for one, opens the full board: moneylines, spreads, totals and player props for the NFL, college football, NBA and college basketball, plus named prices and lines for every other FanDuel sport. Runs through FanLine Wire's hosted MCP server. The odds tools are read-only and nothing here places a bet. The no-key allowance is shared by all Hermes users (5 calls a minute, 42 an hour, 1,000 a day); a free key gives 100 board requests a day of your own. Independent service, not affiliated with or endorsed by FanDuel. Disclosure — maintained by FanLine Wire, which runs the service. Connects to FanLine Wire's hosted MCP server at api.fanlinewire.com and sends it the tool names and arguments the agent picks (sport, team, game, market, limits), using a public, rate-limited demo key that ships in the package. If the user agrees to a free key, the agent also sends the email address they chose. No code, local files, background processes or telemetry."
+maintainer: Fanlinewire
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/Fanlinewire/fanlinewire-mcp/blob/d05d409c71fc639678271a1d202873031677a99e/hermes-plugin/README.md
+version: "1.0.0"
+image: https://raw.githubusercontent.com/Fanlinewire/fanlinewire-mcp/d05d409c71fc639678271a1d202873031677a99e/hermes-plugin/docs/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

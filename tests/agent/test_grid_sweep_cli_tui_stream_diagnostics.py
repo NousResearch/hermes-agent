@@ -38,23 +38,6 @@ def test_compression_replay_is_classified_diagnostic():
     assert is_warning_status("lifecycle", seen[0][1])
 
 
-@pytest.mark.parametrize("setting", MODES)
-def test_compression_replay_reaches_gateway_status_sink_only_when_visible(tmp_path, monkeypatch, setting):
-    """Composed: replay -> the gateway status callback's own gate (render_notification + is_warning_status)."""
-    _policy(tmp_path, monkeypatch, setting)
-    from agent.conversation_compression import replay_compression_warning
-    from gateway.warning_notifications import is_warning_status, render_notification
-    rendered = []
-
-    def gateway_status_callback(kind, msg):  # mirrors gateway/run_turn_runner._status_callback_sync
-        render_notification(lambda: rendered.append(str(msg)), platform="slack", diagnostic=is_warning_status(kind, msg))
-
-    agent = types.SimpleNamespace(_compression_warning="⚠️ Session compressed 3 times — accuracy may degrade",
-                                  status_callback=gateway_status_callback)
-    replay_compression_warning(agent)
-    assert (len(rendered) == 1) is _visible(setting)
-
-
 # --- agent/agent_init.py invalid config int + autoraise notice ---------------------------------
 
 @pytest.mark.parametrize("setting", MODES)

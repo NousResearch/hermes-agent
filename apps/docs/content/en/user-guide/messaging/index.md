@@ -369,8 +369,16 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
-Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
-old behavior: in-flight responses are lost on crash).
+Disable with `gateway.delivery_ledger: false` in `config.yaml`. Without the
+ledger the gateway cannot tell whether a response sent just before a crash
+reached the platform, and it never resends the stored text. Instead, if the
+interrupted turn started recently enough (1 hour by default, or twice
+`HERMES_AGENT_TIMEOUT` if that is longer) and the chat can be resumed (its
+platform is connected, the sender is still allowed, and the gateway is not
+caught in a restart loop), the next start makes at most one attempt to have
+the agent continue it. This is best effort, not a guaranteed answer: the chat
+may get a second answer without the "Recovered reply" label, or may never get
+the original answer.
 
 ### Session continuity
 

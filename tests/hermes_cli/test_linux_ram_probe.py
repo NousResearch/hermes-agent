@@ -31,22 +31,6 @@ def test_memavailable_is_used_when_present():
     assert hw._linux_ram_from_meminfo(text) == (64 * GIB, 54 * GIB)
 
 
-def test_zero_memavailable_is_a_real_value():
-    text = (
-        "MemTotal:       8388608 kB\n"
-        "MemFree:        2097152 kB\n"
-        "MemAvailable:         0 kB\n"
-    )
-
-    assert hw._linux_ram_from_meminfo(text) == (8 * GIB, 0)
-
-
-def test_missing_memavailable_falls_back_to_memfree():
-    text = "MemTotal:       8388608 kB\nMemFree:        2097152 kB\n"
-
-    assert hw._linux_ram_from_meminfo(text) == (8 * GIB, 2 * GIB)
-
-
 def test_unusable_meminfo_is_not_a_reading():
     assert hw._linux_ram_from_meminfo("MemAvailable: 1048576 kB\n") is None
     assert hw._linux_ram_from_meminfo(

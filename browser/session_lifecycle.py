@@ -189,7 +189,7 @@ def _named_daemon_name(cache_key: str) -> Optional[str]:
     if not stem.startswith("bu-named-"):
         return None
     raw = stem[len("bu-named-"):]
-    return f"_local_{raw}"[:64] if sidecar else raw
+    return browser_harness_dirs.sidecar_daemon_name(raw) if sidecar else raw
 
 
 def _bu_cli():

@@ -12,12 +12,13 @@ import contextlib
 import hashlib
 import json
 import os
-import re
 import threading
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generator, Optional
 
+from agent.context_compressor import _image_payload
+from agent.image_replay import native_image_handles, shorten_attachment_notes
 from tools.registry import tool_error
 
 # 256 KB keeps a 1568px screenshot cheap enough to ride the session (#92699); the clamp keeps one
@@ -142,34 +143,72 @@ def release_embed(image_url: str) -> None:
 # ``image_routing.build_native_content_parts``, which writes one ``[Image attached at: <path>]`` /
 # ``[Image attached: <url>]`` handle per image into the text part; ``conversation_loop.run_conversation``
 # scopes those handles here for the turn and the tool inherits them through contextvars.
-_NATIVE_HANDLE_RE = re.compile(r"^\[Image attached(?: at)?: (.+?)\]\s*$", re.MULTILINE)
-_native_turn_images: ContextVar[frozenset[str]] = ContextVar("vision_native_turn_images", default=frozenset())
+# Each handle maps to the pixels (data/remote URLs) that must still be in the conversation for "you can
+# see it" to hold; ``forget_compacted_attachments`` drops the ones a mid-turn compaction removed.
+_native_turn_images: ContextVar[Optional[dict[str, frozenset[str]]]] = ContextVar(
+    "vision_native_turn_images", default=None)
 
 
-def _native_turn_keys(user_message: Any) -> frozenset[str]:
+def _native_turn_pixels(user_message: Any) -> dict[str, frozenset[str]]:
     if not isinstance(user_message, list) or not any(
         isinstance(p, dict) and p.get("type") == "image_url" for p in user_message
     ):
-        return frozenset()
-    text = "\n".join(p.get("text", "") for p in user_message if isinstance(p, dict) and p.get("type") == "text")
-    return frozenset(_image_key(m.strip()) for m in _NATIVE_HANDLE_RE.findall(text) if m.strip())
+        return {}
+
+    row = {"role": "user", "content": user_message}
+    urls = _image_payload(row)
+
+    def _pair(refs: list[str]) -> dict[str, frozenset[str]]:
+        # Handles and images pair in order. When the counts differ (sampled video frames, authored
+        # look-alike hints) every image must survive, so a doubtful pairing can only cause a reload.
+        needs = [frozenset([url]) for url in urls] if len(refs) == len(urls) else [frozenset(urls)] * len(refs)
+        pixels: dict[str, frozenset[str]] = {}
+        for ref, need in zip(refs, needs):
+            if ref:
+                key = _image_key(ref)
+                pixels[key] = need if key not in pixels or pixels[key] is need else pixels[key] | need
+        return pixels
+
+    handles = [ref.strip() for _, _, ref in native_image_handles(user_message)]
+    pixels = _pair(handles)
+    if any("native-inputs" in ref for ref in handles):
+        # Register the exact same handles the model sees, without modifying the turn.
+        shorten_attachment_notes([row])
+        pixels.update(_pair([ref.strip() for _, _, ref in native_image_handles(row["content"])]))
+    return pixels
 
 
 @contextlib.contextmanager
 def native_turn_images(user_message: Any) -> Generator[None, None, None]:
     """Scope the images natively attached to ``user_message`` to the running turn."""
-    token = _native_turn_images.set(_native_turn_keys(user_message))
+    token = _native_turn_images.set(_native_turn_pixels(user_message))
     try:
         yield
     finally:
         _native_turn_images.reset(token)
 
 
+def forget_compacted_attachments(messages: list) -> None:
+    """After a mid-turn history rewrite, stop answering "already attached" for attachments of the running
+    turn whose pixels ``messages`` no longer carries; survivors stay deduplicated. Mutates the turn's dict
+    in place: compaction may run in a copied context, where a ``ContextVar.set`` would be lost."""
+    attached = _native_turn_images.get()
+    if not attached:
+        return
+
+    # Tool copies can still be evicted from the outbound request. Only retained user
+    # attachments justify telling the model that an image is already attached.
+    live = {url for m in messages if isinstance(m, dict) and m.get("role") == "user" for url in _image_payload(m) if url}
+    missing = {need for need in set(attached.values()) if not need <= live}
+    for key in [k for k, need in attached.items() if need in missing]:
+        del attached[key]
+
+
 def native_turn_duplicate(image_url: str, region: Optional[list]) -> Optional[str]:
     """Text tool result when ``image_url`` already rides the active user turn natively, else
     ``None``. A native re-embed would put the identical pixels into the same request twice
     (the Telegram case in #76411); a ``region`` crop still embeds because it returns new detail."""
-    if region is not None or _image_key(image_url) not in _native_turn_images.get():
+    if region is not None or _image_key(image_url) not in (_native_turn_images.get() or ()):
         return None
     return json.dumps({
         "success": True,

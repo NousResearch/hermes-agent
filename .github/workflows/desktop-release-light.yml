@@ -1,0 +1,546 @@
+name: Build diagnostic Hermes Light desktops
+
+# Hermes Light is the Desktop with no agent of its own; it connects to one running elsewhere.
+# This builds, stages and smoke-tests it for every platform of one canary, signed as full Desktop
+# is there (macOS and Windows; the AppImages are unsigned). Every job is
+# non-gating: a red one keeps that platform's Light feed where it was (scripts/releases/light.py)
+# and never holds full Desktop back.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Canary tag to build.'
+        required: true
+        type: string
+      claim-tag:
+        description: 'Admitted claim tag whose archive holds staged artifacts.'
+        required: true
+        type: string
+      claim-object:
+        description: 'Annotated tag object SHA of the admitted claim.'
+        required: true
+        type: string
+      skip-tests:
+        description: 'Skip the install smokes. Without them nothing is ready to publish.'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      macos-ready:
+        description: 'true when the macOS DMG and ZIP staged and each passed its install smoke.'
+        value: ${{ jobs.smoke-darwin-arm64-dmg.outputs.smoke-passed == 'true' && jobs.smoke-darwin-arm64-zip.outputs.smoke-passed == 'true' && 'true' || 'false' }}
+      windows-ready:
+        description: 'true when the Windows bundle staged and passed its install smoke on x64 and ARM64.'
+        value: ${{ jobs.smoke-win32-x64.outputs.smoke-passed == 'true' && jobs.smoke-win32-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
+      linux-ready:
+        description: 'true when both Linux AppImages staged and passed their install smoke.'
+        value: ${{ jobs.linux-x64.outputs.linux-x64-smoke-passed == 'true' && jobs.linux-arm64.outputs.linux-arm64-smoke-passed == 'true' && 'true' || 'false' }}
+
+permissions:
+  contents: write
+  actions: read
+  packages: write
+  id-token: write
+
+env:
+  RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+  RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+
+jobs:
+  validate:
+    name: Verify Light candidate claim
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.admission.outputs.sha }}
+      payload-version: ${{ steps.admission.outputs.payload-version }}
+      public-root: ${{ steps.admission.outputs.public-root }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Revalidate claim custody
+        id: admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" != canary.* ]]; then
+            echo "::error::Hermes Light publishes only to canary, not $RELEASE_TAG"
+            exit 1
+          fi
+          python3 -m scripts.releases.stable verify
+          echo "public-root=${CLOUDFLARE_R2_PUBLIC_URL%/}" >> "$GITHUB_OUTPUT"
+
+  linux-x64:
+    name: Linux x64
+    needs: [validate]
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/desktop-release-linux.yml
+    secrets: inherit
+    with:
+      tag: ${{ inputs.tag }}
+      claim-tag: ${{ inputs.claim-tag }}
+      claim-object: ${{ inputs.claim-object }}
+      arch: x64
+      variant: light
+      skip-tests: ${{ inputs.skip-tests }}
+
+  linux-arm64:
+    name: Linux arm64
+    needs: [validate]
+    permissions:
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
+    uses: ./.github/workflows/desktop-release-linux.yml
+    secrets: inherit
+    with:
+      tag: ${{ inputs.tag }}
+      claim-tag: ${{ inputs.claim-tag }}
+      claim-object: ${{ inputs.claim-object }}
+      arch: arm64
+      variant: light
+      skip-tests: ${{ inputs.skip-tests }}
+
+  build-darwin-arm64:
+    name: light darwin-arm64
+    needs: [validate]
+    runs-on: ${{ vars.MACOS_BUILD_RUNNER || 'blacksmith-12vcpu-macos-15' }}
+    environment: release-signing
+    cache-mode: read
+    continue-on-error: true
+    # Notarization waits on Apple's queue; a stuck one fails here instead of holding the run.
+    timeout-minutes: 120
+    outputs:
+      staged: ${{ steps.stage.outcome }}
+    env: &light-env
+      HERMES_DESKTOP_VARIANT: light
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      HERMES_PAYLOAD_VERSION: ${{ needs.validate.outputs.payload-version }}
+      HERMES_ARCHIVE_TAG: ${{ inputs.claim-tag }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+      # Read by the Windows signer only.
+      AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+      AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+      AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+      AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+    steps:
+      - name: Disable Spotlight indexing for DMG staging
+        # Spotlight indexes the freshly-mounted dmg staging image past hdiutil's detach retries.
+        shell: bash
+        run: sudo mdutil -a -i off || true
+
+      # The admitted commit, never a tag ref: this job holds signing credentials.
+      - &admitted-checkout
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          persist-credentials: false
+
+      # Restore only: full Desktop's builds own this cache, and Light prepares a subset of it.
+      - &restore-inputs
+        name: Restore desktop dependency inputs
+        id: build-cache
+        uses: ./.github/actions/desktop-build-cache
+        with:
+          phase: restore
+          source: ${{ github.workspace }}
+          work: ${{ runner.temp }}/desktop-job
+          cache: ${{ github.workspace }}/.cache/desktop-inputs
+          producer: desktop
+
+      - &prepare-light
+        name: Prepare the Light build
+        id: prepare
+        shell: bash
+        env:
+          CACHE_RESTORE_OUTCOME: ${{ steps.build-cache.outcome }}
+        run: |
+          # A restore killed by its timeout may have left torn files: prepare cold.
+          if [ "$CACHE_RESTORE_OUTCOME" = failure ]; then rm -rf "$GITHUB_WORKSPACE/.cache/desktop-inputs"; fi
+          if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
+          "$bootstrap" scripts/bundles/desktop.py --tag "$HERMES_PAYLOAD_TAG" --release-commit "$RELEASE_COMMIT" \
+            --variant light --prepare-only --work "$RUNNER_TEMP/desktop-job" --cache "$GITHUB_WORKSPACE/.cache/desktop-inputs"
+          "$bootstrap" -m scripts.ci.desktop_commands "$RUNNER_TEMP/desktop-job/prepared.json"
+
+      - name: Require signing credentials
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          missing=()
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_API_KEY_P8 APPLE_API_KEY_ID APPLE_API_ISSUER CLOUDFLARE_R2_PUBLIC_URL CLOUDFLARE_R2_BUCKET; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::required signing/notarization credentials are missing from release-signing: ${missing[*]}"
+            exit 1
+          fi
+          # notarytool takes a file path. Later steps must not re-declare APPLE_API_KEY: step env shadows this.
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/apple-api-key.p8"
+          echo "APPLE_API_KEY=$RUNNER_TEMP/apple-api-key.p8" >> "$GITHUB_ENV"
+
+      - name: Verify App Store Connect credentials for notarytool
+        shell: bash
+        env:
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: python -m scripts.ci.check_macos_notary_auth
+
+      - name: Select Xcode 26 for the macOS 26 layered icon
+        # Without actool >= 26 the build silently packages the .icns alone (apps/desktop/scripts/mac-icon.cjs).
+        shell: bash
+        run: |
+          xcode="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -z "$xcode" ]; then
+            echo "::error::no Xcode 26 on this runner; the macOS 26 layered icon cannot be compiled"
+            exit 1
+          fi
+          echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+
+      - name: Disable QUIC (UDP 443) for the rest of the job
+        # stapler's HTTP/3 connections to Apple drop on these runners (actions/runner-images#14924).
+        shell: bash
+        run: |
+          echo 'block return out quick proto udp to any port 443' | sudo pfctl -a com.apple/hermes-no-quic -f -
+          sudo pfctl -E
+          sudo pfctl -a com.apple/hermes-no-quic -sr
+
+      - name: Build and package
+        shell: bash
+        timeout-minutes: 100
+        env:
+          PYTHONUTF8: '1'
+          # Without these nothing logs while Apple's notary queue is slow.
+          DEBUG: 'electron-osx-sign*,electron-notarize*'
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          ulimit -n 16384 2>/dev/null || true
+          python scripts/bundles/desktop.py --prepared "$RUNNER_TEMP/desktop-job/prepared.json" --variant light
+
+      - name: Audit bundle architecture
+        shell: bash
+        run: node apps/desktop/scripts/audit-bundle-arch.mjs --arch=arm64 --root=apps/desktop/release
+
+      - name: Verify the build is signed and notarized
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apps=(apps/desktop/release/mac*/*.app)
+          if [ ${#apps[@]} -ne 1 ]; then
+            echo "::error::expected one packed .app under apps/desktop/release, found ${#apps[@]}"
+            exit 1
+          fi
+          codesign --verify --strict --verbose=2 "${apps[0]}"
+          xcrun stapler validate "${apps[0]}"
+          spctl -a -vv -t exec "${apps[0]}"
+
+      - name: Stage the macOS packages
+        id: stage
+        shell: bash
+        timeout-minutes: 15
+        env: &r2-writer
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          root="$GITHUB_WORKSPACE/apps/desktop/release"
+          mv "$root/canary-mac.yml" "$root/arm64-canary-mac.yml"
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.bundles.release_artifacts record --platform macos --arch arm64 \
+            --root "$root" --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" --out "$root/metadata-macos-arm64.json"
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
+            stage --target darwin-arm64 --root "$root"
+
+  build-win32:
+    name: light win32-${{ matrix.arch }}
+    needs: [validate]
+    runs-on: ${{ matrix.runner }}
+    environment: release-signing
+    cache-mode: read
+    continue-on-error: true
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: blacksmith-32vcpu-windows-2025
+          - arch: arm64
+            runner: windows-latest-32-arm-core
+    # Each leg sets only its own output, so neither overwrites the other's.
+    outputs:
+      staged-x64: ${{ steps.stage.outputs.staged-x64 }}
+      staged-arm64: ${{ steps.stage.outputs.staged-arm64 }}
+    env: *light-env
+    steps:
+      - name: Exclude build write paths from Defender scanning
+        shell: powershell
+        run: |
+          foreach ($p in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP)) {
+            try { Add-MpPreference -ExclusionPath $p } catch { Write-Host "Defender exclusion not applied for $p - continuing" }
+          }
+
+      - *admitted-checkout
+      - *restore-inputs
+      - *prepare-light
+
+      - &require-azure
+        name: Require Azure signing
+        shell: bash
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          missing=()
+          for name in AZURE_SIGN_ENDPOINT AZURE_SIGN_ACCOUNT AZURE_SIGN_PROFILE AZURE_SIGN_PUBLISHER AZURE_CLIENT_ID AZURE_TENANT_ID; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::required Azure Trusted Signing vars are missing from release-signing: ${missing[*]}"
+            exit 1
+          fi
+
+      - &azure-login
+        name: Azure login (OIDC)
+        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - &azure-token
+        name: Mint federated token for the signing dlib
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/azure-federated-token"
+          mint() {
+            curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" \
+              | jq -r .value > "$file.tmp" && mv -f "$file.tmp" "$file"
+          }
+          mint
+          ( while sleep 240; do mint || true; done ) &
+          echo "AZURE_FEDERATED_TOKEN_FILE=$file" >> "$GITHUB_ENV"
+
+      - name: Build and package
+        shell: bash
+        timeout-minutes: 60
+        env:
+          PYTHONUTF8: '1'
+          # Signature outputs are separate from the prepared dependency snapshot.
+          ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/electron-builder
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_TOKEN_CREDENTIALS: prod
+        run: python scripts/bundles/desktop.py --prepared "$RUNNER_TEMP/desktop-job/prepared.json" --variant light
+
+      - name: Audit bundle architecture
+        shell: bash
+        run: node apps/desktop/scripts/audit-bundle-arch.mjs --arch=${{ matrix.arch }} --root=apps/desktop/release
+
+      - name: Record the Windows package
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          root="$GITHUB_WORKSPACE/apps/desktop/release"
+          python -m scripts.bundles.release_artifacts record --platform windows --arch "$ARCH" \
+            --root "$root" --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" --out "$root/metadata-windows-$ARCH.json"
+
+      - name: Stage the Windows package
+        id: stage
+        shell: bash
+        timeout-minutes: 15
+        env: *r2-writer
+        run: |
+          arch=${{ matrix.arch }}
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
+            stage --target "win32-$arch" --root "$GITHUB_WORKSPACE/apps/desktop/release"
+          echo "staged-$arch=true" >> "$GITHUB_OUTPUT"
+
+  assemble-win32-bundle:
+    name: Assemble the Light Windows bundle
+    needs: [validate, build-win32]
+    if: needs.build-win32.outputs.staged-x64 == 'true' && needs.build-win32.outputs.staged-arm64 == 'true'
+    runs-on: blacksmith-32vcpu-windows-2025
+    environment: release-signing
+    cache-mode: read
+    continue-on-error: true
+    timeout-minutes: 45
+    outputs:
+      staged: ${{ steps.stage.outcome }}
+    env: *light-env
+    steps:
+      - *admitted-checkout
+
+      - name: Set up the locked build toolchain
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          cache-python: false
+          save-tools-cache: false
+          cache-node: false
+
+      - name: Restore the bundle-assembly caches
+        # Full Desktop's x64 build saves these. Exact key only: a mismatched lockfile entry
+        # must never enter `pnpm install` before signing.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+            ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+          key: win32-assembly-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+      - name: Install the locked Windows bundle tooling
+        uses: ./.github/actions/retry
+        env:
+          pnpm_config_store_dir: ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+        with:
+          # No Electron/native postinstalls: only the builder's SDK downloader.
+          command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
+
+      - name: Retrieve the Light packages
+        timeout-minutes: 15
+        shell: bash
+        env: *r2-writer
+        run: |
+          python -m scripts.releases.handoff fetch --tag "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
+            --name light-win32-x64 --name light-win32-arm64 --root apps/desktop/release --include 'HermesLight-*.msix'
+
+      - *require-azure
+      - *azure-login
+      - *azure-token
+
+      - name: Assemble the signed MSIX bundles
+        shell: bash
+        env:
+          ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_TOKEN_CREDENTIALS: prod
+        run: node scripts/stage-msixbundle.mjs --tag "$HERMES_PAYLOAD_TAG" --variant light --candidate
+
+      - name: Stage the Windows bundles
+        id: stage
+        shell: bash
+        timeout-minutes: 15
+        env: *r2-writer
+        run: |
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
+            stage --target windows-universal --root apps/desktop/release
+
+  smoke-darwin-arm64-dmg:
+    name: Smoke Hermes Light on macOS arm64 (dmg)
+    needs: [validate, build-darwin-arm64]
+    if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: darwin
+      arch: arm64
+      format: dmg
+      variant: light
+      sha: ${{ needs.validate.outputs.sha }}
+      tag: ${{ inputs.tag }}
+      archive-tag: ${{ inputs.claim-tag }}
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.validate.outputs.public-root }}
+      public-root: ${{ needs.validate.outputs.public-root }}
+      diagnostic: true
+
+  # Updates install the ZIP, so it needs a verdict of its own. Two jobs, not a matrix: a matrix call
+  # hands on only one leg's output.
+  smoke-darwin-arm64-zip:
+    name: Smoke Hermes Light on macOS arm64 (zip)
+    needs: [validate, build-darwin-arm64]
+    if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: darwin
+      arch: arm64
+      format: zip
+      variant: light
+      sha: ${{ needs.validate.outputs.sha }}
+      tag: ${{ inputs.tag }}
+      archive-tag: ${{ inputs.claim-tag }}
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.validate.outputs.public-root }}
+      public-root: ${{ needs.validate.outputs.public-root }}
+      diagnostic: true
+
+  smoke-win32-x64:
+    name: Smoke Hermes Light on Windows x64
+    needs: [validate, assemble-win32-bundle]
+    if: inputs.skip-tests != true && needs.assemble-win32-bundle.outputs.staged == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: win32
+      arch: x64
+      format: msixbundle
+      variant: light
+      sha: ${{ needs.validate.outputs.sha }}
+      tag: ${{ inputs.tag }}
+      archive-tag: ${{ inputs.claim-tag }}
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.validate.outputs.public-root }}
+      public-root: ${{ needs.validate.outputs.public-root }}
+      diagnostic: true
+
+  smoke-win32-arm64:
+    name: Smoke Hermes Light on Windows arm64
+    needs: [validate, assemble-win32-bundle]
+    if: inputs.skip-tests != true && needs.assemble-win32-bundle.outputs.staged == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: win32
+      arch: arm64
+      format: msixbundle
+      variant: light
+      sha: ${{ needs.validate.outputs.sha }}
+      tag: ${{ inputs.tag }}
+      archive-tag: ${{ inputs.claim-tag }}
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.validate.outputs.public-root }}
+      public-root: ${{ needs.validate.outputs.public-root }}
+      diagnostic: true

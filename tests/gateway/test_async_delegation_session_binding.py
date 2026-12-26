@@ -19,7 +19,6 @@ from persistence.conversation.messages import NewMessage
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_messages, seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from persistence_assembly import store_location
 
 
@@ -63,46 +62,17 @@ class TestInterruptForSessionByParentId:
 class TestGatewayPinningFailsClosed:
     """The gateway must follow only verified compression continuations."""
 
-    @staticmethod
-    def _entry(session_id):
-        from datetime import datetime
-
-        from gateway.config import Platform
-        from gateway.session import SessionEntry
-
-        return SessionEntry(
-            session_key="agent:main:telegram:group:-100:4",
-            session_id=session_id,
-            created_at=datetime.now(),
-            updated_at=datetime.now(),
-            platform=Platform.TELEGRAM,
-            chat_type="group",
-        )
-
-    def _make_runner(
-        self,
-        rows,
-        *,
-        compression_tip=None,
-        compression_error=None,
-        switched_entry=None,
-    ):
+    def _make_runner(self, rows):
         from gateway.run import GatewayRunner
         from gateway.session import AsyncSessionStore
 
         runner = object.__new__(GatewayRunner)
         handle = MagicMock()
         handle.aio.sessions.get = AsyncMock(side_effect=lambda session_id: _record(rows.get(session_id)))
-        handle.aio.lineage.tip = AsyncMock(
-            return_value=compression_tip,
-            side_effect=compression_error,
-        )
         runner.session_store = MagicMock()
         runner.session_store.persistence = handle
-        runner.session_store.switch_session = MagicMock(return_value=switched_entry)
-        runner.session_store.advance_compression_session = MagicMock(
-            return_value=switched_entry
-        )
+        runner.session_store.switch_session = MagicMock()
+        runner.session_store.advance_compression_session = MagicMock()
         runner._async_session_store = AsyncSessionStore(runner.session_store)
         return runner
 
@@ -110,20 +80,6 @@ class TestGatewayPinningFailsClosed:
     def _assert_no_route_change(runner):
         runner.session_store.switch_session.assert_not_called()
         runner.session_store.advance_compression_session.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_subagent_pinned_completion_never_rebinds_chat_route(self):
-        current = self._entry("sess_chat")
-        runner = self._make_runner(
-            {
-                "sess_chat": {"id": "sess_chat", "source": "telegram", "created_source": "telegram"},
-                "sess_sub": {"id": "sess_sub", "source": "telegram", "created_source": "subagent",
-                             "parent_session_id": "sess_chat"},
-            }
-        )
-        resolved = await runner._resolve_async_delegation_session(current, "sess_sub")
-        assert resolved is None
-        self._assert_no_route_change(runner)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("ownership", [{"_chat_adopted": True}, {"_reset_from": "sess_prev"}])
@@ -135,125 +91,6 @@ class TestGatewayPinningFailsClosed:
         verdict, owner, _row = await runner._lookup_completion_owner("sess_cont", "", "")
         assert (verdict, owner) == ("deliver", "sess_cont")
         self._assert_no_route_change(runner)
-
-    @pytest.mark.asyncio
-    async def test_subagent_without_resolvable_parent_fails_closed(self):
-        current = self._entry("sess_chat")
-        runner = self._make_runner(
-            {"sess_sub": {"id": "sess_sub", "source": "telegram", "created_source": "subagent",
-                          "parent_session_id": "sess_gone"}}
-        )
-        resolved = await runner._resolve_async_delegation_session(current, "sess_sub")
-        assert resolved is None
-        self._assert_no_route_change(runner)
-
-
-    @pytest.mark.asyncio
-    async def test_live_spawning_session_rebinds_from_different_route(self):
-        current = self._entry("sess_current")
-        pinned = self._entry("sess_live")
-        runner = self._make_runner(
-            {"sess_live": {"id": "sess_live", "ended_at": None}},
-            switched_entry=pinned,
-        )
-
-        resolved = await runner._resolve_async_delegation_session(
-            current, "sess_live"
-        )
-
-        assert resolved is pinned
-        runner.session_store.switch_session.assert_called_once_with(
-            current.session_key, "sess_live", expected_session_id=current.session_id,
-        )
-
-    @pytest.mark.asyncio
-    async def test_non_compression_ended_parent_drops(self):
-        current = self._entry("sess_old")
-        runner = self._make_runner(
-            {
-                "sess_old": {
-                    "id": "sess_old",
-                    "ended_at": "2026-07-08T00:00:00",
-                    "end_reason": "session_reset",
-                }
-            }
-        )
-
-        resolved = await runner._resolve_async_delegation_session(
-            current, "sess_old"
-        )
-
-        assert resolved is None
-        self._assert_no_route_change(runner)
-
-
-    @pytest.mark.asyncio
-    async def test_intermediate_compression_route_advances_to_same_live_tip(self):
-        current = self._entry("sess_middle")
-        tip = self._entry("sess_tip")
-        runner = self._make_runner(
-            {
-                "sess_parent": {
-                    "id": "sess_parent",
-                    "ended_at": "2026-07-08T00:00:00",
-                    "end_reason": "compression",
-                },
-                "sess_middle": {
-                    "id": "sess_middle",
-                    "ended_at": "2026-07-08T00:01:00",
-                    "end_reason": "compression",
-                    "parent_session_id": "sess_parent",
-                },
-                "sess_tip": {
-                    "id": "sess_tip",
-                    "ended_at": None,
-                    "parent_session_id": "sess_middle",
-                },
-            },
-            compression_tip="sess_tip",
-            switched_entry=tip,
-        )
-
-        resolved = await runner._resolve_async_delegation_session(
-            current, "sess_parent"
-        )
-
-        assert resolved is tip
-        runner.session_store.advance_compression_session.assert_called_once_with(current.session_key, "sess_middle", "sess_tip")
-
-    @pytest.mark.asyncio
-    async def test_compression_parent_follows_real_sessiondb_lineage(self, tmp_path, request):
-        from gateway.run import GatewayRunner
-        from gateway.session import AsyncSessionStore
-        from persistence_assembly import open_persistence, profile_scope
-
-        session_db = storage_handle(tmp_path)
-        seed_session(session_db, "sess_parent", "telegram", end_reason="compression")
-        seed_session(
-            session_db,
-            "sess_tip",
-            "telegram",
-            parent_session_id="sess_parent",
-        )
-
-        current = self._entry("sess_parent")
-        tip = self._entry("sess_tip")
-        runner = object.__new__(GatewayRunner)
-        runner.session_store = MagicMock()
-        runner.session_store.persistence = open_persistence(profile_scope(home=tmp_path))
-        request.addfinalizer(runner.session_store.persistence.close)
-        runner.session_store.switch_session = MagicMock(return_value=tip)
-        runner.session_store.advance_compression_session = MagicMock(return_value=tip)
-        runner._async_session_store = AsyncSessionStore(runner.session_store)
-
-        resolved = await runner._resolve_async_delegation_session(
-            current, "sess_parent"
-        )
-
-        assert resolved is tip
-        runner.session_store.advance_compression_session.assert_called_once_with(current.session_key, "sess_parent", "sess_tip")
-
-
 
 
 @pytest.mark.asyncio

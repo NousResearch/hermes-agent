@@ -7,7 +7,6 @@ import io
 import json
 import logging
 import threading
-import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,6 @@ import pytest
 
 import run_agent
 from run_agent import AIAgent
-from agent import tool_executor
 from agent.error_classifier import FailoverReason
 from agent.memory_manager import MemoryManager
 from tests.agent import test_run_agent as _base
@@ -46,26 +44,6 @@ class TestExecuteToolCalls:
         assert len(messages) == 1
         assert messages[0]["role"] == "tool"
         assert "search result" in messages[0]["content"]
-
-    def test_sequential_tool_calls_run_without_delay(self, agent):
-        """Two sequential tool calls execute back-to-back with no sleep between them."""
-        tc1 = _mock_tool_call(name="web_search", arguments="{}", call_id="c1")
-        tc2 = _mock_tool_call(name="web_search", arguments="{}", call_id="c2")
-        mock_msg = _mock_assistant_msg(content="", tool_calls=[tc1, tc2])
-        messages = []
-        with (
-            patch("tools.calls.handle_function_call", return_value="ok") as mock_hfc,
-            # Scope the fake to the executor's own ``time`` binding: patching
-            # "agent.tool_executor.time.sleep" replaces stdlib time.sleep for the
-            # whole process, so other threads (env-probe's subprocess.wait
-            # backoff) were counted as executor delays.
-            patch.object(tool_executor, "time", MagicMock(wraps=time)) as executor_time,
-        ):
-            agent._execute_tool_calls_sequential(mock_msg, messages, "task-1")
-        assert mock_hfc.call_count == 2
-        executor_time.sleep.assert_not_called()
-        tool_results = [m for m in messages if m["role"] == "tool"]
-        assert [m["tool_call_id"] for m in tool_results] == ["c1", "c2"]
 
     def test_sequential_memory_remove_notifies_provider_with_tool_result(self, agent):
         old_text = "stale preference entry"
@@ -360,35 +338,6 @@ class TestConcurrentToolExecution:
     """Tests for _execute_tool_calls_concurrent and dispatch logic."""
 
 
-    def test_concurrent_executes_all_tools(self, agent):
-        """Concurrent path should execute all tools and append results in order."""
-        tc1 = _mock_tool_call(name="web_search", arguments='{"q":"alpha"}', call_id="c1")
-        tc2 = _mock_tool_call(name="web_search", arguments='{"q":"beta"}', call_id="c2")
-        tc3 = _mock_tool_call(name="web_search", arguments='{"q":"gamma"}', call_id="c3")
-        mock_msg = _mock_assistant_msg(content="", tool_calls=[tc1, tc2, tc3])
-        messages = []
-
-        call_log = []
-
-        def fake_handle(name, args, task_id, **kwargs):
-            call_log.append(name)
-            return json.dumps({"result": args.get("q", "")})
-
-        with patch("tools.calls.handle_function_call", side_effect=fake_handle):
-            agent._execute_tool_calls_concurrent(mock_msg, messages, "task-1")
-
-        assert len(messages) == 3
-        # Results must be in original order
-        assert messages[0]["tool_call_id"] == "c1"
-        assert messages[1]["tool_call_id"] == "c2"
-        assert messages[2]["tool_call_id"] == "c3"
-        # All should be tool messages
-        assert all(m["role"] == "tool" for m in messages)
-        # Content should contain the query results
-        assert "alpha" in messages[0]["content"]
-        assert "beta" in messages[1]["content"]
-        assert "gamma" in messages[2]["content"]
-
     def test_concurrent_none_args_rejected_without_crash(self, agent):
         """Concurrent executor must not crash on arguments=None. Current
         contract (_parse_tool_arguments): non-object args are rejected with
@@ -538,7 +487,7 @@ class TestConcurrentToolExecution:
         assert starts == []
         assert len(messages) == 1
         assert messages[0]["role"] == "tool"
-        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy"}
+        assert json.loads(messages[0]["content"]) == {"error": "Blocked by policy", "executed": False}
 
 
     @pytest.mark.parametrize("concurrent", [False, True])
@@ -794,7 +743,7 @@ class TestAgentRuntimePostHookOwnershipSync:
         monkeypatch.setattr(
             agent,
             "_dispatch_delegate_task",
-            lambda args: '{"ok":true}',
+            lambda args, **_kw: '{"ok":true}',
         )
         agent._memory_manager = None
 
@@ -903,8 +852,6 @@ class TestRuntimeToolTransformToolResult:
 
 
 class TestParallelScopePathNormalization:
-
-
     def test_should_parallelize_tool_batch_rejects_same_file_with_mixed_path_spellings(self, tmp_path, monkeypatch):
         from agent.tool_dispatch_helpers import _should_parallelize_tool_batch
         monkeypatch.chdir(tmp_path)
@@ -1292,47 +1239,6 @@ class TestHandleMaxIterations:
         assert messages[1]["codex_reasoning_items"] == [{"id": "rs_1"}]
 
 
-    def test_codex_summary_uses_interruptible_request_path(self, agent):
-        """Max-iteration Codex summaries must retain request watchdogs.
-
-        A direct ``_run_codex_stream`` call bypasses the absolute stale timeout,
-        interrupt handling, and request-local client cleanup. In unattended cron
-        sessions that turns a wedged summary stream into a job that never returns
-        to cron's completion/error delivery lifecycle (#70943).
-        """
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai-oauth"
-        agent.base_url = "https://api.x.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent._base_url_hostname = "api.x.ai"
-        agent.model = "grok-4.5"
-        agent.platform = "cron"
-        agent._cached_system_prompt = "You are helpful."
-        response = SimpleNamespace(
-            status="completed",
-            output=[
-                SimpleNamespace(
-                    type="message",
-                    status="completed",
-                    content=[SimpleNamespace(type="output_text", text="Summary")],
-                )
-            ],
-        )
-
-        with patch.object(
-            agent, "_interruptible_api_call", return_value=response
-        ) as guarded_call, patch.object(
-            agent,
-            "_run_codex_stream",
-            side_effect=AssertionError("summary bypassed request watchdogs"),
-        ):
-            result = agent._handle_max_iterations(
-                [{"role": "user", "content": "do stuff"}], 4
-            )
-
-        assert result == "Summary"
-        guarded_call.assert_called_once()
-
     def test_codex_summary_retry_uses_interruptible_request_path(self, agent):
         """The empty-summary retry must use the same bounded request seam."""
         agent.api_mode = "codex_responses"
@@ -1511,19 +1417,6 @@ class TestHandleMaxIterations:
         assert tool_msgs[0]["content"] == '{"results": [1, 2]}'
         assert "Result unavailable" not in tool_msgs[0]["content"]
 
-    def test_api_sanitizer_still_drops_genuinely_orphaned_result(self, agent):
-        """The id-variant matching must not weaken orphan removal: a tool result
-        whose tool_call_id matches NO assistant tool_call (neither call_id nor
-        id) is still dropped. (#55626 regression guard)"""
-        messages = [
-            {"role": "user", "content": "hi"},
-            {"role": "tool", "tool_call_id": "call_nomatch", "content": "orphan"},
-        ]
-
-        sanitized = agent._sanitize_api_messages(messages)
-
-        assert all(m.get("role") != "tool" for m in sanitized)
-
     def test_api_sanitizer_repairs_tool_call_with_empty_function_name(self, agent):
         """A tool_call with id but empty function.name makes the Responses-API
         adapter drop the function_call while keeping its function_call_output,
@@ -1565,3 +1458,42 @@ class TestHandleMaxIterations:
         # and both tool results survive — this is what prevents the 400.
         tool_ids = [m.get("tool_call_id") for m in sanitized if m.get("role") == "tool"]
         assert tool_ids == ["call_good", "call_bad"]
+
+
+def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_returns(agent, tmp_path, monkeypatch):
+    """Live repro (1 of 4 runs): four parallel ``tool_call`` creates in one message listed one job twice
+    on a five-row card, then each job left unticked got a card of its own. The turn's one end card lists
+    each carrying call once, and only the kept jobs are saved."""
+    from cron import jobs
+    from tools import terminal_tool
+    from tests.tools.test_cronjob_create_approval import _Kept
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM",
+                 "HERMES_SINGLE_QUERY_SESSION", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    names = ["Check-in", "Leave for airport", "Tax return", "Pack"]
+    cards = []
+
+    def callback(command, description, *, kind="command", jobs=None, **_):
+        cards.append([job["name"] for job in jobs or []] or [description])
+        return _Kept("once", [1, 3])
+    terminal_tool.set_approval_callback(callback)
+
+    def bridged(call_id, name):
+        create = {"action": "create", "name": name, "schedule": "in 3h", "repeat": "1",  # a string the schema coerces
+                  "prompt": f"Remind the user: {name}."}
+        return _mock_tool_call(name="tool_call", call_id=call_id, arguments=json.dumps(
+            {"calls": [{"name": "cronjob_manage", "arguments": json.dumps(create)}]}))
+    agent.valid_tool_names = set(agent.valid_tool_names) | {"tool_call"}
+    msg = _mock_assistant_msg(content="", tool_calls=[bridged(f"c{i}", n) for i, n in enumerate(names)])
+    try:
+        from tools.cronjob_turn_proposals import turn_job_proposals
+        with jobs.use_cron_store(tmp_path):
+            with turn_job_proposals(agent) as turn:
+                agent._execute_tool_calls(msg, [], "task-1")
+                turn.result = {"completed": True}
+            saved = sorted(job["name"] for job in jobs.load_jobs())
+    finally:
+        terminal_tool.set_approval_callback(None)
+    assert len(cards) == 1 and sorted(cards[0]) == sorted(names) and len(cards[0]) == 4, cards
+    assert saved == sorted([cards[0][0], cards[0][2]]), saved

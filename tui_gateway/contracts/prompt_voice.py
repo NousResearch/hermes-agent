@@ -32,6 +32,7 @@ class PromptSubmitParams(SessionParams):
     ``truncate_before_message_id``, or the legacy ``truncate_before_user_ordinal``)."""
 
     text: JsonValue = ""
+    goal_resume: str | None = None
     display_kind: str | None = None  # only "hidden" is honoured; anything else renders as a user row
     interrupted: bool | None = None  # client-side barge-in: the turn's model message carries the note
     queued: bool | None = None  # client queue drain — the busy path must hold it, never redirect/steer
@@ -65,6 +66,7 @@ class PromptSubmitStatus(WireEnum):
     queued = "queued"
     steered = "steered"
     redirected = "redirected"
+    cancelled = "cancelled"  # a stale generated resume admitted no turn
 
 
 class PromptSubmitResult(Result):
@@ -390,12 +392,14 @@ method("approval.received", params=ApprovalReceivedParams, result=ApprovalReceiv
 class ApprovalRespondParams(SessionParams):
     """``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``
     resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is
-    why the user denied an ``access`` or ``network`` card; command approvals ignore it."""
+    why the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include``
+    keeps only those jobs (1-based) of a batched ``schedule`` card; absent = all."""
 
     choice: str | None = None  # default "deny"
     all: bool | None = None
     request_id: str | None = None
     reason: str | None = None
+    include: list[int] | None = None
 
 
 class ApprovalRespondResult(Result):
@@ -404,6 +408,30 @@ class ApprovalRespondResult(Result):
 
 method("approval.respond", params=ApprovalRespondParams, result=ApprovalRespondResult,
        doc="Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid).")
+
+
+class ApprovalSaveRuleParams(SessionParams):
+    request_id: str
+
+
+class ApprovalSaveRuleStatus(WireEnum):
+    saved = "saved"
+    already_covered = "already_covered"
+    already_saved = "already_saved"
+    pending = "pending"
+    unknown = "unknown"
+    not_allowed = "not_allowed"
+    profile_gone = "profile_gone"
+    not_saved = "not_saved"
+
+
+class ApprovalSaveRuleResult(Result):
+    status: ApprovalSaveRuleStatus
+    pattern_keys: list[str] | None = None
+
+
+method("approval.save_rule", params=ApprovalSaveRuleParams, result=ApprovalSaveRuleResult,
+       doc="Save an expired approval's proposed rule for next time; never runs the expired action.")
 
 
 # ── voice ─────────────────────────────────────────────────────────────────────────────────────

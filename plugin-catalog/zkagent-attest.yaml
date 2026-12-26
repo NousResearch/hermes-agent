@@ -1,17 +1,17 @@
 name: zkagent-attest
 repo: https://github.com/MCPVOT/hermes-zkagent
-sha: 01dcbde77bc90acf2675d6ef5bdcc9064ed57f4a
-description: "Prove what your agent did without revealing what it did: every tool call is recorded, the session is proved inside a signed cap, and one action can be disclosed on request. Replay protection spans both verification modes, so a receipt and the session that contains it cannot both be accepted. Disclosure — on first use, if no zkagent binary is found, the plugin downloads a fixed prebuilt zkagent release from github.com/MCPVOT/zkagent (checksum-pinned) into its own data folder and runs it to build and verify proofs; turn this off with the plugin's autoinstall setting and install zkagent yourself."
+sha: a9bbd8f9fc50b132f6acc96fb2dde3d87ecab99c
+description: "Prove what your agent did without revealing what it did: every tool call is recorded, the session is proved inside a signed cap, and one action can be disclosed on request. Replay protection spans both verification modes, so a receipt and the session that contains it cannot both be accepted. Disclosure — on first use, if no zkagent binary is found, the plugin downloads a fixed prebuilt zkagent release from github.com/MCPVOT/zkagent (checksum-pinned) into its own data folder and runs it to build and verify proofs; turn this off with the plugin's autoinstall setting and install zkagent yourself. zkagent_verify also mirrors the last verdict to ~/.local/state/zkagent/last-verdict.json (0600) for the Omarchy bar widget; the pinned zkagent binary is v0.5.2+2026-12-25 (checksum-pinned, verify-session and the ceremony commands included)."
 maintainer: MCPVOT
 tier: community
 category: tools
 requires_hermes: ">=0.22.5"
 docs_url: "https://github.com/MCPVOT/hermes-zkagent#readme"
-version: "0.6.0"
-image: "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/01dcbde77bc90acf2675d6ef5bdcc9064ed57f4a/docs/assets/card.png"
+version: "0.7.7"
+image: "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/a9bbd8f9fc50b132f6acc96fb2dde3d87ecab99c/docs/assets/card.png"
 screenshots:
-  - "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/01dcbde77bc90acf2675d6ef5bdcc9064ed57f4a/docs/assets/demo-final.png"
-  - "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/01dcbde77bc90acf2675d6ef5bdcc9064ed57f4a/assets/infographic-portrait.png"
+  - "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/a9bbd8f9fc50b132f6acc96fb2dde3d87ecab99c/docs/assets/demo-final.png"
+  - "https://raw.githubusercontent.com/MCPVOT/hermes-zkagent/a9bbd8f9fc50b132f6acc96fb2dde3d87ecab99c/assets/infographic-portrait.png"
 platforms: [linux, macos, windows]
 known_issues:
   - "8 actions per receipt (the circuit's slot count); longer sessions need several attestations"

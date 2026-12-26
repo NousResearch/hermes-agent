@@ -151,6 +151,57 @@ def _make_valid_snapshot(home: Path, snap_id: str, rows: int) -> None:
     _make_valid_db(snap_dir / "state.db", rows)
 
 
+def test_post_update_reports_progress_before_checking_state_db(tmp_path, monkeypatch, capsys):
+    from hermes_cli import backup, update_cmd
+
+    _make_valid_db(tmp_path / "state.db", 10)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: tmp_path)
+    verify = backup.verify_sqlite_integrity
+    before = []
+
+    def observe(*args, **kwargs):
+        before.append(capsys.readouterr().out)
+        return verify(*args, **kwargs)
+
+    monkeypatch.setattr(backup, "verify_sqlite_integrity", observe)
+    update_cmd._verify_and_restore_state_dbs_post_update()
+
+    assert len(before) == 1
+    from hermes_cli.sizefmt import format_bytes
+
+    size = format_bytes((tmp_path / "state.db").stat().st_size)
+    assert f"Checking state.db (default home), {size}" in before[0]
+    assert "state.db check passed (default home) in " in capsys.readouterr().out
+
+
+def test_progress_distinguishes_size_limited_probe(tmp_path, monkeypatch, capsys):
+    from hermes_cli import backup, update_cmd
+
+    _make_valid_db(tmp_path / "state.db", 10)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: tmp_path)
+    verify = backup.verify_sqlite_integrity
+    monkeypatch.setattr(backup, "verify_sqlite_integrity", lambda *a, **kw: verify(*a, max_bytes=1, **kw))
+    update_cmd._verify_and_restore_state_dbs_post_update()
+    output = capsys.readouterr().out
+    assert "schema probe passed" in output and "skipped PRAGMA integrity_check" in output
+    assert "state.db check passed" not in output
+
+
+def test_progress_size_unavailable_does_not_skip_check(tmp_path, monkeypatch, capsys):
+    from hermes_cli import sizefmt, update_cmd
+
+    def unavailable(_size):
+        raise OSError("metadata unavailable")
+
+    _make_valid_db(tmp_path / "state.db", 10)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(sizefmt, "format_bytes", unavailable)
+    update_cmd._verify_and_restore_state_dbs_post_update()
+    output = capsys.readouterr().out
+    assert "Checking state.db (default home)..." in output
+    assert "state.db check passed (default home) in " in output
+
+
 def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys):
     """#97994: the guard must verify + auto-restore EVERY profile's state.db,
     not just the root home's. Pre-update snapshots already cover siblings

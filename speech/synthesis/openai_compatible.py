@@ -213,7 +213,12 @@ def _generate_openai_tts(
         create_kwargs["instructions"] = instructions
     if extra_body := _openai_extra_body(oai_config):
         create_kwargs["extra_body"] = extra_body
-    client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
+    # Bound idle time, not the duration of a reading. Compatible servers may
+    # render the whole file before sending any bytes. Keep the explicit format
+    # fallback, but do not let SDK retries multiply a stalled request.
+    official = urlparse(base_url).hostname == "api.openai.com"
+    client = _origin()._import_openai_client()(
+        api_key=api_key, base_url=base_url, timeout=60.0 if official else 300.0, max_retries=0)
     try:
         _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
         return output_path

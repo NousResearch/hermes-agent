@@ -7,6 +7,7 @@ import pytest
 
 from agent.terminal_env_provider import HostLaunch, HostSandbox
 from terminal_backends.local import LocalEnvironment
+from terminal_backends.remote_common import bash_env_argv
 
 pytestmark = pytest.mark.platforms("posix")  # pkill/pgrep -f are POSIX tools
 
@@ -45,3 +46,9 @@ def test_sandbox_that_clears_the_environment_still_runs_the_command(tmp_path):
         assert env.execute("echo ran")["output"].strip() == "ran"
     finally:
         env.cleanup()
+
+
+def test_a_shell_that_lost_the_command_fails_instead_of_reporting_success():
+    done = subprocess.run(bash_env_argv(), env={"PATH": os.environ["PATH"]}, capture_output=True, text=True,
+                          encoding="utf-8", check=False)
+    assert done.returncode != 0 and "HERMES_RUN_COMMAND" in done.stderr

@@ -19,11 +19,18 @@ from dataclasses import asdict, dataclass, field
 import json
 import sqlite3
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, TypedDict
 
 from hermes_cli import kanban_db as kb
 
 BLACKBOARD_PREFIX = "[swarm:blackboard] "
+
+
+class _CommonTaskFields(TypedDict):
+    created_by: str
+    tenant: Optional[str]
+    workspace_kind: Optional[str]
+    workspace_path: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -181,7 +188,7 @@ def _create_swarm_uncommitted(
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
 
-    common = dict(
+    common: _CommonTaskFields = dict(
         created_by=created_by, tenant=tenant,
         workspace_kind=workspace_kind, workspace_path=workspace_path,
     )

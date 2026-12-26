@@ -36,6 +36,7 @@ from hermes_cli.kanban_constants import (
     VALID_SORT_ORDERS,
     VALID_STATUSES,
 )
+from hermes_cli.kanban_limits.attempts import ADMISSION_OPEN_SQL, validate_max_attempts
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
@@ -639,6 +640,8 @@ class Task:
     block_recurrences: int = 0               # unblock-loop counter, see BLOCK_RECURRENCE_LIMIT
     completion_contract: Optional[str] = None
     scheduled_until: Optional[int] = None    # epoch wake deadline of a ``scheduled`` park
+    max_attempts: Optional[int] = None       # opt-in total-admission cap; see kanban_limits.attempts
+    attempts_used: int = 0                   # successful claims so far (never reset)
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Task:
@@ -656,7 +659,7 @@ class Task:
             last_failure_error=g("last_failure_error", g("last_spawn_error")),
             skills=skills_value,
             goal_mode=bool(g("goal_mode")),
-            block_recurrences=int(g("block_recurrences") or 0),
+            block_recurrences=int(g("block_recurrences") or 0), attempts_used=int(g("attempts_used") or 0),
         )
 
 
@@ -670,7 +673,7 @@ _TASK_EPOCH_COLUMNS = ("created_at", "started_at", "completed_at", "claim_expire
 _TASK_OPTIONAL_COLUMNS = (
     "branch_name", "project_id", "tenant", "result", "idempotency_key", "worker_pid",
     "max_runtime_seconds", "current_run_id", "workflow_template_id",
-    "current_step_key", "max_retries", "session_id", "completion_contract",
+    "current_step_key", "max_retries", "session_id", "completion_contract", "max_attempts",
 )
 # Text columns where "" is stored/read as "not set".
 _TASK_EMPTY_IS_NULL_COLUMNS = (
@@ -1126,7 +1129,7 @@ def create_task(
     session_id: Optional[str] = None, board: Optional[str] = None, project_id: Optional[str] = None,
     project_source_task_id: Optional[str] = None,
     creator_task_id: Optional[str] = None,
-    completion_contract: Optional[str] = None,
+    completion_contract: Optional[str] = None, max_attempts: Optional[int] = None,
 ) -> str:
     """Create a task (optionally under ``parents``); returns its id.
 
@@ -1221,21 +1224,18 @@ def create_task(
                     INSERT INTO tasks (
                         id, title, body, assignee, status, priority,
                         created_by, created_at, workspace_kind, workspace_path,
-                        branch_name, project_id, tenant, idempotency_key,
-                        max_runtime_seconds,
-                        skills, max_retries, model_override, provider_override,
-                        reasoning_effort,
-                        goal_mode, goal_max_turns, session_id, completion_contract
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        branch_name, project_id, tenant, idempotency_key, max_runtime_seconds,
+                        skills, max_retries, model_override, provider_override, reasoning_effort,
+                        goal_mode, goal_max_turns, session_id, completion_contract, max_attempts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         task_id, title.strip(), body, assignee, task_status, priority,
                         created_by, now, workspace_kind, workspace_path,
-                        branch_name, project_id, tenant, idempotency_key,
-                        _opt_int(max_runtime_seconds),
+                        branch_name, project_id, tenant, idempotency_key, _opt_int(max_runtime_seconds),
                         json.dumps(skills_list) if skills_list is not None else None,
                         _opt_int(max_retries), model_override, provider_override, reasoning_effort,
-                        1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract,
+                        1 if goal_mode else 0, _opt_int(goal_max_turns), session_id, completion_contract, validate_max_attempts(max_attempts),
                     ),
                 )
                 for pid in parents:
@@ -2074,17 +2074,17 @@ def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
 ) -> Optional[int]:
-    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a
-    run row, emit ``claimed``; None when the CAS lost. Caller holds the txn."""
+    """CAS ``source_status -> running`` (``expect_assignee``'s, when given) while the opt-in ``max_attempts`` has room,
+    counting the admission in the same UPDATE; open a run row, emit ``claimed``; None on a lost CAS or spent cap."""
     cur = conn.execute(
         f"""
         UPDATE tasks
            SET status        = 'running',
                claim_lock    = ?,
                claim_expires = ?,
-               started_at    = COALESCE(started_at, ?)
+               started_at    = COALESCE(started_at, ?), attempts_used = attempts_used + 1
          WHERE id = ?
-           AND status = '{source_status}'
+           AND status = '{source_status}' AND {ADMISSION_OPEN_SQL}
            AND claim_lock IS NULL AND (? IS NULL OR assignee = ?)
         """,
         (lock, expires, now, task_id, expect_assignee, expect_assignee),
@@ -3073,14 +3073,14 @@ def edit_task(
 
 def block_task(
     conn: sqlite3.Connection, task_id: str, *, reason: Optional[str] = None,
-    kind: Optional[str] = None, expected_run_id: Optional[int] = None,
+    kind: Optional[str] = None, expected_run_id: Optional[int] = None, expected_status: Optional[str] = None,
 ) -> bool:
     """``running``/``ready`` -> ``blocked`` (or ``todo`` / ``triage``, see
     :func:`_route_block`). ``kind='dependency'`` with no incomplete parent is
     re-kinded to ``needs_input`` (sticky) so ``recompute_ready`` cannot
     promote it into a context-free respawn. ``transient`` still counts
     toward the loop breaker so a forever-flaky task escalates. True on any
-    transition.
+    transition. ``expected_status`` fences a stale dispatcher decision under the write lock.
 
     An already-``blocked`` card that the failure breaker parked UNTYPED
     (``block_kind IS NULL``, no live run) is classified in place when *kind*
@@ -3092,9 +3092,9 @@ def block_task(
     if kind is not None and kind not in VALID_BLOCK_KINDS:
         raise ValueError(f"block kind must be one of {sorted(VALID_BLOCK_KINDS)} or None")
     with write_txn(conn):
-        cur_row = conn.execute(
-            "SELECT status, block_kind, block_recurrences FROM tasks WHERE id = ?", (task_id,),
-        ).fetchone()
+        cur_row = conn.execute("SELECT status, block_kind, block_recurrences FROM tasks "
+                               "WHERE id = ? AND (? IS NULL OR status = ?)",
+                               (task_id, expected_status, expected_status)).fetchone()
         if cur_row is None:
             return False
         # The breaker (``_record_task_failure``) parks cards ``blocked`` with no

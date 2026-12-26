@@ -194,6 +194,10 @@ _SPECS = [
                   f"first failure (no retries), --max-retries 3 allows two retries. Omit to use "
                   f"the dispatcher's kanban.failure_limit config (default "
                   f"{kc.DEFAULT_FAILURE_LIMIT})."),
+        _arg("--max-attempts", type=int, metavar="N",
+             help="Opt-in cap on TOTAL admissions (claims) of this card, across ready/review "
+                  "lanes, handoffs, quota requeues and failure-counter resets. Distinct from "
+                  "--max-retries (consecutive failures). Omit for no cap."),
         _arg("--model", dest="model_override",
              help="Pin the worker to this model (passed as -m <model>) without "
                   "changing the profile's configured model. Combine with --provider "

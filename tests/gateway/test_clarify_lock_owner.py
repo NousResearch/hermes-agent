@@ -43,10 +43,11 @@ async def _wait_for(predicate, timeout=5.0):
         await asyncio.sleep(0.01)
 
 
-def _start_batch(authority):
+def _start_batch(authority, *, attach_peer=True):
     from gateway.session_clarify_batch import ask_clarify_batch
     peer = _Peer()
-    authority.sessions['s'].event_stream.fanout.attach(peer)
+    if attach_peer:
+        authority.sessions['s'].event_stream.fanout.attach(peer)
     turn = SimpleNamespace(_approval_owner=(authority, 's', 1), _ctx=SimpleNamespace(
         source=SimpleNamespace(platform=Platform.LOCAL), agent_holder=[SimpleNamespace(_interrupt_requested=False)]))
     out = {}
@@ -125,6 +126,42 @@ async def test_a_reattaching_viewer_gets_the_open_batch_back_and_answers_it(tmp_
         again = (await second.dispatch({'id': 4, 'method': 'session.resume', 'params': {'session_id': 's'}}))['result']
         assert not again['open_requests']
     finally:
+        await second.close()
+
+
+@pytest.mark.asyncio
+async def test_viewer_resumes_a_batch_asked_during_detach(tmp_path, monkeypatch):
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_server_requests import open_requests, withdraw
+
+    async def answer(event):
+        return 'ok'
+
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    first = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    await first.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
+    await first.close()
+    events = authority.sessions['s'].event_stream
+    assert not events.fanout.transports()
+
+    _, worker, out = _start_batch(authority, attach_peer=False)
+    second = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    try:
+        await _wait_for(lambda: out or open_requests(events, 's'))
+        resumed = (await second.dispatch({'id': 2, 'method': 'session.resume', 'params': {'session_id': 's'}}))['result']
+        requests = resumed['open_requests']
+        assert len(requests) == 1, out
+        request = requests[0]
+        assert request['method'] == 'clarify'
+        assert [question['qid'] for question in request['params']['questions']] == ['q0', 'q1']
+        await second.dispatch({'jsonrpc': '2.0', 'id': request['id'],
+                               'result': {'answers': {'q0': 'red', 'q1': 'big'}}})
+        await asyncio.to_thread(worker.join, 5)
+        assert out == {'answers': {'q0': 'red', 'q1': 'big'}, 'outcome': 'submitted'}, out
+        assert not open_requests(events, 's')
+    finally:
+        withdraw(events, 's', 'clarify')
+        await asyncio.to_thread(worker.join, 5)
         await second.close()
 
 

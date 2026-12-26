@@ -17,6 +17,7 @@ import threading
 import uuid
 
 from approval.clarify_batch import settle_batch
+from approval.human_wait import activity_heartbeat
 from tui_gateway.server_requests import NOT_SHOWN_CODE
 
 logger = logging.getLogger(__name__)
@@ -164,14 +165,14 @@ def ask_viewer(events, session_id, method, params, *, cancelled=lambda: False, t
 
 
 def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: False, timeout=REQUEST_TIMEOUT_S,
-                      qids=None, replay=True):
+                      qids=None, replay=True, wait_for_viewer=False):
     """The same round trip for a structured answer (``clarify``: ``ClarifyResult``): the viewer's
     ``result`` dict, or None on interrupt, timeout, an error response or no attached viewer.
     ``qids`` makes it a batch, which always ends with ``{answers: <locked so far>, outcome}`` once
     asked: ``lock_answer`` (the ``clarify.lock`` verb) answers it per question. ``replay`` as for
-    :func:`ask_viewer`."""
+    :func:`ask_viewer`. With ``wait_for_viewer``, a replayable request can open while disconnected."""
     pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids,
-                   replay=replay)
+                   replay=replay, wait_for_viewer=wait_for_viewer)
     return pending.result if pending is not None else None
 
 
@@ -239,8 +240,9 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     return remaining
 
 
-def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None):
-    if target is None and not events.fanout.transports():
+def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None,
+         wait_for_viewer=False):
+    if target is None and not (wait_for_viewer and replay) and not events.fanout.transports():
         return None
     if target is not None and getattr(target, "closed", False):
         return None
@@ -260,6 +262,7 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
+    heartbeat = activity_heartbeat("waiting for user clarify response") if wait_for_viewer else None
     waited = 0.0
     reason = "timeout"
     while not pending.event.wait(_POLL_S):
@@ -278,6 +281,8 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             if gone:
                 reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
                 break
+        if heartbeat is not None:
+            heartbeat()
     with _lock:
         still_open = _open.pop(request_id, None) is pending
         if still_open and pending.qids is not None:

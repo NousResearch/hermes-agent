@@ -1,13 +1,17 @@
 """One browser payload serves both headed and headless callers."""
+import os
 from pathlib import Path
 
 import pytest
 
+from pm.defaults import default_package_names
+from pm.environments import activation_environment
+from pm.install import env_for
 from pm.lock import Facts, Lockfile
 from pm.packages import Chromium
-from pm.defaults import default_package_names
 from pm.paths import lockfile_path
 from pm.registry import walk
+from pm.store import current_target
 from scripts.bundles.native import _bundle_package_names
 
 
@@ -42,6 +46,38 @@ def test_chromium_binary_and_env_survive_store_relocation(tmp_path, target, rela
     env = Facts(moved / "facts.json").env_for("chromium", moved)
     assert package.binary(moved / entry.name, target) == moved / entry.name / relative
     assert env == {"PLAYWRIGHT_BROWSERS_PATH": str(moved)}
+
+
+@pytest.mark.parametrize("custom_cache", [False, True])
+def test_activation_keeps_playwright_installs_out_of_the_pm_store(tmp_path, monkeypatch, custom_cache):
+    """A project running `playwright install` can prune Chromium and even PM's ffmpeg."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    store = tmp_path / "tools"
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(store))
+    target = current_target()
+    package = Chromium()
+    if package.missing_reason(target):
+        pytest.skip(f"no PM Chromium for {target}")
+    lock = Lockfile(lockfile_path())
+    version = lock.version(package.name)
+    assert version is not None
+    entry = store / package.store_entry(version, target)
+    entry.mkdir(parents=True)
+    (entry / ("chrome.exe" if target.startswith("win32") else "chrome")).touch()
+    Facts(store / "facts.json").record(
+        package.name, version, entry.name, package.env(entry, target), store,
+        target=target, artifacts=[row["sha256"] for row in lock.artifacts(package.name, target)],
+    )
+
+    key = "PLAYWRIGHT_BROWSERS_PATH"
+    if custom_cache:
+        monkeypatch.setenv(key, str(tmp_path / "project-cache"))
+    else:
+        monkeypatch.delenv(key, raising=False)
+
+    assert env_for("chromium")[key] == str(store)
+    assert activation_environment(tmp_path / "repo").get(key) == os.environ.get(key)
 
 
 def test_locked_chromium_is_patched_chrome_for_testing():

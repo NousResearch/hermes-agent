@@ -104,6 +104,33 @@ async def test_the_worker_cutoff_counts_utf8_bytes_not_characters(held, text, of
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text", [
+    "a" * (WS_DEFLATE_OFFLOAD_BYTES - 1), "é" * (WS_DEFLATE_OFFLOAD_BYTES // 2 - 1),
+    "界" * (WS_DEFLATE_OFFLOAD_BYTES // 3), "界" * 12000,
+], ids=["ascii-below", "two-byte-below", "three-byte-below", "three-byte-above"])
+async def test_a_text_message_is_encoded_once(text):
+    encodes = []
+
+    class Counted(str):
+        def encode(self, *args, **kwargs):
+            encodes.append(len(self))
+            return super().encode(*args, **kwargs)
+
+    async def endpoint(ws: WebSocket):
+        await ws.accept()
+        message = {"type": "websocket.send", "text": Counted(text)}
+        await ws.send(message)
+        assert message == {"type": "websocket.send", "text": text}  # the caller's own dict is left alone
+        await ws.receive_text()
+
+    async with _listener(endpoint, compressed=True) as url:
+        async with connect(url, proxy=None, max_size=None) as client:
+            assert await asyncio.wait_for(client.recv(), 20) == text
+            assert encodes == [len(text)]
+            await client.send("done")
+
+
+@pytest.mark.asyncio
 async def test_a_sender_cancelled_mid_compression_leaves_the_stream_decodable(held):
     started, release = held
 

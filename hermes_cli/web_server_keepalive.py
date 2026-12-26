@@ -378,11 +378,8 @@ def _make_drain_guard_protocol(base: type) -> type:
 def _large_message(message: Mapping[str, Any]) -> tuple[Any, bytes] | None:
     """``(opcode, payload)`` of a data message worth compressing off the loop."""
     from websockets.frames import Opcode
-    binary, text = message.get("bytes"), message.get("text")
+    binary = message.get("bytes")
     data = message.get(WS_UTF8_TEXT) if binary is None else binary
-    # The limit is in UTF-8 bytes, up to four per character unless the text is ASCII.
-    if data is None and text is not None and len(text) * (1 if text.isascii() else 4) >= WS_DEFLATE_OFFLOAD_BYTES:
-        data = text.encode()
     if data is None or len(data) < WS_DEFLATE_OFFLOAD_BYTES:
         return None
     return (Opcode.TEXT if binary is None else Opcode.BINARY), data
@@ -414,6 +411,11 @@ def _make_listener_send_protocol(base: type) -> type:
             if not self.conn.extensions:  # nothing compresses: each message is written in one step
                 await self._send_now(message)
                 return
+            text = message.get("text") if message["type"] == "websocket.send" and message.get("bytes") is None else None
+            # The limit is in UTF-8 bytes, up to four per character unless the text is ASCII. Text encoded to
+            # measure it is sent as those bytes, whichever side of the limit it falls.
+            if text is not None and len(text) * (1 if text.isascii() else 4) >= WS_DEFLATE_OFFLOAD_BYTES:
+                message = {"type": "websocket.send", WS_UTF8_TEXT: text.encode()}
             large = _large_message(message)
             if large is None:
                 async with self._send_order:

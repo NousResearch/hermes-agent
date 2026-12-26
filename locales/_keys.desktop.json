@@ -5162,6 +5162,8 @@
     "settings.config.keepAwakeOff",
     "settings.config.keepAwakeTitle",
     "settings.config.keepAwakeWhileWorking",
+    "settings.config.launchAtLoginDesc",
+    "settings.config.launchAtLoginTitle",
     "settings.config.loading",
     "settings.config.minimizeToTrayDesc",
     "settings.config.minimizeToTrayTitle",

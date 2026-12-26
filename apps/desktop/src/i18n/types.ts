@@ -1086,6 +1086,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       prestageFailed: string
     }
     config: {
+      launchAtLoginTitle: string
+      launchAtLoginDesc: string
       minimizeToTrayTitle: string
       minimizeToTrayDesc: string
       minimizeToTrayUnavailable: string

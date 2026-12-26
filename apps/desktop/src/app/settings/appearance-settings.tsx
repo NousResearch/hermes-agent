@@ -95,6 +95,7 @@ import {
   InterfaceModeSettings,
   RedesignedInterfaceToggle
 } from './interface-mode-settings'
+import { LaunchAtLoginSetting } from './launch-at-login-setting'
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
@@ -858,6 +859,11 @@ function WindowDeviceRows() {
       {Boolean(window.hermesDesktop?.minimizeToTray) && (
         <div id={settingElementId(ids.minimizeToTray)}>
           <MinimizeToTraySetting />
+        </div>
+      )}
+      {Boolean(window.hermesDesktop?.launchAtLogin) && (
+        <div id={settingElementId(ids.launchAtLogin)}>
+          <LaunchAtLoginSetting />
         </div>
       )}
       {/* Linux has neither half of this setting, so do not offer a dead lever. */}

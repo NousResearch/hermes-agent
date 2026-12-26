@@ -1810,6 +1810,12 @@ On macOS the tray lives in the menu bar; the Dock icon hides only when no normal
 window remains visible and returns on restore. If the tray is unavailable,
 ordinary minimize/close behavior is retained rather than hiding an unreachable app.
 
+On Windows the same group offers **Start with Windows**, off by default. The Run
+key and Task Manager's switch are the only record: the row reads Windows every time
+the window gains focus and never remembers a request. The login item passes
+`--start-hidden`, which boots into the tray only when Minimize to tray is on and
+available; otherwise the window opens normally.
+
 ## Window glass
 
 Glass defaults to **29% Tint, Sidebar only** in both light and dark appearances.

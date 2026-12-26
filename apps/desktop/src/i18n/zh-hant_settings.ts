@@ -907,6 +907,9 @@ export const zhHantSettings = {
       prestageFailed: '無法儲存背景更新設定'
     },
     config: {
+      launchAtLoginTitle: '隨 Windows 啟動',
+      launchAtLoginDesc:
+        '登入 Windows 時開啟 Hermes。開啟「最小化至系統匣」後，Hermes 會直接在系統匣中啟動，不開啟視窗。預設關閉，僅適用於此裝置。',
       minimizeToTrayTitle: '最小化至系統匣',
       minimizeToTrayDesc:
         '最小化視窗或關閉主視窗時，將其隱藏至系統匣（macOS 上為選單列），讓 Hermes 繼續執行。透過系統匣選單中的「結束 Hermes」或 Cmd+Q 結束。預設關閉，僅適用於此裝置。',

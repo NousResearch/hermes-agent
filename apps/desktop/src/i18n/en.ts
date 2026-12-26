@@ -1275,6 +1275,9 @@ export const en: Translations = {
       prestageFailed: 'Could not save background update setting'
     },
     config: {
+      launchAtLoginTitle: 'Start with Windows',
+      launchAtLoginDesc:
+        'Open Hermes when you sign in to Windows. With Minimize to tray on, it starts in the tray without opening a window. Off by default; applies only to this device.',
       minimizeToTrayTitle: 'Minimize to tray',
       minimizeToTrayDesc:
         'Minimize windows or close the main window to hide them in the system tray (menu bar on macOS) and keep Hermes running. Use Quit Hermes from the tray menu or Cmd+Q to exit. Off by default; applies only to this device.',

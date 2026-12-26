@@ -518,6 +518,11 @@ declare global {
         set: (on: boolean) => Promise<{ enabled: boolean; available: boolean }>
         onChanged: (callback: (status: { enabled: boolean; available: boolean }) => void) => () => void
       }
+      /** Windows only: absent where Hermes cannot own a login item. */
+      launchAtLogin?: {
+        get: () => Promise<boolean>
+        set: (on: boolean) => Promise<boolean>
+      }
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void

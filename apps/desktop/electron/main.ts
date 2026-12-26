@@ -366,6 +366,7 @@ import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
+import { createLaunchAtLogin } from './launch-at-login'
 import { launchBuildIdentity } from './launch-build-identity'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
 import { createLaunchedProfileHost } from './launched-profile-host'
@@ -404,6 +405,7 @@ import { registerMachineProfile } from './machine-profile'
 import { resolveMainHermesHome } from './main-hermes-home'
 import { createMainProcessLagWatchdog } from './main-process-lag-watchdog'
 import { activateWindow, ensureMainWindow, handleSecondInstance, shouldQuitOnLastChatClosed } from './main-window-lifecycle'
+import { createMainWindowState } from './main-window-state'
 import { createManagedSshRecoveryJournal } from './managed-ssh-recovery-journal'
 import {
   assertManagedUpdatePreflightClear,
@@ -645,6 +647,7 @@ import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, ss
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
+import { createStartHiddenLatch, withoutStartHiddenFlag } from './start-hidden'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { installSystemCaTrust } from './system-ca'
@@ -738,7 +741,7 @@ import { bindWindowChromeEvents } from './window-chrome-events'
 import { appliedPrimaryWindowRoute, WindowConnectionRouteRegistry } from './window-connection-route'
 import { registerWindowControlIpc, windowControlState } from './window-controls'
 import { revealAction, shouldFocusToTakeKeyboard } from './window-focus-policy'
-import { isAppSized, registerWindowSizing } from './window-growth'
+import { registerWindowSizing } from './window-growth'
 import { windowMenuTemplate } from './window-menu'
 import { createWindowOpenHandler } from './window-open-policy'
 import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
@@ -747,7 +750,6 @@ import {
   bindGeometryPersistence,
   computeWindowOptions,
   debounce,
-  sanitizeWindowState,
   MIN_HEIGHT as WINDOW_MIN_HEIGHT,
   MIN_WIDTH as WINDOW_MIN_WIDTH,
   windowSize
@@ -3182,50 +3184,13 @@ function writeFileAtomic(targetPath, data, encoding?: BufferEncoding) {
 
 // ─── Main-window geometry persistence (window-state.json) ──────────────────
 
-function readWindowState() {
-  try {
-    return sanitizeWindowState(JSON.parse(fs.readFileSync(DESKTOP_WINDOW_STATE_PATH, 'utf8')))
-  } catch {
-    return null
-  }
-}
-
-// Persist the window's restored (non-maximized) bounds plus its maximized flag.
-// getNormalBounds() keeps the pre-maximize size, so un-maximizing next session
-// lands back where the user actually sized the window. While fullscreen,
-// getNormalBounds() reports the fullscreen bounds with isMaximized=false — the
-// broken transition behind #94319 — so record that provenance and let recovery
-// on the next launch recognize the snapshot instead of guessing from geometry.
-function persistWindowState() {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || isAppSized(mainWindow)) {
-    return
-  }
-
-  try {
-    const { x, y, width, height } = mainWindow.getNormalBounds()
-    fs.mkdirSync(path.dirname(DESKTOP_WINDOW_STATE_PATH), { recursive: true })
-    writeFileAtomic(
-      DESKTOP_WINDOW_STATE_PATH,
-      JSON.stringify(
-        {
-          x,
-          y,
-          width,
-          height,
-          isMaximized: mainWindow.isMaximized(),
-          boundsCapturedFullScreen: mainWindow.isFullScreen()
-        },
-        null,
-        2
-      )
-    )
-  } catch (err) {
-    rememberLog(`[window-state] persist failed: ${errorMessage(err)}`)
-  }
-}
-
-// move/resize fire many times mid-drag; debounce to one write.
-const schedulePersistWindowState = debounce(persistWindowState, 250)
+const mainWindowState = createMainWindowState({
+  filePath: DESKTOP_WINDOW_STATE_PATH,
+  getWindow: () => mainWindow,
+  onError: err => rememberLog(`[window-state] persist failed: ${errorMessage(err)}`),
+  writeFile: writeFileAtomic
+})
+const schedulePersistWindowState = mainWindowState.schedulePersist
 
 // Zoom's primary store is a main-process JSON file. The renderer localStorage
 // mirror lives under Electron's cache/storage folders, which crash recovery
@@ -11193,6 +11158,8 @@ function installPreviewGuestPreload() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const claimStartHidden = createStartHiddenLatch(process.argv)
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
@@ -11203,6 +11170,9 @@ const minimizeToTray = createMinimizeToTray({
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
+const launchAtLogin = createLaunchAtLogin({ app, execPath: process.execPath })
+ipcMain.handle('hermes:launch-at-login:get', () => launchAtLogin.get())
+ipcMain.handle('hermes:launch-at-login:set', (_event, on) => launchAtLogin.set(on === true))
 registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBackend, cwd: resolveHermesCwd, home: HERMES_HOME,
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
   remoteRouteFor })
@@ -11423,7 +11393,7 @@ function nextInstanceBounds(source: BrowserWindow | null = BrowserWindow.getFocu
   const displays = screen.getAllDisplays()
 
   const fallback = computeWindowOptions(
-    readWindowState() ?? windowSize('normal', screen.getPrimaryDisplay().workArea),
+    mainWindowState.read() ?? windowSize('normal', screen.getPrimaryDisplay().workArea),
     displays
   )
 
@@ -12523,7 +12493,7 @@ function closeQuickEntryWindow() {
 
 function createWindow(bootRenderer?: { index: string; missing: string[] } | null) {
   const icon = getAppIconPath()
-  const savedWindowState = readWindowState()
+  const savedWindowState = mainWindowState.read()
   mainWindow = new BrowserWindow({
     ...computeWindowOptions(
       savedWindowState ?? windowSize('normal', screen.getPrimaryDisplay().workArea),
@@ -12576,11 +12546,18 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     }
   }
 
+  const startHidden = claimStartHidden() && minimizeToTray.status().available
+
   if (savedWindowState?.isMaximized) {
-    mainWindow.maximize()
+    mainWindowState.restoreMaximized(createdMainWindow, startHidden)
   }
 
   const revealController = wireWindowReveal(createdMainWindow, {
+    show: () => {
+      if (!startHidden || !minimizeToTray.startHidden(createdMainWindow)) {
+        createdMainWindow.show()
+      }
+    },
     onRevealed: () => {
       revealedMainWindows.add(createdMainWindow)
       // Persist geometry as soon as the window is visible so a crash before the
@@ -16135,7 +16112,7 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
+  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(withoutStartHiddenFlag(process.argv.slice(1))) })
   void exitAfterBackendShutdown(0)
 })
 
@@ -16432,6 +16409,14 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
     `[uninstall] launched detached cleanup (${mode}): ${scriptPath} ` +
       `(removesAgent=${modeRemovesAgent(mode)} removesUserData=${modeRemovesUserData(mode)} bundle=${removeBundle || 'none'})`
   )
+
+  if (IS_WINDOWS) {
+    try {
+      launchAtLogin.set(false)
+    } catch (error) {
+      rememberLog(`[uninstall] login item left behind (continuing): ${errorMessage(error)}`)
+    }
+  }
 
   // Give the renderer a beat to show its "uninstalling…" state, then quit so
   // the venv python shim + app bundle unlock and the cleanup script can run.

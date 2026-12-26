@@ -1412,6 +1412,9 @@ export const zhOverrides = {
       prestageFailed: '无法保存后台更新设置'
     },
     config: {
+      launchAtLoginTitle: '随 Windows 启动',
+      launchAtLoginDesc:
+        '登录 Windows 时打开 Hermes。开启“最小化到托盘”后，Hermes 会直接在托盘中启动，不打开窗口。默认关闭，仅适用于此设备。',
       minimizeToTrayTitle: '最小化到托盘',
       minimizeToTrayDesc:
         '最小化窗口或关闭主窗口时，将其隐藏到系统托盘（macOS 上为菜单栏），让 Hermes 继续运行。通过托盘菜单中的“退出 Hermes”或 Cmd+Q 退出。默认关闭，仅适用于此设备。',

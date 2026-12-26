@@ -1123,6 +1123,9 @@ export const jaOverrides = {
       prestageFailed: 'バックグラウンド更新の設定を保存できませんでした'
     },
     config: {
+      launchAtLoginTitle: 'Windows と同時に起動',
+      launchAtLoginDesc:
+        'Windows へのサインイン時に Hermes を起動します。「トレイに最小化」がオンの場合は、ウィンドウを開かずにトレイで起動します。初期設定はオフで、このデバイスにのみ適用されます。',
       minimizeToTrayTitle: 'トレイに最小化',
       minimizeToTrayDesc:
         'ウィンドウの最小化やメインウィンドウを閉じる操作でシステムトレイ（macOS ではメニューバー）に隠し、Hermes を実行し続けます。終了するにはトレイメニューの「Hermes を終了」または Cmd+Q を使います。初期設定はオフで、このデバイスにのみ適用されます。',

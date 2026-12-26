@@ -1705,6 +1705,9 @@ export const esOverrides = {
       prestageFailed: 'No se pudo guardar el ajuste de preparación en segundo plano'
     },
     config: {
+      launchAtLoginTitle: 'Iniciar con Windows',
+      launchAtLoginDesc:
+        'Abre Hermes al iniciar sesión en Windows. Si Minimizar a la bandeja está activado, se inicia en la bandeja sin abrir ninguna ventana. Desactivado por defecto; se aplica solo a este dispositivo.',
       minimizeToTrayTitle: 'Minimizar a la bandeja',
       minimizeToTrayDesc:
         'Al minimizar las ventanas o cerrar la ventana principal, se ocultan en la bandeja del sistema (barra de menús en macOS) y Hermes sigue ejecutándose. Usa Salir de Hermes en el menú de la bandeja o Cmd+Q para salir. Desactivado por defecto; se aplica solo a este dispositivo.',

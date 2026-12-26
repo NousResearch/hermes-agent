@@ -30,7 +30,7 @@ const LEGACY_EXACT_MATCH_TOLERANCE = 2
 const finite = v => typeof v === 'number' && Number.isFinite(v)
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(v, hi))
 
-interface SanitizedWindowState {
+export interface SanitizedWindowState {
   width: number
   height: number
   isMaximized: boolean

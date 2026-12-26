@@ -269,6 +269,8 @@ webhooks:
         message_thread_id: "42"
 ```
 
+`chat_id` can also be a channel name, such as `"#ops"` or a Telegram group title. Run `hermes send --list` to see the names the gateway knows. The name must match exactly one group or channel. Use the ID if two share the name, for a direct message, and on routes bound to another agent with `profile`. An ID keeps working after a rename, while a name follows whichever channel has it.
+
 If `chat_id` is not provided in `deliver_extra`, the delivery falls back to the home channel configured for the target platform.
 
 ---

@@ -1,0 +1,19 @@
+name: magpie
+title: "Magpie"
+repo: https://github.com/BigBossRabbit/magpie
+sha: 8d9129a5abd57b4209ba6e0756bc08ffec4f049e
+description: "Magpie turns the posts you saved (and liked) on Instagram into ready-to-load Hermes skills. `magpie_import` runs the whole pipeline — map, categorize into a fixed set of domains, two-track assess (integrate-into-your-makeup and business-opportunity), generate, register (`magpie:<name>`) — from a saved-items input you point it at: an Instagram 'Download your information' `saved_posts.json` export (the `saved_saved_media` / `string_map_data` shape, the newer `label_values` shape, and `string_list_data` variants), a `saved_items.json` array, or a text file of post URLs — or from items passed inline (collected by you through the host's own browser tooling); `magpie_status` is read-only state; `magpie_review` surfaces everything LLM-shaped item by item for the human before anything is relied on. Incremental via a persistent seen-ledger (a post is never processed twice). The map / categorize / assess stages optionally run through the host LLM (`ctx.llm`, one registered auxiliary task) with a deterministic rules engine as the bit-for-bit fallback (`enrich: rules` = zero LLM calls); generate is never the LLM. Registration: handler-time `register_skill`, live in the same session; `register_generated_skills` defaults to false — generated skills land in the review and on disk, and register only after you say so — turning `register_generated_skills` on registers the reviewed skills at the next plugin load. Settings are read from plugin config only (tool args can never flip enrichment, lift a spend cap, or force registration). Disclosure — reads no browser profile, cookie store or keychain, and makes no network calls of its own: it contacts nothing (no Instagram/Meta API, no account, no token, no OAuth, no telemetry) and imports no HTTP client or subprocess. `magpie_import` reads the one file you point it at (or `import_dir/saved_items.json`). LLM enrichment is on by default (`enrich: rules` turns it off) and sends the item's caption and author text to your active provider through Hermes (`ctx.llm`), capped by `llm_max_items`. Generated skills are written to the plugin's own data dir and registered only when `register_generated_skills` is turned on; their bodies carry third-party captions. The bundled \"Magpie import\" automation blueprint runs only if you schedule it. No other network calls, no stored credentials."
+maintainer: BigBossRabbit
+tier: community
+category: tools
+requires_hermes: ">=0.22.6"
+version: "1.0.2"
+platforms: []
+capabilities:
+  provides_tools:
+    - magpie_import
+    - magpie_status
+    - magpie_review
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

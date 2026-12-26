@@ -1,0 +1,26 @@
+name: t3agents
+title: T3Agents
+repo: https://github.com/wangyier999/T3Agents
+sha: f71100752710cc6aab187d0c49ca73363e4a3451
+description: "Local T3 Code sub-agents for Hermes: bridge to locally installed coding-agent CLIs via the loopback-only T3 service (127.0.0.0/8, ::1, localhost; T3AGENTS_MCP_URL/T3AGENTS_WEB_URL may only select a loopback endpoint and non-loopback values are rejected; the browser pairing link #token=... fragment is accepted only for that pairing URL), with per-profile state isolation and soft switch, model catalog refresh, paginated full-content reads, task-based aliases, and a unified sub-agent classification model. Disclosure: scans local PATH/filesystem for CLIs without spawning processes; invokes local t3 CLI for service start/status, scoped bearer token issue/renew/revoke (label per profile), browser pairing, and explicit-confirmed service restart; reads ~/.t3/userdata/environment-id, ~/.t3/userdata/settings.json, and Hermes profile project/session metadata read-only; writes registry/profile settings/token/browser pairing metadata under the active profile $HERMES_HOME/plugin-data/t3agents/ (token 0600); writes ~/.t3/userdata/settings.json providerInstances only after an explicit user-confirmed Enable action in the UI and preserves existing entries including manual disables; does NOT read Hermes MCP credential files, .env files, T3 secrets, or other tools' credentials; optional T3AGENTS_TOKEN secret is read via Hermes get_secret. Default runtime mode is approval-required (configurable per profile via default_runtime_mode); full-access launches, sends to existing full-access threads, and switches to full-access are each gated by Hermes's pre_tool_call approval hook, so the model cannot self-confirm. Pending sub-agent approvals are surfaced in the Desktop UI with amber alerts and inline Approve/Deny actions. Cleanup only archives threads started/owned by the active profile; other threads are previewed/confirmed first. All delegation/distillation guidance is visible (no hidden composer instructions); distillation is read-only and proposes drafts, with memory/skill writes only after explicit user confirmation and no automatic memory/skill writes. Desktop UI defaults to English and follows Hermes language (zh/zh-CN -> Simplified Chinese); backend errors and status messages are English and translated in Desktop. No telemetry. No self-update. No legacy token fallback. Desktop renderer copy is app-level per Hermes architecture; plugin resets cached state on profile change and honors per-profile enable/disable."
+maintainer: wangyier999
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/wangyier999/T3Agents#readme
+version: "0.10.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - local_t3_cleanup
+    - local_t3_configure
+    - local_t3_dispatch
+    - local_t3_list
+    - local_t3_providers
+    - local_t3_read
+    - local_t3_send
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

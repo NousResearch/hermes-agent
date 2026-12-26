@@ -32,6 +32,7 @@ class LiveSessionRequest:
     engine: str
     sdp: str = ""
     history: Optional[list[Any]] = None
+    instructions: Optional[str] = None
     model: Optional[str] = None
     voice: Optional[str] = None
     resume_handle: str = ""
@@ -52,7 +53,8 @@ class LiveEngine:
 def _gpt_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:
     if not req.sdp.strip():
         raise ValueError("GPT-Live needs the renderer's SDP offer")
-    return live.create_webrtc_session(req.sdp, req.history)
+    return live.create_webrtc_session(
+        req.sdp, req.history, instructions=req.instructions, voice=req.voice)
 
 
 def _gemini_live_session(req: LiveSessionRequest, _voice: dict[str, Any]) -> dict[str, Any]:

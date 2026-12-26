@@ -21,6 +21,7 @@ import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
 import type { CronControlCopy } from './types_cron_control'
+import type { CustomEndpointsTranslations } from './types_custom_endpoints'
 import type { DataPolicyErrorCopy } from './types_data_policy'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
@@ -48,6 +49,7 @@ import type { PromptCacheCopy } from './types_prompt_cache'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
+import type { StorageSectionTranslations } from './types_storage_section'
 import type { ThemePickerCopy } from './types_theme_picker'
 import type { UninstallSectionTranslations } from './types_uninstall_section'
 import type { UpdateChannelCopy } from './types_update_channel'
@@ -711,6 +713,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       system: string
       backup: string
       backupOnly: string
+      storage: string
       about: string
       billing: string
       notifications: string
@@ -1032,47 +1035,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     backup: BackupTransferTranslations
     memoryLayers: MemoryLayersTranslations
     personalities: PersonalitiesTranslations
-    customEndpoints: {
-      active: string
-      apiKeySet: string
-      use: string
-      editTitle: string
-      addTitle: string
-      fields: {
-        name: string
-        providerId: string
-        endpointUrl: string
-        defaultModel: string
-        context: string
-        apiKey: string
-        apiKeyNewPlaceholder: string
-        apiKeyPlaceholder: string
-        useNewChats: string
-        discoverModels: string
-      }
-      test: string
-      save: string
-      newEndpoint: string
-      apiMode: string
-      autoDetect: string
-      couldNotLoad: string
-      endpointSaved: string
-      saveFailed: string
-      endpointReachable: string
-      endpointReachableTransport: (transport: string) => string
-      endpointReachableModels: (reachable: string, count: number) => string
-      endpointValidationFailed: string
-      validationFailed: string
-      activationFailed: string
-      deleteConfirm: (name: string) => string
-      deleteFailed: string
-      title: string
-      deleteEndpoint: string
-      emptyDescription: string
-      emptyTitle: string
-      namePlaceholder: string
-      contextPlaceholder: string
-    }
+    storageSection: StorageSectionTranslations
+    customEndpoints: CustomEndpointsTranslations
     computerUse: {
       accessibility: string
       screenRecording: string

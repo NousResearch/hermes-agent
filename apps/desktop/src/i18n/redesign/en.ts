@@ -209,6 +209,21 @@ export const enRedesign: RedesignOverlay = {
     }
   },
   settings: {
+    storageSection: {
+      cleanupSessions: 'Inactive chats',
+      cleanupPreviewFailed: 'Could not count inactive chats.',
+      cleanupNothing: days => `No ended chats have been unused for ${days} days.`,
+      cleanupMatched: (count, days) =>
+        `${count} ended chat${count === 1 ? '' : 's'} unused for ${days} days. Pinned and running chats are kept.`,
+      cleanupConfirmTitle: count => `Permanently delete ${count} inactive chat${count === 1 ? '' : 's'}?`,
+      cleanupConfirmBody: days =>
+        `Ended chats with no activity in the last ${days} days are removed with their transcripts. This cannot be undone.`,
+      cleanupProfile: 'Agent',
+      cleanupDone: count => `Deleted ${count} chat${count === 1 ? '' : 's'}.`,
+      cleanupFailed: 'Could not delete inactive chats',
+      cleanupFootnote:
+        'Freed history is reused by new chats inside state.db. To shrink the file itself, run `hermes sessions optimize` with Hermes closed.'
+    },
     subpages: {
       gatewayConnection: 'Primary machine'
     },

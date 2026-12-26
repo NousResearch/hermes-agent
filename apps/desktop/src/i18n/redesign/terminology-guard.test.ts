@@ -69,6 +69,7 @@ const keep = (reason: string, ...keys: string[]) => Object.fromEntries(keys.map(
 
 /** Redesign keys that keep a classic noun on purpose, grouped by why. */
 const REDESIGN_KEEPS: Record<string, string> = {
+  'settings.storageSection.cleanupFootnote': 'the literal `hermes sessions optimize` command',
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',

@@ -13,6 +13,7 @@ import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
+import { enCustomEndpoints } from './en_custom_endpoints'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
 import { enDesktopHalf } from './en_desktop_half'
 import { enErrorCard } from './en_error_card'
@@ -41,6 +42,7 @@ import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
+import { enStorageSection } from './en_storage_section'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
@@ -844,6 +846,7 @@ export const en: Translations = {
       system: 'System',
       backup: 'Backup & Transfer',
       backupOnly: 'Backup',
+      storage: 'Storage',
       about: 'About',
       billing: 'Billing',
       notifications: 'Notifications',
@@ -1221,47 +1224,8 @@ export const en: Translations = {
     backup: enBackupTransfer,
     memoryLayers: enMemoryLayers,
     personalities: enPersonalities,
-    customEndpoints: {
-      active: 'Active',
-      apiKeySet: 'API key set',
-      use: 'Use',
-      editTitle: 'Edit Endpoint',
-      addTitle: 'Add Endpoint',
-      fields: {
-        name: 'Name',
-        providerId: 'Provider ID',
-        endpointUrl: 'Endpoint URL',
-        defaultModel: 'Default Model',
-        context: 'Context',
-        apiKey: 'API Key',
-        apiKeyNewPlaceholder: 'Leave blank to keep current key',
-        apiKeyPlaceholder: 'Optional',
-        useNewChats: 'Use for new chats',
-        discoverModels: 'Discover models'
-      },
-      test: 'Test',
-      save: 'Save',
-      newEndpoint: 'New endpoint',
-      apiMode: 'API Mode',
-      autoDetect: 'Auto-detect',
-      couldNotLoad: 'Could not load custom endpoints',
-      endpointSaved: 'Custom endpoint saved.',
-      saveFailed: 'Save failed',
-      endpointReachable: 'Endpoint is reachable.',
-      endpointReachableTransport: transport => `Endpoint is reachable (${transport} route served).`,
-      endpointReachableModels: (reachable, count) => `${reachable} Found ${count} models.`,
-      endpointValidationFailed: 'Endpoint validation failed.',
-      validationFailed: 'Validation failed',
-      activationFailed: 'Activation failed',
-      deleteConfirm: name => `Delete ${name}?`,
-      deleteFailed: 'Delete failed',
-      title: 'Custom Endpoints',
-      deleteEndpoint: 'Delete endpoint',
-      emptyDescription: 'Add an OpenAI-compatible endpoint below.',
-      emptyTitle: 'No custom endpoints',
-      namePlaceholder: 'Axet Proxy',
-      contextPlaceholder: 'Auto'
-    },
+    storageSection: enStorageSection,
+    customEndpoints: enCustomEndpoints,
     computerUse: {
       accessibility: 'Accessibility',
       screenRecording: 'Screen Recording',

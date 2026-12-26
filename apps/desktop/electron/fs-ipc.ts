@@ -21,6 +21,7 @@ import {
   reconcileUnifiedDesktopHalves
 } from './desktop-plugins-root'
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
+import { registerDesktopStorageIpc } from './desktop-storage'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
@@ -49,6 +50,13 @@ export function registerFsIpc({
   unpackGit
 }: FsIpcDeps) {
   ipcMain.handle('hermes:fs:readDir', async (_event, dirPath) => readDirForIpc(dirPath))
+
+  // Settings > Storage: disk usage of the Hermes home.
+  registerDesktopStorageIpc({
+    ipcMain,
+    hermesHome: () => hermesHome,
+    showItemInFolder: target => shell.showItemInFolder(target)
+  })
 
   // `ctx.files`: a plugin's own data folder plus folders the user grants it.
   // The legacy `~/.hermes` stays protected beside the resolved and default homes.

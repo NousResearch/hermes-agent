@@ -20,8 +20,10 @@ logger = logging.getLogger("tools.mcp.client")
 
 _OBJECT_START = re.compile(r"\{\s*\"")
 _DECODER = json.JSONDecoder()
-# A logged copy and the real reply leave the server back to back.
+# How long a recovered reply waits for a proper one with the same id. A server that has already sent a
+# proper reply gets longer: there the embedded one is most likely a logged copy.
 _REAL_REPLY_GRACE_S = 0.25
+_CLEAN_SERVER_GRACE_S = 2.0
 
 
 def _reply_in(line: str):
@@ -62,6 +64,7 @@ class _ReplyRecoveringStream:
     def __init__(self, stream, server_name: str):
         self._stream, self._server_name, self._warned = stream, server_name, False
         self._ahead: deque = deque()  # raw items read while a recovered reply was on hold
+        self._replies_cleanly = False
 
     def __getattr__(self, name):  # ``last_context`` and whatever else the SDK reads
         return getattr(self._stream, name)
@@ -81,27 +84,33 @@ class _ReplyRecoveringStream:
     async def receive(self):
         item = self._ahead.popleft() if self._ahead else await self._stream.receive()
         recovered = self._recovered(item)
-        return item if recovered is None else await self._settle(recovered)
+        if recovered is not None:
+            return await self._settle(recovered)
+        message = getattr(item, "message", None)
+        self._replies_cleanly |= getattr(message, "id", None) is not None and not hasattr(message, "method")
+        return item
 
     async def _settle(self, recovered):
         """Hold *recovered* briefly. A server that logs a (possibly redacted) copy of its reply prints the
         real one right after: the later one is the answer and the copy is dropped."""
         import anyio  # health: allow PLC0415 -- comes with the lazily loaded mcp SDK
         reply_id, unread, self._ahead = recovered.message.id, self._ahead, deque()
-        with anyio.move_on_after(_REAL_REPLY_GRACE_S):
+        with anyio.move_on_after(_CLEAN_SERVER_GRACE_S if self._replies_cleanly else _REAL_REPLY_GRACE_S):
             while True:
                 try:
                     item = unread.popleft() if unread else await self._stream.receive()
                 except (anyio.EndOfStream, anyio.ClosedResourceError):
                     break  # the server is gone; the next read reports it
                 if _is_reply_to(item, reply_id):
-                    self._ahead.extend(unread)
-                    return item
+                    self._replies_cleanly = True
+                    self._ahead.extend((item, *unread))  # progress messages sent before it stay before it
+                    return await self.receive()
                 later = self._recovered(item)
                 if later is not None and _is_reply_to(later, reply_id):
                     recovered = later
                 else:
                     self._ahead.append(item)
+        self._replies_cleanly = False
         if not self._warned:
             self._warned = True
             logger.warning(

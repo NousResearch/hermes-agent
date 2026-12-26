@@ -1,0 +1,19 @@
+name: hopscotch
+repo: https://github.com/Uniblock-dev/hopscotch-integrations
+sha: 444474aa05014dd4d79af0fa21dcfcab9d7705dd
+subdir: packages/hermes-hopscotch
+version: "0.1.0"
+title: "Hopscotch"
+description: "OpenAI-compatible LLM router with 500+ models at provider rate-card prices, as a Hermes model provider (`--provider hopscotch`): chat completions at api.hopscotchlabs.ai/v1, with the chat-model list read from GET /v1/models. Disclosure: model provider; prompts, tool schemas and your HOPSCOTCH_API_KEY go to api.hopscotchlabs.ai, or to HOPSCOTCH_BASE_URL when you set it, and requests are served by the upstream model providers; the plugin also makes one authenticated GET /v1/models when Hermes asks for the model list. No tools, hooks, file access or background processes."
+maintainer: Hopscotch Labs
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://docs.hopscotchlabs.ai/integrations/overview
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HOPSCOTCH_API_KEY

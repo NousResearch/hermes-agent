@@ -236,3 +236,15 @@ def test_cli_launches_further_apart_than_the_estimate_ttl_still_ask(home, monkey
     asked = []
     prune_advisor.offer_interactive(cprint=lambda *_: None, ask=lambda q: asked.append(q) or "")
     assert len(asked) == 1 and len(started) == 1  # asked now, refreshed for next time
+
+
+def test_invalid_retention_does_not_offer_immediate_pruning(home, monkeypatch):
+    _disk(monkeypatch, free_gb=1)
+    (home / "config.yaml").write_text("sessions:\n  retention_days: 0.5\n", encoding="utf-8")
+    assert prune_advisor.advise(home) is None
+    assert prune_advisor.cached_advice(home) == (None, False)
+    assert "sessions.retention_days" in prune_advisor.run_command("status", home)
+    assert "sessions.retention_days" in prune_advisor.run_command("on", home)
+    assert prune_advisor.undecided(home)
+    prune_advisor.run_command("off", home)
+    assert not prune_advisor.undecided(home)

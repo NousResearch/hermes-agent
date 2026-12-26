@@ -1,0 +1,32 @@
+name: xratu
+title: Xratu
+repo: https://github.com/thesamehosuh/hermes-xratu
+sha: 946c870090c12de7dabb8419eedb17aeb3569792
+description: >-
+  Run Xratu behind Hermes Agent as a native model provider and per-chat proxy controller: exposes
+  Xratu's engines (Native connections, Codex, Claude Code, OpenCode, and Antigravity) directly in
+  Hermes's /model picker and adds a /proxy command with interactive node selection across CLI, TUI,
+  Desktop, Telegram, Discord, and Slack. Disclosure — spawns a local Node.js 22+ bridge
+  (`dist/bridge.cjs`, bundled from `@xratu/sdk`) that connects to your configured local or remote
+  Xratu API and can start `xratu serve --background` when no server is running (disable with
+  `xratu.auto_start: false`); reads optional `XRATU_TOKEN` via Hermes's profile secret scope
+  (`agent.secret_scope`) or verifies the local loopback server PID; forwards conversation prompts,
+  tool schemas, workspace paths, and routing choices to Xratu (which contacts the selected engine's
+  upstream provider and runs native tools under Xratu's configured mode, defaulting to `ask`);
+  registers native `ProviderProfile` rows, the `/proxy` command, and `llm_request` middleware;
+  stores per-chat proxy choices and cached model metadata in the active Hermes profile; sends no
+  telemetry.
+maintainer: thesamehosuh
+tier: community
+category: models
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/thesamehosuh/hermes-xratu#readme
+version: "0.1.7"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware:
+    - llm_request
+  requires_env: []

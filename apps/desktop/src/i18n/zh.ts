@@ -1339,6 +1339,7 @@ export const zhOverrides = {
       scanning: '正在统计磁盘占用…',
       failed: '无法统计磁盘占用。',
       empty: '未找到任何内容。',
+      more: count => `另有 ${count.toLocaleString()} 项`,
       truncated: '目录过大，扫描提前结束，以下大小为下限值。',
       folder: '文件夹',
       file: '文件',

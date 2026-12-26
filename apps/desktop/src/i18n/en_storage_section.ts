@@ -9,6 +9,7 @@ export const enStorageSection: StorageSectionTranslations = {
   scanning: 'Measuring disk usage…',
   failed: 'Could not measure disk usage.',
   empty: 'Nothing found.',
+  more: count => `and ${count.toLocaleString()} more`,
   truncated: 'The scan stopped early on a very large folder, so these sizes are lower bounds.',
   folder: 'Folder',
   file: 'File',

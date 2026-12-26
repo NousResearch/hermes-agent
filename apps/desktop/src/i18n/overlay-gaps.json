@@ -1793,6 +1793,7 @@
   "settings.storageSection.file": ["ar","de","es","fr","ja","ru","zh-hant"],
   "settings.storageSection.folder": ["ar","de","es","fr","ja","ru","zh-hant"],
   "settings.storageSection.home": ["ar","de","es","fr","ja","ru","zh-hant"],
+  "settings.storageSection.more": ["ar","de","es","fr","ja","ru","zh-hant"],
   "settings.storageSection.openHint": ["ar","de","es","fr","ja","ru","zh-hant"],
   "settings.storageSection.openLocation": ["ar","de","es","fr","ja","ru","zh-hant"],
   "settings.storageSection.refresh": ["ar","de","es","fr","ja","ru","zh-hant"],

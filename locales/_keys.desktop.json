@@ -6368,6 +6368,7 @@
     "settings.storageSection.file",
     "settings.storageSection.folder",
     "settings.storageSection.home",
+    "settings.storageSection.more",
     "settings.storageSection.openHint",
     "settings.storageSection.openLocation",
     "settings.storageSection.refresh",

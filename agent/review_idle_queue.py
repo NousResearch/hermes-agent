@@ -190,7 +190,8 @@ class ReviewIdleQueue:
         if item.dispatch is not None:
             item.dispatch()
             return
-        if not self._still_enabled(item):
+        enabled, current = self._settings_at_dispatch()
+        if not enabled:
             logger.info(
                 "Deferred background review dropped: reviews were disabled while it was queued (session=%s)",
                 item.session_key[-12:])
@@ -198,17 +199,22 @@ class ReviewIdleQueue:
         logger.info(
             "Dispatching deferred background review (session=%s, waited=%.0fs, queued=%d)",
             item.session_key[-12:], self._now() - item.enqueued_at, self.pending_count())
-        item.agent._spawn_background_review_now(**item.kwargs)
+        kwargs = item.kwargs
+        if current:  # the user's newer level wins; model routing and budgets stay as queued
+            kwargs = {**kwargs, "task_cfg": {**(kwargs.get("task_cfg") or {}), "level": current.get("level")}}
+        item.agent._spawn_background_review_now(**kwargs)
 
     @staticmethod
-    def _still_enabled(item: _PendingReview) -> bool:
-        """Re-check the enabled gate at DISPATCH time (disabling reviews while queued must stick). Fail-open."""
+    def _settings_at_dispatch() -> tuple[bool, dict[str, Any]]:
+        """``(enabled, settings)`` re-read at DISPATCH time (disabling reviews while queued must stick).
+        Fail-open, with empty settings."""
         try:
             from agent.background_review import load_background_review_settings
 
-            return load_background_review_settings()[0]
+            return load_background_review_settings()
         except Exception:
-            return True
+            logger.warning("Could not re-read review settings; dispatching as queued", exc_info=True)
+            return True, {}
 
 
 def _managed_server_idle() -> bool:

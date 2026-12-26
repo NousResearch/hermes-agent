@@ -443,6 +443,32 @@ mode, including supporting-file writes/removals and skill deletion. Staged write
 awaiting approval and rolled-back batches are not reported as completed changes.
 Batch summaries use the applied results rather than assuming requested writes ran.
 
+## How much the review saves (`auxiliary.background_review.level`)
+
+The level tells the automatic review how readily to save something. It covers both
+memory and skills, and changes only the review's instructions: how often a review runs
+stays with `memory.nudge_interval` / `skills.creation_nudge_interval`.
+
+```yaml
+auxiliary:
+  background_review:
+    level: high    # low | medium | high (default)
+```
+
+| Level | Memory | Skills |
+|-------|--------|--------|
+| `low` | Only what you asked it to remember, or stated as a standing preference or correction. | Only after you corrected how a task is done, asked it to remember something, or a skill it used proved wrong. Never creates a skill you did not ask for. |
+| `medium` | Only durable facts that would change how a future session acts. | Also techniques that were shown to work and are likely to be needed again. When in doubt, it does not save. |
+| `high` (default) | Anything grounded in the conversation that stands out. | Looks for at least one improvement in most sessions. |
+
+Change it with [`/autolearn`](../../reference/slash-commands.md) (`/autolearn medium`), or in the
+Desktop app under the agent's **Memory** settings. The next review uses the new level; no
+restart is needed. An unknown value logs a warning and counts as `high`.
+
+`/refine` is not affected: you asked for that review, so it always looks for something worth
+saving. The level also does not limit what the agent saves during the conversation itself; use
+`write_approval` for that.
+
 ## Running the review on a cheaper model (`auxiliary.background_review`)
 
 The review runs on your **main chat model** by default, replaying the

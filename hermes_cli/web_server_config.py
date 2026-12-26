@@ -76,6 +76,8 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         *_timezone_options(), searchable=True, clearable=True,
     ),
     "memory.provider": _select("Memory provider plugin", *_memory_provider_options()),
+    "auxiliary.background_review.level": _select(
+        "How readily Hermes saves memories and skills from a finished conversation", "low", "medium", "high"),
     "model": {
         "type": "string",
         "description": "Default model (e.g. anthropic/claude-sonnet-4.6)",

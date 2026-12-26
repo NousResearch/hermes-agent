@@ -248,15 +248,7 @@ const applySkin = (s: GatewaySkin) => {
   paintTerminalDefaults(theme)
 }
 
-/** Re-derive the theme from current detection signals (env overrides, cached
- *  OSC-11 answer) — used by /theme, config sync, and the OSC listener.
- *
- *  Before the first skin arrives there is nothing to re-derive from: the
- *  palette on screen is the boot cache's (last session's resolution) and the
- *  OSC-11 answer lands earlier than the gateway's skin payload, so falling
- *  back to the skinless default here repainted the first frames of every
- *  launch in the default colours. Keep what is on screen instead; the skin
- *  resolves against the same env the moment it arrives. */
+/** Re-derive the theme from current detection signals; before the first skin arrives, keep the boot-cached palette. */
 export function reapplyTheme(): void {
   const theme = lastSkin ? themeForSkin(lastSkin) : getUiState().theme
 

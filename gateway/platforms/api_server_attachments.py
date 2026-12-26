@@ -128,7 +128,7 @@ def _declared_document_mime(mime: str) -> str:
     return "application/octet-stream"
 
 
-def classify_attachment(ext: str, mime: str, header: bytes = b"") -> tuple[str, str]:
+def classify_attachment(ext: str, mime: str | None, header: bytes = b"") -> tuple[str, str]:
     """Return ``(kind, canonical_mime)`` for an attachment.
 
     Extension first, then declared MIME, then magic sniffing. Extensions
@@ -432,9 +432,9 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
         max_bytes = get_inbound_media_max_bytes()
     ref, raw = await _resolve_attachment(ref, files_store, fetch_url, max_bytes)
     digest = hashlib.sha256(raw).hexdigest()
-    stored_mime, cached = seen.get(digest, ("", None)) if seen is not None else ("", None)
+    cached = seen.get(digest) if seen is not None else None
     ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
-    kind, mime = classify_attachment(ext, ref.mime or stored_mime, raw[:512])
+    kind, mime = classify_attachment(ext, ref.mime, raw[:512])
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
     if cached is not None:
         if isinstance(cached, CachedMedia):
@@ -450,7 +450,7 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
             if not cached:
                 raise ValueError("invalid_content_part:Attachment could not be cached.")
         if seen is not None:
-            seen[digest] = (mime, cached)
+            seen[digest] = cached
     if isinstance(cached, str):
         path, cached_obj = cached, None
     else:

@@ -165,6 +165,28 @@ async def test_dedup_shared_seen_calls_cache_once():
     ]
 
 
+@pytest.mark.asyncio
+async def test_dedup_does_not_inherit_image_mime():
+    cache = Mock(return_value=CachedMedia("/cache/x", "image/png", "image", "image.png"))
+    seen = {}
+    data = _b64(b"no image signature")
+    image = AttachmentRef(kind_hint=None, source="base64", data=data, filename="image.png")
+    binary = AttachmentRef(kind_hint=None, source="base64", data=data, filename="second.bin")
+    first = await materialize_attachment(image, cache_fn=cache, seen=seen)
+    second = await materialize_attachment(binary, cache_fn=cache, seen=seen)
+
+    cache.assert_called_once()
+    assert first.path == second.path
+    assert (first.kind, first.mime) == ("image", "image/png")
+    assert (second.kind, second.mime) == ("document", "application/octet-stream")
+    assert mod.ref_to_parts(image, first) == [
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}},
+    ]
+    assert mod.ref_to_parts(binary, second) == [
+        {"type": "text", "text": "[document 'second.bin' saved at: /cache/x]"},
+    ]
+
+
 # ---------------------------------------------------------------------------
 # file_id
 # ---------------------------------------------------------------------------

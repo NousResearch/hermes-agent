@@ -18,6 +18,7 @@ from unittest.mock import patch
 from agent.agent_runtime_helpers import (
     intent_ack_continuation_mode,
     looks_like_codex_intermediate_ack,
+    trailing_continue_intent,
 )
 from providers.base import ProviderProfile
 
@@ -331,3 +332,48 @@ def test_unapproved_planning_reply_still_continues():
     assert looks_like_codex_intermediate_ack(
         agent, CODE_USER, CODE_ACK, [{"role": "user", "content": CODE_USER}], require_workspace=True
     )
+
+
+_WAITS_ON_USER = (
+    # The support report: "repo" inside "report", and the user was asked to start the next step.
+    "The report covers two of three records. I'll run the next retrieval and check it against the summary; "
+    "an approval prompt appears first.\n\nWhen you're ready, explicitly initiate the retrieval in chat.",
+    "Say \"fetch record 3\" and I'll run it from the repo. I'll then check it and report back.",
+    "In Finder, open iCloud Drive → Test files. Let me know when that folder is open.",
+    "I can scan the repository for that. Shall I proceed? I'll then review the files.",
+    "Once you approve, I'll inspect the repository files. Then I'll report back.",
+    "I'll fix the path in the repo. Which branch should I use?",
+    "Completed: options A and B are ready in the repo. Next, I will wait for your decision.",
+)
+_STILL_ANNOUNCES = (
+    "I'll inspect the files first. Once you approve the plan, I'll make the edits.",
+    "I'll review the repo without changing anything until you approve.",
+    "I'll look at the project now; that will tell me whether the config loads.",
+    "The bug appears when you reply to a message. I'll check the repo files now.",
+    "Give me a go when the name is settled. In the meantime, I'll scan the repo files.",
+    "I will wait for your decision. Next, I will run the project tests.",
+    "I will now check the project logs and wait for your decision.",
+)
+
+
+def _reprompted(text, *, require_workspace=True):
+    msgs = [{"role": "user", "content": "status noted"}]
+    return trailing_continue_intent(text) or looks_like_codex_intermediate_ack(
+        _agent("auto", "codex_responses"), "status noted", text, msgs, require_workspace=require_workspace
+    )
+
+
+def test_a_reply_waiting_on_the_user_is_final_and_announced_work_is_not():
+    """A re-prompt after a hand-off reads as the user's go-ahead (#128987, #124885)."""
+    for text in _WAITS_ON_USER:
+        assert not _reprompted(text), text
+    for text in _STILL_ANNOUNCES:
+        assert _reprompted(text), text
+
+
+def test_markers_match_words_not_fragments():
+    """#101868: "repo" is not in "report", "read" is not in "bread"."""
+    assert not _reprompted("I'll check the report and the profiles page.")
+    assert not _reprompted("Options: bread maker, kettle. I'll provide a comparison table.", require_workspace=False)
+    for text in ("I'll check the repos.", "I'll be reading repo_root.", "Let me re-read the monorepo path."):
+        assert _reprompted(text), text

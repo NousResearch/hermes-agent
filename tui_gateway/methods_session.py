@@ -298,7 +298,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     now = time.time()
     with _sessions_lock:
         _sessions[sid] = {
-            "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
+            "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [], "attached_documents": [],
             "close_on_disconnect": _flag(params, "close_on_disconnect"),
             "active_session_lease": None,  # claimed lazily on the first turn (_ensure_active_session_slot)
             "cols": int(params.get("cols", 80)), "created_at": now, "edit_snapshots": {},
@@ -975,6 +975,8 @@ def _(rid, params: dict, session: dict) -> dict:
         cwd = _set_session_cwd(session, raw)
     except ValueError as e:
         return _err(rid, 4017, str(e))
+    with session["history_lock"]:
+        session["staged_native_media"] = {}
     info = _cwd_info(session, cwd)
     _emit("session.info", params.get("session_id", ""), info)
     return _ok(rid, info)
@@ -982,19 +984,15 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @method("session.workspace.move")
 def _(rid, params: dict) -> dict:
-    """Re-home a STORED session's workspace (by ``session_key``; no live agent required). git branch/root are
-    REPLACED (a stale ``git_repo_root`` kept the session under the project it left); a live agent follows even
-    mid-turn (refusing made the UI claim success while state.db kept the old cwd)."""
+    """Re-home a STORED session's workspace (by ``session_key``; no live agent required). Replaces git
+    branch/root and follows a live agent even mid-turn so state.db and UI never drift."""
     if not (target := _str_param(params, "session_key")):
         return _err(rid, 4007, "session_key required")
     if not (raw := _str_param(params, "cwd")):
         return _err(rid, 4016, "cwd required")
     from hermes_constants import translate_cwd_for_wsl_backend
-    # Snapshot under the lock — concurrent RPCs mutate _sessions.
-    with _sessions_lock:
-        live_sid, live = next(
-            ((sid, sess) for sid, sess in list(_sessions.items()) if sess.get("session_key") == target), ("", None))
-    # The live session's profile decides (as _set_session_cwd below does); an ssh workspace is never host-validated.
+    with _sessions_lock:  # snapshot under the lock — concurrent RPCs mutate _sessions
+        live_sid, live = next(((sid, s) for sid, s in list(_sessions.items()) if s.get("session_key") == target), ("", None))
     home = live.get("profile_home") if live is not None else _profile_home(params.get("profile"))
     try:
         target_cwd = _workspace_cwd(home, translate_cwd_for_wsl_backend(raw))
@@ -1004,20 +1002,20 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params, writer=True) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return _db_unavailable_error(rid, code=5007)
-        # A draft has no row yet; the live re-home still applies (row inherits cwd on write).
-        if persistence.sessions.get(target) is None:
-            if live is None:
-                return _err(rid, 4007, "session not found")
-        else:
+        if persistence.sessions.get(target) is not None:
             try:
                 persistence.sessions.update_cwd(target, target_cwd, branch, root, replace_git_meta=True)
             except Exception as e:
                 return _err(rid, 5007, f"move failed: {e}")
+        elif live is None:  # a draft has no row yet; the live re-home still applies
+            return _err(rid, 4007, "session not found")
     if live is not None:
         try:
             _set_session_cwd(live, target_cwd)
         except ValueError as e:
             return _err(rid, 4017, str(e))
+        with live["history_lock"]:
+            live["staged_native_media"] = {}
         _emit("session.info", live_sid, _cwd_info(live, target_cwd, branch=branch))
     return _ok(rid, {"cwd": target_cwd, "branch": branch, "git_repo_root": root})
 

@@ -10,8 +10,14 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+if TYPE_CHECKING:
+    _active_image_routing_identity: Any
+    _prepend_note: Any
+    logger: Any
+
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
@@ -150,7 +156,9 @@ def _plan_goal_compression_recovery(
 def _admit_prompt_turn(
     sid: str, session: dict, text: Any, image_paths: list[str] | None,
     display_kind: str | None, display_metadata: dict | None, *,
-    report_ownership_refusal: bool = True) -> tuple[list[str], Any] | None:
+    report_ownership_refusal: bool = True,
+    attached_documents: list[dict] | None = None,
+    queued_prompt_generation: int | None = None) -> tuple[list[str], Any] | None:
     """Ownership + liveness gate every turn source must cross; ``(images, agent)`` or None.
     Synthesized turns (auto-continue, wake-ups) call ``_run_prompt_submit`` directly — the
     bypass that once let a second backend run a duplicate turn.
@@ -190,9 +198,14 @@ def _admit_prompt_turn(
             return None
         agent = None if stopped else session["agent"]
         if agent is not None:  # a refused turn (no agent) leaves its attachments for the retry
-            claimed = claim.take_attachments() if image_paths is None and claim is not None else None
+            consume_live = (
+                image_paths is None and attached_documents is None and queued_prompt_generation is None
+            )
+            claimed = claim.take_attachments() if consume_live and claim is not None else None
             if image_paths is not None:
                 images = list(image_paths)
+            elif not consume_live:
+                images = []
             elif claimed is not None:
                 images = claimed  # what this prompt took at claim time; a paste since waits for the next prompt
             else:
@@ -200,6 +213,12 @@ def _admit_prompt_turn(
                 images = [*(session.get("attached_images") or ()), *(session.get("attached_media") or ())]
                 session["attached_images"] = []
                 session["attached_media"] = []
+            turn_docs = list(session.get("attached_documents", []) if consume_live else (attached_documents or []))
+            if consume_live:
+                session["attached_documents"] = []
+            session["_turn_attached_documents"] = turn_docs
+        else:
+            session.pop("_turn_attached_documents", None)
         if not stopped:
             inflight = session.get("inflight_turn")
             # A retained failed turn (see _fail_inflight_turn) is a stale leftover
@@ -370,7 +389,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
                 kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
         if api_mode == "codex_app_server":
             modes = dict.fromkeys(modes, "text")
-    except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
+    except (Exception, ConfigBackendUnavailable) as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
         print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}", file=sys.stderr)
     native_images = images if modes["image"] == "native" else []
     native_audio = audio if modes["audio"] == "native" else []
@@ -410,6 +429,102 @@ def _media_ref_text(prompt: Any, audio: list[str], video: list[str]) -> str:
     notes = _media_ref_notes(audio, video)
     text = prompt if isinstance(prompt, str) else ""
     return f"{notes}\n\n{text}" if text else f"{notes}\n\nWhat's in this attachment?"
+
+
+def _route_turn_documents(
+    agent,
+    run_message: Any,
+    docs: list[dict[str, str]],
+    *,
+    max_attachments: int | None = None,
+    max_total_bytes: int | None = None,
+) -> Any:
+    """Attach staged native documents (e.g., PDFs) to *run_message* when supported by the active model,
+    falling back to path notes if the model switched before submit or the file is unreadable."""
+    import base64 as _b64
+    import hashlib as _hashlib
+    import re as _re
+    from pathlib import Path as _Path
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    try:
+        from agent.native_media_routing import decide_pdf_input_mode, supports_pdf_in_user_turns
+        from hermes_cli.config import load_config as _tui_load_config
+        _provider, _model = _active_image_routing_identity(agent)
+        _base_url = getattr(agent, "base_url", "") or ""
+        _api_mode = getattr(agent, "api_mode", "") or ""
+        cfg = _tui_load_config()
+        native_ok = (
+            supports_pdf_in_user_turns(_provider, _model, cfg, base_url=_base_url, api_mode=_api_mode)
+            and decide_pdf_input_mode(
+                _provider, _model, cfg,
+                requested_provider=getattr(agent, "requested_provider", ""),
+                allow_network=False,
+                base_url=_base_url,
+                api_mode=_api_mode,
+            ) == "native"
+        )
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError, ConfigBackendUnavailable) as exc:
+        logger.debug("prompt_turn: native PDF capability check failed; degrading to path notes: %s", exc)
+        native_ok = False
+
+    from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN, is_safe_native_pdf_bytes
+    from tools.media_io import (
+        MAX_NATIVE_MEDIA_RAW_BYTES,
+        MAX_NATIVE_MEDIA_TURN_RAW_BYTES,
+        is_valid_pdf_bytes,
+        read_file_bounded_nofollow,
+    )
+    doc_parts: list[dict[str, Any]] = []
+    fallback_lines: list[str] = []
+    slot_cap = MAX_NATIVE_ATTACHMENTS_PER_TURN if max_attachments is None else max(0, max_attachments)
+    remaining_bytes = MAX_NATIVE_MEDIA_TURN_RAW_BYTES if max_total_bytes is None else max(0, max_total_bytes)
+    for item in docs:
+        raw_path = str(item.get("path") or "")
+        filename = str(item.get("filename") or _Path(raw_path).name or "document.pdf")
+        mime_type = str(item.get("mime_type") or "application/pdf")
+        file_cap = min(MAX_NATIVE_MEDIA_RAW_BYTES, remaining_bytes)
+        if native_ok and raw_path and len(doc_parts) < slot_cap and file_cap > 0:
+            data = read_file_bounded_nofollow(raw_path, max_bytes=file_cap)
+            if data is not None and mime_type == "application/pdf" and is_valid_pdf_bytes(data):
+                expected_sha = str(item.get("sha256") or "")
+                verified = bool(expected_sha) and _hashlib.sha256(data).hexdigest() == expected_sha
+                if verified or is_safe_native_pdf_bytes(data):
+                    remaining_bytes = max(0, remaining_bytes - len(data))
+                    doc_parts.append({
+                        "type": "document",
+                        "mime_type": mime_type,
+                        "data": _b64.b64encode(data).decode("ascii"),
+                        "filename": filename,
+                    })
+                    continue
+        safe_name = _re.sub(r"[\x00-\x1f\x7f\[\]]+", " ", filename).strip() or "document.pdf"
+        visible_path = to_agent_visible_cache_path(raw_path, host_spill=True) if raw_path else ""
+        loc = visible_path or "unavailable in this sandbox"
+        fallback_lines.append(f"[Attached document: {safe_name} ({loc})]")
+
+    if fallback_lines:
+        fallback_note = "\n".join(fallback_lines)
+        if isinstance(run_message, list):
+            from agent.media_input import VIDEO_GROUP_LABEL_PREFIX
+            first = run_message[0] if run_message and isinstance(run_message[0], dict) else None
+            if (
+                first is not None
+                and first.get("type") == "text"
+                and isinstance(first.get("text"), str)
+                and not first["text"].startswith(VIDEO_GROUP_LABEL_PREFIX)
+            ):
+                run_message = [{**first, "text": f"{fallback_note}\n\n{first['text']}"}, *run_message[1:]]
+            else:
+                run_message = [{"type": "text", "text": fallback_note}, *run_message]
+        else:
+            run_message = _prepend_note(run_message, fallback_note)
+    if not doc_parts:
+        return run_message
+    if isinstance(run_message, list):
+        from agent.native_media_refs import insert_parts_before_video_groups
+        return insert_parts_before_video_groups(run_message, doc_parts)
+    text_part = [{"type": "text", "text": str(run_message)}] if str(run_message or "").strip() else []
+    return [*text_part, *doc_parts]
 
 
 def _start_turn_voice() -> tuple[Any, bool]:
@@ -685,6 +800,7 @@ class _TurnRun:
     error_retained: bool = False
     error_detail: str = ""
     prompt_text: str = ""
+    routed_attachments: list[str] = dataclasses.field(default_factory=list)
     marker_key: str = ""
     receipt_attempted: bool = False
 
@@ -901,26 +1017,67 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     _register_session_cwd(session)
     cols = session.get("cols", 80)
     streamer = make_stream_renderer(cols)
+    from agent.native_media_refs import (
+        attach_native_media_parts,
+        collect_turn_native_media_split,
+        consume_staged_native_media,
+        mask_handled_file_refs,
+        merge_masked_context_expansion,
+    )
     prompt = text
+    native_av_paths: list[str] = []
+    native_media_parts: list[dict[str, Any]] = []
+    native_media_notes: list[str] = []
+    handled_media_spans: set[tuple[int, int]] = set()
+    if isinstance(prompt, str) and ("@file:" in prompt or "@url:" in prompt):
+        native_av_paths, native_media_parts, native_media_notes, handled_media_spans = collect_turn_native_media_split(
+            agent, session, prompt, cwd, own_home=session.get("profile_home") or None)
     if isinstance(prompt, str) and "@" in prompt:
-        from agent.context_references import preprocess_context_references
-        from agent.compaction.host_views import compaction_config_of
-        from agent.model_metadata import get_model_context_length
-        ctx_len = get_model_context_length(
-            getattr(agent, "model", "") or _resolve_model(),
-            base_url=getattr(agent, "base_url", "") or "",
-            api_key=getattr(agent, "api_key", "") or "",
-            provider=getattr(agent, "provider", "") or "",
-            config_context_length=compaction_config_of(agent).config_context_length)
-        ctx = preprocess_context_references(
-            prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
-        if ctx.blocked:
-            _emit(
-                "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})
-            return None
-        prompt = ctx.message
+        ref_prompt = mask_handled_file_refs(prompt, handled_media_spans) if handled_media_spans else prompt
+        if "@" in ref_prompt:
+            from agent.compaction.host_views import compaction_config_of
+            from agent.context_references import preprocess_context_references
+            from agent.model_metadata import get_model_context_length
+            ctx_len = get_model_context_length(
+                getattr(agent, "model", "") or _resolve_model(),
+                base_url=getattr(agent, "base_url", "") or "",
+                api_key=getattr(agent, "api_key", "") or "",
+                provider=getattr(agent, "provider", "") or "",
+                config_context_length=compaction_config_of(agent).config_context_length)
+            ctx = preprocess_context_references(
+                ref_prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len)
+            if ctx.blocked:
+                _emit(
+                    "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})
+                return None
+            prompt = (
+                merge_masked_context_expansion(prompt, ref_prompt, ctx.message)
+                if handled_media_spans else ctx.message
+            )
+    if handled_media_spans:
+        consume_staged_native_media(session, text, handled_media_spans)
     st.prompt_text = prompt if isinstance(prompt, str) else ""
-    run_message: Any = _route_turn_images(agent, prompt, images) if images else prompt
+    all_route_attachments = [*images, *native_av_paths]
+    st.routed_attachments = all_route_attachments
+    run_message: Any = _route_turn_images(agent, prompt, all_route_attachments) if all_route_attachments else prompt
+    with session["history_lock"]:
+        docs = list(session.pop("_turn_attached_documents", []))
+    if docs:
+        from agent.model_metadata_token_memo import _b64_payload_len
+        from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN
+        from tools.media_io import MAX_NATIVE_MEDIA_TURN_RAW_BYTES
+        used_raw_bytes = sum((_b64_payload_len(p) * 3) // 4 for p in native_media_parts if isinstance(p, dict))
+        run_message = _route_turn_documents(
+            agent,
+            run_message,
+            docs,
+            max_attachments=max(0, MAX_NATIVE_ATTACHMENTS_PER_TURN - len(native_media_parts)),
+            max_total_bytes=max(0, MAX_NATIVE_MEDIA_TURN_RAW_BYTES - used_raw_bytes),
+        )
+    persist_base = run_message
+    if native_media_parts:
+        persist_base = attach_native_media_parts(run_message, native_media_parts, [])
+        run_message = attach_native_media_parts(run_message, native_media_parts, native_media_notes)
     from agent.notification_presentation import event_presentation_muted
     if not event_presentation_muted("message.delta", sid):
         st.tts_queue, st.thinking_started = _start_turn_voice()
@@ -929,11 +1086,13 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE, take_speech_interrupted
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
-    run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    # The model-only reply framing must never reach the database: capture the message as it stood
-    # before the quote note so audio/video turns (which persist the model's own message) keep the
-    # user's words. The surface note below applies to both forms.
-    persist_run_message = run_message
+        persist_base = _prepend_note(persist_base, SPEECH_INTERRUPTED_NOTE)
+    reaction_notes = _pending_reaction_notes(session)  # ty: ignore[unresolved-reference]
+    run_message = _prepend_note(run_message, reaction_notes)
+    # The model-only reply framing and internal native-media guidance hints must never reach the
+    # database: capture the message as it stood before the quote note so audio/video turns (which
+    # persist the model's own message) keep the user's words. The surface note below applies to both forms.
+    persist_run_message = _prepend_note(persist_base, reaction_notes)
     # Framed through the reply helper directly, not the dynamically bound `_prepend_note`: `ty`
     # cannot see the module globals this body is rebound onto, and the helper already prepends a
     # note to either a string or a content-parts list.
@@ -1004,11 +1163,13 @@ def _invoke_agent(
     # Audio/video turns persist the model's own message; frame the durable row from the pre-reply
     # form so the quote note never leaks into the transcript.
     persisted_run_message = run_message if persist_run_message is None else persist_run_message
+    persist_attachments = list(getattr(st, "routed_attachments", None) or images)
     st.run_kwargs = run_kwargs = {
         "conversation_history": list(st.history),
         "stream_callback": _stream,
         "persist_user_message": (
-            _persist_turn_message(prompt, images, persisted_run_message) if images else prompt)}
+            _persist_turn_message(prompt, persist_attachments, persisted_run_message)
+            if (persist_attachments or (isinstance(prompt, str) and isinstance(persisted_run_message, list))) else prompt)}
     try:
         run_params = inspect.signature(agent.run_conversation).parameters
     except (TypeError, ValueError):
@@ -1403,6 +1564,8 @@ def _run_prompt_submit(
     rid, sid: str, session: dict, text: Any, *, display_kind: str | None = None,
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     user_prompt: bool = False,
+    attached_documents: list[dict] | None = None,
+    queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
     """``user_prompt``: the user's own text (prompt.submit, a queued-prompt drain), whose ``message.start`` carries it;
@@ -1418,7 +1581,8 @@ def _run_prompt_submit(
             session.get("session_key") or sid)
     admitted = _admit_prompt_turn(
         sid, session, text, image_paths, display_kind, display_metadata,
-        report_ownership_refusal=report_ownership_refusal)
+        report_ownership_refusal=report_ownership_refusal,
+        attached_documents=attached_documents, queued_prompt_generation=queued_prompt_generation)
     if admitted is None:
         if claim is not None and claim.reason is not None:
             # A prompt queued after the Stop still runs.

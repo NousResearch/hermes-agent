@@ -50,6 +50,7 @@ SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
 HEALTH_CHECK_INTERVAL = 30.0  # seconds between health checks
 HEALTH_CHECK_STALE_THRESHOLD = 120.0  # seconds without SSE activity before concern
+OWN_ACCOUNT_LOOKUP_TIMEOUT = 2.0  # seconds; connect()'s best-effort prime must not eat the gateway startup budget
 
 # Magic-byte prefixes checked before delegating to the shared audio/AV sniffer.
 _MAGIC_EXTENSIONS = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"%PDF", ".pdf"))
@@ -250,6 +251,14 @@ class SignalAdapter(BasePlatformAdapter):
             if resp.status_code != 200:
                 logger.error("Signal: health check failed (status %d)", resp.status_code)
                 return False
+            # Seed our own number→ACI/PNI so is_own_identity() matches a UUID-form sender (no
+            # sourceNumber) before any envelope from ourselves arrives. Best-effort: a stalled daemon is
+            # abandoned after a short budget (external cancellation still propagates).
+            try:
+                async with asyncio.timeout(OWN_ACCOUNT_LOOKUP_TIMEOUT):
+                    await self._resolve_recipient(self._account_normalized)
+            except TimeoutError:
+                logger.info("Signal: own-account lookup timed out; continuing without it")
             self._running = True
             self._last_sse_activity = time.time()
             self._sse_task = asyncio.create_task(self._sse_listener())
@@ -534,12 +543,14 @@ class SignalAdapter(BasePlatformAdapter):
         """True when a Signal quote points at this adapter's outbound message."""
         if reply_to_id and str(reply_to_id) in self._sent_message_timestamps:
             return True
-        if not reply_to_author:
-            return False
-        author, acct = str(reply_to_author).strip(), self._account_normalized
-        # Cached number↔UUID mappings are only ever stored with truthy keys and values.
-        return bool(acct) and (author == acct or author == self._recipient_uuid_by_number.get(acct)
-                               or self._recipient_number_by_uuid.get(author) == acct)
+        return self.is_own_identity(reply_to_author)
+
+    def is_own_identity(self, user_id: Optional[str]) -> bool:
+        acct, uid = self._account_normalized, str(user_id or "").strip()
+        # Reverse lookup too: the account has both an ACI and a PNI, and only the last-seen one
+        # survives in _recipient_uuid_by_number. Cached mappings always have truthy keys/values.
+        return bool(acct and uid) and (uid == acct or uid == self._recipient_uuid_by_number.get(acct)
+                                       or self._recipient_number_by_uuid.get(uid) == acct)
 
     def _remember_sent_message_timestamp(self, timestamp: Any) -> None:
         """Keep a bounded cache of outbound Signal timestamps for quote matching."""

@@ -436,3 +436,103 @@ def test_decline_config_and_stamp_roundtrip(monkeypatch, tmp_path):
         assert store.has_recent_decline("telegram", "67890") is False
         with _patch("gateway.pairing.time.time", return_value=time.time() + pairing_mod.DECLINE_DEDUPE_SECONDS + 1):
             assert store.has_recent_decline("telegram", "12345") is False
+
+
+@pytest.mark.asyncio
+async def test_dm_from_sibling_profile_bot_is_not_treated_as_a_stranger(monkeypatch):
+    """A multiplex gateway serves every profile's bot. When one profile's Signal bot DMs the
+    account another profile listens on (its home channel is the owner's number), that sender is
+    this gateway's own adapter — never a stranger to report to the home channel, pair or decline.
+    A genuinely unknown sender on the same runner still reaches the stranger path."""
+    from plugins.platforms.signal.adapter import SignalAdapter
+
+    _clear_auth_env(monkeypatch)
+    monkeypatch.setenv("SIGNAL_ALLOWED_USERS", "+15550000001")  # owner only; sibling bot not listed
+    sibling_cfg = PlatformConfig(enabled=True)
+    sibling_cfg.extra = {"http_url": "http://localhost:8080", "account": "+15550000002"}
+    sibling_bot = SignalAdapter(sibling_cfg)
+
+    config = GatewayConfig(platforms={Platform.SIGNAL: PlatformConfig(enabled=True)})
+    runner, adapter = _make_runner(Platform.SIGNAL, config)
+    runner._profile_adapters = {"latourette": {Platform.SIGNAL: sibling_bot}}
+    runner._hm_report_ignored_dm = AsyncMock()
+
+    assert await runner._handle_message(_make_event(Platform.SIGNAL, "+15550000002", "+15550000002")) is None
+    runner._hm_report_ignored_dm.assert_not_awaited()
+    runner.pairing_store.generate_code.assert_not_called()
+    adapter.send.assert_not_awaited()
+
+    assert await runner._handle_message(_make_event(Platform.SIGNAL, "+15559999999", "+15559999999")) is None
+    runner._hm_report_ignored_dm.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowlist", ["+15550000009", None], ids=["owner-notice", "pairing"])
+@pytest.mark.parametrize("receiving_profile", ["default", "latourette"])
+@pytest.mark.parametrize("sender_key", ["sourceNumber", "sourceUuid"])
+async def test_note_to_self_is_not_suppressed_as_a_sibling_bot(monkeypatch, allowlist, receiving_profile, sender_key):
+    """An unauthorized message from the receiving account itself (Note to Self) keeps the normal
+    handling — owner notice under an allowlist, pairing code without one — whether Signal names the
+    sender by phone number or only by UUID. The same account DMing another served bot stays silent."""
+    from plugins.platforms.signal.adapter import SignalAdapter
+
+    _clear_auth_env(monkeypatch)
+    if allowlist:
+        monkeypatch.setenv("SIGNAL_ALLOWED_USERS", allowlist)  # neither served account
+    accounts = {
+        "default": ("+15550000001", "11111111-2222-4333-8444-555555555555"),
+        "latourette": ("+15550000002", "0c1d2e3f-4a5b-4c6d-8e7f-8091a2b3c4d5"),
+    }
+    bots = {}
+    for profile, (number, uuid_) in accounts.items():
+        cfg = PlatformConfig(enabled=True, extra={"http_url": "http://localhost:8080", "account": number})
+        bots[profile] = bot = SignalAdapter(cfg)
+        bot.send = AsyncMock()
+        bot.handle_message = AsyncMock()
+        # Seed the own number→UUID cache the way connect() does.
+        bot._rpc = AsyncMock(return_value=[{"number": n, "uuid": u} for n, u in accounts.values()])
+        await bot._resolve_recipient(number)
+
+    config = GatewayConfig(multiplex_profiles=True, platforms={Platform.SIGNAL: PlatformConfig(enabled=True)})
+    runner, _ = _make_runner(Platform.SIGNAL, config)
+    runner.adapters = {Platform.SIGNAL: bots["default"]}
+    runner._profile_adapters = {"latourette": {Platform.SIGNAL: bots["latourette"]}}
+    # One store per served profile, as startup registers them under multiplex.
+    stores = {"default": runner.pairing_store, "latourette": MagicMock()}
+    for store in stores.values():
+        store.is_approved.return_value = False
+        store._is_rate_limited.return_value = False
+        store.generate_code.return_value = "ABCD2345"
+    runner.pairing_stores = stores
+    runner._hm_report_ignored_dm = AsyncMock()
+
+    number, uuid_ = accounts[receiving_profile]
+    user_id = number if sender_key == "sourceNumber" else uuid_
+    receiver = bots[receiving_profile]
+    other = bots["latourette" if receiving_profile == "default" else "default"]
+
+    async def deliver(bot, envelope):
+        await bot._handle_envelope({"envelope": {sender_key: user_id, "timestamp": 1000, **envelope}})
+        assert await runner._handle_message(bot.handle_message.await_args.args[0]) is None
+
+    def assert_handled_once():
+        codes = sum(store.generate_code.call_count for store in stores.values())
+        if allowlist:
+            runner._hm_report_ignored_dm.assert_awaited_once()
+            receiver.send.assert_not_awaited()
+            assert codes == 0
+        else:
+            runner._hm_report_ignored_dm.assert_not_awaited()
+            assert codes == 1
+            stores[receiving_profile].generate_code.assert_called_once()
+            receiver.send.assert_awaited_once()
+            assert receiver.send.await_args.args[0] == user_id
+            assert "ABCD2345" in receiver.send.await_args.args[1]
+        other.send.assert_not_awaited()
+
+    note = {"destinationNumber": number, "timestamp": 1000, "message": "hello"}
+    await deliver(receiver, {"syncMessage": {"sentMessage": note}})
+    assert_handled_once()
+
+    await deliver(other, {"dataMessage": {"message": "hello"}})
+    assert_handled_once()

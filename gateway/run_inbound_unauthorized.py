@@ -29,6 +29,34 @@ _MAX_SEEN_SENDERS = 2048
 logger = logging.getLogger("gateway.run")
 
 
+def is_served_bot_identity(runner, source) -> bool:
+    """Whether the sender is another bot served by this gateway, not the receiving account itself.
+
+    Adapters may implement ``is_own_identity(user_id)`` to identify the account they send as.
+    An adapter without this optional method claims no identities.
+    """
+    platform = getattr(source, "platform", None)
+    user_id = getattr(source, "user_id", None)
+    if platform is None or not user_id:
+        return False
+
+    def owns_sender(adapter) -> bool:
+        check = getattr(adapter, "is_own_identity", None)
+        # Literal True only: duck-typed/mocked adapters must not turn a stranger into "ours".
+        return callable(check) and check(user_id) is True
+
+    # Note to Self keeps normal unauthorized handling even if another profile shares the account.
+    intake = runner._intake_adapter_for(source)
+    if owns_sender(intake):
+        return False
+    adapter_maps = [runner._primary_adapters(), *runner._profile_adapters_map().values()]
+    for adapters in adapter_maps:
+        adapter = adapters.get(platform)
+        if adapter is not intake and owns_sender(adapter):
+            return True
+    return False
+
+
 def pairing_profile_arg(pairing_store) -> str:
     """``-p <profile> `` when the store belongs to a non-default profile, else ``""``."""
     store_profile = getattr(pairing_store, "profile", None)

@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import signal
 import sys
+import threading
 import types
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from tests._fixtures import pooled_state_reset as reset
 from tests._fixtures.pooled_state_reset import (
     install_importorskip_stub_guard,
+    loaded_module,
     capture_initial_singletons_before_test,
     reset_test_state_after_teardown,
 )
@@ -316,6 +319,51 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         setup.get_env_value = gateway.get_env_value = real
 
 
+def test_cross_file_teardown_repoints_any_module_first_imported_under_a_patched_home(tmp_path):
+    """``cron.jobs`` first imported while a test patched ``hermes_constants.get_hermes_home``
+    keeps that test's dead home as its ambient cron store, so the next file's jobs are not found.
+    The reset finds such a binding in ANY loaded module, not a hand-kept list."""
+    import hermes_constants
+    from cron import jobs
+
+    real = hermes_constants.get_hermes_home
+    jobs.get_hermes_home = lambda: tmp_path  # what a first import under the patch binds
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/cron/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/cron/test_b.py")))
+        assert jobs.get_hermes_home is real
+    finally:
+        jobs.get_hermes_home = real
+
+
+def test_cross_file_teardown_drops_a_stop_left_on_the_main_thread():
+    """A file that left a Stop pending on the main thread (a by-design pending Stop) made the next
+    file's tool-activity heartbeat exit at once: it stops on its worker's interrupt bit."""
+    from tools import context
+
+    context.set_interrupt(True, threading.main_thread().ident, reason="left by an earlier file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+        assert not context.is_thread_interrupted(threading.main_thread().ident)
+    finally:
+        context.set_interrupt(False, threading.main_thread().ident)
+
+
+def test_cross_file_teardown_drops_a_turn_trace_left_in_the_main_context():
+    """A file driving the gateway turn runner in the main context left its turn trace there, and a
+    later file's admission task inherited it (test_turn_timing_line: ``TURN_TRACE.get() is None``)."""
+    from agent.stream_diag import TURN_TRACE, turn_trace_begin
+
+    turn_trace_begin("inbound", session_id="left-by-an-earlier-file")
+    try:
+        reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/gateway/test_a.py")),
+                                        types.SimpleNamespace(path=Path("tests/gateway/test_b.py")))
+        assert TURN_TRACE.get() is None
+    finally:
+        TURN_TRACE.set(None)
+
+
 def test_cross_file_teardown_forgets_a_previous_files_process_sessions():
     """A previous file's killed or hand-injected sessions must not reach the next file's dock."""
     import time
@@ -360,3 +408,166 @@ def test_cross_file_teardown_outlasts_a_killed_process_reader_still_draining():
                                     types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
     killed._reader_thread.join(5)
     assert process_rows(now) == []
+
+
+def test_a_leftover_thread_importing_modules_never_breaks_another_tests_phase():
+    """pytest loops over the logger table around every phase; a background import adds to it."""
+    import logging
+
+    loggers = logging.Logger.manager.loggerDict
+    walk = iter(loggers.values())
+    next(walk)
+    try:
+        logging.getLogger("hermes_late_import_probe")  # what the leftover thread's import does
+        assert len(list(walk)) > 0
+    finally:
+        loggers.pop("hermes_late_import_probe", None)
+
+
+def test_resets_skip_a_module_another_thread_is_still_importing(monkeypatch):
+    """The module is in ``sys.modules`` before its body ran, so it lacks what a reset reads. The
+    per-test room-progress reset in ``tests/conftest.py`` meets this one at teardown."""
+    import importlib.machinery
+
+    name = "tui_gateway.hosted_room_member_activity"
+    half = types.ModuleType(name)
+    half.__spec__ = importlib.machinery.ModuleSpec(name, None)
+    half.__spec__._initializing = True
+    monkeypatch.setitem(sys.modules, name, half)
+    assert loaded_module(name) is None
+    assert loaded_module("sys") is sys
+
+
+def _cross_file():
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+
+
+def test_cross_file_teardown_forgets_the_owners_an_update_or_boot_left(tmp_path):
+    """A cached pause refusal, a held profile lock and a serving engine each
+    answer the next file as if its own process had done them."""
+    from gateway.runtime_ownership import process_ownership
+    from hermes_cli import update_cmd_posix_pause as pause
+    from hermes_cli.local_runtime import bootstrap
+
+    pause._RUN = {"posix_pause_verdict": "gateway PID 1 still running"}
+    bootstrap._SERVING_ENGINE = object()
+    process_ownership.reserve([tmp_path / "home"])
+    process_ownership.start_writer(types.SimpleNamespace(start=lambda: None))  # as bare as the fakes get
+    _cross_file()
+    assert pause.pause_at_commit_point() is None
+    assert bootstrap.serving_engine() is None
+    assert process_ownership.homes == ()
+
+
+def test_cross_file_teardown_restores_module_bindings_monkeypatch_cannot(monkeypatch):
+    """Both sides of ``import a.b`` name one module again, and ``pm``'s lazy API resolves afresh."""
+    import hermes_cli.config
+    import pm
+    from pm import client
+
+    real = client.venv_is_current
+    with monkeypatch.context() as patched:
+        patched.setattr(client, "venv_is_current", lambda **_kw: False)
+        patched.setattr(pm, "venv_is_current", client.venv_is_current)
+    loaded = sys.modules["hermes_cli.config"]
+    hermes_cli.config = types.ModuleType("hermes_cli.config")
+    try:
+        _cross_file()
+        assert pm.venv_is_current is real
+        assert hermes_cli.config is loaded
+    finally:
+        hermes_cli.config = loaded
+
+
+def test_cross_file_teardown_keeps_the_lock_a_live_cron_ticker_still_writes_under(tmp_path):
+    """The real ticker wraps its thread rather than being one: its home stays held until it stops."""
+    import threading
+
+    from cron.scheduler_thread import SupervisedTickerThread
+    from gateway.runtime_ownership import process_ownership
+
+    started, stop = threading.Event(), threading.Event()
+
+    def tick():
+        started.set()
+        stop.wait(60)
+    ticker = SupervisedTickerThread(tick, stop_event=stop)
+    process_ownership.reserve([tmp_path / "home"])
+    try:
+        process_ownership.start_writer(ticker)
+        assert started.wait(10)
+        _cross_file()
+        assert process_ownership.homes == ((tmp_path / "home").resolve(),)
+    finally:
+        stop.set()
+        ticker.join(10)
+        process_ownership.close()
+    assert process_ownership.homes == ()
+
+
+@pytest.mark.parametrize("importing", [False, True], ids=["bare-stub", "still-importing"])
+def test_cross_file_teardown_keeps_a_real_module_over_a_leftover_stand_in(monkeypatch, importing):
+    import importlib.machinery
+
+    import hermes_cli.config
+
+    real, name = hermes_cli.config, "hermes_cli.config"
+    stand_in = types.ModuleType(name)
+    if importing:
+        stand_in.__spec__ = importlib.machinery.ModuleSpec(name, None)
+        stand_in.__spec__._initializing = True
+    with monkeypatch.context() as patched:
+        patched.setitem(sys.modules, name, stand_in)
+        reset._restore_module_bindings()
+        bound = hermes_cli.config
+    hermes_cli.config = real
+    assert bound is real
+
+
+def test_cross_file_teardown_rebinds_a_from_import_of_a_dicts_get(monkeypatch):
+    """The setup-wizard tests patch ``get_env_value`` with a dict's ``get``."""
+    import hermes_cli.config
+    import hermes_cli.gateway
+
+    monkeypatch.setattr(hermes_cli.gateway, "get_env_value", {"H3": "stale"}.get)
+    _cross_file()
+    assert hermes_cli.gateway.get_env_value is hermes_cli.config.get_env_value
+
+
+def test_cross_file_teardown_forgets_what_a_file_loaded_or_left_running(monkeypatch):
+    """One file's column cache, import job, ``execute_code`` session and package registry never answer the next."""
+    from hermes_cli import web_server_gateway
+    from persistence.sqlite import _schema
+    from pm import registry
+    from tools import code_kernel
+
+    builtin = registry._builtins_loaded()
+    monkeypatch.setattr(registry, "_packages", {name: package for name, package in builtin.items() if name != "bws"})
+    monkeypatch.setattr(_schema, "_READ_PROBE_STATEMENTS", ('SELECT "state_meta"."planted" FROM "state_meta"',))
+    web_server_gateway._ACTION_PROCS["import"] = types.SimpleNamespace(poll=lambda: None)
+    ended = []
+    key = ("leftover-session",)
+    code_kernel._KERNELS[key] = types.SimpleNamespace(teardown=lambda: ended.append(key))
+    _cross_file()
+    assert registry.get_package("bws").name == "bws"
+    assert _schema._READ_PROBE_STATEMENTS is None
+    assert web_server_gateway._ACTION_PROCS == {}
+    assert ended == [key] and not code_kernel._KERNELS
+
+
+def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch):
+    """botocore imported before truststore is injected still builds the injected class, not the one it imported."""
+    import ssl
+
+    httpsession = types.ModuleType("botocore.httpsession")
+    httpsession.SSLContext = ssl.SSLContext
+    monkeypatch.setitem(sys.modules, "botocore.httpsession", httpsession)
+    monkeypatch.setattr(reset, "_uvicorn_before_file", {})
+    capture_initial_singletons_before_test()
+
+    class Injected:
+        def __init__(self, protocol):
+            self.protocol = protocol
+    monkeypatch.setattr(ssl, "SSLContext", Injected)
+    assert isinstance(httpsession.SSLContext(ssl.PROTOCOL_TLS_CLIENT), Injected)

@@ -1634,9 +1634,10 @@ ctx.pet.visible                            // ReadableAtom<boolean> — is a pet
 ctx.runAction('view.showBrowser')          // run a built-in app action → { ok: true } | { ok: false, reason, error }
 ctx.listActions()                          // [{ id, label, category }] — the ids runAction accepts
 host.navigate('/route')                    // hash-route navigation
-host.openSession(id, { profile?, intent? }) // open a stored session core-style;
+host.openSession(id, { profile?, intent?, focus?, requestId? }) // open a stored session core-style;
                                            //   profile: soft-swap to that profile's backend first
                                            //   intent: 'in-place' (default) | 'stack' | 'tab' | 'window'
+                                           //   focus: 'approval', requestId: exact pending approval to reveal
 host.newChat(profile?)                     // fresh chat draft, optionally in another profile
 host.openWorkspace(id, { render, title?, minWidth?, onClose?, approvalScope? })
                                            // dock a plugin-rendered tab into the MAIN
@@ -1673,6 +1674,17 @@ host.pluginDecisions                       // READ-ONLY atom: this window's plug
 host.i18n.registerAppLocale(id, { endonym?, rtl?, translations? })  // add a whole UI language (language pack); returns disposer
 host.i18n.languageOptions()                // [{ id, endonym, rtl, source }] — what the language switcher lists
 ```
+
+For an explicit same-window navigation, use
+`host.openSession(storedSessionId, { focus: 'approval', requestId })` to bring that
+pending approval's own card into view and focus it. `requestId` is the queue
+entry's `request_id` from `approval.pending`, not the live server request id.
+Missing or already-settled requests leave normal chat opening unchanged; another
+pending card is never substituted. The hint waits briefly for a cold chat's
+pending cards to replay, and yields to newer navigation or keyboard/pointer
+interaction. Background `refreshInPlace` opens and `intent: 'window'` do not
+move focus in the current window. This is navigation only: it adds no RPC,
+permission, or way to answer an approval outside Hermes's own card.
 
 `host.request` is the same JSON-RPC the app itself uses (sessions, config, skills,
 cron, kanban, …). `host.requestProfile` accepts a descriptor from

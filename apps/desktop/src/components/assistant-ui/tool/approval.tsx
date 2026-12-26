@@ -75,6 +75,7 @@ import { ApprovalRunsOn } from './approval-runs-on'
 import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { useApprovalFocus } from './use-approval-focus'
 
 type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
 // A deny reason is one short line for the agent.
@@ -86,9 +87,12 @@ export const ApprovalPlacementContext = createContext<'inline' | 'floating'>('in
 export const PendingApprovalStack: FC = () => {
   const { t } = useI18n()
   const placement = useContext(ApprovalPlacementContext)
-  const sessionId = useStore(useSessionView().$runtimeId)
+  const view = useSessionView()
+  const sessionId = useStore(view.$runtimeId)
+  const storedSessionId = useStore(view.$storedId)
   const requests = useStore(useMemo(() => sessionApprovalRequests(sessionId), [sessionId]))
   const total = useStore(useMemo(() => sessionApprovalStackSize(sessionId), [sessionId]))
+  const focus = useApprovalFocus(storedSessionId, requests)
   const reduced = useReducedMotion()
 
   return (
@@ -104,11 +108,17 @@ export const PendingApprovalStack: FC = () => {
       data-session-id={sessionId ?? undefined}
       data-slot="tool-approval-stack"
       initial={false}
+      ref={focus.ref}
       transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
     >
       {/* The run summary explains a command or new-job approval; a folder or site card is not about the turn's tools. */}
       <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isTurnApproval)} />
-      <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
+      <ApprovalQueue
+        floating={placement === 'floating'}
+        focusRequestId={focus.requestId}
+        requests={requests}
+        total={total}
+      />
       {/* A remote agent reaching for this computer the first time waits in the same place. */}
       <DeviceConsentStack />
     </motion.section>
@@ -230,16 +240,19 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
 export function ApprovalQueue({
   requests,
   total,
-  floating = false
+  floating = false,
+  focusRequestId
 }: {
   requests: ApprovalRequest[]
   total: number
   floating?: boolean
+  focusRequestId?: string
 }) {
   const { t } = useI18n()
 
   return (
     <CardStack
+      activeKey={focusRequestId}
       getKey={request => request.requestId ?? 'legacy'}
       items={requests}
       onSwipe={(request, _side, action) => {
@@ -482,6 +495,7 @@ const AccessApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, s
       inert={!present}
       onPointerDownCapture={rememberFocusOrigin}
       ref={cardRef}
+      tabIndex={-1}
     >
       <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
         <Codicon name={request.kind === 'network' ? 'globe' : 'folder'} size="0.875rem" />
@@ -827,6 +841,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
       inert={!present}
       onPointerDownCapture={rememberFocusOrigin}
       ref={cardRef}
+      tabIndex={-1}
     >
       <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
         <Codicon name={view.icon} size="0.875rem" />

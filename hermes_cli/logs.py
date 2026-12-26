@@ -24,6 +24,7 @@ Usage examples::
 import re
 import sys
 import time
+from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional, Sequence
@@ -248,13 +249,29 @@ def tail_log(
 
 
 def _read_tail(path: Path, num_lines: int, *, has_filters: bool = False, **filters) -> list:
-    """Read the last *num_lines* matching lines; ``filters`` are ``_matches_filters`` kwargs."""
-    if not has_filters:
+    """Return the last matching lines, including sparse matches outside the initial tail."""
+    needle = (filters.pop("search", None) or "").lower()
+    if not has_filters and not needle:
         return _read_last_n_lines(path, num_lines)
-    # Over-read so enough lines survive filtering.
-    raw_lines = _read_last_n_lines(path, max(num_lines * 20, 2000))
-    keep = _LineFilter(**filters)
-    return [l for l in raw_lines if keep(l)][-num_lines:]
+
+    def matching(lines):
+        keep = _LineFilter(**filters)
+        for line in lines:
+            # Update the record verdict even when only a continuation contains the needle.
+            if keep(line) and (not needle or needle in line.lower()):
+                yield line
+
+    limit = max(1, num_lines)
+    if path.stat().st_size > 1_048_576:
+        # Keep the fast tail read for common matches in large files.
+        recent = _read_last_n_lines(path, max(limit * 20, 2000))
+        matches = list(deque(matching(recent), maxlen=limit))
+        if len(matches) == limit:
+            return matches
+
+    # Sparse matches: stream once from the start rather than repeatedly doubling a buffer.
+    with path.open(encoding="utf-8-sig", errors="replace") as stream:
+        return list(deque(matching(stream), maxlen=limit))
 
 
 def _read_all_lines(path: Path) -> list:

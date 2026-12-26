@@ -1607,6 +1607,52 @@ def cmd_mcp_disable(args):
     return 0
 
 
+def cmd_mcp_review(args):
+    """Show held-back MCP tool contract changes; accept or reject them."""
+    from tools.mcp.review import ReviewStoreUnreadable
+
+    try:
+        return _run_mcp_review(args)
+    except ReviewStoreUnreadable as exc:
+        _error(f"The MCP tool review store is unreadable ({exc}). Every review-enabled server's tools are "
+               "held back until it is fixed; delete it to start reviews over.")
+        return 1
+
+
+def _run_mcp_review(args):
+    from tools.mcp.review import decide, pending_reviews
+
+    name = getattr(args, "name", None)
+    accept, reject = getattr(args, "accept", None), getattr(args, "reject", None)
+    if accept is not None or reject is not None:
+        if not name:
+            _error("Name the server whose tools you are deciding on: hermes mcp review <name> --accept|--reject")
+            return 1
+        tools = accept if accept is not None else reject
+        decided = decide(name, tools or None, accept=accept is not None)
+        if not decided:
+            _info(f"No held-back tool changes on '{name}' match.")
+            return 1
+        verb = "Accepted" if accept is not None else "Rejected"
+        _success(f"{verb} {', '.join(decided)} on '{name}'.")
+        _info("Takes effect at the next discovery (a new session or /reload mcp); running turns keep their tools.")
+        return 0
+    pending = pending_reviews(name)
+    if not pending:
+        _info("No MCP tool changes are waiting for review.")
+        return 0
+    for server, tools in pending.items():
+        print(color(f"  {server}", Colors.CYAN))
+        for tool, row in tools.items():
+            print(f"    {tool}  ({'rejected' if row['rejected'] else 'held back, waiting for review'})")
+            for line in row["changes"]:
+                print(f"      - {line}")
+    print()
+    _info("Accept:  hermes mcp review <server> --accept [TOOL ...]")
+    _info("Reject:  hermes mcp review <server> --reject [TOOL ...]")
+    return 0
+
+
 _MCP_USAGE = (
     "hermes mcp                                    Open interactive MCP server picker",
     "hermes mcp add <name> <url>                   Add an HTTP server (--auth oauth for OAuth)",
@@ -1618,6 +1664,7 @@ _MCP_USAGE = (
     "hermes mcp login <name> | --all               Authenticate OAuth server(s)",
     "hermes mcp logout <name> | --all              Clear stored OAuth tokens",
     "hermes mcp configure <name>                   Toggle tools",
+    "hermes mcp review [name] [--accept|--reject]  Review changed tool contracts",
 )
 
 
@@ -1638,6 +1685,7 @@ def mcp_command(args):
         "ls": cmd_mcp_list, "get": cmd_mcp_get, "test": cmd_mcp_test, "configure": cmd_mcp_configure,
         "config": cmd_mcp_configure, "login": cmd_mcp_login, "reauth": cmd_mcp_reauth,
         "logout": cmd_mcp_logout, "enable": cmd_mcp_enable, "disable": cmd_mcp_disable,
+        "review": cmd_mcp_review,
     }.get(action)
     if handler:
         return handler(args)

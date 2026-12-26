@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -13,7 +14,7 @@ from hermes_cli.kanban_db_connect import connect
 
 @pytest.fixture
 def github(tmp_path, monkeypatch):
-    state = {"conclusion": "success", "head": "a" * 40, "reads": 0, "requests": []}
+    state = {"conclusion": "success", "head": "a" * 40, "reads": 0, "requests": [], "pr_state": "OPEN"}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -21,11 +22,13 @@ def github(tmp_path, monkeypatch):
             sha = state["head"]
             if self.path == "/graphql":
                 value = {"data": {"repository": {"pullRequest": {
-                    "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
+                    "headRefOid": sha, "baseRefName": "main", "state": state["pr_state"],
                     "baseRef": {"branchProtectionRule": {"requiredStatusChecks": [
-                        {"context": "required", "app": {"databaseId": 1}}]}}}}}}
+                        {"context": "required", "app": {"databaseId": 1}}] if not state.get("no_required") else []}}}}}}
             elif "/rules/branches/" in self.path:
                 value = [[]]
+            elif self.path == "/repos/old/repo":
+                value = {"full_name": "acme/repo"}
             elif "/check-runs" in self.path:
                 run = {"id": 42, "name": "required", "head_sha": sha,
                        "app": {"id": 1}, "status": "in_progress" if state["conclusion"] == "pending" else "completed", "conclusion": state["conclusion"],
@@ -43,7 +46,9 @@ def github(tmp_path, monkeypatch):
             elif "/statuses" in self.path:
                 value = [[]]
             elif "/pulls/" in self.path:
-                value = {"head": {"sha": sha}, "base": {"ref": "main"}, "state": "open"}
+                value = {"head": {"sha": "b" * 40 if state.get("rest_head_change") else sha}, "base": {"ref": "main"},
+                         "state": "closed" if state["pr_state"] == "MERGED" else "open",
+                         "merged": state["pr_state"] == "MERGED" and not state.get("rest_unmerged")}
             else:
                 self.send_error(404)
                 return
@@ -107,6 +112,48 @@ def test_pr_completion_requires_current_required_evidence(github):
         local = kb.create_task(conn, title="local", completion_contract="local-only")
         assert kb.complete_task(conn, local, summary="https://github.com/acme/repo/pull/7 is background context")
         assert len(github["requests"]) == before
+
+
+@pytest.mark.platforms("posix")
+def test_merged_pr_with_confirmed_empty_requirements(github):
+    url = "https://github.com/acme/repo/pull/7"
+    github.update(no_required=True, pr_state="MERGED")
+    with connect() as conn:
+        for contract in ("acme/repo", url):
+            before = len(github["requests"])
+            tid = kb.create_task(conn, title="merged", completion_contract=contract)
+            assert kb.complete_task(conn, tid, result="merged", metadata={"published_pr": url})
+            requests = github["requests"][before:]
+            assert any("/pulls/7" in request for request in requests)
+            assert not any("/check-runs" in request or "/statuses" in request for request in requests)
+            receipt = json.loads(conn.execute(
+                "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
+            assert receipt["classification"] == "success" and receipt["required"] == []
+            assert receipt["head_sha"] == "a" * 40
+        alias = kb.create_task(conn, title="renamed repo", completion_contract="old/repo")
+        assert kb.complete_task(conn, alias, result="merged", metadata={"published_pr": url})
+        for change in ({"pr_state": "OPEN"}, {"rest_unmerged": True}, {"rest_head_change": True}):
+            github.update(pr_state="MERGED", rest_unmerged=False, rest_head_change=False, head="a" * 40)
+            github.update(change)
+            tid = kb.create_task(conn, title="not accepted", completion_contract=url)
+            assert not kb.complete_task(conn, tid, result="merged", metadata={"published_pr": url})
+            assert kb.get_task(conn, tid).status != "done"
+        github.update(pr_state="MERGED", rest_unmerged=False, rest_head_change=False)
+        for bad in ("https://github.com/other/repo/pull/7", "https://github.com/acme/repo/pull/8"):
+            tid = kb.create_task(conn, title="wrong PR", completion_contract=url)
+            assert not kb.complete_task(conn, tid, result="merged", metadata={"published_pr": bad})
+
+
+@pytest.mark.platforms("posix")
+def test_cli_surfaces_pr_rejection(github, capsys):
+    from hermes_cli.kanban import _cmd_complete
+    github.update(no_required=True, pr_state="OPEN")
+    with connect() as conn:
+        tid = kb.create_task(conn, title="open PR", completion_contract="acme/repo")
+    args = Namespace(task_ids=[tid], result="done", summary=None,
+                     metadata='{"published_pr":"https://github.com/acme/repo/pull/7"}', force=False)
+    assert _cmd_complete(args) != 0
+    assert "unmerged and no repository-required checks" in capsys.readouterr().err
 
 
 @pytest.mark.platforms("linux")

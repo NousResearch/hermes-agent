@@ -317,13 +317,27 @@ def lease_directory(generation: Path) -> Callable[[], None]:
     return release
 
 
+#: Unselected generations younger than ``min_age_seconds`` stay even without a lease, for
+#: readers that never take one (a child the backend spawned with the generation on its
+#: PYTHONPATH, a boot between selection and ``lease_generation``). That grace assumes a
+#: generation arrives a few times a day at most. A launch loop (#122349: a member stamp that
+#: changes on every launch) commits one per launch, and nothing else bounded them: 59
+#: generations / 41 GB there, 138 / 23 GB on a 1-minute timer host. Only this many young,
+#: unleased generations survive, newest first; the rest are collected as if they had aged out.
+RECENT_UNLEASED_GENERATIONS_KEPT = 2
+
+
 def held_generations() -> list[Path]:
     """The lease-managed generation directories this process currently holds a lease on."""
     return list(_HELD)
 
 
 def collect_generations(
-    project: Path, *, min_age_seconds: float = 86400, leased_generations: list[Path] | None = None
+    project: Path,
+    *,
+    min_age_seconds: float = 86400,
+    leased_generations: list[Path] | None = None,
+    keep_recent: int = RECENT_UNLEASED_GENERATIONS_KEPT,
 ) -> list[Path]:
     """Remove unselected lease-managed generations after their readers exit.
 
@@ -331,6 +345,9 @@ def collect_generations(
     ``leased_generations`` when given, so a caller like ``pm gc`` can report them
     instead of printing a bare zero that reads as "nothing to reclaim".
     An interrupted build is eligible immediately once the install lock is free.
+
+    A generation younger than *min_age_seconds* survives without a lease only while it is
+    one of the *keep_recent* newest such generations.
 
     A process whose launcher named its state folder collects nothing: no generation of the install is
     its to reclaim, and the journal the collector replays first would come from a folder the process
@@ -348,11 +365,23 @@ def collect_generations(
         generations = root / "environments"
         if not generations.is_dir():
             return removed
+        young: list[tuple[float, Path]] = []
+        now = time.time()
         for generation in generations.iterdir():
             if generation.is_symlink() or not generation.is_dir() or generation.resolve() == selected:
                 continue
             marker = generation / ".lease-managed"
             if not marker.is_file():
+                continue
+            published = marker.stat().st_mtime
+            if now - published < min_age_seconds:
+                # A pin is reported whatever the age: right after a plugin install the superseded
+                # generation is young, and that is exactly when "removed 0" needs explaining.
+                if leases_held(generation):
+                    if leased_generations is not None:
+                        leased_generations.append(generation)
+                    continue
+                young.append((published, generation))
                 continue
             # A pin is reported whatever the age: right after a plugin install the superseded
             # generation is young, and that is exactly when "removed 0" needs explaining.
@@ -369,6 +398,16 @@ def collect_generations(
             elif time.time() - marker.stat().st_mtime >= min_age_seconds:
                 shutil.rmtree(long_root(generation))
                 removed.append(generation)
+        # Newest first. A leased generation is never a victim and does not use up the cap.
+        kept = 0
+        for _published, generation in sorted(young, key=lambda item: item[0], reverse=True):
+            if leases_held(generation):
+                continue
+            if kept < keep_recent:
+                kept += 1
+                continue
+            shutil.rmtree(long_root(generation))
+            removed.append(generation)
         collect_lease_dirs(root / "leases" / "environments", generations)
     return removed
 

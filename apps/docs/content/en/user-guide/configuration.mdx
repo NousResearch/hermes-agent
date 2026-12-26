@@ -303,6 +303,7 @@ terminal:
   temp_dir: ""      # Session temp root; empty = TMPDIR, else ~/.hermes/cache/terminal
   font_family: ""   # Desktop terminal font; e.g. "MesloLGS NF"
   timeout: 180      # Per-command timeout in seconds
+  memory_limit_mb: 0   # Local backend on Linux: memory ceiling (MiB) for each foreground command; 0 = no limit
   home_mode: auto   # auto | real | profile — subprocess HOME policy
   env_passthrough: []  # Env var names to forward to sandboxed execution (terminal + execute_code)
   client_env_passthrough: []  # Extra non-secret toolchain names (e.g. GEM_HOME) a local CLI/TUI session's tools take from its launching shell
@@ -456,7 +457,22 @@ Background commands, cron workers and kanban workers may each use the machine's 
 reserve of 2 GiB or 10%, whichever is larger; on hosts with less than 4 GiB the limit is half
 of RAM. That is about 6 GiB on an 8 GiB host, 14 GiB on 16 GiB and 115 GiB on 128 GiB. If the
 gateway itself, or a slice or container around it, has a lower cgroup v2 `MemoryMax`, that
-lower limit applies. Foreground commands have no limit of their own.
+lower limit applies. Foreground commands have no limit of their own unless you set one.
+
+To cap each foreground `terminal` command of the local backend, on Linux and with or without the
+gateway, set `terminal.memory_limit_mb`:
+
+```yaml
+terminal:
+  backend: local
+  memory_limit_mb: 8192   # MiB; 0 (default) = no limit
+```
+
+The cap applies to every process the command starts, each on its own, so a runaway build fails
+with an out-of-memory error instead of pushing the machine into swap. A command cannot raise it.
+It counts reserved address space, not memory in use: some runtimes reserve far more than they
+use (Node.js crashes at startup below about 1 GiB), so start at 4096 or higher. The cap does
+not apply to background commands.
 
 The limit is per worker, so several at once can still fill the machine. For that case every
 command and worker started in its own scope is marked as the first thing the kernel should

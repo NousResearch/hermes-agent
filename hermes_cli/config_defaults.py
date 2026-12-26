@@ -288,8 +288,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Menlo, Consolas, monospace"). Lets users use a Nerd Font without patching the app.
         "font_family": "",
         "timeout": 180,
-        # Seconds between SIGTERM and escalated SIGKILL for host process trees (browser daemons). 0
-        # = SIGTERM only.
+        "memory_limit_mb": 0,  # Address-space cap (MiB) per foreground local command; 0 = none. Linux only.
+        # Seconds between SIGTERM and SIGKILL for host process trees (browser daemons); 0 = SIGTERM only.
         "daemon_term_grace_seconds": 2.0,
         # Max seconds a one-shot CLI run (-q/-Q/-z) lingers for tracked notify_on_complete
         # background processes to finish. The dying parent owns their stdout pipes, so exiting

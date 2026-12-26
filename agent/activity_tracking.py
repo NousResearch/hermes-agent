@@ -25,6 +25,14 @@ def _activity_lock(obj) -> threading.Lock:
     return _lock
 
 
+def reset_local_activity_labels(obj) -> None:
+    """Drop the agent's own mid-turn labels and turn clock, leaving the session row alone. All that a turn which was
+    never admitted may reset: the row describes the turn that holds the session."""
+    obj._last_activity_desc = ""
+    obj._last_activity_provenance = ActivityProvenance.UNKNOWN
+    obj._turn_started_at = None
+
+
 class ActivityTrackingMixin:
     """Liveness timestamps/labels and rate-limited session activity persistence."""
 
@@ -138,13 +146,12 @@ class ActivityTrackingMixin:
         """Drop mid-turn activity labels and the turn clock once the turn is no longer running.
 
         Keeps ``_last_activity_ts`` so idle/watchdog clocks stay continuous across turns; clears description +
-        provenance so idle agents / session store listings stop advertising the last mid-turn stamp.
+        provenance so idle agents / session store listings stop advertising the last mid-turn stamp. The durable
+        clear is by session id, so only an admitted turn may call this, before it releases its turn lease.
 
         See #15654, #72039.
         """
-        self._last_activity_desc = ""
-        self._last_activity_provenance = ActivityProvenance.UNKNOWN
-        self._turn_started_at = None  # before the clear: a late heartbeat must not start it again
+        reset_local_activity_labels(self)  # before the clear: a late heartbeat must not start the clock again
         session_id = getattr(self, "session_id", None)
         session_db = getattr(self, "_session_db", None)
         if not session_id or session_db is None:

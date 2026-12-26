@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from typing import Any, Generator, Iterator, List, Optional
 
+from agent.activity_tracking import reset_local_activity_labels
 from agent.lazy_forward import forward as _forward
 from terminal_backends.terminal_scope import bind_terminal_task
 
@@ -34,6 +35,27 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
         yield
     finally:
         _FORK_ORIGIN.reset(token)
+
+
+def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
+    """Clear the turn's activity labels and clock, then release its lease, on every exit (including interrupted
+    early returns that skip finalize_turn). The durable clear is by session id: it runs only for an admitted turn,
+    and while the lease still keeps a successor from stamping the same row."""
+    try:
+        if lease is not None:
+            lease.stop_refresher()
+            lease.join_threads()
+            lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
+    finally:
+        try:
+            with suppress(Exception):
+                if admitted:
+                    agent._reset_activity_labels_after_turn()
+                else:
+                    reset_local_activity_labels(agent)
+        finally:
+            if lease is not None:
+                lease.release()
 
 
 class TurnFacadeMixin:
@@ -109,7 +131,7 @@ class TurnFacadeMixin:
         # Scope tokens start None: early returns leave the try before the set_*() calls and
         # the finally resets each one unconditionally.
         token = affinity_token = acct_token = None
-        task_started = task_finished = False
+        admitted = task_started = task_finished = False
         relay_outcome = "failed"
 
         try:
@@ -129,7 +151,7 @@ class TurnFacadeMixin:
                     "cancelled" if admission.early_result.get("interrupted") else "timed_out"
                 )
                 return admission.early_result
-            lease = admission.lease
+            admitted, lease = True, admission.lease
             conversation_history = admission.conversation_history
 
             relay_session_cwd, relay_turn_cwd = resolve_relay_scope_cwds(
@@ -235,15 +257,7 @@ class TurnFacadeMixin:
                     if relay_lease is not None:
                         relay_runtime.SESSION_COORDINATOR.release_conversation(relay_lease)
                 finally:
-                    if lease is not None:
-                        lease.stop_refresher()
-                        lease.join_threads()
-                        lease.clear_interrupt()  # refresher interrupt between stop and join; AFTER join
-                        lease.release()
-                    # Always clear mid-turn labels on exit — including interrupted early returns
-                    # that skip finalize_turn. Keep ts.
-                    with suppress(Exception):
-                        self._reset_activity_labels_after_turn()
+                    _close_turn(self, lease, admitted=admitted)
                     if getattr(self, "_relay_pending_turn_id", None) == relay_turn_id:
                         self._relay_pending_turn_id = None
                     if acct_token is not None:

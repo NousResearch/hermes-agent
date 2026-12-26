@@ -10,6 +10,7 @@ import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
+import { type AppliedLog, firstReadCursor, isWholeLog, readLogAfter, type ReadLogPage, useLogBackfill } from './canonical-group-log'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
@@ -58,15 +59,6 @@ const ROOM_BACKSTOP_MS = 15_000
 /** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
  *  groups.state reply is in. */
 type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boolean }
-
-/** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
- *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
- *  holds is skipped, and a gap is refused, so the view is always a prefix of the room log. */
-export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page: readonly T[]): null | T[] {
-  const fresh = page.filter(event => event.seq > cursor)
-
-  return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
-}
 
 const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
   gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
@@ -169,7 +161,8 @@ function useGroupOverviewBridge({
   }
 
   useEffect(() => {
-    if (!visible || !state?.room) {
+    // Its statuses and file list need the whole log.
+    if (!visible || !state?.room || !isWholeLog(events)) {
       unpublishGroupOverview(roomKey)
 
       return
@@ -358,8 +351,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   }
 
   // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
-  // is new, not the whole room.
-  const applied = useRef<{ epoch?: number; log: RoomEvent[] }>({ log: [] })
+  // is new, not the whole room. A long room's first read brings its newest events; the backfill adds the rest.
+  const applied = useRef<AppliedLog>({ log: [] })
   const changeEvents = useRef(false)
 
   // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
@@ -405,26 +398,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     return refresh()
   }
 
-  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
-  // the applied prefix once instead of recopied per page.
-  const readLogAfter = async (cursor: number) => {
-    const pages: RoomEvent[][] = []
-
-    for (;;) {
-      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
-      const fresh = roomLogPageAfter(cursor, page.events)
-
-      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
-      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(labels.invalidLogCursor)}
-
-      if (fresh.length) {
-        pages.push(fresh)
-        cursor = fresh[fresh.length - 1].seq
-      }
-
-      if (!page.has_more) {return pages}
-    }
-  }
+  const readPage: ReadLogPage = (since_seq, limit) => canonicalGroupRequest(binding, 'groups.log', { room_id: binding.roomId, since_seq, limit })
+  const backfill = useLogBackfill({ alive, applied, invalidCursor: labels.invalidLogCursor, onFilled: setEvents, readPage })
 
   const readRoom = async (read: RoomRead) => {
     const version = ++revision.current
@@ -434,17 +409,19 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     const base = applied.current
     // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
     // starts it again, even when the new log is as long as the old.
-    let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
+    const kept = epoch === base.epoch && (latest ?? Infinity) >= (base.log.at(-1)?.seq ?? 0)
 
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
-    const cursor = log.at(-1)?.seq ?? 0
-    const pages = latest === cursor ? [] : await readLogAfter(cursor)
-
-    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    log = pages.length ? log.concat(...pages) : log
+    const cursor = (kept ? base.log.at(-1)?.seq : undefined) ?? firstReadCursor(latest)
+    const pages = latest === cursor ? [] : await readLogAfter(readPage, cursor, labels.invalidLogCursor)
 
     if (alive.current && version === revision.current) {
+      // Read again after the wait: the backfill may have put older events in front meanwhile.
+      const held = kept ? applied.current.log : []
+      // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
+      const log = pages.length ? held.concat(...pages) : held
+
       // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
       applied.current = { epoch, log }
       changeEvents.current = snapshot.change_events === true
@@ -459,6 +436,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       setEvents(log)
       setReadError('')
+      // A failed backfill retries on the fast poll, like a failed read.
+      backfill().catch(e => { if (alive.current) {setReadError(readFailure(e)); pollTimer.current?.ended(true)} })
     }
   }
 

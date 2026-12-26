@@ -111,6 +111,7 @@ const isShownBusy = (status: ShownStatus): status is ReturnType<typeof busyAt> =
 export const shownDetail = (status: ShownStatus) => ('detail' in status && status.detail) || undefined
 
 const STATUS_TONE: Record<ShownKind, string> = {
+  unknown: 'text-(--ui-text-quaternary)',
   idle: 'text-(--ui-text-tertiary)',
   queued: 'text-(--ui-text-tertiary)',
   working: 'text-(--ui-accent)',
@@ -122,7 +123,7 @@ const STATUS_TONE: Record<ShownKind, string> = {
   unavailable: 'text-destructive'
 }
 
-const STATUS_WORD: Record<ShownKind, keyof RoomStatusLabels> = {
+const STATUS_WORD: Record<Exclude<ShownKind, 'unknown'>, keyof RoomStatusLabels> = {
   idle: 'statusIdle',
   queued: 'memberQueued',
   working: 'statusWorking',
@@ -144,6 +145,8 @@ export function memberStatusText(status: ShownStatus, labels: RoomStatusLabels):
 
     return [lead, status.tool || (lead ? '' : labels.statusWorking), elapsed].filter(Boolean).join(' · ')
   }
+
+  if (status.kind === 'unknown') {return '…'}
 
   const word = labels[STATUS_WORD[status.kind]]
 

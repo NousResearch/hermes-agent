@@ -5,6 +5,7 @@ import { Fragment, type ReactNode, type RefObject, useEffect, useLayoutEffect, u
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
+import { isWholeLog } from './canonical-group-log'
 import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
 import { groupMentionText } from './group-mention-text'
@@ -114,10 +115,13 @@ function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: Ref
   const held = useRef<{ height: number; top: number } | null>(null)
   let { start } = view
 
-  // Appends keep the first event, so another one means another log (the room re-hosted): start at its tail.
+  // Another first event is the rest of a long room arriving in front, which mounts nothing new once a page is
+  // drawn, or another log (the room re-hosted), which starts at its tail.
   if (view.first !== events[0]) {
-    start = pageStart(events, events.length, HISTORY_FIRST_ROWS)
-    setView({ first: events[0], revealed: false, start })
+    const added = view.first ? events.indexOf(view.first) : -1
+    const keeps = added > 0 && (view.revealed || start > 0)
+    start = keeps ? start + added : pageStart(events, events.length, HISTORY_FIRST_ROWS)
+    setView({ first: events[0], revealed: keeps && view.revealed, start })
   }
 
   useLayoutEffect(() => {
@@ -150,7 +154,8 @@ function useHistoryWindow(events: readonly CanonicalGroupEvent[], scroller?: Ref
     setView(current => ({ ...current, revealed: true, start: pageStart(events, current.start, HISTORY_PAGE_ROWS) }))
   }
 
-  return { showEarlier, start }
+  // At the top of what has loaded while older events are still on their way.
+  return { showEarlier, start, waiting: start === 0 && !isWholeLog(events) }
 }
 
 /** The server stamps every `groups.send` from this Desktop as this principal, so it has no name of its own. */
@@ -325,15 +330,15 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
  return member?.display_name || member?.handle || id }
 
-  // The complete log still feeds attribution, handoffs and tool records above.
+  // Every loaded event still feeds attribution, handoffs and tool records above.
   const { t } = sdk.useI18n()
-  const { showEarlier, start } = useHistoryWindow(events, scroller)
+  const { showEarlier, start, waiting } = useHistoryWindow(events, scroller)
 
   const pausedRow = (event: CanonicalGroupEvent) => pause && <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop}
     paused={pauses?.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
 
   return <>
-    {start > 0 && <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground" onClick={showEarlier} type="button">
+    {(start > 0 || waiting) && <button className="mx-auto mb-2 rounded-full border border-border/65 bg-(--composer-fill) px-3 py-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50" disabled={waiting} onClick={showEarlier} type="button">
       {t.assistant.thread.showEarlier}
     </button>}
     {/* A discussion still waiting for Continue or Stop stays in reach when it is older than the rows shown. */}
@@ -342,7 +347,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
-          : pause && pauses && isBoundedActivity(event)
+          : pause && pauses?.has(event.seq)
             ? pausedRow(event)
             : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>

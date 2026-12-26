@@ -62,7 +62,8 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: { ...gateway.host, requestProfile: request, onEvent } }
 })
 
-import { CanonicalGroupWorkspace, roomLogPageAfter } from './canonical-group-workspace'
+import { roomLogPageAfter } from './canonical-group-log'
+import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
 const message = (seq: number, text = `m${seq}`) => ({ seq, kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text } })
@@ -184,6 +185,84 @@ it('keeps history out of draft edits but renders incoming events with the draft 
   emit('groups.changed')
   await screen.findByText('m2')
   expect(composer.value).toBe('unsent')
+})
+
+/** A room of `total` events: member failures, a pause of the first discussion and its count need events before the tail. */
+function longRoom(total: number) {
+  const event = (seq: number) => ({ ...message(seq), event_id: `e${seq}` })
+  const log = Array.from({ length: total }, (_, i) => event(i + 1))
+  const from = (seq: number, kind: string, payload: Record<string, unknown>) => { log[seq - 1] = { ...event(seq), kind, payload: { thread_id: 'T', discussion_event_id: 'e1', ...payload } as never } }
+  log.forEach((_, i) => { if (i) {from(i + 1, 'turn.started', {})} })
+  log[0] = { ...event(1), payload: { text: 'first words', thread_id: 'T' } as never }
+
+  for (let i = 0; i < 40; i++) {from(total - 50 + i, 'message.member', { text: `reply ${i}`, member_id: 'ops' })}
+  from(total - 2, 'turn.failed', { member_id: 'ops', error: 'boom' })
+  from(total - 1, 'message.member', { text: 'newest words' })
+  from(total, 'room.activity', { status: 'bounded', reason_code: 'max_rounds' })
+
+  return log
+}
+
+/** Serves `log` with a held-back first page, so the view can be read while the rest is loading. */
+function serveLongRoom(log: ReturnType<typeof message>[]) {
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+
+  request.mockImplementation(async (_route, method, params: { since_seq: number; limit: number }) => {
+    if (method === 'groups.state') {
+      return { change_events: true, room: { authority_epoch: 1, latest_seq: log.at(-1)!.seq, members: [{ display_name: 'Ops', handle: 'ops', member_id: 'ops', profile: 'ops' }], name: 'Room' },
+        driver_status: { counts: {}, max_continues: 3, member_activity: [], pending_actions: [], working: false } }
+    }
+
+    if (method !== 'groups.log') {return {}}
+
+    if (params.since_seq < log.length - 200) {await held}
+    const after = log.filter(event => event.seq > params.since_seq)
+
+    return { events: after.slice(0, params.limit), has_more: after.length > params.limit }
+  })
+
+  return release
+}
+
+it('opens a long room on its newest events and claims nothing the unloaded part decides', async () => {
+  const release = serveLongRoom(longRoom(1200))
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+
+  const status = () => view.container.querySelector('[data-member-status]')?.getAttribute('data-member-status')
+  expect(logReads()).toEqual([1000, 0])
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
+  expect(status()).toBe('unknown')
+  expect(view.container.querySelector('[data-room-cycle]')).toBeNull()
+  expect(screen.queryByTestId('room-paused')).toBeNull()
+
+  await act(async () => { release() })
+  await waitFor(() => expect(status()).toBe('failed'))
+  expect(view.container.querySelector('[data-room-cycle="bounded"]')).toBeTruthy()
+  expect(screen.getByTestId('room-paused').textContent).toContain('41')
+  expect(logReads()).toEqual([1000, 0, 500])
+  expect(view.container.querySelectorAll('[data-room-message]')).toHaveLength(28)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(await screen.findByText('first words')).toBeTruthy()
+})
+
+it('shows a message that arrives while the older part of a long room is still loading', async () => {
+  const log = longRoom(1200)
+  const release = serveLongRoom(log)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('newest words')
+
+  log.push({ ...message(1201, 'just sent'), event_id: 'e1201' } as never)
+  emit('groups.changed')
+  await screen.findByText('just sent')
+
+  await act(async () => { release() })
+  await waitFor(() => expect(logReads()).toEqual([1000, 0, 1200, 500]))
+  expect(screen.getByText('just sent')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(await screen.findByText('first words')).toBeTruthy()
 })
 
 it('applies a page only from cursor+1, skipping events the view already holds', () => {

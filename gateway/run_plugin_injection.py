@@ -21,21 +21,41 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.session_display import HIDDEN, PLUGIN_DISPLAY_METADATA, PLUGIN_PRODUCER, plugin_identity
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger("gateway.run")
 
-# First element of the identity a plugin's FIFO admission carries (``_admit_plugin_injection``).
-_PLUGIN_PRODUCER = "plugin"
-
 
 def _plugin_admission(row) -> bool:
-    import json
-    request_id, identity = row.get("request_id"), None
-    if (isinstance(request_id, str) and request_id.startswith("[")
-            and str(row.get("principal_id")).startswith("automation:")):
-        with contextlib.suppress(ValueError):
-            identity = json.loads(request_id)
-    return isinstance(identity, list) and identity[:1] == [_PLUGIN_PRODUCER]
+    return str(row.get("principal_id")).startswith("automation:") and plugin_identity(row.get("request_id"))
+
+
+def _kanban_card_session(runner, source: SessionSource) -> bool:
+    from gateway.session_policy import policy_for_source
+    try:
+        policy = policy_for_source(runner, source)
+    except AuthorityRefusal:  # a route with no frozen launch policy is no card worker
+        return False
+    return policy is not None and policy.kanban_json is not None
+
+
+def _hidden_refused_on_card(runner, source: SessionSource, *, display_kind: Optional[str], plugin_id: str,
+                            session_key: str) -> bool:
+    """A card worker's one prompt is the card's own (skills + context + this text) and its empty reply is
+    an exit code the dispatcher reads: neither can be hidden or ended as a notification. Logged, never
+    with the text."""
+    if display_kind is None or not _kanban_card_session(runner, source):
+        return False
+    logger.warning("Plugin message injection refused: plugin=%s session=%s is a Kanban card session, "
+                   "which cannot keep a notice hidden", plugin_id, session_key)
+    return True
+
+
+def _hidden_opt_in(display_kind: Optional[str]) -> dict:
+    """The private event metadata of ``inject_message(display_kind="hidden")``; nothing without it, so a
+    default injection's event, admission payload and digest are what they always were."""
+    return {} if display_kind is None else {PLUGIN_DISPLAY_METADATA: display_kind}
 
 
 def admission_turn_scope(authority, ref, live, row):
@@ -154,39 +174,51 @@ class GatewayPluginInjectionMixin:
     def _schedule_plugin_message_injection(
         self, *, content: str, plugin_id: str, session_key: Optional[str] = None,
         origin: Optional[Mapping[str, Any]] = None, plugin_home: Optional[Path] = None,
-        keyless: bool = False, calling_session_key: str = "",
+        keyless: bool = False, calling_session_key: str = "", display_kind: Optional[str] = None,
     ) -> bool:
         """Schedule a plugin-triggered turn on the live gateway loop (thread-safe).
 
         With ``origin`` the profile, origin and adapter checks run here, synchronously, so the plugin
         gets ``False`` for a chat it may not start; authorization is rechecked at dispatch. ``keyless``
-        (neither given) picks the target here too (``gateway/plugin_keyless_inject.py``)."""
+        (neither given) picks the target here too (``gateway/plugin_keyless_inject.py``). ``display_kind``
+        is ``None`` or ``"hidden"`` (the caller validated it; a plugin host's forwarded call is rechecked
+        here): the turn's user row is stored hidden, as a machine notice."""
         from gateway.run import safe_schedule_threadsafe
         loop = getattr(self, "_gateway_loop", None)
         if not getattr(self, "_running", False) or loop is None or loop.is_closed():
+            return False
+        if display_kind not in (None, HIDDEN):
+            logger.warning("Plugin message injection refused: plugin=%s display_kind=%r is not supported",
+                           plugin_id, display_kind)
             return False
 
         if keyless:
             from gateway import plugin_keyless_inject
             resolved = plugin_keyless_inject.resolve(self, plugin_home=plugin_home, plugin_id=plugin_id,
                                                      calling_session_key=calling_session_key)
-            if resolved is None:
+            if resolved is None or _hidden_refused_on_card(
+                    self, resolved[1].source, display_kind=display_kind, plugin_id=plugin_id,
+                    session_key=resolved[1].route):
                 return False
             target = f"session={resolved[1].route} (no key given)"
-            coro = plugin_keyless_inject.admit(self, *resolved, content=content, plugin_id=plugin_id)
+            coro = plugin_keyless_inject.admit(self, *resolved, content=content, plugin_id=plugin_id,
+                                               display_kind=display_kind)
         elif origin is not None:
             source = self._plugin_origin_source(origin, plugin_home=plugin_home, plugin_id=plugin_id)
             if source is None or not self._plugin_origin_admissible(source, plugin_home=plugin_home,
                                                                     plugin_id=plugin_id):
                 return False
             target = f"origin={source.platform.value}/{source.chat_id}"
-            coro = self._dispatch_plugin_origin_injection(source=source, content=content, plugin_id=plugin_id)
+            coro = self._dispatch_plugin_origin_injection(source=source, content=content, plugin_id=plugin_id,
+                                                          display_kind=display_kind)
         else:
-            if not self._plugin_session_key_admissible(session_key, plugin_home=plugin_home, plugin_id=plugin_id):
+            if not self._plugin_session_key_admissible(session_key, plugin_home=plugin_home, plugin_id=plugin_id,
+                                                       display_kind=display_kind):
                 return False
             target = f"session={session_key}"
             coro = self._dispatch_plugin_message_injection(
                 session_key=session_key, content=content, plugin_id=plugin_id, plugin_home=plugin_home,
+                display_kind=display_kind,
             )
         try:
             current_loop = asyncio.get_running_loop()
@@ -260,18 +292,21 @@ class GatewayPluginInjectionMixin:
                            plugin_id, target)
         return authorized
 
-    def _plugin_session_key_admissible(self, session_key: str, *, plugin_home: Optional[Path], plugin_id: str) -> bool:
+    def _plugin_session_key_admissible(self, session_key: str, *, plugin_home: Optional[Path], plugin_id: str,
+                                       display_kind: Optional[str] = None) -> bool:
         """Synchronous refusal of a keyed injection into another profile's session (local or
-        messaging), so the plugin gets ``False``; an unknown key is decided at dispatch, as before.
-        Dispatch rechecks."""
+        messaging), or of a hidden one into a Kanban card session, so the plugin gets ``False``; an
+        unknown key is decided at dispatch, as before. Dispatch rechecks."""
         entry = self.session_store.lookup_by_session_key(session_key)
         if entry is None or entry.origin is None:
             return True
         from gateway.session_identity import replace_source
         source = replace_source(self._restored_source(entry))
         if source.platform == Platform.LOCAL:
-            return self._plugin_local_session(source, session_key, plugin_home=plugin_home,
-                                              plugin_id=plugin_id) is not None
+            live = self._plugin_local_session(source, session_key, plugin_home=plugin_home, plugin_id=plugin_id)
+            # The live session's own source: the card policy is found by that object, not by a copy.
+            return live is not None and not _hidden_refused_on_card(
+                self, live.source, display_kind=display_kind, plugin_id=plugin_id, session_key=session_key)
         return self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id)
 
     def _plugin_messaging_session_owned(self, session_key: str, *, plugin_home: Optional[Path],
@@ -310,6 +345,7 @@ class GatewayPluginInjectionMixin:
 
     async def _dispatch_plugin_message_injection(
         self, *, session_key: str, content: str, plugin_id: str, plugin_home: Optional[Path] = None,
+        display_kind: Optional[str] = None,
     ) -> bool:
         """Route a plugin-triggered turn through the session's live adapter."""
         if not self._plugin_injection_accepting():
@@ -322,7 +358,7 @@ class GatewayPluginInjectionMixin:
         source = replace_source(self._restored_source(entry))
         if source.platform == Platform.LOCAL:
             return await self._dispatch_plugin_local_injection(source, entry, content=content, plugin_id=plugin_id,
-                                                               plugin_home=plugin_home)
+                                                               plugin_home=plugin_home, display_kind=display_kind)
         if not self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id):
             return False
         if not await self._authorize_source_prepared(source, lambda: self._plugin_injection_authorized(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -339,7 +375,7 @@ class GatewayPluginInjectionMixin:
             metadata={
                 "hermes_plugin_id": plugin_id, "hermes_plugin_injection": True,
                 "gateway_session_key": session_key, "gateway_session_id": entry.session_id,
-                "gateway_session_strict": True,
+                "gateway_session_strict": True, **_hidden_opt_in(display_kind),
             },
         )
         # Both lanes below answer through this adapter: warm a Relay's egress routing first.
@@ -347,7 +383,7 @@ class GatewayPluginInjectionMixin:
         async with self._plugin_injection_scope(source):
             admitted = await self._admit_plugin_injection(
                 adapter, source, session_key=session_key, session_id=entry.session_id,
-                content=content, plugin_id=plugin_id)
+                content=content, plugin_id=plugin_id, display_kind=display_kind)
             if admitted is not None:
                 return admitted
             await adapter.handle_message(event)
@@ -358,7 +394,8 @@ class GatewayPluginInjectionMixin:
         return True
 
     async def _dispatch_plugin_local_injection(self, source: SessionSource, entry, *, content: str,
-                                               plugin_id: str, plugin_home: Optional[Path]) -> bool:
+                                               plugin_id: str, plugin_home: Optional[Path],
+                                               display_kind: Optional[str] = None) -> bool:
         """A local (CLI/TUI/Desktop) session has no messaging adapter or chat allowlist: the plugin
         turn is committed to its FIFO on the live session's own source and adapter, as a bot delivery
         is, only when the plugin's own profile's authority holds the session (checked before entering
@@ -369,7 +406,7 @@ class GatewayPluginInjectionMixin:
         async with self._plugin_injection_scope(source, plugin_home):
             return bool(await self._admit_plugin_injection(
                 self._adapter_for_source(live.source), live.source, session_key=entry.session_key,
-                session_id=entry.session_id, content=content, plugin_id=plugin_id))
+                session_id=entry.session_id, content=content, plugin_id=plugin_id, display_kind=display_kind))
 
     def _served_profile_for_home(self, home: Optional[Path]) -> Optional[str]:
         """Name of the profile this gateway serves at *home* (a plugin manager's immutable home), or
@@ -447,7 +484,7 @@ class GatewayPluginInjectionMixin:
         return False
 
     async def _dispatch_plugin_origin_injection(
-        self, *, source: SessionSource, content: str, plugin_id: str
+        self, *, source: SessionSource, content: str, plugin_id: str, display_kind: Optional[str] = None,
     ) -> bool:
         """Start (or continue) the session at a plugin-supplied origin through the adapter's normal
         message path: ``get_or_create_session`` creates it, the reply goes back to that chat."""
@@ -475,14 +512,14 @@ class GatewayPluginInjectionMixin:
                     return False
                 return bool(await self._admit_plugin_injection(
                     adapter, source, session_key=session_key, session_id=entry.session_id,
-                    content=content, plugin_id=plugin_id))
+                    content=content, plugin_id=plugin_id, display_kind=display_kind))
             await adapter.handle_message(MessageEvent(
                 text=content, message_type=MessageType.TEXT, source=source, internal=True,
                 allow_gateway_control=False,
                 # Non-strict: the key is pinned against topic recovery, the session may not exist yet.
                 metadata={
                     "hermes_plugin_id": plugin_id, "hermes_plugin_injection": True,
-                    "gateway_session_key": session_key,
+                    "gateway_session_key": session_key, **_hidden_opt_in(display_kind),
                 },
             ))
         logger.info("Plugin message injection dispatched: plugin=%s %s session=%s", plugin_id, target, session_key)
@@ -490,7 +527,7 @@ class GatewayPluginInjectionMixin:
 
     async def _admit_plugin_injection(
         self, adapter, source: SessionSource, *, session_key: str, session_id: str, content: str,
-        plugin_id: str,
+        plugin_id: str, display_kind: Optional[str] = None,
     ) -> Optional[bool]:
         """Under a session authority, commit the plugin turn into the session's durable FIFO as a
         trusted producer admission (the heartbeat / completion seam) instead of running it on the
@@ -503,11 +540,16 @@ class GatewayPluginInjectionMixin:
         import json
         import uuid
         from persistence.core.errors import AuthorityRefusal
-        identity = json.dumps([_PLUGIN_PRODUCER, plugin_id, session_key, uuid.uuid4().hex], separators=(",", ":"))
+        if _hidden_refused_on_card(self, source, display_kind=display_kind, plugin_id=plugin_id,
+                                   session_key=session_key):
+            return False
+        identity = json.dumps([PLUGIN_PRODUCER, plugin_id, session_key, uuid.uuid4().hex], separators=(",", ":"))
         event = MessageEvent(
             text=content, message_type=MessageType.TEXT, source=source, internal=True,
             allow_gateway_control=False, message_id=identity,
-            metadata={"gateway_session_key": session_key, "gateway_session_id": session_id},
+            # The hidden opt-in is committed at admission (``automation_display_v1``), never carried to execution.
+            metadata={"gateway_session_key": session_key, "gateway_session_id": session_id,
+                      **_hidden_opt_in(display_kind)},
         )
         try:
             await authority.admit_automation(adapter, event, identity)

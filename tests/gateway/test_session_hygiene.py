@@ -1163,7 +1163,7 @@ class _LandedCompressAgent:
 
 def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
     """The bound keeps the setup head + the newest tail, drops the middle, never mutates input."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = _make_bound_probe_transcript()
     snapshot = [dict(r) for r in rows]
@@ -1187,7 +1187,7 @@ def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
 def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit):
     """A cut inside a tool round must advance to the next user turn, never opening on
     assistant(tool_calls) or tool (#121880)."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
         {"role": "system", "content": "instructions"},
@@ -1205,7 +1205,7 @@ def test_bound_model_input_without_hygiene_starts_at_user_after_tool_round(limit
 @pytest.mark.parametrize("limit", [3, 4])
 def test_bound_model_input_without_hygiene_drops_assistant_only_tail(limit):
     """When no user turn fits inside the bounded tail, return setup rows only (#121880)."""
-    from gateway.run_turn import bound_model_input_without_hygiene
+    from gateway.run_turn_hygiene import bound_model_input_without_hygiene
 
     rows = [
         {"role": "system", "content": "instructions"},

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from run_agent import AIAgent
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 WAKE = "internal_notification"
 
@@ -64,9 +65,11 @@ def agent_and_notices():
     server.server_close()
 
 
-def _turn(agent, shown, kind=None):
+def _turn(agent, shown, kind=None, metadata=None):
     shown.clear()
     kwargs = {"persist_user_display_kind": kind} if kind else {}
+    if metadata:
+        kwargs["persist_user_display_metadata"] = metadata
     result = agent.run_conversation("check in", conversation_history=[], **kwargs)
     assert result.get("final_response") == "ok"
     return [line for line in shown if "Model fallback" in line or "Primary model restored" in line]
@@ -80,6 +83,21 @@ def test_wake_turns_stay_quiet_and_the_next_user_turn_discloses_the_fallback(age
     notices = _turn(agent, shown)
     assert len(notices) == 1 and "backup-model" in notices[0] and "Insufficient credits" in notices[0]
     assert _turn(agent, shown) == []
+
+
+def test_a_marked_hidden_plugin_notice_is_a_wake_turn_that_leaves_no_kind_behind(agent_and_notices):
+    agent, shown = agent_and_notices
+    assert _turn(agent, shown, "hidden", {PLUGIN_NOTICE_METADATA_KEY: True}) == []
+    assert _turn(agent, shown, "hidden", {PLUGIN_NOTICE_METADATA_KEY: True}) == []
+    notices = _turn(agent, shown)  # the ordinary turn after them is told, so the wake kind did not stick
+    assert len(notices) == 1 and "backup-model" in notices[0]
+
+
+def test_an_unmarked_hidden_send_is_owed_the_notice(agent_and_notices):
+    """``hidden`` alone also types a person's widget send; only the plugin-notice marker makes it a wake."""
+    agent, shown = agent_and_notices
+    notices = _turn(agent, shown, "hidden")
+    assert len(notices) == 1 and "backup-model" in notices[0]
 
 
 def test_wake_turn_after_cooldown_posts_no_restore_or_switch_chatter(agent_and_notices):

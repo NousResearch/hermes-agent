@@ -13,7 +13,7 @@ import inspect
 import json
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence
 
 from agent.compaction.compression_marker import elide
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
@@ -693,12 +693,15 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     # manager's home, never the active profile's (#65593 constraint).
     def inject_message(
         self, content: str, role: str = "user", *, session_key: str | None = None,
-        origin: Mapping[str, Any] | None = None,
+        origin: Mapping[str, Any] | None = None, display_kind: Literal["hidden"] | None = None,
     ) -> bool:
         """Queue *content* for a session (``session_key``) or a chat in this plugin's own profile
-        (``origin``); ``True`` means a host accepted it. Contract: plugins_injection.py, plugin docs."""
+        (``origin``); ``True`` means a host accepted it. ``display_kind="hidden"`` runs the same turn but
+        stores its user row hidden (no client paints it) and still treats it as machinery. Contract:
+        plugins_injection.py, plugin docs."""
         from hermes_cli.plugins_injection import inject_plugin_message
-        return inject_plugin_message(self, content, role, session_key=session_key, origin=origin)
+        return inject_plugin_message(self, content, role, session_key=session_key, origin=origin,
+                                     display_kind=display_kind)
 
     def session_cwd(self) -> str:
         """The calling session's recorded cwd, never the gateway's own (``plugin_session``)."""

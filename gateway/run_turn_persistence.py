@@ -108,7 +108,10 @@ class GatewayTurnPersistenceMixin:
         """Turn the raw agent result into the outbound text: sentinel/silence handling, response
         logging, resume-pending clear, empty-response normalization, and identity-guarded
         post-compression session_id propagation. Returns
-        ``(response, _intentional_silence, agent_messages)``."""
+        ``(response, _intentional_silence, agent_messages)``.
+
+        ``persist_user_display_kind`` is the kind the turn classifies as for silence
+        (``effective_machinery_kind``), which is not always the kind its user row is stored with."""
         from gateway.run import (
             _is_gateway_hidden_reasoning_incomplete_turn, _normalize_empty_agent_response,
             _sanitize_gateway_final_response, _should_clear_resume_pending_after_turn,

@@ -594,6 +594,111 @@ def test_managed_worker_refusal_is_cleaned_owner_side_in_the_real_db(tmp_path):
     asyncio.run(check())
 
 
+_PLUGIN_NOTICE = {"role": "user", "content": "plugin machinery notice", "display_kind": "hidden",
+                  "display_metadata": {"plugin_notice": True}}
+
+
+def _assert_plugin_notice_gone_prior_exchange_kept(db, sid):
+    """Neither the model read nor the display read holds the refused plugin notice; the prior exchange stays."""
+    model = [(m["role"], m["content"]) for m in conversation(db, sid) if m["role"] != "session_meta"]
+    assert model == [("user", "hello"), ("assistant", "hi there")], model
+    display = [(m["role"], m["content"]) for m in conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
+               if m["role"] != "session_meta"]
+    assert display == [("user", "hello"), ("assistant", "hi there")], display
+
+
+def test_refused_plugin_notice_is_not_resurfaced_in_display_on_the_gateway_path(tmp_path):
+    """A plugin's hidden notice whose turn the provider refuses leaves the model context like any refused
+    turn, but is NOT re-surfaced as a visible ``content_refused`` row: nobody was shown that text."""
+    import asyncio
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner
+    from gateway.session import AsyncSessionStore, SessionSource, SessionStore
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        runner._async_session_store = AsyncSessionStore(store)
+        runner._session_db = object()
+
+        async def noop(*args, **kwargs):
+            return None
+
+        runner._refresh_agent_cache_message_count = noop
+        evicted = []
+        runner._evict_cached_agent = lambda session_key, **kw: evicted.append(session_key)
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="refused-notice", user_id="u")
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        db = store._persistence_for_session_id(sid)
+        _append(db, sid, "user", "hello")
+        _append(db, sid, "assistant", "hi there")
+        boundary = _append(db, sid, **_PLUGIN_NOTICE)
+        refused = {"failed": True, "failure_reason": "content_policy_blocked", "failure_retryable": False,
+                   "final_response": "⚠️ safety refusal", "error": "content_policy_blocked: x",
+                   "messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi there"}],
+                   "history_offset": 0, "last_prompt_tokens": 0, "refused_turn_boundary_row_id": boundary}
+        await runner._hmwa_persist_turn_transcript(
+            event=MessageEvent(text=_PLUGIN_NOTICE["content"], source=source, message_id="m-10"),
+            source=source, session_entry=entry, session_key=entry.session_key, agent_result=refused,
+            agent_messages=refused["messages"],
+            prepared=runner._PreparedTurn([], "", _PLUGIN_NOTICE["content"], None, None, None, sid, "o"),
+            response="⚠️ safety refusal", agent_failed_early=True, hidden_reasoning_incomplete=False,
+            is_context_overflow_failure=False,
+        )
+
+        _assert_plugin_notice_gone_prior_exchange_kept(db, sid)
+        # The follow-up still runs: the cached agent is evicted so the next turn rebuilds clean.
+        assert evicted == [entry.session_key]
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())
+
+
+def test_refused_plugin_notice_is_not_resurfaced_in_display_on_the_managed_worker_path(tmp_path):
+    import asyncio
+    from types import SimpleNamespace
+
+    from gateway.config import GatewayConfig, Platform
+    from gateway.run import GatewayRunner
+    from gateway.session import AsyncSessionStore, SessionSource, SessionStore
+    from gateway.session_managed_worker import _finalize_managed_refusal
+
+    async def check():
+        store = SessionStore(tmp_path / "sessions", GatewayConfig())
+        runner = object.__new__(GatewayRunner)
+        runner.session_store = store
+        runner._async_session_store = AsyncSessionStore(store)
+        runner._session_db = object()
+        runner._evict_cached_agent = lambda *a, **k: None
+        authority = SimpleNamespace(runner=runner)
+
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id="managed-refused-notice", user_id="u")
+        entry = store.get_or_create_session(source)
+        sid = entry.session_id
+        db = store._persistence_for_session_id(sid)
+        _append(db, sid, "user", "hello")
+        _append(db, sid, "assistant", "hi there")
+        boundary = _append(db, sid, **_PLUGIN_NOTICE)
+        _append(db, sid, "assistant", "", tool_calls=[{"id": "t1", "type": "function",
+                "function": {"name": "shell", "arguments": "{}"}}])
+        _append(db, sid, "tool", "ran", tool_call_id="t1")
+
+        accepted = {"failed": True, "failure_reason": "content_policy_blocked",
+                    "final_response": "⚠️ safety refusal", "error": "content_policy_blocked: x",
+                    "refused_turn_boundary_row_id": boundary}
+        await _finalize_managed_refusal(authority, sid, accepted)
+
+        _assert_plugin_notice_gone_prior_exchange_kept(db, sid)
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())
+
+
 def test_managed_worker_cleanup_is_a_no_op_for_a_non_refusal(tmp_path):
     """Only a content_policy_blocked managed result triggers the owner-side drop; an ordinary
     (successful or transient-failure) managed turn leaves the transcript untouched."""

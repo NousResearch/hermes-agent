@@ -14,6 +14,7 @@ from gateway.response_filters import (
     is_intentional_silence_agent_result,
     is_intentional_silence_response,
 )
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 
 def _source():
@@ -191,6 +192,7 @@ async def test_queued_human_turn_also_gets_the_visible_fallback():
         stream_consumer_holder=[None],
         mute_notification_reply=False,
         persist_user_display_kind=None,
+        persist_user_display_metadata=None,
         reply_expected=None,
         source=_source(),
         _status_thread_metadata=None,
@@ -208,9 +210,8 @@ async def test_queued_human_turn_also_gets_the_visible_fallback():
     assert delivered and not is_intentional_silence_response(delivered)
 
 
-@pytest.mark.asyncio
-async def test_queued_terminal_turn_owns_the_silence_verdict(monkeypatch, tmp_path):
-    """The chain's LAST turn decides whether a bare marker may vanish, not the opener."""
+def _queued_followup_scaffold(monkeypatch, tmp_path):
+    """``(runner, turn_ctx)`` for ``_run_agent_queued_followup``; ``runner._run_agent`` ends on a bare marker."""
     runner = _runner(monkeypatch, tmp_path)
     runner._MAX_INTERRUPT_DEPTH = 8
     runner._run_agent = AsyncMock(return_value={"final_response": "NO_REPLY", "messages": []})
@@ -223,6 +224,13 @@ async def test_queued_terminal_turn_owns_the_silence_verdict(monkeypatch, tmp_pa
         source=_source(), session_id="sid", session_key="agent:main:telegram:group:-1001:12345",
         run_generation=1, _interrupt_depth=0, history=[], _status_thread_metadata=None,
         context_prompt=None, result_holder=[None])
+    return runner, turn_ctx
+
+
+@pytest.mark.asyncio
+async def test_queued_terminal_turn_owns_the_silence_verdict(monkeypatch, tmp_path):
+    """The chain's LAST turn decides whether a bare marker may vanish, not the opener."""
+    runner, turn_ctx = _queued_followup_scaffold(monkeypatch, tmp_path)
     pending_event = SimpleNamespace(source=_source(), message_id="43", channel_prompt=None,
                                     message_type=None, internal=True, metadata={}, reply_expected=True)
 
@@ -264,6 +272,87 @@ async def test_queued_terminal_turn_owns_the_silence_verdict(monkeypatch, tmp_pa
     response = await runner._handle_message_with_agent(
         _event(reply_expected=False), _source(), "agent:main:telegram:group:-1001:12345", 1)
     assert response and not is_intentional_silence_response(response)
+
+
+_PLUGIN_NOTICE = {PLUGIN_NOTICE_METADATA_KEY: True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marked", [True, False], ids=["plugin-notice", "widget-send"])
+async def test_a_hidden_turn_may_end_silent_only_as_a_plugin_notice(monkeypatch, tmp_path, marked):
+    """``hidden`` alone also types a person's widget send, which must still get the visible fallback; the
+    stored row keeps ``hidden`` either way."""
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA, display_turn_scope
+
+    runner = _runner(monkeypatch, tmp_path)
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": "[SILENT]", "tools": [], "history_offset": 0, "last_prompt_tokens": 0,
+        "api_calls": 1, "failed": False,
+        "messages": [{"role": "user", "content": "side chatter"}, {"role": "assistant", "content": "[SILENT]"}],
+    })
+    # The marker is derived by the real writer: a host-built plugin event with the hidden opt-in, versus a
+    # composer's person-triggered hidden send committed at admission.
+    event = _event(internal=marked)
+    if marked:
+        event.metadata.update({"hermes_plugin_injection": True, PLUGIN_DISPLAY_METADATA: "hidden"})
+
+    with display_turn_scope(event.message_id, {} if marked else {"kind": "hidden"}):
+        response = await runner._handle_message_with_agent(
+            event, _source(), "agent:main:telegram:group:-1001:12345", 1)
+
+    sent = runner._run_agent.await_args.kwargs
+    assert sent["persist_user_display_kind"] == "hidden"
+    assert (sent["persist_user_display_metadata"].get(PLUGIN_NOTICE_METADATA_KEY) is True) is marked
+    if marked:
+        assert response == ""
+    else:
+        assert response and not is_intentional_silence_response(response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marked", [True, False], ids=["plugin-notice", "widget-send"])
+async def test_queued_first_response_of_a_hidden_turn_follows_its_own_marker(marked):
+    runner = gateway_run.GatewayRunner(GatewayConfig())
+    runner._deliver_queued_first_response = AsyncMock()
+    turn_ctx = SimpleNamespace(
+        session_key="agent:main:telegram:group:-1001:12345", stream_consumer_holder=[None],
+        mute_notification_reply=False, persist_user_display_kind="hidden",
+        persist_user_display_metadata=dict(_PLUGIN_NOTICE) if marked else None,
+        reply_expected=None, source=_source(), _status_thread_metadata=None, event_message_id=None,
+        inbound_message_id="msg-42", run_generation=1)
+    result = {"final_response": "NO_REPLY", "failed": False}
+
+    await runner._run_agent_deliver_first_response(turn_ctx, None, result, result, None)
+
+    if marked:
+        runner._deliver_queued_first_response.assert_not_awaited()
+    else:
+        delivered = runner._deliver_queued_first_response.await_args.args[0]
+        assert delivered and not is_intentional_silence_response(delivered)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("marked", [True, False], ids=["plugin-notice", "widget-send"])
+async def test_queued_followup_is_classified_by_its_own_row_not_the_openers(monkeypatch, tmp_path, marked):
+    from gateway.session_display import PLUGIN_DISPLAY_METADATA, display_turn_scope
+
+    runner, turn_ctx = _queued_followup_scaffold(monkeypatch, tmp_path)
+    # Through the real writer: a host-built plugin event with the hidden opt-in, versus a composer's hidden
+    # send committed at admission.
+    pending_event = SimpleNamespace(
+        source=_source(), message_id="43", channel_prompt=None, message_type=None, internal=marked,
+        reply_expected=None,
+        metadata={"hermes_plugin_injection": True, PLUGIN_DISPLAY_METADATA: "hidden"} if marked else {})
+
+    with display_turn_scope(pending_event.message_id, {} if marked else {"kind": "hidden"}):
+        merged = await gateway_run.GatewayRunner._run_agent_queued_followup(
+            runner, turn_ctx, adapter=None, pending="hi again", pending_event=pending_event,
+            response="resp", result={"interrupted": True, "messages": []}, stream_task=None)
+
+    sent = runner._run_agent.await_args.kwargs
+    assert sent["persist_user_display_kind"] == "hidden"
+    assert (PLUGIN_NOTICE_METADATA_KEY in (sent["persist_user_display_metadata"] or {})) is marked
+    assert merged["queued_terminal_display_kind"] == ("internal_notification" if marked else "hidden")
 
 
 @pytest.mark.parametrize("opener, absorbed, merged", [

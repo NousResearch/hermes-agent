@@ -31,6 +31,7 @@ from session_rules.display_kinds import (
     declare_user_presentation,
     notice_presentation,
 )
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX,
     MERGED_TURN_PREFIX,
@@ -145,6 +146,30 @@ def test_hidden_desktop_goal_control_is_preserved_as_real_user():
     assert snapshot is not None and "Continue goal: finish the migration" in snapshot
     anchors = ContextCompressor(model="m")._fallback_anchors([row])
     assert any("Continue goal: finish the migration" in ask for ask in anchors["user_asks"])
+
+
+@pytest.mark.parametrize("notice_first", [True, False], ids=["notice_then_human", "human_then_notice"])
+def test_a_hidden_plugin_notice_is_never_the_persons_words(notice_first):
+    """Case hidden-plugin-notice: the marker, not ``hidden``, makes the row a notice for compaction."""
+    notice = {"role": "user", "content": "watcher stopped: job_marker", "display_kind": "hidden",
+              "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+    human = {"role": "user", "content": "human_followup"}
+    rows = [notice, human] if notice_first else [human, notice]
+    assert [_is_real_user_message(row) for row in (notice, human)] == [False, True]
+    assert is_user_role_scaffolding(notice) is True
+    asks = ContextCompressor(model="m")._fallback_anchors(rows)["user_asks"]
+    assert asks == ["human_followup"]
+    for result in (_build_verbatim_user_section(rows), ContextCompressor._latest_user_task_snapshot(rows)):
+        assert result and "human_followup" in result and "job_marker" not in result
+
+
+def test_a_todo_block_never_unhides_the_plugin_notice_before_it():
+    """Folding a todo block drops the survivor's display kind, so a hidden notice takes none."""
+    notice = {"role": "user", "content": "watcher stopped", "display_kind": "hidden",
+              "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}
+    todo = {"role": "user", "content": TODO_INJECTION_HEADER + "\n- task a", "_todo_snapshot_synthetic": True}
+    rows, merged_count = _merge_consecutive_users([notice.copy(), todo.copy()])
+    assert merged_count == 0 and rows == [notice, todo]
 
 
 def test_internal_notification_with_user_presentation_is_preserved():

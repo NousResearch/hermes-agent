@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent.turn_context import _maybe_title_session_at_turn_start
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 
 
 @pytest.mark.parametrize("override, content, expected", [
@@ -60,6 +61,50 @@ def test_title_override_preserves_existing_control_message_eligibility(monkeypat
     _maybe_title_session_at_turn_start(agent, [{"role": "user", "content": "injected context"}], text)
 
     assert start.called is titleable
+
+
+NOTICE_TEXT = "[opencode] your run stopped: PRIVATE_NOTICE_TEXT"
+
+
+def _notice(**row):
+    return {"role": "user", "content": NOTICE_TEXT, "display_kind": "hidden",
+            "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}, **row}
+
+
+@pytest.mark.parametrize("row, override, titled", [
+    (_notice(), None, False),
+    (_notice(), NOTICE_TEXT, False),  # the gateway's title-only override cannot name a session after it either
+    # Everything else keeps today's behaviour: a composer's hidden send, a title preview, an unhidden injection.
+    ({"role": "user", "content": NOTICE_TEXT, "display_kind": "hidden"}, None, True),
+    ({"role": "user", "content": NOTICE_TEXT, "display_kind": "hidden", "display_metadata": {"title_preview": "topic"}},
+     None, True),
+    ({"role": "user", "content": NOTICE_TEXT, "display_kind": "internal_notification"}, None, True),
+    ({"role": "user", "content": NOTICE_TEXT, "display_metadata": {PLUGIN_NOTICE_METADATA_KEY: True}}, None, True),
+])
+def test_a_plugin_notice_never_names_a_session(monkeypatch, row, override, titled):
+    agent = SimpleNamespace(_session_db=Mock(), session_id="test", _session_db_created=True)
+    title = Mock()
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", title)
+
+    _maybe_title_session_at_turn_start(agent, [row], override)
+
+    assert title.called is titled
+
+
+def test_plugin_notices_do_not_count_as_a_sessions_earlier_questions(monkeypatch):
+    """Counted as questions, two notices before the first real message would end its titling attempt."""
+    from agent import title_generator
+
+    history = [_notice(), _notice(), {"role": "user", "content": "Fix the login"}]
+    instant = Mock()
+    monkeypatch.setattr(title_generator, "_has_upgraded_title", lambda *a, **k: True)
+    monkeypatch.setattr(title_generator, "_auto_title_enabled", lambda: True)
+    monkeypatch.setattr(title_generator, "_model_title_upgrade_enabled", lambda: False)
+    monkeypatch.setattr(title_generator, "apply_instant_title", instant)
+
+    title_generator.maybe_auto_title(Mock(), "test", "Fix the login", conversation_history=history)
+
+    instant.assert_called_once()
 
 
 @pytest.mark.parametrize("platform", ["cron", "subagent", "CRON"])

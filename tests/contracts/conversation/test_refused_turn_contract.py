@@ -19,6 +19,7 @@ from persistence.conversation.messages import (
 )
 from persistence.conversation.sessions import NewSession
 from persistence.core.identity import SessionId
+from session_rules.machinery_kind import PLUGIN_NOTICE_METADATA_KEY
 from session_rules.turns import HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER, project_compaction_message_for_display
 
 S = SessionId("refused-turn-s1")
@@ -108,6 +109,32 @@ def test_an_internal_boundary_row_leaves_the_model_with_its_run(backend, scope_a
     assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
 
     assert _model(store) == [("user", "hello"), ("assistant", "hi there")]
+
+
+def test_an_unmarked_hidden_boundary_is_still_shown_as_refused(backend, scope_a):
+    # A Desktop composer's hidden send is a turn a person waits on: only the plugin-notice marker opts out.
+    store, ids = _store(backend, scope_a, *PRIOR, ("user", "composer widget ask", {"display_kind": "hidden"}),
+                        ("assistant", "partial", {}))
+
+    assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
+
+    assert _model(store) == [("user", "hello"), ("assistant", "hi there")]
+    assert _display(store)[-1] == ("user", "composer widget ask", CONTENT_REFUSED_DISPLAY_KIND)
+
+
+def test_a_plugin_notice_boundary_leaves_the_model_and_is_not_resurfaced(backend, scope_a):
+    marker = {PLUGIN_NOTICE_METADATA_KEY: True}
+    store, ids = _store(backend, scope_a, *PRIOR,
+                        ("user", "plugin notice text", {"display_kind": "hidden", "display_metadata": marker}),
+                        ("assistant", "reacting to the notice", {}))
+    before = store.sessions.get(S).rewind_count
+
+    assert store.messages.retain_refused_turn_for_display(S, notice=NOTICE, boundary_row_id=ids[2]) is True
+
+    assert _model(store) == [("user", "hello"), ("assistant", "hi there")]
+    assert _display(store) == [("user", "hello", None), ("assistant", "hi there", None)]
+    record = store.sessions.get(S)
+    assert (record.rewind_count, record.message_count) == (before + 1, 2)
 
 
 def test_nothing_to_retain_without_a_user_turn(backend, scope_a):

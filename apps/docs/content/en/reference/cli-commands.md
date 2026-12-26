@@ -862,6 +862,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `boards export [<slug>]` | Export a board to a portable `.tar.gz` (default `./<slug>.tar.gz`; `-o` sets the path). `--no-attachments` skips attachment files; `--include-logs` adds per-task worker logs. |
 | `boards import <archive>` | Import a board archive as a **new** board (it never merges into an existing one). `--as <slug>` renames it; `--switch` makes it active. |
 | `boards rm <slug>` | Archive (default) or hard-delete a board. `--delete` skips the archive step. Archived boards move to `boards/_archived/<slug>-<ts>/`. Refused for `default`. |
+| `boards restore <slug>` / `boards unarchive` | Restore a board previously archived by `boards rm`. Default: newest matching `boards/_archived/<slug>-*` entry. Optional `--from <path>` confines the source under `boards/_archived/` (external paths are rejected). Refuses if a live board already exists at `boards/<slug>/` (the archived tombstone left in that directory is not a live board and is removed only after the archive is back in place). |
 | `create "<title>"` | Create a new task on the active board. Flags: `--body` or `--body-file <path>` (read the opening post from a file, `-` for stdin; mutually exclusive with `--body`), `--assignee`, `--parent` (repeatable), `--workspace scratch\|worktree\|dir:<path>`, `--project <id-or-slug>` (link to a project; defaults to a worktree + branch under its primary folder, when it has one), `--tenant`, `--priority`, `--triage`, `--idempotency-key`, `--max-runtime`, `--max-retries`, `--skill` (repeatable). |
 | `list` / `ls` | List tasks on the active board. Filter with `--mine`, `--assignee`, `--status`, `--tenant`, `--archived`, `--json`. |
 | `show <id>` | Show a task with comments and events. `--json` for machine output. |
@@ -910,6 +911,10 @@ hermes kanban list                  # shows atm10-server tasks
 # Archive a board (recoverable) or hard-delete it.
 hermes kanban boards rm atm10-server
 hermes kanban boards rm atm10-server --delete
+
+# Restore an archived board (newest archive by default).
+hermes kanban boards restore atm10-server
+# hermes kanban boards restore atm10-server --from ~/.hermes/kanban/boards/_archived/atm10-server-1710000000
 ```
 
 Board resolution order (highest precedence first): `--board <slug>` flag → `HERMES_KANBAN_BOARD` env var → `~/.hermes/kanban/current` file → `default`.

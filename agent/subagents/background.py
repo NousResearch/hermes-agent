@@ -1031,7 +1031,7 @@ def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> bool:
 
 
 @contextmanager
-def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None):
+def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None, on_published=None):
     """Register every unit passed in, in ONE durable write before any of them starts, then yield
     ``submit(delegation_id, runner)``. A refused registration yields a ``submit`` that answers that refusal;
     on exit every registered unit that was not submitted is withdrawn, and the ID of each withdrawal that
@@ -1043,7 +1043,7 @@ def registered_dispatches(units, *, max_async_children, capacity_error, unwithdr
             return
         now = time.time()
         records = [_dispatch_record(dispatched_at=now, **fields) for fields in units]
-        live_units, refusal = _register_dispatch(records, max_async_children, capacity_error)
+        live_units, refusal = _register_dispatch(records, max_async_children, capacity_error, on_published)
         if refusal is not None:
             yield lambda _delegation_id, _runner: refusal
             return
@@ -1087,6 +1087,7 @@ def _dispatch(*, runner, max_async_children, capacity_error, **kwargs) -> dict[s
 
 def _register_dispatch(
     records: list[dict[str, Any]], max_async_children: int, capacity_error: str,
+    on_published: Optional[Callable[[], None]] = None,
 ) -> tuple[int, Optional[dict[str, str]]]:
     """Capacity check + insert of every record happen under ONE lock hold so concurrent dispatches can't both
     pass the check and exceed the cap. At capacity the call is REJECTED (never queued) so a runaway model can't
@@ -1112,6 +1113,8 @@ def _register_dispatch(
                 return 0, {"status": "rejected", "error": capacity_error}
             _records.update(additions)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
+        if on_published is not None:
+            on_published()  # the records are now visible to a session stop
         _persist_dispatch(*records)
     except BaseException as exc:
         # A full disk (or any storage failure) after the capacity insert must release the slot:
@@ -1280,12 +1283,12 @@ def _batch_goal(goals, task_indexes):
 
 
 def registered_batch(units, *, goals, context, role, max_async_children, toolsets=None, slot_key=None,
-                     unwithdrawn=None, **routing):
+                     unwithdrawn=None, on_published=None, **routing):
     slot_key = slot_key or units[0]["delegation_id"]
     fields = [dict(**unit, goal=_batch_goal(goals, unit["task_indexes"]), goals=goals, context=context,
                    role=role, toolsets=toolsets, slot_key=slot_key, **routing) for unit in units]
     return registered_dispatches(
-        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn,
+        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn, on_published=on_published,
         capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "

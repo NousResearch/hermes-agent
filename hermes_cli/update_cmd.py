@@ -1281,7 +1281,7 @@ def _missing_branch_stop(git_cmd, branch) -> str:
     try:
         return "checkout_move_failed" if any(
             _resolved_commit(git_cmd, ref) for ref in (f"refs/heads/{branch}", f"origin/{branch}")) else "branch_missing"
-    except Exception:  # health: allow BLE001 -- metrics only: the exit it names must not change
+    except Exception:  # health: allow BLE001 -- best-effort probe: the refusal must still be reported
         return "checkout_move_failed"
 
 

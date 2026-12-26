@@ -14,7 +14,7 @@ import {
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from './catalog'
+import { EN_CATALOG } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -98,7 +98,7 @@ const I18nContext = createContext<I18nContextValue>({
   locale: DEFAULT_LOCALE,
   saveError: null,
   setLocale: async () => {},
-  t: TRANSLATIONS[DEFAULT_LOCALE]
+  t: EN_CATALOG
 })
 
 const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })

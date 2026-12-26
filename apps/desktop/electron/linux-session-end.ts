@@ -3,24 +3,32 @@ import type { EventEmitter } from 'node:events'
 // A Linux desktop session ends Hermes from outside. A shutdown or restart is announced first, and logind waits a few
 // seconds for apps that asked it to. A logout only sends signals, often while the display is already going away.
 // Electron turns those signals into a normal quit too, but the lost display can end the process before that starts,
-// so `end` has to record the exit as its first step.
+// so the exit has to be recorded before anything else.
 export interface LinuxSessionEndOptions {
-  /** Runs at every sign of the session ending, so more than once. Must not wait for the user. */
-  end: (reason: string) => void
   platform?: NodeJS.Platform
   /** Electron's powerMonitor. Its own types omit the `shutdown` event's argument. */
   powerMonitor: Pick<EventEmitter, 'on'>
-  signals?: { on(signal: 'SIGHUP' | 'SIGTERM', listener: () => void): unknown }
+  /** The ordinary quit, which may still ask about running chats. */
+  quit: () => void
+  /** Records the exit and answers that question. Runs before `quit` at every sign of the session ending. */
+  settle: (reason: string) => void
+  signals?: { on(signal: 'SIGHUP' | 'SIGINT' | 'SIGTERM', listener: () => void): unknown }
 }
 
 export function onLinuxSessionEnd({
-  end,
   platform = process.platform,
   powerMonitor,
+  quit,
+  settle,
   signals = process
 }: LinuxSessionEndOptions): void {
   if (platform !== 'linux') {
     return
+  }
+
+  const end = (reason: string) => {
+    settle(reason)
+    quit()
   }
 
   // Electron ignores `shutdown` for logind's delay when it is powerMonitor's very first listener.
@@ -34,4 +42,7 @@ export function onLinuxSessionEnd({
   for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
     signals.on(signal, () => end(signal))
   }
+
+  // Ctrl-C is the user's own quit, not a session end. The terminal and the Wayland launcher each deliver a copy.
+  signals.on('SIGINT', quit)
 }

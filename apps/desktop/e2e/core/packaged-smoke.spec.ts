@@ -277,9 +277,9 @@ const PLATFORM_DIR_RE = /(?:^|\/)(darwin|win32|linux|freebsd|openbsd|sunos|aix|a
  * Is `glob` legitimately empty on this platform? True only when the staged
  * native dependencies (dist/node_modules/<name> in the archive) have
  * installed files matching it and every one sits under a platform-arch
- * directory for a different OS (node-pty ships prebuilds/ for darwin and
- * win32; Linux compiles build/Release instead). A typo'd or stale glob
- * matches nothing in the sources either and is not excused.
+ * directory for a different OS (a package that ships prebuilds for darwin
+ * and win32 only, and compiles on Linux). A typo'd or stale glob matches
+ * nothing in the sources either and is not excused.
  */
 function otherPlatformsOnly(match: Matcher, archive: AsarArchive): null | string {
   const staged = new Set<string>()

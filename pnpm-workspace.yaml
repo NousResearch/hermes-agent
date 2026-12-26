@@ -70,7 +70,7 @@ overrides:
 allowBuilds:
   unicode-animations: false
   esbuild@0.28.2: true
-  node-pty@1.1.0: true
+  node-pty@1.2.0-beta.10: true
   electron-winstaller@5.4.0: true
   fsevents@2.3.3: true
   # get-windows is a regular dependency because pnpm >= 11.6 infers os: [win32] from the name of an

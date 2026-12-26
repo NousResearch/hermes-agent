@@ -801,6 +801,7 @@ gateway:
     stopped_before_finishing: "⚠️ 我不得不在完成前停止{reason}。使用 /retry 重试；如果这段对话已经很长，请使用 /compress。"
     no_response: "⚠️ 处理已完成，但未生成响应。这可能是暂时性错误——请重新发送消息试试。"
     previous_turn_cleanup: "⚠️ 你的消息未被处理（上一回合仍在清理中）。请重新发送。"
+    public_run_failed: "⚠️ 此次自动运行未能完成。运行此机器人的人可以在网关日志中查看原因。"
     unexpected_silence: "⚠️ 对于一条需要回复的消息，模型只返回了静默标记。请重试或换种说法。"
     empty_response_model_label: "模型"
     hint_auth: " 你在 AI 模型服务的登录已过期，或 API 密钥有误。请在此使用 /login，或在主机上运行 `{relogin}`。"

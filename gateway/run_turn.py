@@ -23,7 +23,7 @@ from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, FAILED_TURN_NOTICE
 from contextlib import nullcontext, suppress
 from contextvars import Context, copy_context
 from agent.async_utils import consume_detached_task_result
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, public_error_reply, turn_replies_on_github
 from gateway.config import Platform
 from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
@@ -274,7 +274,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
 
         except Exception as e:
-            return await self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared)
+            return await public_error_reply(self._hmwa_agent_error_reply(e, event, source, session_entry, session_key, prepared))
         finally:
             # Restore session context variables to their pre-handler state
             self._clear_session_env(_session_env_tokens)
@@ -559,7 +559,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
     @staticmethod
     def _proxy_error_result(text: str) -> dict[str, Any]:
-        return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
+        return {"final_response": text, "messages": [], "api_calls": 0, "tools": [], "proxy_error": True}
 
     def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
@@ -570,7 +570,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # launches.  run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback
         # wiring.
         # Global master switch first: skips the config.yaml re-read on the default (off) path.
-        if not _scfg.globally_enabled:
+        if not _scfg.globally_enabled or turn_replies_on_github():  # a PR comment cannot be edited
             return None
         from gateway.display_config import resolve_display_setting
         _plat_streaming = resolve_display_setting(_load_gateway_config(), _platform_config_key(source.platform), "streaming")
@@ -663,7 +663,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 await _adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _adapter, source.chat_id, event_message_id, _thread_metadata))
 
-        full_response = ""
+        full_response, upstream_failed = "", False
         _start = time.time()
         saw_done = False
 
@@ -672,7 +672,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
             Malformed frames (bad JSON, ``choices: [null]``, non-dict deltas) are skipped —
             one bad chunk must not abort the whole stream."""
-            nonlocal full_response
+            nonlocal full_response, upstream_failed
             line = line.strip()
             if not line.startswith("data: "):
                 return False
@@ -682,6 +682,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             try:
                 choices = json.loads(data).get("choices") or []
                 content = choices[0].get("delta", {}).get("content", "") if choices else ""
+                upstream_failed |= bool(choices) and choices[0].get("finish_reason") == "error"
             except (json.JSONDecodeError, TypeError, AttributeError, IndexError):
                 return False
             if content:
@@ -759,8 +760,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": full_response},
             ],
-            "api_calls": 1,
-            "tools": [],
+            "api_calls": 1, "tools": [], "proxy_error": upstream_failed,
             "history_offset": len(history),
             "session_id": session_id,
             "response_previewed": _stream_consumer is not None and bool(full_response),

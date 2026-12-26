@@ -907,6 +907,7 @@ gateway:
     stopped_before_finishing: "⚠️ J'ai dû m'arrêter avant de terminer{reason}. Utilisez /retry pour réessayer, ou /compress si cette conversation est devenue très longue."
     no_response: "⚠️ Le traitement s'est terminé mais aucune réponse n'a été générée. Il s'agit peut-être d'une erreur passagère — essayez de renvoyer votre message."
     previous_turn_cleanup: "⚠️ Votre message n'a pas été traité (le tour précédent était encore en cours de nettoyage). Veuillez le renvoyer."
+    public_run_failed: "⚠️ Cette exécution automatique a échoué avant de se terminer. La personne qui gère ce bot peut en trouver la cause dans le journal de la passerelle."
     unexpected_silence: "⚠️ Le modèle n'a renvoyé qu'un marqueur de silence pour un message qui attendait une réponse. Réessayez ou reformulez."
     empty_response_model_label: "Le modèle"
     hint_auth: " Votre connexion au service de modèle IA a expiré ou la clé API est incorrecte. Utilisez /login ici, ou lancez `{relogin}` sur l'hôte."

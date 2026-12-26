@@ -384,6 +384,14 @@ class WebhookAdapter(BasePlatformAdapter):
             self._mark_disconnected()
             logger.info("[webhook] Disconnected")
 
+    def replies_on_github(self, chat_id: str) -> bool:
+        """Whether this delivery's reply is posted as a public PR/issue comment."""
+        from gateway.platforms.webhook_delivery import AuthorityRefusal, retained_destination
+        try:
+            return retained_destination(self, chat_id)["deliver"] == "github_comment"
+        except AuthorityRefusal:
+            return False
+
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Deliver the agent's response to the destination stored for its opaque ``chat_id`` —

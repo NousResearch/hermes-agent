@@ -53,8 +53,16 @@ def test_live_local_identity_survives_new_chat_and_resume(local_route):
         assert restored["base_url"] == route["base_url"]
         assert restored["api_key"] == route["api_key"]
     # Pending picks and compute-host mirrors still own the reported identity.
+    assert info["model_switch_pending"] is False
+    agent.reasoning_config = {"enabled": True, "effort": "low"}
     session["pending_model_switch"] = {"display_model": "claude-test", "display_provider": "anthropic"}
-    assert server._session_info(agent, session)["provider"] == "anthropic"
+    pending_info = server._session_info(agent, session)
+    assert pending_info["provider"] == "anthropic"
+    assert pending_info["model"] == "claude-test"
+    assert pending_info["reasoning_effort"] == "low"
+    assert pending_info["model_switch_pending"] is True
+    session.pop("pending_model_switch")
+    assert server._session_info(agent, session)["model_switch_pending"] is False
 
 
 def test_resume_follows_live_managed_port_not_snapshot(local_route):

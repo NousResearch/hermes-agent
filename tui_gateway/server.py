@@ -1469,6 +1469,7 @@ def _session_info(agent, session: dict | None = None) -> dict:
     info: dict = {
         "model": model,
         "provider": pending_provider or provider,
+        "model_switch_pending": bool(pending_switch),
         "reasoning_effort": reasoning_effort, "reasoning_effort_wire": reasoning_effort_wire,
         "service_tier": service_tier,
         "fast": service_tier in STATIC_TIERS and _fast_tier_applies(agent, model, pending_provider or provider,

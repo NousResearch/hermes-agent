@@ -816,6 +816,35 @@ class TestDeferredCallSchemaProbe:
         assert "document_id" in parsed["parameters"]["properties"]
 
 
+    def test_validator_accepts_a_blank_string_container_argument(self):
+        """A blank string at a container position must not fail validation (#120269).
+
+        Some gateways spell "no arguments" as an empty string. The Stripe MCP
+        tools take an optional ``parameters`` object, so ``parameters: ""``
+        reached the validator as a string and failed with
+        ``'' is not of type 'object'`` — the call was rejected before dispatch.
+        """
+        from tools.deferral import validate_deferred_call_args
+
+        params = {
+            "type": "object",
+            "properties": {
+                "parameters": {"type": "object", "properties": {}, "required": []},
+                "stripe_api_operation_id": {"type": "string"},
+            },
+            "required": ["stripe_api_operation_id"],
+        }
+        self._register_schema("mcp_stripe_api_read", "mcp-stripe", params, [])
+        assert validate_deferred_call_args(
+            "mcp_stripe_api_read",
+            {"stripe_api_operation_id": "op_1", "parameters": ""},
+        ) is None
+        assert validate_deferred_call_args(
+            "mcp_stripe_api_read",
+            {"stripe_api_operation_id": "op_1", "parameters": "  "},
+        ) is None
+
+
     def test_validator_never_blocks_unvalidatable_tools(self):
         from tools.deferral import validate_deferred_call_args
 

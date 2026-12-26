@@ -4,7 +4,8 @@ Every guard returns ``None`` when the write may proceed, else an error string
 the tool returns verbatim.
 Guards, in the order the tools apply them: ``_check_sensitive_path`` (hard
 deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
-(ALWAYS ask), ``_check_approval_required_write`` (normal gate),
+(ALWAYS ask), ``_approval_required_write_refusal`` (normal gate; returns the refusal's tool-result
+fields so the policy breaker's marker reaches the result), ``_check_approval_required_write`` (its message),
 ``_check_cross_profile_path`` (sandbox-mirror lost-work), ``_is_internal_file_tool_content``.
 ``_stale_overwrite_blocker`` (write_file only, under the per-path lock) refuses a
 whole-file overwrite of content this task never saw or that changed since.
@@ -36,6 +37,7 @@ from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 from utils.text import sanitize_display_text
+from tools.results import policy_stop_fields
 import itertools
 
 logger = logging.getLogger(__name__)
@@ -528,10 +530,20 @@ _APPROVAL_WRITE_CLASSES = {
 
 def _check_approval_required_write(paths: list[str], task_id: str = "default",
                                    preview: Callable[[], tuple[str, dict | None]] | None = None) -> str | None:
+    """The message of :func:`_approval_required_write_refusal`, else ``None``."""
+    refusal = _approval_required_write_refusal(paths, task_id, preview)
+    return refusal["message"] if refusal else None
+
+
+def _approval_required_write_refusal(paths: list[str], task_id: str = "default",
+                                    preview: Callable[[], tuple[str, dict | None]] | None = None) -> dict | None:
     """Gate a write/patch touching an approval-required path (``~/.ssh/config`` can steer
     execution via ``ProxyCommand``; shell rc files run at login). Routine gate: once/session/always,
     honors --yolo, fail-closed without an interactive/gateway channel. Each class is gated under
-    its own key, so a batch spanning both classes must pass both gates."""
+    its own key, so a batch spanning both classes must pass both gates.
+
+    Returns ``None`` to proceed, else the refusal's tool-result fields: ``message`` plus the approval
+    policy breaker's ``POLICY_STOP_KEY`` when the gate's verdict carried it."""
     try:
         from agent.file_safety import get_write_denied_error, write_approval_key
     except Exception:
@@ -550,7 +562,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
     if by_key or _writes_host_filesystem(task_id):
         for resolved in resolved_paths:
             if denied := get_write_denied_error(resolved):
-                return denied
+                return {"message": denied}
 
     for pattern_key, targets in by_key.items():
         noun, why_gated = _APPROVAL_WRITE_CLASSES[pattern_key]
@@ -564,7 +576,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
         try:
             import approval.gate as _approval
         except Exception:
-            return blocked.format(why=_APPROVAL_UNAVAILABLE)
+            return {"message": blocked.format(why=_APPROVAL_UNAVAILABLE)}
 
         result = _approval._run_approval_gate(
             pattern_key=pattern_key,
@@ -586,7 +598,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default",
             fail_closed_when_no_human=True,
             no_human_block_message=blocked.format(why=_NO_HUMAN))
         if not result.get("approved"):
-            return result.get("message") or blocked.format(why="was denied.")
+            return {"message": result.get("message") or blocked.format(why="was denied."), **policy_stop_fields(result)}
     return None
 
 

@@ -166,3 +166,54 @@ def test_execute_code_stop_result_carries_no_try_variations_hint(monkeypatch):
             for i in range(3)]
     assert [BREAKER_MARKER in s for s in seen] == [False, False, True]
     assert [_RETRY_HINT in s for s in seen] == [False, False, False]
+
+
+# --- The file tools' approval-required write gate (string guards) carries the same marker ------------------------
+
+def _file_tool_calls():
+    import os
+
+    from tools.builtin.files.tool import patch_tool, write_file_tool
+
+    ssh_config, bashrc = os.path.expanduser("~/.ssh/config"), os.path.expanduser("~/.bashrc")
+    return {
+        "write_file": [({"path": ssh_config, "content": f"Host h{i}\n"},
+                        lambda i=i: write_file_tool(ssh_config, f"Host h{i}\n")) for i in range(3)],
+        "patch": [({"path": bashrc, "old_string": "a", "new_string": f"b{i}"},
+                   lambda i=i: patch_tool(mode="replace", path=bashrc, old_string="a", new_string=f"b{i}"))
+                  for i in range(3)],
+    }, (ssh_config, bashrc)
+
+
+@pytest.mark.parametrize("tool", ["write_file", "patch"])
+def test_file_write_gate_stop_result_carries_no_try_variations_hint(monkeypatch, tool):
+    """write_file/patch to an approval-required path refuse through a string guard; the gate's marker must reach
+    the tool result too, or its stop text is followed by the guardrail's "try an absolute path" hint."""
+    import os
+
+    from agent.tool_guardrails import ToolCallGuardrailController
+
+    monkeypatch.setenv(*_CONTEXTS["cron_mode"])
+    calls, targets = _file_tool_calls()
+    controller = ToolCallGuardrailController()
+    raw = [(args, call()) for args, call in calls[tool]]
+    seen = [_guarded(controller, tool, args, result) for args, result in raw]
+    assert [BREAKER_MARKER in s for s in seen] == [False, False, True]
+    assert [json.loads(r).get(POLICY_STOP_KEY) is True for _, r in raw] == [False, False, True]
+    assert [_RETRY_HINT in s for s in seen] == [False, False, False]
+    assert all("BLOCKED" in json.loads(r)["error"] for _, r in raw)  # the refusal itself is unchanged
+    assert not any(os.path.exists(t) for t in targets)
+
+
+@pytest.mark.parametrize("tool", ["write_file", "patch"])
+def test_file_write_gate_refusals_without_the_stop_text_keep_the_hint(monkeypatch, tool):
+    from agent.tool_guardrails import ToolCallGuardrailController
+
+    monkeypatch.setenv(*_CONTEXTS["cron_mode"])
+    monkeypatch.setattr(A, "_get_denial_breaker_threshold", lambda: 0)
+    calls, _ = _file_tool_calls()
+    controller = ToolCallGuardrailController()
+    raw = [(args, call()) for args, call in calls[tool]]
+    seen = [_guarded(controller, tool, args, result) for args, result in raw]
+    assert not any(POLICY_STOP_KEY in json.loads(r) for _, r in raw)
+    assert [_RETRY_HINT in s for s in seen] == [False, False, True]

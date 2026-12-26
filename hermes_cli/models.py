@@ -2262,12 +2262,6 @@ def normalize_opencode_base_url(
 _probe_neg_cache: dict[str, float] = {}
 _PROBE_NEG_TTL = 60.0  # seconds
 
-# Full-budget ceiling for custom-endpoint /models discovery: gateways that build the authed
-# catalog server-side (per-key entitlement lists) answer in ~8s TTFB, so the historical 5s
-# starved them out of the picker and the add-model validation deterministically (#134735).
-# Only the full path uses it — the picker's fast first paint stays at 1.5s.
-CUSTOM_ENDPOINT_PROBE_TIMEOUT: float = 15.0
-
 
 def _probe_neg_key(base_url: str) -> Optional[str]:
     """``host:port`` for *base_url* (both URL candidates share one entry), or None without a host."""
@@ -2347,17 +2341,16 @@ def probe_api_models(
         except Exception as exc:
             # TLS, authentication and parsing failures must not hide corrected settings.
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-            all_timed_out = all_timed_out and isinstance(cause, TimeoutError)
+            if isinstance(cause, TimeoutError):
+                break  # same host: guessing its other URL only doubles the wait
+            all_timed_out = False
             continue
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
         from hermes_cli.chat_catalog import note_catalog_item
 
-        probed = []
-        for item in data.get("data", []):
-            if isinstance(item, dict) and note_catalog_item(item):
-                continue
-            probed.append(item.get("id", ""))
+        probed = [item.get("id", "") for item in data.get("data", [])
+                  if not (isinstance(item, dict) and note_catalog_item(item))]
         return _probe_result(
             probed, url, candidate_base.rstrip("/"),
             alternate_base if alternate_base != candidate_base else normalized, is_fallback)

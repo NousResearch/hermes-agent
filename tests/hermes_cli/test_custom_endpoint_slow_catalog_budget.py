@@ -11,9 +11,8 @@ stays at 1.5s.
 
 import pytest
 
-from hermes_cli.models import CUSTOM_ENDPOINT_PROBE_TIMEOUT
 from hermes_cli.model_switch import list_authenticated_providers
-from hermes_cli.models_validate import validate_requested_model
+from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT, validate_requested_model
 
 
 @pytest.fixture(autouse=True)
@@ -55,8 +54,7 @@ def test_fast_probe_budget_stays_snappy(monkeypatch):
 
     def _fake_live(_api_key, _api_url, _native_provider, _preserve, headers=None,
                    timeout=5.0, api_mode=None, **_kw):
-        seen["timeout"] = timeout
-        return None
+        seen.setdefault("timeout", timeout)  # the background load follows with the full budget
 
     row = _custom_row(_current_custom_rows(monkeypatch, _fake_live, fast_custom_probe=True))
 
@@ -79,3 +77,53 @@ def test_add_model_validation_uses_the_full_budget(monkeypatch):
 
     assert seen["timeout"] == CUSTOM_ENDPOINT_PROBE_TIMEOUT
     assert verdict["accepted"] is True
+
+
+def test_chat_picker_shows_a_slow_catalog_on_the_next_open(monkeypatch):
+    """Chat ``/model`` gives up after 1.5s; the full list then loads off-thread for the next open."""
+    import http.server
+    import json
+    import threading
+
+    from hermes_cli import models
+    from tests.waiting import wait_until
+
+    answer = threading.Event()  # the server stays silent until the fast attempt has given up
+
+    class Slow(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            answer.wait(timeout=30)
+            body = json.dumps({"data": [{"id": "slow-a"}, {"id": "slow-b"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass  # the fast attempt hung up
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Slow)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    # The module fixture stubs the generic fetch; this test drives the real one.
+    monkeypatch.setattr(models, "fetch_api_models", lambda key, base, **kw: models.probe_api_models(
+        key, base, timeout=kw["timeout"])["models"])
+
+    def open_picker():
+        return _custom_row(list_authenticated_providers(
+            current_provider="custom", current_base_url=url, current_model="slow-a",
+            probe_custom_providers=False, probe_current_custom_provider=True, for_picker=True))["models"]
+
+    try:
+        assert open_picker() == ["slow-a"]
+        answer.set()
+        wait_until(lambda: not models._swr_refresh_inflight, timeout=20, what="full list loaded")
+        assert open_picker() == ["slow-a", "slow-b"]
+    finally:
+        answer.set()
+        server.shutdown()
+        models._probe_neg_cache.clear()

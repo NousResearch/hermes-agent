@@ -716,6 +716,24 @@ def _group_display_name(display_name: str) -> str:
     return grp_display or display_name
 
 
+def _load_slow_catalog_in_background(
+    api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool,
+    headers: dict | None, api_mode: str | None) -> None:
+    """A chat ``/model`` waits 1.5s for the current endpoint. When that is too short, fetch the list on
+    the full budget off-thread; it lands in the disk cache, so the next open shows it."""
+    from hermes_cli import models as _m
+    from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+
+    def _fetch() -> None:
+        # The fast attempt just marked this host as not answering, which would skip the real one.
+        _m._probe_neg_cache.pop(_m._probe_neg_key(api_url), None)
+        _fetch_picker_live_models(
+            api_key, api_url, native_catalog_provider, has_explicit_models, headers=headers,
+            timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, api_mode=api_mode)
+
+    _m._spawn_swr_refresh(f"slow-catalog:{api_url}", _fetch)
+
+
 def _discover_endpoint_models(
     api_key: Any, api_url: str, native_catalog_provider: str, has_explicit_models: bool, *,
     headers: dict | None, api_mode: str | None, probe_live: bool, discovery_allowed: bool,
@@ -734,7 +752,7 @@ def _discover_endpoint_models(
     the current custom endpoint. The full budget must cover slow-but-working catalogs (entitlement
     gateways answering in ~8s TTFB) or the cache row is never written and the provider stays
     invisible on every later cache-only read (#134735)."""
-    from hermes_cli.models import CUSTOM_ENDPOINT_PROBE_TIMEOUT
+    from hermes_cli.models_validate import CUSTOM_ENDPOINT_PROBE_TIMEOUT
     timeout = 1.5 if fast_custom_probe else CUSTOM_ENDPOINT_PROBE_TIMEOUT
     if probe_live:
         try:
@@ -748,6 +766,9 @@ def _discover_endpoint_models(
                 return live_models, (is_native and not live_models)
         except Exception:
             pass
+        if fast_custom_probe:
+            _load_slow_catalog_in_background(
+                api_key, api_url, native_catalog_provider, has_explicit_models, headers, api_mode)
     elif discovery_allowed:
         try:
             from hermes_cli.models import cached_fetch_api_models

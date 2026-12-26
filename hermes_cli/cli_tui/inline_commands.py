@@ -22,6 +22,10 @@ def _run_model(cli, event, text: str) -> None:
             event.app.exit()
 
 
+def _run_steer(cli, event, text: str) -> None:
+    cli._dispatch_inline_steer(event.app.current_buffer, text)
+
+
 def _run_now(cli, event, text: str) -> None:
     cli.process_command(text)
 
@@ -33,7 +37,7 @@ def _run_beside_turn(cli, event, text: str) -> None:
 # (the CLI's predicate, what Enter does when it holds); the first that holds wins.
 _ROUTES = (
     ("_should_handle_model_command_inline", _run_model),
-    ("_should_handle_steer_command_inline", _run_now),
+    ("_should_handle_steer_command_inline", _run_steer),
     ("_should_handle_background_command_inline", _run_now),
     ("_should_handle_stop_command_inline", _run_now),
     ("_should_handle_plugin_command_inline", _run_beside_turn),
@@ -47,6 +51,7 @@ def enter_inline_command(cli, event, text: str, has_images: bool) -> bool:
     if run is None:
         return False
     run(cli, event, text)
-    event.app.current_buffer.reset(append_to_history=True)
+    if run is not _run_steer:
+        event.app.current_buffer.reset(append_to_history=True)
     event.app.invalidate()
     return True

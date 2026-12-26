@@ -1408,6 +1408,16 @@ class CLITuiMixin:
         :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
         return enter_inline_command(self, event, text, has_images)
 
+    def _dispatch_inline_steer(self, buffer, text: str) -> None:
+        """Dispatch a mid-run /steer and guarantee the input field is cleared.
+
+        The input field is reset before process_command() runs so a re-entered
+        prompt loop or raised dispatch cannot leave submitted text in the box (#34569).
+        """
+        if buffer is not None:
+            buffer.reset(append_to_history=True)
+        self.process_command(text)
+
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
         """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
         consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""

@@ -8,6 +8,7 @@ import { sentAttachmentRefs } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import {
   isVoicePlaybackActive,
   markVoicePlaybackInterrupted,
@@ -524,7 +525,7 @@ function submissionRoute(
     }
   }
 
-  return { showAcceptedInterrupt, delivery, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
+  return { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -670,7 +671,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // not the foreground flag: an explicit target (tile, queue drain) is
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
-      const { showAcceptedInterrupt, delivery, queueAdmission, blocked } = submissionRoute(
+      const { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked } = submissionRoute(
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
@@ -851,6 +852,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       } catch (err) {
         notifyError(err, copy.promptFailed)
 
+        return false
+      }
+
+      if (!retained && warnIfTooManyPromptImages(attachments, serverQueue)) {
         return false
       }
 

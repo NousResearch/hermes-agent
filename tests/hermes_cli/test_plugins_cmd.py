@@ -54,6 +54,18 @@ def test_portable_install_gate_accepts_present_app_and_refuses_missing(tmp_path:
         _refuse_unavailable_portable_plugin("example-plugin", tmp_path)
 
 
+def test_portable_install_gate_leaves_nothing_beside_the_checked_tree(tmp_path: Path) -> None:
+    """An installed tree is checked too, and its parent is the plugins folder that discovery reads."""
+    app = tmp_path / "example-app"
+    app.write_text("", encoding="utf-8")
+    tree = tmp_path / "plugins" / "example-plugin"
+    tree.mkdir(parents=True)
+    _write_portable_app_plugin(tree, app)
+
+    _refuse_unavailable_portable_plugin("example-plugin", tree)
+    assert [child.name for child in tree.parent.iterdir()] == ["example-plugin"]
+
+
 def test_portable_install_gate_on_undeclared_os_does_not_say_install(tmp_path: Path) -> None:
     from hermes_platform.host.facts import os_family
 

@@ -470,7 +470,8 @@ def install_catalog_entry(entry: PluginCatalogEntry, *, force: bool, ref: Option
         entry.install_identifier, force=force, ref=ref or entry.sha, scan_decision_cb=scan_decision_cb,
         reviewed_pin=entry.sha, reviewed_scan_findings=entry.reviewed_scan_findings, scan_notes=scan_notes,
         python_deps=python_deps, assume_deps_consent=assume_deps_consent,
-        allow_removed=allow_removed, before_swap=before_swap, app_title=entry.title or None,
+        allow_removed=allow_removed, before_swap=before_swap,
+        app_title=(entry.title or None) if not ref or ref.lower() == entry.sha.lower() else None,
         catalog={"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha},
         inspected_sha=inspected_sha, capability_consent=capability_consent)
     return target, manifest, installed_name

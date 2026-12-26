@@ -31,6 +31,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
+from tools.mcp.stdio_noise import recover_replies
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
 from tools.mcp.errors import (
@@ -1272,7 +1273,8 @@ class MCPServerTask:
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
-                async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
+                async with ClientSession(
+                        recover_replies(read_stream, self.name), write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:

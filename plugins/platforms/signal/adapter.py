@@ -505,7 +505,9 @@ class SignalAdapter(BasePlatformAdapter):
             reply_to_is_own_message=self._quote_references_own_message(reply_to_id, reply_to_author),
         )
         logger.debug("Signal: message from %s in %s: %s", redact_phone(sender), chat_id[:20], (text or "")[:50])
-        await self.handle_message(event)
+        task = asyncio.create_task(self.handle_message(event))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _group_allowed(self, group_id: str) -> bool:
         """Group policy from SIGNAL_GROUP_ALLOWED_USERS: unset → groups disabled; IDs → only those

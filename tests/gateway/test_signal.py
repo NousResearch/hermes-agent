@@ -443,6 +443,7 @@ class TestSignalInboundMessageTypeClassification:
         adapter.handle_message = _fake_handle_message
         adapter._fetch_attachment = AsyncMock(return_value=(fetch_path, fetch_ext))
         await adapter._handle_envelope(envelope)
+        await asyncio.gather(*adapter._background_tasks)
         assert dispatched, "_handle_envelope did not dispatch any event"
         return dispatched[0]
 
@@ -482,6 +483,35 @@ class TestSignalInboundMessageTypeClassification:
             f"Expected DOCUMENT, got {event.message_type}. "
             "text/plain must be classified as DOCUMENT so run.py injects file context."
         )
+
+
+class TestSignalInboundDispatchIsNonBlocking:
+    """_handle_envelope must not run the message handler on the SSE reader task.
+
+    Awaiting handle_message inline wedged the single Signal reader for every chat
+    while one turn ran, so /stop and messages from other chats went unread; the
+    handler now runs as a tracked background task like the bluebubbles adapter.
+    """
+
+    @pytest.mark.asyncio
+    async def test_envelope_returns_before_a_slow_handler_finishes(self, monkeypatch):
+        envelope = _make_dm_envelope(sender="+15559876543", attachments=[], text="hi")
+        adapter = _make_signal_adapter(monkeypatch)
+        adapter._rpc, _ = _stub_rpc(None)
+        release = asyncio.Event()
+        started = asyncio.Event()
+
+        async def _slow_handle_message(event):
+            started.set()
+            await release.wait()
+
+        adapter.handle_message = _slow_handle_message
+        try:
+            await asyncio.wait_for(adapter._handle_envelope(envelope), timeout=5)
+            await asyncio.wait_for(started.wait(), timeout=5)
+        finally:
+            release.set()
+            await asyncio.gather(*adapter._background_tasks)
 
 
 # ---------------------------------------------------------------------------
@@ -766,6 +796,7 @@ class TestSignalQuoteExtraction:
             }
         })
 
+        await asyncio.gather(*adapter._background_tasks)
         event = captured["event"]
         assert event.text == "yes I agree"
         assert event.reply_to_message_id == "99"
@@ -1113,6 +1144,7 @@ class TestSignalContentlessEnvelope:
                 }
             })
 
+        await asyncio.gather(*adapter._background_tasks)
         assert "event" in captured, "Message with attachment should NOT be skipped"
         assert captured["event"].media_urls == ["/tmp/img.png"]
 
@@ -1200,6 +1232,7 @@ class TestSignalSyncMessageHandling:
             }
         })
 
+        await asyncio.gather(*adapter._background_tasks)
         assert "event" in captured, "Group sync-sent must reach handle_message"
         assert captured["event"].text == "ping the group"
         assert captured["event"].source.chat_id == "group:abc123=="

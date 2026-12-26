@@ -3167,7 +3167,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     # -- Cron jobs API ----------------------------------------------------------------
 
     _JOB_ID_RE = re.compile(r"[a-f0-9]{12}")
-    # Update whitelist — prevents clients injecting arbitrary keys.
     _UPDATE_ALLOWED_FIELDS = {"name", "schedule", "prompt", "deliver", "skills", "skill", "repeat", "enabled", "timezone"}
     _MAX_NAME_LENGTH = 200
     _MAX_PROMPT_LENGTH = 5000
@@ -3234,6 +3233,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return err
         try:
             body = await request.json()
+            from gateway.platforms.api_server_cron_jobs import CREATE_FIELDS, body_error
+            if (rejected := body_error(body, CREATE_FIELDS)) is not None:
+                return rejected
             name = (body.get("name") or "").strip()
             schedule = (body.get("schedule") or "").strip()
             prompt = body.get("prompt", "")
@@ -3254,9 +3256,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 "prompt": prompt, "schedule": schedule, "name": name,
                 "deliver": body.get("deliver", "local"),
                 "origin": self._cron_origin_from_request(request)}
-            for key in ("paused", "paused_reason", "timezone"):
-                if key in body:
-                    kwargs[key] = body[key]
+            kwargs.update({key: body[key] for key in ("paused", "paused_reason", "timezone") if key in body})
             if skills:
                 kwargs["skills"] = skills
             if repeat is not None:

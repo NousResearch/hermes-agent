@@ -13,6 +13,19 @@ const DEMO_CONTRIBUTION = {
   plugin: 'demo'
 }
 
+async function loadWithLateShortcut() {
+  const store = await import('./keybinds')
+  const { registry } = await import('@/contrib/registry')
+  const { KEYBINDS_AREA } = await import('@/lib/keybinds/actions')
+  registry.register({
+    area: KEYBINDS_AREA,
+    ...DEMO_CONTRIBUTION,
+    data: { ...DEMO_CONTRIBUTION.data, defaults: ['mod+alt+j'] }
+  })
+
+  return store
+}
+
 // #116331: the writer (`persistBindings`) diffs over the action universe at
 // call time, while the reader keeps unknown ids verbatim for plugins that
 // register late. A persist that runs while a contributed action is not (yet /
@@ -21,6 +34,30 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
   beforeEach(() => {
     window.localStorage.clear()
     vi.resetModules()
+  })
+
+  it.each([
+    { choice: 'untouched', saved: undefined },
+    { choice: 'explicitly cleared', saved: [] },
+    { choice: 'rebound', saved: ['mod+alt+l'] }
+  ])('preserves the $choice plugin shortcut across an unrelated rebind and reload', async ({ saved }) => {
+    if (saved !== undefined) {
+      const previous = await loadWithLateShortcut()
+      previous.setBinding('demo.late', saved)
+      vi.resetModules()
+    }
+
+    const expected = saved ?? ['mod+alt+j']
+    const store = await loadWithLateShortcut()
+    expect(store.bindingsFor('demo.late')).toEqual(expected)
+    store.setBinding('session.new', ['mod+alt+k'])
+    const persisted = storedDiff()
+
+    vi.resetModules()
+    const reloaded = await loadWithLateShortcut()
+    expect(reloaded.bindingsFor('session.new')).toEqual(['mod+alt+k'])
+    expect(reloaded.bindingsFor('demo.late')).toEqual(expected)
+    expect(persisted['demo.late']).toEqual(saved)
   })
 
   it('keeps stored overrides for plugin actions that register after boot', async () => {

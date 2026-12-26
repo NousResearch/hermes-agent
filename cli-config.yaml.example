@@ -1869,6 +1869,13 @@ stt:
 #     require_wake_name: auto    # auto: with 2+ humans in the channel, say "Hermes"
 #     # wake_names: ["Jarvis"]   # extra 1-2 word names; the bot's name is included
 #     # discord_text_mirror: false  # true = also post answers to the bound text channel
+#   gemini_live:                 # needs GEMINI_API_KEY (or GOOGLE_API_KEY) in .env
+#     model: gemini-3.8-live     # gemini-3.8-live | gemini-live-1 | gemini-4-live
+#     voice: Kore                # Kore | Puck | Charon | Fenrir | Aoede | Zephyr | ...
+#     discord: false             # also run Gemini Live in Discord voice channels
+#     require_wake_name: auto    # auto: with 2+ humans in the channel, say "Hermes"
+#     # wake_names: ["Jarvis"]   # extra 1-2 word names; the bot's name is included
+#     # discord_text_mirror: false  # true = also post answers to the bound text channel
 
 # Text-to-speech. Only the deepinfra block is documented here — the
 # remaining providers (edge, openai, xai, minimax, mistral, gemini,

@@ -103,3 +103,21 @@ it('opens a local-owned file on this disk even from a remote window', async () =
   expect(saveGatewayFile).not.toHaveBeenCalled()
   expect(openExternal).toHaveBeenCalledWith('file:///home/ted/report.html')
 })
+
+it('passes a local-owned home-relative path through for the main process to expand', async () => {
+  const saveGatewayFile = vi.fn().mockResolvedValue({ saved: true })
+  const openExternal = vi.fn()
+  vi.stubGlobal('hermesDesktop', { saveGatewayFile, openExternal })
+  $connection.set(connection('local', 'local'))
+
+  const record = realRecord('Saved to ~/report.html')
+
+  await openArtifactRecord(
+    record,
+    { owner: { connectionId: 'local', profile: 'default' }, profile: 'default', sessionId: 'artifact-session' },
+    'Open failed'
+  )
+
+  expect(saveGatewayFile).not.toHaveBeenCalled()
+  expect(openExternal).toHaveBeenCalledWith('~/report.html')
+})

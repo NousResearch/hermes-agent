@@ -900,12 +900,16 @@ export async function openArtifactRecord(
     // The stored href was built when the item was indexed, under the window's
     // ambient mode, so in a token-auth remote window a local-owned file's href
     // points at the remote gateway's download route. A known local owner always
-    // opens this disk: derive the file URL from the value instead.
+    // opens this disk: derive the file URL from the value instead. Only
+    // absolute paths and `file:` values have a file URL form — `~/…` and
+    // relative paths would become a `file://~/…` URL whose host makes the main
+    // process reject it; pass those through raw so main expands them on this
+    // disk as it did before owner routing.
     const href =
       ownerConnectionId === 'local' && isArtifactFilePath(artifact.value)
-        ? /^file:/i.test(artifact.value)
-          ? artifact.value
-          : pathToLocalFileUrl(artifact.value)
+        ? /^(?:file:|\/|[a-z]:[\\/]|\\\\)/i.test(artifact.value)
+          ? pathToLocalFileUrl(artifact.value)
+          : artifact.value
         : artifact.href
 
     if (window.hermesDesktop?.openExternal) {

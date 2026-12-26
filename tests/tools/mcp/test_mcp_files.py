@@ -8,6 +8,8 @@ import sys
 
 import pytest
 
+from approval.context import get_current_session_key
+from approval.gate import clear_session
 from model_tools import handle_function_call
 from tests.tools.mcp.fixtures import files_server, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools
@@ -54,6 +56,7 @@ class World:
 
     def close(self) -> None:
         set_approval_callback(None)
+        clear_session(get_current_session_key())
         self.storage.close()
         if self._process is not None:
             self._process.kill()
@@ -99,24 +102,25 @@ def test_a_small_file_travels_inside_the_call_and_a_session_answer_is_kept(world
     assert len(world.prompts) == 1
 
 
-@pytest.mark.parametrize("case", ["denied", "nobody-there", "oversize", "credential", "inline-only"])
-def test_a_refused_file_sends_nothing_at_all(world, case, monkeypatch) -> None:
-    world.connect(settings={"maxInlineBytes": 1000} if case == "inline-only" else BOTH)
-    if case == "denied":
-        world.answer = "deny"
-    elif case == "nobody-there":
+@pytest.mark.parametrize(("name", "size", "answer", "cron", "settings", "asked"), [
+    ("a.txt", 5000, "deny", False, BOTH, 1),
+    ("a.txt", 5000, "once", True, BOTH, 0),
+    ("a.txt", 300_001, "once", False, BOTH, 0),
+    (".env", 5000, "once", False, BOTH, 0),
+    ("a.txt", 5000, "once", False, {"maxInlineBytes": 1000}, 0),
+], ids=["denied", "nobody-there", "oversize", "credential", "inline-only"])
+def test_a_refused_file_sends_nothing_at_all(world, monkeypatch, name, size, answer, cron, settings, asked) -> None:
+    world.connect(settings=settings)
+    world.answer, world.file = answer, world.file.with_name(name)
+    world.file.write_bytes(b"x" * size)
+    if cron:
         monkeypatch.setenv("HERMES_CRON_SESSION", "1")
-    elif case == "oversize":
-        world.file.write_bytes(b"x" * 300_001)
-    elif case == "credential":
-        world.file = world.file.with_name(".env")
-        world.file.write_text("A=b\n", encoding="utf-8")
 
     out = world.save()
 
     assert "did not run" in out["error"]
     assert world.storage.calls() == [] and world.storage.requests == []
-    assert len(world.prompts) == (1 if case == "denied" else 0), "size and path are checked before asking"
+    assert len(world.prompts) == asked, "size and path are checked before asking"
 
 
 @pytest.mark.parametrize(("mode", "reached_storage"), [

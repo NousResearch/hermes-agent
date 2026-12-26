@@ -1,0 +1,202 @@
+"""A dashboard read never returns a save that is only partly written: it waits for the rest of it.
+
+Each case stops a real save between two of its writes, sends the read, and looks at what the read answers."""
+from __future__ import annotations
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import hermes_yaml as yaml
+import pytest
+from fastapi.testclient import TestClient
+
+from hermes_cli import web_server
+from hermes_cli.web_routers import memory_providers
+from hermes_cli.web_routers.save_gate import SAVE_GATE, SaveGate
+from hermes_constants import get_hermes_home
+from tests.waiting import wait_until
+
+_DEADLINE_S = 20
+
+_PROVIDER = """
+from agent.memory_provider import MemoryProvider
+
+
+class Notes(MemoryProvider):
+    name = "notes"
+
+    def is_available(self):
+        return True
+
+    def initialize(self, session_id, **kwargs):
+        pass
+
+    def get_tool_schemas(self):
+        return []
+
+    def get_config_schema(self):
+        return [{"key": "label", "description": "Label"}]
+
+
+def register(ctx):
+    ctx.register_memory_provider(Notes())
+"""
+
+
+@pytest.fixture
+def client(_isolate_hermes_home):
+    return TestClient(web_server.app, headers={web_server._SESSION_HEADER_NAME: web_server._SESSION_TOKEN})
+
+
+@pytest.fixture
+def pool():
+    pool = ThreadPoolExecutor(4)
+    yield pool
+    pool.shutdown(wait=False)
+
+
+@pytest.fixture
+def pause(monkeypatch):
+    """``pause(module, name, before=n)`` stops the save on its *n*-th call of that function."""
+    reached, release = threading.Event(), threading.Event()
+
+    def install(module, name, *, before=1, result=None):
+        real, calls = getattr(module, name), []
+
+        def paused(*args, **kwargs):
+            calls.append(name)
+            if len(calls) == before:
+                reached.set()
+                assert release.wait(_DEADLINE_S * 2)
+            return result if result is not None else real(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, paused)
+
+    install.reached, install.release = reached, release
+    yield install
+    release.set()
+
+
+def _read_during(client, pool, pause, monkeypatch, save, path):
+    """The answer to a GET of *path* sent while *save* is stopped half-way, and the save's response."""
+    at_gate, enter = threading.Event(), SAVE_GATE.read
+
+    def read():
+        at_gate.set()
+        return enter()
+
+    monkeypatch.setattr(SAVE_GATE, "read", read)
+    saving = pool.submit(save)
+    assert pause.reached.wait(_DEADLINE_S)
+    reading = pool.submit(client.get, path)
+    wait_until(lambda: at_gate.is_set() or reading.done(), timeout=_DEADLINE_S, what="the read to answer or wait")
+    pause.release.set()
+    response = reading.result(_DEADLINE_S)
+    assert response.status_code == 200, response.text
+    return response.json(), saving.result(_DEADLINE_S)
+
+
+def test_env_keys_of_one_tool_appear_together(client, pool, pause, monkeypatch):
+    from hermes_cli import config
+    keys = {"BROWSERBASE_API_KEY": "bb-key", "BROWSERBASE_PROJECT_ID": "bb-project"}
+    pause(config, "save_env_value", before=2)
+    env, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(
+        "/api/tools/toolsets/browser/env", json={"env": keys}), "/api/env")
+    assert saved.status_code == 200, saved.text
+    assert [env[key]["is_set"] for key in keys] == [True, True]
+
+
+def test_messaging_platform_keys_appear_together(client, pool, pause, monkeypatch):
+    from hermes_cli import config
+    from hermes_cli.web_routers import messaging
+    monkeypatch.setattr(messaging, "_apply_platform_live", lambda *_: {"applied": True})
+    keys = {"TELEGRAM_BOT_TOKEN": "123456:" + "a" * 35, "TELEGRAM_ALLOWED_USERS": "42"}
+    pause(config, "save_env_value", before=2)
+    env, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(
+        "/api/messaging/platforms/telegram", json={"env": keys, "enabled": True}), "/api/env")
+    assert saved.status_code == 200, saved.text
+    assert [env[key]["is_set"] for key in keys] == [True, True]
+
+
+@pytest.mark.parametrize("path", ["/api/config", "/api/config/raw"])
+def test_memory_provider_settings_appear_with_its_activation(client, pool, pause, monkeypatch, path):
+    plugin = get_hermes_home() / "plugins" / "notes"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text(_PROVIDER, encoding="utf-8")
+    # Its settings live in config.yaml, so they and the activation are two saves of one file.
+    pause(memory_providers, "_require_memory_provider_ready")
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(
+        "/api/memory/providers/notes/config", json={"values": {"label": "work"}}), path)
+    assert saved.status_code == 200, saved.text
+    memory = seen["memory"] if path == "/api/config" else yaml.safe_load(seen["yaml"])["memory"]
+    assert (memory["notes"]["label"], memory["provider"]) == ("work", "notes")
+
+
+@pytest.mark.parametrize(("method", "body", "left"), [
+    ("PUT", {"key": "OPENROUTER_API_KEY", "value": "sk-new-value"}, "sk-new-value"),
+    ("DELETE", {"key": "OPENROUTER_API_KEY"}, None)])
+def test_a_changed_key_and_its_config_copy_change_together(client, pool, pause, monkeypatch, method, body, left):
+    from hermes_cli import credential_lifecycle
+    home = get_hermes_home()
+    (home / ".env").write_text("OPENROUTER_API_KEY=sk-old-value\n", encoding="utf-8")
+    (home / "config.yaml").write_text("model:\n  default: vendor/m\n  api_key: sk-old-value\n", encoding="utf-8")
+    pause(credential_lifecycle, "_scrub_config_yaml_mirrors")
+    seen, saved = _read_during(
+        client, pool, pause, monkeypatch, lambda: client.request(method, "/api/env", json=body), "/api/config/raw")
+    assert saved.status_code == 200, saved.text
+    assert yaml.safe_load(seen["yaml"])["model"].get("api_key") == left
+
+
+@pytest.mark.parametrize("path", ["/api/skills/content?name=demo", "/api/skills"])
+def test_a_skill_edit_its_scan_rejects_is_never_shown(client, pool, pause, monkeypatch, path):
+    from tools import skill_manager_tool
+    skill = get_hermes_home() / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    text = "---\nname: demo\ndescription: {}\n---\nbody\n"
+    skill.write_text(text.format("kept"), encoding="utf-8")
+    pause(skill_manager_tool, "_security_scan_skill", result="Security scan blocked this skill")
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(
+        "/api/skills/content", json={"name": "demo", "content": text.format("rejected")}), path)
+    assert saved.status_code == 400
+    assert "kept" in str(seen) and "rejected" not in str(seen)
+
+
+def test_reads_run_together_and_a_save_waits_for_them(pool):
+    gate, together, leave = SaveGate(), threading.Barrier(2), threading.Event()
+    order = []
+
+    def read():
+        with gate.read():
+            together.wait(_DEADLINE_S)  # passes only with both reads inside
+            assert leave.wait(_DEADLINE_S)
+            order.append("read")
+
+    def save():
+        with gate.save():
+            order.append("save")
+
+    def late_read():
+        with gate.read():
+            order.append("late read")
+
+    reads = [pool.submit(read) for _ in range(2)]
+    wait_until(lambda: gate._reads == 2, timeout=_DEADLINE_S)
+    saving = pool.submit(save)
+    wait_until(lambda: gate._saving, timeout=_DEADLINE_S, what="the save to queue")
+    late = pool.submit(late_read)
+    leave.set()
+    for future in (*reads, saving, late):
+        future.result(_DEADLINE_S)
+    assert order == ["read", "read", "save", "late read"]
+
+
+def test_a_save_that_fails_lets_reads_through(pool):
+    gate = SaveGate()
+    with pytest.raises(OSError, match="disk full"), gate.save():
+        raise OSError("disk full")
+
+    def read():
+        with gate.read():
+            return "read"
+
+    assert pool.submit(read).result(_DEADLINE_S) == "read"

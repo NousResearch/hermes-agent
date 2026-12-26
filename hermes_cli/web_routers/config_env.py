@@ -16,6 +16,7 @@ from hermes_cli.web_routers._common import (
     env_write_allowed_or_409, http_failure, is_redacted_credential_preview,
     redacted_credential_preview, scoped_to_thread,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
@@ -84,11 +85,14 @@ def _env_write_errors(log_msg: str):
 async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
     # load_config() reads from disk, so it runs on a worker thread. A read takes no
     # _SKILLS_PROFILE_LOCK (it exists for writers' read-modify-write): behind it, a slow
-    # holder stalled every page that loads the config.
-    # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await config_scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
-    )
+    # holder stalled every page that loads the config. SAVE_GATE only waits out a save in progress.
+    def _read():
+        with SAVE_GATE.read():
+            # Opt in to saved values so clients can distinguish user choices from defaults.
+            config = load_config() if include_defaults else read_raw_config()
+        return _normalize_config_for_web(config)
+
+    config = await config_scoped_to_thread(profile, _read)
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
@@ -342,7 +346,7 @@ async def get_env_vars(profile: Optional[str] = None):
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
-    with _config_profile_scope(profile):
+    with _config_profile_scope(profile), SAVE_GATE.read():
         env_on_disk = load_env()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
@@ -423,7 +427,8 @@ def _save_env_credential(key: str, value: str, provider_setup: bool = False) -> 
     from hermes_cli.observability.shared_metrics_setup import record_api_key_saved, web_setup_surface
 
     previous = load_env().get(key)
-    result = save_provider_env_credential(key, value)
+    with SAVE_GATE.save():  # .env, then the config.yaml copies of the old value
+        result = save_provider_env_credential(key, value)
     record_api_key_saved(key, value, previous, web_setup_surface(), connecting=provider_setup)
     return result
 
@@ -1314,9 +1319,11 @@ async def remove_env_var(body: EnvVarDelete, profile: Optional[str] = None):
     with _env_write_errors("DELETE /api/env failed"):
         from hermes_cli.credential_lifecycle import remove_provider_env_credential
 
-        result = await scoped_to_thread(
-            body.profile or profile, lambda: remove_provider_env_credential(body.key)
-        )
+        def _remove():
+            with SAVE_GATE.save():  # .env, then the config.yaml copies of the value
+                return remove_provider_env_credential(body.key)
+
+        result = await scoped_to_thread(body.profile or profile, _remove)
         if not result.get("found"):
             raise HTTPException(status_code=404, detail=f"{body.key} not found in .env")
         return result

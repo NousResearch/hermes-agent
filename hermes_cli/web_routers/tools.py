@@ -25,6 +25,7 @@ from hermes_cli.web_routers._common import (
     _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
     log as _log, scoped_to_thread, spawn_profile_action)
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 router = APIRouter()
 
@@ -670,15 +671,16 @@ async def save_toolset_env(name: str, body: ToolsetEnvUpdate, profile: Optional[
 
             saved: list[str] = []
             skipped: list[str] = []
-            for key, value in body.env.items():
-                if key in submitted:
-                    try:
-                        save_env_value(key, submitted[key])
-                    except ValueError as exc:
-                        raise _bad_request(str(exc))
-                    saved.append(key)
-                else:
-                    skipped.append(key)
+            with SAVE_GATE.save():
+                for key in body.env:
+                    if key in submitted:
+                        try:
+                            save_env_value(key, submitted[key])
+                        except ValueError as exc:
+                            raise _bad_request(str(exc))
+                        saved.append(key)
+                    else:
+                        skipped.append(key)
 
             status = {k: bool(get_env_value(k)) for k in allowed}
         return saved, skipped, status

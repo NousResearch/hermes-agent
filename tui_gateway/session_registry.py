@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
-from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -600,10 +600,7 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
-        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
-                [m.as_openai_message() for m in prefix])
+        return _resume_with_prefix(persistence, stored_id)
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 
@@ -714,6 +711,8 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
         "model": str(getattr(agent, "model", "") or _resolve_model()), "preview": preview,
         "session_key": key, "started_at": float(session.get("created_at") or now), "status": status,
         "title": _session_live_title(session, key),
+        # A failed turn's in-flight snapshot is kept for replay after it ended: only a running turn has a clock.
+        "turn_started_at": _turn_started_at(session) if session.get("running") else None,  # ty: ignore[unresolved-reference]
     }
 
 

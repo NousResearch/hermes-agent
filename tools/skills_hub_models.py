@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 import hermes_yaml as yaml
+from agent.skill_utils import EXCLUDED_SKILL_DIRS
 
 logger = logging.getLogger("tools.skills_hub")
 
@@ -225,7 +226,11 @@ def _normalize_bundle_path(path_value: str, *, field_name: str, allow_nested: bo
 
 
 def _validate_skill_name(name: str) -> str:
-    return _normalize_bundle_path(name, field_name="skill name", allow_nested=False)
+    normalized = _normalize_bundle_path(name, field_name="skill name", allow_nested=False)
+    # Keep discovery exclusions reserved even on filesystems that fold case or trim trailing dots.
+    if normalized.rstrip(" .").casefold() in EXCLUDED_SKILL_DIRS:
+        raise ValueError(f"Reserved skill name: {name}")
+    return normalized
 
 
 def _validate_install_parent_path(category: str) -> str:
@@ -245,7 +250,9 @@ def _normalize_lock_install_path(install_path: str, skill_name: str) -> str:
     """
     safe_skill_name = _validate_skill_name(skill_name)
     normalized = _normalize_bundle_path(install_path, field_name="install path", allow_nested=True)
-    if normalized.split("/")[-1] != safe_skill_name:
+    parts = normalized.split("/")
+    # Windows drops trailing dots and spaces, so a part such as ".. " names the parent there.
+    if "\0" in normalized or not all(part.rstrip(". ") for part in parts) or parts[-1] != safe_skill_name:
         raise ValueError(f"Unsafe install path: {install_path}")
     return normalized
 

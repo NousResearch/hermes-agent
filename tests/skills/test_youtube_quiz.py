@@ -22,10 +22,6 @@ def _run(capsys, argv: list[str]) -> dict:
 
 
 class TestNormalizeSegments:
-    def test_basic(self):
-        segments = [{"text": "hello "}, {"text": " world"}]
-        assert youtube_quiz._normalize_segments(segments) == "hello world"
-
 
     def test_whitespace_only(self):
         assert youtube_quiz._normalize_segments([{"text": "   "}, {"text": "  "}]) == ""

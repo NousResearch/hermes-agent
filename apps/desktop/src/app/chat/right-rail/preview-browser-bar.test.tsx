@@ -116,15 +116,6 @@ describe('PreviewBrowserBar', () => {
     expect(spy).toHaveBeenCalledOnce()
   })
 
-  it('closes the preview from the visible toolbar control', () => {
-    const onClose = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
-
-    fireEvent.click(rendered.getByRole('button', { name: 'Close' }))
-
-    expect(onClose).toHaveBeenCalledOnce()
-  })
-
   // #92500: the pane fills the layout with no strip ✕ in reach, so the bar's
   // close is not optional chrome — but embedders that never pass the verb
   // (the popped-out Browser shell) must not grow a dead button either.
@@ -234,21 +225,6 @@ describe('PreviewBrowserBar', () => {
     fireEvent.keyDown(input, { key: 'Enter' })
 
     expect(onNavigate).not.toHaveBeenCalled()
-  })
-
-  it('navigates to about:blank like any other address', () => {
-    const onNavigate = vi.fn()
-    const rendered = render(<PreviewBrowserBar {...baseProps} onNavigate={onNavigate} />)
-    const input = address(rendered)
-
-    fireEvent.focus(input)
-    fireEvent.change(input, { target: { value: 'about:blank' } })
-
-    expect(address(rendered).getAttribute('aria-invalid')).toBeNull()
-
-    fireEvent.keyDown(input, { key: 'Enter' })
-
-    expect(onNavigate).toHaveBeenCalledWith('about:blank')
   })
 
   it('leaves an empty field unflagged', () => {

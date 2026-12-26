@@ -49,4 +49,4 @@ def observed_media_note(cached) -> str:
     """Observed context is text-only (no image tokens on every addressed turn), so a later turn
     never carries the file inline: the note says so and how to open the cached file on demand."""
     how = _OBSERVED_MEDIA_TOOL.get(cached.kind, "your file tools on this path")
-    return f"{cached.context_note()} (not attached inline; to look at it use {how})"
+    return cached.context_note(guidance=f" (not attached inline; to look at it use {how})")

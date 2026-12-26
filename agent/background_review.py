@@ -72,6 +72,9 @@ class _BackgroundReviewRun:
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
+        # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
+        # that lands afterwards (a live turn during teardown) leaves nothing to redo.
+        self.examined = False
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -1087,6 +1090,7 @@ def build_cache_parity_fork(
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
     # Read once: the effort and the route verdicts that decide its wire form must come from one capture.
+    from agent.native_video import inherit_videos
     from agent.voice_turn_route import review_reasoning
     voice = None if _routed else review_reasoning(agent)
     review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice))
@@ -1139,6 +1143,7 @@ def build_cache_parity_fork(
         # the fork does not rebuild the tier and place a breakpoint the parent never sent.
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
+        inherit_videos(review_agent, agent)
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
         # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it
@@ -1511,7 +1516,7 @@ def _run_review_fork(
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
+            result = st.review_agent.run_conversation(
                 user_message=_review_user_message(st.review_agent, (
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
@@ -1519,6 +1524,8 @@ def _run_review_fork(
                 ), media),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
+            if review_run is not None and isinstance(result, dict) and result.get("completed"):
+                review_run.examined = True
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters

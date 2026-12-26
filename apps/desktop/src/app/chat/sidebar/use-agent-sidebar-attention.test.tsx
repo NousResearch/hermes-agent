@@ -15,7 +15,7 @@ import {
   $unreadFinishedSessionIds
 } from '@/store/session'
 import { $sessionStates, clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
-import { $unreadFinishedMarkers } from '@/store/session-unread'
+import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
 import { $unreadWriteGuard } from '@/store/session-unread-remote'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -238,6 +238,16 @@ it('alerts on execution or delivery failure, but lets the current run supersede 
       { ...job, ...stale, latest_execution: { ...completed, delivery_outcome: 'delivered' } }
     ])
   )
+  expect(result.current.size).toBe(0)
+})
+
+it('keeps a hidden Bot Chat unread only on its own gateway as the roster changes', () => {
+  markSessionUnreadFinished('chat', 'research', 'gateway-b')
+  const { result, rerender } = renderHook(({ roster }) => useAgentSidebarAttention(roster, []), {
+    initialProps: { roster: agents }
+  })
+  expect([...result.current.keys()]).toEqual(['gateway-b'])
+  rerender({ roster: [agents[0]] })
   expect(result.current.size).toBe(0)
 })
 

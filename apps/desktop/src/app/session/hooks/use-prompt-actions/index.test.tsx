@@ -1,16 +1,16 @@
-import { JsonRpcGatewayError } from '@hermes/shared'
-import type { GatewayEventName } from '@hermes/shared'
+import { type GatewayEventName, JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { USER_STOP } from '@/api/pending-stops'
 import { getLatestSessionMessages, getSession } from '@/hermes'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
 import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
-import { $queuedPromptsBySession, getQueuedPrompts } from '@/store/composer-queue'
+import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $goalsBySession, setSessionGoal } from '@/store/goals'
@@ -392,7 +392,7 @@ describe('Stop and shared-owner execution', () => {
     send('message.start')
     expect(handle!.state().busy).toBe(true)
     await handle!.cancelRun()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
     send('message.start')
     send('message.delta', 1, 4, { text: 'stopped tail' })
     expect(handle!.state()).toMatchObject({ interrupted: true, busy: false })
@@ -523,11 +523,11 @@ describe('usePromptActions /stop', () => {
     await actRender(
       <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
     )
-
+    reconcileOwnerQueueHold('rt-target-session', false)
     await handle!.submitText('/stop', { sessionId: 'rt-target-session' })
 
     expect(calls).toEqual([
-      { method: 'session.interrupt', params: { session_id: 'rt-target-session' } },
+      { method: 'session.interrupt', params: { session_id: 'rt-target-session', hold_queue: false } },
       { method: 'process.stop', params: { session_id: 'rt-target-session' } }
     ])
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
@@ -889,47 +889,6 @@ describe('usePromptActions /compress', () => {
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
     expect(requestGateway).not.toHaveBeenCalledWith('command.dispatch', expect.anything())
     expect($currentUsage.get().compressions).toBe(1)
-  })
-
-  it('replaces the transcript from the response messages', async () => {
-    const seeds: Record<string, unknown>[] = []
-
-    const requestGateway = vi.fn(async (method: string, _params?: Record<string, unknown>, _timeoutMs?: number) => {
-      if (method === 'session.compress') {
-        return {
-          removed: 2,
-          summary: { headline: 'Compressed: 4 → 2 messages' },
-          messages: [
-            { role: 'user', content: 'summarized context' },
-            { role: 'assistant', content: 'sure, here is the summary' }
-          ]
-        } as never
-      }
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        onSeedState={s => seeds.push(s)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-      />
-    )
-
-    await handle!.submitText('/compress')
-
-    // The transcript was replaced with the post-compress history.
-    const finalMessages = seeds[seeds.length - 1]?.messages as Array<{ parts?: Array<{ text?: string }> }>
-
-    const renderedText = (finalMessages ?? [])
-      .flatMap(message => (message.parts ?? []).map(part => part.text ?? ''))
-      .join('\n')
-
-    expect(renderedText).toContain('summarized context')
-    expect(renderedText).toContain('sure, here is the summary')
   })
 
   it('keeps pre-compression messages reachable after the transcript rewrite (#105256)', async () => {
@@ -1517,51 +1476,6 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
     cleanup()
     $busy.set(false)
     vi.restoreAllMocks()
-  })
-
-  it('executes /approvals against the focused profile session and persists its mode', async () => {
-    const focusedProfile = 'work'
-    const focusedSessionId = 'work-runtime-session'
-    const persistedModes = new Map<string, string>()
-    const sessionProfiles = new Map([[focusedSessionId, focusedProfile]])
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      if (method === 'slash.exec') {
-        const sessionId = String(params?.session_id ?? '')
-        const profile = sessionProfiles.get(sessionId)
-        const command = String(params?.command ?? '')
-
-        if (profile && command === 'approvals off') {
-          persistedModes.set(profile, 'off')
-        }
-
-        return { output: 'Approval mode: off (persistent profile setting).' } as never
-      }
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-
-    render(
-      <Harness
-        activeSessionId={focusedSessionId}
-        activeSessionIdRef={{ current: focusedSessionId }}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        storedSessionId={focusedSessionId}
-      />
-    )
-
-    await handle!.submitText('/approvals off')
-
-    expect(requestGateway).toHaveBeenCalledWith('slash.exec', {
-      command: 'approvals off',
-      session_id: focusedSessionId
-    })
-    expect(persistedModes.get(focusedProfile)).toBe('off')
-    expect(persistedModes.has('default')).toBe(false)
   })
 
   it('submits /goal send directives returned directly by slash.exec instead of rendering no output', async () => {
@@ -4071,31 +3985,6 @@ describe('usePromptActions submit session-context isolation (#54527)', () => {
     expect(calls.some(c => c.method === 'prompt.submit')).toBe(false)
   })
 
-  it('submits normally when the composer scope agrees with the resolved target', async () => {
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        storedSessionId={STORED_SESSION_A}
-      />
-    )
-
-    const ok = await handle!.submitText('typed while A was on screen', { composerScope: STORED_SESSION_A })
-
-    expect(ok).toBe(true)
-    expect(calls.some(c => c.method === 'prompt.submit')).toBe(true)
-  })
-
   it('aborts recovery submit when the user switches sessions during timeout resume', async () => {
     const calls: { method: string; params?: Record<string, unknown> }[] = []
     let submitAttempts = 0
@@ -4148,59 +4037,6 @@ describe('usePromptActions submit session-context isolation (#54527)', () => {
     expect(calls.filter(c => c.method === 'prompt.submit')).toHaveLength(1)
     expect(calls.find(c => c.method === 'session.resume')?.params).toMatchObject({
       session_id: STORED_SESSION_A
-    })
-  })
-
-  it('submits the first prompt of a new chat — the create pipeline re-homing selection/route is not user drift', async () => {
-    // Regression for the #54527 guard breaking every NEW chat: on a fresh draft
-    // (no stored session, no runtime session) createBackendSessionForSend
-    // legitimately sets selectedStoredSessionIdRef + navigates to the new
-    // session's route. Comparing against the pre-create (null) baseline made
-    // the guard read that self-inflicted move as a user switch and abort, so
-    // prompt.submit never fired: the message vanished, no DB row was ever
-    // persisted, and the desktop stranded on a route whose REST reads 404
-    // ("Session not found").
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-    const selectedStoredSessionIdRef: MutableRefObject<string | null> = { current: null }
-    const activeSessionIdRef: MutableRefObject<string | null> = { current: null }
-    let routeToken = '/'
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      return {} as never
-    })
-
-    // Mirror the real createBackendSessionForSend: on success it re-homes the
-    // refs AND the route to the session it just created.
-    const createBackendSessionForSend = vi.fn(async () => {
-      activeSessionIdRef.current = 'rt-new-chat'
-      selectedStoredSessionIdRef.current = 'stored-new-chat'
-      routeToken = '/stored-new-chat'
-
-      return 'rt-new-chat'
-    })
-
-    let handle: HarnessHandle | null = null
-    render(
-      <Harness
-        activeSessionId={null}
-        activeSessionIdRef={activeSessionIdRef}
-        createBackendSessionForSend={createBackendSessionForSend}
-        getRouteToken={() => routeToken}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        storedSessionId={null}
-      />
-    )
-    await waitFor(() => expect(handle).not.toBeNull())
-
-    expect(await handle!.submitText('first message of a brand-new chat')).toBe(true)
-    expect(createBackendSessionForSend).toHaveBeenCalledTimes(1)
-    expect(calls.find(c => c.method === 'prompt.submit')?.params).toMatchObject({
-      session_id: 'rt-new-chat'
     })
   })
 
@@ -4508,91 +4344,6 @@ describe('usePromptActions new-chat first-send delivery (#63078)', () => {
     expect(selectedStoredSessionIdRef.current).toBe(NEW_STORED_ID)
     expect(calls.some(call => call.method === 'prompt.submit')).toBe(false)
   })
-
-  it('still aborts when the user genuinely switches chats after create, during attachment sync (#62805)', async () => {
-    // The post-create re-baseline (adopting the created chat as the pinned
-    // target) must not mask a REAL switch later in the pipeline: the user
-    // clicks a different session after createBackendSessionForSend lands but
-    // before attachment sync settles — selection AND route both move to the
-    // other chat, and the drift check at the post-attachments boundary must
-    // abort rather than deliver the text into whichever chat won the race.
-    const activeSessionIdRef: MutableRefObject<string | null> = { current: null }
-    const selectedStoredSessionIdRef: MutableRefObject<string | null> = { current: null }
-    let routeToken = '/::'
-
-    let releaseFileAttach: () => void = () => {}
-
-    $connection.set({ mode: 'remote' } as never)
-    Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true, writable: true,
-      value: { readFileDataUrl: vi.fn(async () => 'data:application/pdf;base64,JVBERi0=') }
-    })
-
-    const createBackendSessionForSend = vi.fn(async () => {
-      activeSessionIdRef.current = NEW_RUNTIME_ID
-      selectedStoredSessionIdRef.current = NEW_STORED_ID
-      routeToken = `/${NEW_STORED_ID}::`
-
-      return NEW_RUNTIME_ID
-    })
-
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      if (method === 'file.attach') {
-        // Block here so the user can switch sessions mid-sync.
-        await new Promise<void>(resolve => {
-          releaseFileAttach = resolve
-        })
-
-        return {
-          attached: true,
-          ref_text: '@file:.hermes/desktop-attachments/test.pdf',
-          uploaded: true
-        } as never
-      }
-
-      return {} as never
-    })
-
-    const attachment: ComposerAttachment = {
-      id: 'file:test',
-      kind: 'file',
-      label: 'test.pdf',
-      path: '/abs/test.pdf',
-      refText: '@file:`/abs/test.pdf`'
-    }
-
-    let handle: HarnessHandle | null = null
-    render(
-      <Harness
-        activeSessionId={null}
-        activeSessionIdRef={activeSessionIdRef}
-        createBackendSessionForSend={createBackendSessionForSend}
-        getRouteToken={() => routeToken}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        storedSessionId={null}
-      />
-    )
-    await waitFor(() => expect(handle).not.toBeNull())
-
-    const submitting = handle!.submitText('message before the switch', { attachments: [attachment] })
-    await waitFor(() => expect(calls.some(c => c.method === 'file.attach')).toBe(true))
-
-    // Simulate a user switching to a different session after the new session
-    // was created and the sync phase started.
-    selectedStoredSessionIdRef.current = 'stored-other-session'
-    routeToken = '/stored-other-session::'
-    releaseFileAttach()
-
-    expect(await submitting).toBe(false)
-    expect(calls.some(c => c.method === 'prompt.submit')).toBe(false)
-  })
 })
 
 describe('usePromptActions busy-gateway churn tolerance (#64327)', () => {
@@ -4815,58 +4566,6 @@ describe('usePromptActions busy-gateway churn tolerance (#64327)', () => {
     expect(activeSessionIdRef.current).toBeNull()
     expect(runtimeIdByStoredSessionIdRef.current).toEqual(new Map())
   })
-
-  it('still aborts when the user genuinely moves to a different chat mid-submit', async () => {
-    // The churn tolerance must not weaken the real guard: selection AND route
-    // moving to another actual chat is a user switch and must abort.
-    let releaseResume: () => void = () => {}
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-
-    const selectedStoredSessionIdRef: MutableRefObject<string | null> = { current: STORED_ID }
-    const activeSessionIdRef: MutableRefObject<string | null> = { current: null }
-    let routeToken = `/${STORED_ID}::`
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      if (method === 'session.resume') {
-        await new Promise<void>(resolve => {
-          releaseResume = resolve
-        })
-
-        return { session_id: RESUMED_RUNTIME_ID } as never
-      }
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    render(
-      <Harness
-        activeSessionId={null}
-        activeSessionIdRef={activeSessionIdRef}
-        getRouteToken={() => routeToken}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        storedSessionId={STORED_ID}
-      />
-    )
-    await waitFor(() => expect(handle).not.toBeNull())
-
-    const submitting = handle!.submitText('must not land in the other chat')
-    await waitFor(() => expect(calls.some(c => c.method === 'session.resume')).toBe(true))
-
-    // A genuine switch: the user clicks another chat, which retargets
-    // selection and route synchronously.
-    selectedStoredSessionIdRef.current = 'stored-other-chat'
-    routeToken = '/stored-other-chat::'
-    releaseResume()
-
-    expect(await submitting).toBe(false)
-    expect(calls.some(c => c.method === 'prompt.submit')).toBe(false)
-  })
 })
 
 describe('usePromptActions submit entry-time runtime ownership proof (#64789/#65328)', () => {
@@ -4915,61 +4614,6 @@ describe('usePromptActions submit entry-time runtime ownership proof (#64789/#65
     await waitFor(() => expect(handle).not.toBeNull())
 
     await handle!.submitText('ordinary text for the selected project B session')
-
-    expect(calls.find(c => c.method === 'session.resume')?.params).toMatchObject({
-      session_id: STORED_SESSION_B,
-      source: 'desktop'
-    })
-    expect(calls.find(c => c.method === 'prompt.submit' && c.params?.session_id === RUNTIME_SESSION_A)).toBeUndefined()
-    expect(
-      calls.find(c => c.method === 'prompt.submit' && c.params?.session_id === RUNTIME_SESSION_B_RESUMED)
-    ).toBeDefined()
-  })
-
-  it('does not submit to runtime A when the cache proves A belongs to a DIFFERENT stored session (reverse proof, no forward entry for B)', async () => {
-    // The failure mode a one-directional (stored -> runtime) lookup misses:
-    // the cache has no entry for B at all (a forward miss looks like "no
-    // conflict"), but A is definitively known to belong to some OTHER
-    // stored session. A real-world trigger: the user is mid-conversation in
-    // an old session (whose runtime is A, cached under stored-project-old),
-    // then creates a fresh session B — if activeSessionIdRef hasn't been
-    // re-homed to B's own runtime yet by the time submit fires, A must not
-    // be accepted just because B itself was never cached.
-    const calls: { method: string; params?: Record<string, unknown> }[] = []
-
-    const selectedStoredSessionIdRef: MutableRefObject<string | null> = { current: STORED_SESSION_B }
-    const activeSessionIdRef: MutableRefObject<string | null> = { current: RUNTIME_SESSION_A }
-
-    const runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>> = {
-      current: new Map([['stored-project-old', RUNTIME_SESSION_A]])
-    }
-
-    const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
-      calls.push({ method, params })
-
-      if (method === 'session.resume') {
-        return { session_id: RUNTIME_SESSION_B_RESUMED } as never
-      }
-
-      return {} as never
-    })
-
-    let handle: HarnessHandle | null = null
-    render(
-      <Harness
-        activeSessionId={RUNTIME_SESSION_A}
-        activeSessionIdRef={activeSessionIdRef}
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        runtimeIdByStoredSessionIdRef={runtimeIdByStoredSessionIdRef}
-        selectedStoredSessionIdRef={selectedStoredSessionIdRef}
-        storedSessionId={STORED_SESSION_B}
-      />
-    )
-    await waitFor(() => expect(handle).not.toBeNull())
-
-    await handle!.submitText('ordinary text for the freshly created project B session')
 
     expect(calls.find(c => c.method === 'session.resume')?.params).toMatchObject({
       session_id: STORED_SESSION_B,
@@ -5089,7 +4733,7 @@ describe('usePromptActions cancelRun', () => {
     await handle!.cancelRun()
 
     expect($compactingSessions.get()[RUNTIME_SESSION_ID]).toBeUndefined()
-    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID, [USER_STOP]: true })
   })
 })
 

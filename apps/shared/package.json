@@ -31,6 +31,7 @@
     "./profile-id": "./src/profile-id.ts",
     "./prompt-history": "./src/node/prompt-history.ts",
     "./prompt-suggestion": "./src/prompt-suggestion.ts",
+    "./provider-auth-health": "./src/provider-auth-health.ts",
     "./provider-names": "./src/provider-names.ts",
     "./reasoning-effort": "./src/reasoning-effort.ts",
     "./reconnect-backoff": "./src/reconnect-backoff.ts",
@@ -51,7 +52,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@types/node": "22.20.5",
+    "@types/node": "22.20.7",
     "typescript": "6.0.3",
     "vitest": "4.1.12"
   }

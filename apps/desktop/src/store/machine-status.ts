@@ -119,6 +119,27 @@ export function useMachineState(connectionId: null | string): MachineState {
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
 }
 
+/**
+ * Whether this window holds a LIVE link to *connectionId*'s machine right now (null = the window's own
+ * machine). Unlike `useMachineState`, a sleeping or signed-out Cloud row that is merely dialable is
+ * not live: a write must reach the machine now, not after a wake.
+ */
+export function useMachineLinkOpen(connectionId: null | string): boolean {
+  const registry = useStore($connectionsRegistry)
+  const active = useStore($activeConnectionId)
+  const primaryRoute = useStore($primaryGatewayRoute)
+  const gatewayState = useStore($gatewayState)
+  const sockets = useStore($connectionSockets)
+  const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
+  const row = connectionId ?? windowRow
+
+  if (machineOrderKey(row) === machineOrderKey(windowRow)) {
+    return gatewayState === 'open'
+  }
+
+  return Boolean(row && sockets[row] === 'open')
+}
+
 /** `machineRowFacts` for *connectionId* from the stores' current values, for a reader outside
  *  React's render (an event handler, a multi-store selector). */
 export function machineRowFactsNow(connectionId: null | string): MachineRowFacts {

@@ -20,18 +20,20 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY
+from agent.file_safety import (
+    get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
+from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
-    normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
+    normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
-from tools.builtin.files import state as file_state
+from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
@@ -110,12 +112,15 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
     result_dict["content"] = trimmed
     result_dict["truncated"] = True
     result_dict["truncated_by"] = "bytes"
-    result_dict["next_offset"] = next_offset
     result_dict["hint"] = (
         f"Output truncated at the {max_chars:,}-char read budget after "
         f"{lines_kept} line(s) (showing lines {offset}-{next_offset - 1} of "
-        f"{total_lines}). Use offset={next_offset} to continue.")
-    if len(trimmed.split("\n", 1)[0]) >= max_chars:
+        f"{total_lines}).")
+    if not isinstance(total_lines, int) or next_offset <= total_lines:
+        result_dict["next_offset"] = next_offset
+        result_dict["hint"] += f" Use offset={next_offset} to continue."
+    # A newline exactly at the boundary means the first line fit in full.
+    if len(content) > max_chars and content.find("\n", 0, max_chars + 1) == -1:
         result_dict["truncated_lines"] = True
         result_dict["hint"] += (
             " Note: the first line alone exceeded the budget and was "
@@ -561,7 +566,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         # process's own locks on a database it has open (#162877).
         resolved_str = str(_resolved)
         _invalidate_dedup_for_path(resolved_str, task_id)
-        if is_sqlite_database(resolved_str):
+        # A sandbox path names no file of this host, so it gets UNKNOWN too, like the plain read.
+        if is_sqlite_database(resolved_str) or not _file_ops_uses_host_paths(file_ops):
             version = file_state.UNKNOWN
         else:
             snap = _file_version(resolved_str)
@@ -607,7 +613,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
                             offset: int, limit: int, dedup_key: tuple, *, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
-                            uses_host: bool = True) -> int:
+                            uses_host: bool = True, content: str | None = None) -> int:
     """Bookkeeping after a real (non-stub) read; returns the consecutive-read count."""
     ledger = file_state.get_ledger()
     snap = (snapshot or _file_version(resolved_str)) if (uses_host and version_before is not None) else None
@@ -615,7 +621,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
     ledger_version = file_state.version_from_snapshot(snap) if snap is not None else file_state.UNKNOWN
     complete = False
     with _read_tracker_lock:
-        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit)
+        count, dedup = _note_read_served(task_data, dedup_key, path, offset, limit, content)
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
@@ -670,6 +676,25 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
+    """Resolve a tail before dedup; defer an ordinary page until we know it isn't cached."""
+    host = _file_ops_uses_host_paths(file_ops)
+    source = resolved if host else path
+    before = _file_metadata(resolved) if host else None
+    result = None
+    if tail is not None:
+        offset, result = file_ops.read_tail(source, tail, limit)
+    key = (resolved, offset, limit)
+    data, cached, served = _dedup_lookup(task_id, key)
+    # A review fork shares its parent's task ID but needs its own read (#95976).
+    if (served and cached is not None and before == cached and not is_background_review()
+            and (tail is None or _file_metadata(resolved) == before)):
+        return offset, None, before, data, key
+    if result is None:
+        result = file_ops.read_file(source, offset, limit)
+    return offset, result, before, data, key
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -702,6 +727,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
         if _file_ops_uses_host_paths(_get_file_ops(task_id)):
+            _resolved = current_archive_path(path, _resolved)  # the guards below check the file really read
             kind = _special_file_kind(_resolved)
             if kind is not None:
                 return json.dumps({
@@ -736,23 +762,10 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if cached_not_found is not None:
             return cached_not_found
         file_ops = _get_file_ops(task_id)
-        read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
-        offset = tail_offset(file_ops, read_path, tail, offset)
-
-        # Dedup: identical (path, offset, limit) on an unchanged file returns a
-        # lightweight stub instead of re-sending the content.
-        dedup_key = (resolved_str, offset, limit)
-        task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
-        # Same rule as skill_view: the review fork shares the parent's task_id and its
-        # read-before-write guard needs a real read, which the stub path never records (#95976).
-        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
-        if (cached_version is not None and not is_background_review()
-                and version_before == cached_version and content_served_in_generation):
+        offset, result, version_before, task_data, dedup_key = _read_page(
+            file_ops, resolved_str, path, task_id, offset, limit, tail)
+        if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
-
-        offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
-                                     file_ops.read_file(read_path, offset, limit))
-        dedup_key = (resolved_str, offset, limit)
         result_dict = result.to_dict()
 
         # Failed reads cannot establish whole-file knowledge.
@@ -801,7 +814,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":
-            end_line = int(result_dict.get("next_offset", offset)) - 1
+            end_line = result_dict["next_offset"] - 1 if "next_offset" in result_dict else total_lines
         else:
             end_line = offset + limit - 1
             if isinstance(total_lines, int) and total_lines > 0:
@@ -812,11 +825,12 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
                                         snapshot=getattr(result, "_snapshot", None),
-                                        uses_host=_file_ops_uses_host_paths(file_ops))
+                                        uses_host=_file_ops_uses_host_paths(file_ops),
+                                        content=result.content)
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
-                "The content has NOT changed. You already have this information. "
+                "No content is returned for this repeated request. "
                 "STOP re-reading and proceed with your task.",
                 path=path,
                 already_read=count,
@@ -824,7 +838,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if count >= 3:
             result_dict["_warning"] = (
                 f"You have read this exact file region {count} times consecutively. "
-                "The content has not changed since your last read. Use the information you already have. "
+                "Use the content returned by this read. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
@@ -843,7 +857,7 @@ def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str
 
 
 def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: str,
-                          cross_profile: bool) -> str | None:
+                          cross_profile: bool, preview=None) -> str | None:
     """Run the shared write/patch guards in order; return the first error string.
 
     Order matters: hard denies (sensitive path, mirror) and the corruption
@@ -859,8 +873,70 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
         err = _check_binary_document_write(p, task_id)
         if err:
             return err
-    return (_check_protected_instruction_write(paths, task_id)
-            or _check_approval_required_write(paths, task_id))
+    return (_check_protected_instruction_write(paths, task_id, preview)
+            or _check_approval_required_write(paths, task_id, preview))
+
+
+def _current_text(path: str, task_id: str) -> str | None:
+    """The file's text before a write, read through the task's own file ops (the backend the write
+    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text or is (a link
+    to) a file the agent may not read or write, whose content no prompt may show."""
+    real = os.path.realpath(path)
+    if get_read_block_error(real) or get_write_denied_error(real) or (
+            _is_secret_file_arg(real) and not write_approval_key(real)):  # a shell startup file shows its change
+        return None
+    try:
+        result = _get_file_ops(task_id).read_file_raw(path)
+        if result.not_found:
+            return ""
+        return None if result.error or result.is_binary else result.content
+    except Exception:  # boundary: any backend failure only downgrades the diff to the full content
+        logger.debug("protected-write preview: current file unreadable", exc_info=True)
+        return None
+
+
+def _preview_context(path: str) -> int:
+    """Unchanged lines shown around a change: none in a shell startup or SSH config file, where a neighbour
+    (``alias db='mysql -p...'``) can hold a password the edit never touched."""
+    return 0 if write_approval_key(path) else 3
+
+
+def _write_file_preview(path: str, content: str, task_id: str):
+    """Approval-prompt preview for a protected ``write_file`` (#101655): a diff against the current
+    file, or the whole new content when that cannot be read. Built lazily, only once the gate fires."""
+    def build() -> tuple[str, dict | None]:
+        target = _resolve_or_none(path, task_id) or path
+        old = _current_text(target, task_id)
+        if old is None:
+            return _write_guards._protected_instruction_preview(
+                "write_file", target, content, body=f"(the current file could not be read)\n{content}")
+        return _write_guards._protected_instruction_preview(
+            "write_file" if old else "write_file (new file)", target, content, old=old,
+            context=_preview_context(target))
+    return build
+
+
+def _patch_preview(path: str | None, old_string: str | None, new_string: str | None, patch: str | None,
+                   paths: list[str], task_id: str, replace_all: bool = False):
+    """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
+    find/replace as the edit engine's own matcher will apply it to the file."""
+    def build() -> tuple[str, dict | None]:
+        if patch is not None:
+            targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
+            return _write_guards._protected_instruction_preview(
+                "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
+        target = _resolve_or_none(path or "", task_id) or path or ""
+        old, new = old_string or "", new_string or ""
+        current = _current_text(target, task_id)
+        if current:
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
+            if found and not error:  # else the edit will be refused: the two strings are all there is to show
+                old, new = current, edited
+        return _write_guards._protected_instruction_preview(
+            "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
+            new_string or "", old=old, new=new, payload_label="replacement text",
+            context=_preview_context(target))
+    return build
 
 
 def _edit_warnings(
@@ -1009,10 +1085,11 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     cross-PROFILE guard it was named for no longer exists).
     """
     # write_file checks the binary-document guard before the mirror guard.
+    preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
-           or _check_protected_instruction_write([path], task_id)
-           or _check_approval_required_write([path], task_id)
+           or _check_protected_instruction_write([path], task_id, preview)
+           or _check_approval_required_write([path], task_id, preview)
            or (None if cross_profile else _check_cross_profile_path(path, task_id)))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
@@ -1129,7 +1206,10 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         _paths_to_check += collected[0]
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
-    precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
+    precheck_err = _write_precheck_error(
+        _paths_to_check, _content_write_paths, task_id, cross_profile,
+        _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None, _paths_to_check,
+                       task_id, replace_all))
     if precheck_err:
         return tool_error(precheck_err)
     try:
@@ -1232,8 +1312,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 4:
             return tool_error(
-                f"BLOCKED: You have run this exact search {count} times in a row. "
-                "The results have NOT changed. You already have this information. "
+                f"BLOCKED: You have requested this exact search {count} times in a row. "
+                "This search was not run again. "
                 "STOP re-searching and proceed with your task.",
                 pattern=pattern,
                 already_searched=count,
@@ -1294,8 +1374,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
 
         if count >= 3:
             result_dict["_warning"] = (
-                f"You have run this exact search {count} times consecutively. "
-                "The results have not changed. Use the information you already have.")
+                f"You have requested this exact search {count} times consecutively. "
+                "Change the query or proceed with your task instead of repeating it.")
 
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message

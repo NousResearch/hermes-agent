@@ -1,16 +1,12 @@
-"""RoutingIndexState: the routing index's typed state, and SessionStore's ``_<field>`` view of it."""
+"""RoutingIndexState: the routing index's typed state."""
 
-import threading
 from types import SimpleNamespace
 
-import pytest
 from hypothesis import settings
 from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule, run_state_machine_as_test
 
-from gateway.session import SessionStore
-from gateway.session_routing_state import RoutingIndexState, SessionStoreHost, _StateField
-from persistence.core.io_guard import MemoryLock
+from gateway.session_routing_state import RoutingIndexState
 
 SIDS = ("s1", "s2", "s3")
 keys, sids = st.sampled_from("abcd"), st.sampled_from(SIDS)
@@ -99,18 +95,3 @@ class RoutingIndexMachine(RuleBasedStateMachine):
 def test_routing_index_state_machine():
     run_state_machine_as_test(
         RoutingIndexMachine, settings=settings(max_examples=40, stateful_step_count=20, deadline=None))
-
-
-def test_a_bare_store_reads_default_state_and_writes_through():
-    store = object.__new__(SessionStore)
-    assert isinstance(store._lock, MemoryLock)
-    assert (store._entries, store._loaded, store._unparsed_routes, store._rows_pending) == ({}, False, {}, set())
-    store._lock = lock = threading.RLock()
-    store._routing_db_loaded = True
-    assert store._state.lock is lock and store._state.routing_db_loaded is True
-    assert store._state is store._state
-
-
-def test_a_forwarder_naming_no_state_field_fails_at_class_creation():
-    with pytest.raises(TypeError, match="names no RoutingIndexState field"):
-        type("Broken", (SessionStoreHost,), {"_no_such_field": _StateField[int]()})

@@ -135,6 +135,16 @@ When the model returns tool calls:
 - **Multiple tool calls** → executed concurrently via `ThreadPoolExecutor`
   - Exception: tools marked as interactive (e.g., `clarify`) force sequential execution
   - Results are reinserted in the original tool call order regardless of completion order
+  - Each result is written to the session DB as soon as it finishes, so a crash mid-batch keeps
+    every finished result; stored rows are in finish order and replay puts them back in call order
+    (`session_rules/tool_result_order.py`). Completion events carry the call's `tool_call_id` and
+    arrive in completion order
+  - The tool-loop guardrail observes results in call order: a result that finished ahead of an
+    earlier call is observed once that call is, and no result is observed until every call in the
+    batch has passed its guardrail check, so a fast result never decides whether a queued sibling
+    runs. A note or reference stub that adds rebuilds the row
+    the way an in-order result is built and rewrites its stored row in place; if the store refuses
+    the rewrite, the live row stays as stored, without that output
 
 ### Execution Flow
 
@@ -198,6 +208,20 @@ When the primary model fails (429 rate limit, 5xx server error, 401/403 auth err
 5. A Codex Responses turn that stalls on reasoning-only output (three consecutive continuations with no visible text or tool call) also fails over to the next fallback with reason `incomplete_response`; if the stall consumed the iteration budget, the fallback gets exactly one bounded grace call
 
 The fallback system also covers auxiliary tasks independently — vision, compression, and title generation each have their own fallback chain configurable via the `auxiliary.*` config section.
+
+### Retry Receipts
+
+Each recovery episode in a turn gets one receipt, even when the internal retry counters reset between rounds. Three causes are tracked: invalid tool-call arguments, unknown tool names, and provider retry waits. When the episode ends, the CLI and the `status_callback` print one line, for example `↻ Retry repaired: invalid tool arguments (2 attempts, 40 chars discarded, 0 already shown)`. The turn result lists every receipt under `retry_receipts`:
+
+| Field | Meaning |
+|-------|---------|
+| `cause` | `invalid_tool_args`, `invalid_tool_name` or `provider_delay` |
+| `attempts` | Number of retries in this episode |
+| `discarded_chars` / `delivered_chars` | Visible text in thrown-away responses that never reached the user, and text that was already streamed to them. Receipts hold counts only, never the text. |
+| `waited_s` | Seconds spent in provider backoff |
+| `resolution` | `repaired` (a later attempt went through), `exhausted` (the budget ran out and the turn failed) or `stopped` (an interrupt ended the wait or turn) |
+
+A model that keeps sending tool arguments that are not a JSON object gets two recovery rounds, which is nine responses. After that the turn ends with `failure_reason: malformed_tool_call` and the receipt reads `exhausted`.
 
 ## Compression and Persistence
 

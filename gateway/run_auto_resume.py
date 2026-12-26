@@ -23,17 +23,17 @@ TICK_SECONDS = 15
 
 def _session_route(unit: dict[str, Any]) -> dict[str, str]:
     """``set_session_vars`` kwargs that route a completion back to the parent conversation (its ledger row)."""
-    from gateway.run import _parse_session_key
+    from gateway.session import parse_session_key
     task = unit.get("task") or {}
     key = str(unit.get("origin_session") or "")
-    parsed = _parse_session_key(key) or {}
+    parsed = parse_session_key(key) or {}
     # An api_server parent is addressed by its raw session id (what ``_current_origin_session_id`` reads back).
     chat_id = str(unit.get("origin_session_id") or "") or parsed.get("chat_id", "")
     return {
         "platform": "api_server" if unit.get("origin_session_id") else parsed.get("platform", ""), "chat_id": chat_id,
         "chat_type": parsed.get("chat_type", ""), "thread_id": parsed.get("thread_id", ""),
         "user_id": str(task.get("user_id") or ""), "user_name": str(task.get("user_name") or ""),
-        "scope_id": str(task.get("scope_id") or ""), "session_key": key,
+        "scope_id": str(task.get("scope_id") or parsed.get("scope_id") or ""), "session_key": key,
         "session_id": str(unit.get("parent_session_id") or ""),
         "ui_session_id": str(unit.get("origin_ui_session_id") or ""),
         # An api_server parent that resumes server history is addressed by its session id (``origin_session_id``).
@@ -118,6 +118,9 @@ def _start_continue(runner: Any, record: dict[str, Any], unit: dict[str, Any], m
         out = _continue_as_parent(runner, db, record, unit, route, message)
     if out.get("status") == "dispatched":
         return None
+    from agent.subagents.background import ADMISSION_FAILED
+    if out.get("reason") == ADMISSION_FAILED:
+        return f"{ADMISSION_FAILED}: {out.get('error')}"
     return str(out.get("error") or out.get("note") or "the continue returned no dispatch")
 
 

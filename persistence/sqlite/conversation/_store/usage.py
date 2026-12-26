@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any, Optional
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite.conversation._store.sessions import _insert_session_row, _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
+from persistence.sqlite.conversation._store.sessions import _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
 
 
 _TOKEN_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
@@ -44,8 +44,11 @@ _TOKEN_UPDATE_ABSOLUTE_SQL = _token_update_sql(delta=False)
 
 
 _TOKEN_UPDATE_DELTA_SQL = _token_update_sql(delta=True)
-# Rows a compaction or prune archived: the prompt-cache clock's durable context generation.
-_ARCHIVED_ROWS_SQL = "SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 0 AND compacted = 1"
+# Rows a compaction or prune archived (``active = 0, compacted = 1``): the prompt-cache clock's durable context
+# generation. Written as the display index's own condition, so the count reads that index: ``compacted`` is stored
+# behind the message body, and every resume read all bodies of the chat to count them (13 s on a 45k-row chat).
+_ARCHIVED_ROWS_SQL = ("SELECT COUNT(*) FROM messages INDEXED BY idx_messages_display_page "
+                      "WHERE session_id = ? AND active = 0 AND (active = 1 OR compacted = 1)")
 
 
 _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
@@ -122,8 +125,13 @@ def update_token_counts(
     # writer it must carry the agent's real source: the turn lease treats an existing row as
     # proof the create already happened, so the creator never returns to repair an anonymous
     # ``unknown`` placeholder and the session stays a phantom for life (#111999).
-    _insert_session_row(holder, session_id, source or "unknown", model=model)
-    holder._execute_write(lambda conn: _update_token_counts_in_transaction(holder, conn, session_id, **values))
+    # Same transaction as the counters: every model call lands here, and a second commit is a second fsync.
+    from persistence.sqlite.conversation._store.worker_lifecycle import insert_session_row_in_transaction
+
+    def _write(conn):
+        insert_session_row_in_transaction(holder, conn, session_id, source or "unknown", model=model)
+        _update_token_counts_in_transaction(holder, conn, session_id, **values)
+    holder._execute_write(_write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
 def _update_token_counts_in_transaction(

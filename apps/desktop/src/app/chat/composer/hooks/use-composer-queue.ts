@@ -4,9 +4,11 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
@@ -34,11 +36,14 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
+import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
+import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
+import { steerServerQueued } from '../steer-server-queued'
 import type { ChatBarProps } from '../types'
 
 import { returnSlashFiles } from './return-slash-files'
@@ -91,8 +96,13 @@ interface UseComposerQueueArgs {
   /** The profile's backend is starting, stopping or restarting (store/backend-transition.ts): the queue holds until it is done. */
   backendSwitching?: boolean
   busy: boolean
+  /** The backend's `display.busy_input_mode`; null while unread. */
+  busyInputMode?: BusyInputMode | null
   clearDraft: () => void
+  composingRef?: RefObject<boolean>
+  editorRevisionRef?: RefObject<number>
   draftRef: RefObject<string>
+  editorRef?: RefObject<HTMLDivElement | null>
   focusInput: () => void
   loadIntoComposer: (text: string, attachments: ComposerAttachment[]) => void
   onCancel: ChatBarProps['onCancel']
@@ -125,13 +135,31 @@ const isOwnerRefusal = (error: unknown) => typeof (error as { data?: { reason?: 
  * coordinator-owned `queueEditRef` so the draft engine can read the edit state
  * without a back-reference. Behaviour-identical to the inline original.
  */
+/** The value a queued send carries for its pending quote. */
+function replyParamFor(scopeKey: null | string | undefined): { replyTo?: ReplyTarget } {
+  const reply = replyTargetFor(scopeKey)
+
+  return reply ? { replyTo: reply } : {}
+}
+
+/** Drop the quote this send consumed, never a newer one chosen while it flew. */
+function clearCapturedReply(scopeKey: null | string | undefined, captured: { replyTo?: ReplyTarget }): void {
+  if (captured.replyTo && replyTargetFor(scopeKey) === captured.replyTo) {
+    clearReplyTarget(scopeKey)
+  }
+}
+
 export function useComposerQueue({
   activeQueueSessionKey,
   attachments,
   backendSwitching = false,
   busy,
+  busyInputMode = null,
   clearDraft,
+  composingRef,
+  editorRevisionRef,
   draftRef,
+  editorRef,
   focusInput,
   loadIntoComposer,
   onCancel,
@@ -155,13 +183,16 @@ export function useComposerQueue({
           admissionId,
           text,
           submissionId,
-          gateway.request.bind(gateway)
+          gateway.request.bind(gateway),
+          getQueuedPrompts(activeQueueSessionKey).find(entry => entry.id === admissionId)?.replyTo
         )
       : Promise.reject(new Error('Gateway unavailable'))
   }
 }: UseComposerQueueArgs) {
   const { t } = useI18n()
   const scope = useComposerScope()
+  // The chat whose pending quote a queued send carries (the composer scope is authoritative).
+  const replyScope = scope.sessionKey ?? activeQueueSessionKey
 
   // Per-session slice (edge): re-renders only when THIS session's queue changes,
   // not on cross-session queue churn (the plain atom's map ref changes on every
@@ -433,6 +464,7 @@ export function useComposerQueue({
   const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string, delivery?: 'interrupt') => {
     const draft = draftRef.current
     const text = prompt ?? draft
+    const replyParam = replyParamFor(replyScope)
 
     if (!activeQueueSessionKey || (!text.trim() && attachments.length === 0)) {
       return false
@@ -468,6 +500,7 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      const submittedRevision = editorRevisionRef?.current
       const sentText = frozen.frozenTransport ?? frozen.text
       // A queued slash command can hand back files (and, for an unsent side send, its words) before
       // this admission resolves. Held until the draft is cleared below, so the clear cannot remove them.
@@ -477,7 +510,10 @@ export function useComposerQueue({
         () => activeQueueSessionKey,
         () => currentQueueKeyRef.current,
         t.desktop,
-        { get: () => draftRef.current, set: next => loadIntoComposer(next, scope.attachments.$attachments.get()) }
+        {
+          get: () => (editorRef?.current ? composerPlainText(editorRef.current) : draftRef.current),
+          set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+        }
       )
 
       return Promise.resolve(
@@ -490,6 +526,7 @@ export function useComposerQueue({
             : {}),
           attachments: cloneAttachments(attachments),
           ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
+          ...replyParam,
           fromQueue: true,
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
@@ -501,10 +538,25 @@ export function useComposerQueue({
             return false
           }
 
-          if (currentQueueKeyRef.current === activeQueueSessionKey && draftRef.current === draft) {
+          // Input is mirrored on the next frame. An ACK can arrive between the
+          // edit and that flush, so only clear the draft that is still in the editor.
+          if (
+            currentQueueKeyRef.current === activeQueueSessionKey &&
+            editorRevisionRef?.current === submittedRevision &&
+            draftRef.current === draft &&
+            !composingRef?.current &&
+            (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === draft)
+          ) {
             clearDraft()
+          }
+
+          // A newer edit protects the text, not files the gateway already took.
+          // Occurrence identity preserves later additions, even of the same file.
+          if (currentQueueKeyRef.current === activeQueueSessionKey) {
             scope.attachments.removeOccurrences(attachments)
           }
+
+          clearCapturedReply(replyScope, replyParam)
 
           return true
         })
@@ -520,11 +572,14 @@ export function useComposerQueue({
       id: submissionId,
       interruptTurn: interrupt,
       ...frozen,
+      ...replyParam,
       attachments
     })
     if (!entry) {
       return false
     }
+
+    clearCapturedReply(replyScope, replyParam)
 
     clearDraft()
     // Queue entry retains blob: previews; revoke when the entry is discarded
@@ -534,11 +589,11 @@ export function useComposerQueue({
     if (interrupt) {
       // Like Send now, not Stop: advance the queue without parking it.
       promoteQueuedPrompt(activeQueueSessionKey, entry.id)
-      void Promise.resolve(onCancel())
+      void Promise.resolve(onCancel('advance'))
     }
 
     return true
-  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, replyScope, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -609,6 +664,8 @@ export function useComposerQueue({
                 : {}),
               ...(sent.displayText ? { displayText: sent.displayText } : {}),
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
+              ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
+              ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
               fromQueue: true,
               submission_id: sent.submissionId,
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
@@ -677,7 +734,7 @@ export function useComposerQueue({
         sendNowIdRef.current = id
         unparkQueuedPrompts(activeQueueSessionKey)
         triggerHaptic('selection')
-        void Promise.resolve(onCancel())
+        void Promise.resolve(onCancel('advance'))
 
         return true
       }
@@ -734,7 +791,9 @@ export function useComposerQueue({
 
       triggerHaptic('submit')
 
-      const accepted = await Promise.resolve(onSteer(resolved.transportText))
+      // Only `interrupt` may cut the reply being written; under the other modes it joins the turn.
+      const mode = busyInputMode === 'steer' || busyInputMode === 'queue' ? 'steer' : 'interrupt'
+      const accepted = await Promise.resolve(onSteer(resolved.transportText, mode))
 
       // Rejected (turn already settling, gateway said no): leave the entry
       // queued exactly where it was — the settle drain picks it up, so the
@@ -751,7 +810,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, sessionLoading, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, busyInputMode, onSteer, queueEditRef, sessionLoading, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has
@@ -772,7 +831,8 @@ export function useComposerQueue({
   // first Enter's steer didn't land, so retry that: the words join the live
   // turn as a bubble, with no interrupt and no settle wait. A payload a steer
   // can't carry (attachments, hidden notes, expanded skills) or a refused
-  // steer falls back to send-now's interrupt.
+  // steer falls back to send-now's interrupt. A row the gateway holds goes through
+  // the gateway's own steer, like its Steer button: refused, it stays queued.
   const busyRef = useRef(busy)
   busyRef.current = busy
   const steeringIdsRef = useRef(new Set<string>())
@@ -783,14 +843,30 @@ export function useComposerQueue({
         return false
       }
 
-      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
-      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
-        return sendQueuedUnlessPaused(id)
-      }
-
       // A repeat Enter mid-steer must not interrupt the turn about to take it.
       if (steeringIdsRef.current.has(id)) {
         return true
+      }
+
+      const entry = activeQueueSessionKey ? getQueuedPrompts(activeQueueSessionKey).find(e => e.id === id) : undefined
+
+      if (busy && activeQueueSessionKey && entry?.serverControls?.includes('steer')) {
+        const gateway = activeGateway()
+
+        if (!gateway || backendSwitching || id === queueEdit?.entryId || isReplyPaused(activeQueueSessionKey, sessionId)) {
+          return false
+        }
+
+        triggerHaptic('submit')
+        steeringIdsRef.current.add(id)
+
+        return steerServerQueued(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway), t).finally(() =>
+          steeringIdsRef.current.delete(id)
+        )
+      }
+
+      if (!busy || !entry || entry.displayKind || entry.displayText || !isSteerableEntry(entry)) {
+        return sendQueuedUnlessPaused(id)
       }
 
       steeringIdsRef.current.add(id)
@@ -804,7 +880,7 @@ export function useComposerQueue({
           sendQueuedUnlessPaused(id))
       )
     },
-    [activeQueueSessionKey, busy, sendQueuedUnlessPaused, sessionLoading, steerQueuedUnlessPaused]
+    [activeQueueSessionKey, backendSwitching, busy, queueEdit, sendQueuedUnlessPaused, sessionId, sessionLoading, steerQueuedUnlessPaused, t]
   )
 
   // Edge-independent auto-drain: send the head (and everything queued behind it,

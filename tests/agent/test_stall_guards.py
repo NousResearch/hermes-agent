@@ -15,6 +15,8 @@ Two guards, both notice/re-prompt-only:
 These assert behavior contracts, not message snapshots.
 """
 
+import pytest
+
 from agent.agent_runtime_helpers import trailing_continue_intent
 from agent.tool_guardrails import (
     IDENTICAL_RESULT_STUB_MIN_CHARS,
@@ -33,17 +35,6 @@ def _observe_n(controller, n, tool="web_search", args=None, result="same result"
 
 
 # ── identical-call loop breaker ────────────────────────────────────────────
-
-
-def test_fires_on_third_consecutive_identical_call_and_result():
-    c = ToolCallGuardrailController()
-    notices = _observe_n(c, 3)
-    assert notices[0] is None
-    assert notices[1] is None
-    assert notices[2] is not None
-    assert "hermes note" in notices[2]
-    assert "3rd" in notices[2]
-    assert "web_search" in notices[2]
 
 
 def test_keeps_firing_past_threshold():
@@ -194,15 +185,6 @@ def test_stub_on_second_identical_call_first_full():
     assert len(r2) < len(_BIG)
 
 
-def test_no_stub_when_fresh_result_differs():
-    agent = _fake_agent()
-    args = {"query": "hermes"}
-    agent._append("web_search", args, _BIG, tool_call_id="call_1")
-    changed = "y" + _BIG
-    r2 = agent._append("web_search", args, changed, tool_call_id="call_2")
-    assert r2 == changed  # changed result flows through whole
-
-
 def test_changed_result_resets_streak_then_stub_references_new_first():
     agent = _fake_agent()
     args = {"id": "job"}
@@ -213,6 +195,28 @@ def test_changed_result_resets_streak_then_stub_references_new_first():
     r3 = agent._append("web_search", args, changed, tool_call_id="c")
     assert "byte-identical" in r3
     assert "tool_call_id b" in r3  # new streak's first occurrence, not 'a'
+
+
+@pytest.mark.parametrize("left, kept", [
+    pytest.param(_BIG, True, id="intact"),
+    pytest.param("[read_file] excerpt", False, id="excerpt"),
+    pytest.param("y" * len(_BIG), False, id="rewritten"),
+    pytest.param(None, False, id="checkpoint"),
+])
+def test_repeat_after_compaction_never_points_at_a_dropped_result(left, kept):
+    """The excerpt left for a dropped page says to re-read it; a stub naming that excerpt was a dead end.
+    A result still whole in the compacted history keeps its stub. None: a provider checkpoint replaced it all."""
+    from agent.conversation_compression import _reset_read_dedup_caches
+
+    agent, args = _fake_agent(), {"path": "/tmp/x", "offset": 1, "limit": 400}
+    agent._append("read_file", args, _BIG, tool_call_id="c1")
+    history = None if left is None else [{"role": "tool", "tool_call_id": "c1", "content": left}]
+    _reset_read_dedup_caches("t", session_id="s", agent=agent, messages=history)
+    again = agent._append("read_file", args, _BIG, tool_call_id="c2")
+    assert ("tool_call_id c1" in again) if kept else again.startswith(_BIG)
+    third = agent._append("read_file", args, _BIG, tool_call_id="c3")
+    assert f"tool_call_id {'c1' if kept else 'c2'}" in third  # names a copy that is in context
+    assert "3rd consecutive identical call" in third  # the loop count survives the boundary
 
 
 def test_no_stub_below_min_chars():

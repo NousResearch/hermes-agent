@@ -17,7 +17,6 @@ from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
 
 # ---------------------------------------------------------------------------
@@ -38,35 +37,6 @@ class _FakeRegistry:
 
     def is_completion_consumed(self, session_id):
         return session_id in self._completion_consumed
-
-
-def _build_runner(monkeypatch, tmp_path) -> GatewayRunner:
-    """Create a GatewayRunner with notifications set to 'all'."""
-    (tmp_path / "config.yaml").write_text(
-        "display:\n  background_process_notifications: all\n",
-        encoding="utf-8",
-    )
-
-    import gateway.run as gateway_run
-
-    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
-
-    runner = GatewayRunner(GatewayConfig())
-    adapter = SimpleNamespace(send=AsyncMock(), handle_message=AsyncMock())
-    runner.adapters[Platform.DISCORD] = adapter
-    return runner
-
-
-def _watcher_dict_with_notify():
-    return {
-        "session_id": "proc_test_internal",
-        "check_interval": 0,
-        "session_key": "agent:main:discord:dm:123",
-        "platform": "discord",
-        "chat_id": "123",
-        "thread_id": "",
-        "notify_on_complete": True,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -211,5 +181,3 @@ async def test_none_user_id_does_not_generate_pairing_code(monkeypatch, tmp_path
     assert not generate_called, (
         "Pairing code should NOT be generated for messages with user_id=None"
     )
-
-

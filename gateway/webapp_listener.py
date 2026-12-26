@@ -21,14 +21,18 @@ from __future__ import annotations
 import contextlib
 from contextvars import ContextVar
 import ipaddress
+import json
 import logging
 import os
 import re
 import secrets
 import sys
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from hermes_platform.host.facts import os_family
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +59,7 @@ class WebappSettings:
     public_url: str = ""
     #: Why a ``webapp:`` block that asks for the Webapp keeps it off (it cannot be used), else None.
     reason: str | None = None
+    isolate_listener: bool = False
 
     @property
     def bind(self) -> tuple[str, int]:
@@ -71,6 +76,7 @@ class WebappMount:
     dist: Path
     home: Path
     public_url: str | None = ""
+    isolate_listener: bool = False
 
 
 def _config_document(home: Path) -> dict:
@@ -125,7 +131,12 @@ def webapp_settings(home, *, document: dict | None = None) -> WebappSettings:
     if public_url is None:
         return off(f"webapp.public_url must be an http:// or https:// address with no credentials, "
                    f"query or fragment in {path}", configured)
-    return replace(configured, enabled=True)
+    isolated = block.get("isolate_listener", False)
+    if not isinstance(isolated, bool):
+        return off(f"webapp.isolate_listener must be true or false in {path}", configured)
+    if isolated and (os_family() != "linux" or host != DEFAULT_HOST):
+        return off("webapp.isolate_listener requires Linux and 127.0.0.1", configured)
+    return replace(configured, enabled=True, isolate_listener=isolated)
 
 
 def configured_port(value: object) -> int | None:
@@ -319,13 +330,15 @@ def listener_plan(home, *, listen: str | None = None) -> tuple[str, int, WebappM
             dist=webapp_dist_dir(get_project_root()),
             home=Path(home),
             public_url=settings.public_url or None,
+            isolate_listener=settings.isolate_listener,
         )
         return (host, port, mount, None)
     if not settings.enabled:
         return (*settings.bind, None, settings.reason)
     from hermes_cli.config import get_project_root
     from hermes_cli.webapp import webapp_dist_dir
-    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url)
+    mount = WebappMount(dist=webapp_dist_dir(get_project_root()), home=Path(home), public_url=settings.public_url,
+                        isolate_listener=settings.isolate_listener)
     return (*settings.bind, mount, None)
 
 
@@ -466,8 +479,15 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
     if getattr(runner, "webapp_status", None) is None:
         runner.webapp_status = dict(STARTING)
 
-    def serving():
+    def listener_status():
         status = runner.webapp_status
+        acceptor = getattr(getattr(runner, "session_api", None), "acceptor", None)
+        if status["state"] == "serving" and acceptor is not None and acceptor.pid is None:
+            return dict(STARTING)
+        return status
+
+    def serving():
+        status = listener_status()
         if status["state"] == "off":
             raise RuntimeError("The Webapp is off. Set webapp.enabled: true in config.yaml and restart the gateway.")
         if status["state"] == "starting":
@@ -481,7 +501,7 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
 
     def webapp_status(params, _peer):
         # Serving only while the bundle is built; the listener serves one as soon as it appears.
-        status = dict(runner.webapp_status)
+        status = dict(listener_status())
         web = getattr(getattr(getattr(runner, "session_api", None), "app", None), "web", None)
         missing = _bundle_missing(web)
         if status["state"] == "serving" and missing:
@@ -561,3 +581,61 @@ def register_control_verbs(runner, home, server=None, *, links_checked: bool | N
 
     server.private_handlers.update({
         "webapp-status": webapp_status, "webapp-launch": webapp_launch, "webapp-sign-out": webapp_sign_out})
+
+
+_OWNER_MARKER = ".webapp-isolated-owner.json"
+
+
+def _read_owner_marker(path: Path) -> dict | None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else None
+    return None
+
+
+def mark_isolated_owner(home: Path) -> tuple[Path, int, int]:
+    """Persist this gateway incarnation's isolated mode so offline updates stay fail-closed."""
+    from gateway.status import get_process_start_time
+
+    pid = os.getpid()
+    ct = get_process_start_time(pid)
+    if ct is None:
+        raise RuntimeError("Cannot read process start time for isolated listener marker")
+    home.mkdir(parents=True, exist_ok=True)
+    path = home / _OWNER_MARKER
+    fd, tmp = tempfile.mkstemp(prefix=f"{_OWNER_MARKER}.", suffix=".tmp", dir=home)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"pid": pid, "ct": ct}, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return path, pid, ct
+
+
+def clear_isolated_owner(marker: tuple[Path, int, int] | None) -> None:
+    if marker is None:
+        return
+    path, pid, ct = marker
+    data = _read_owner_marker(path)
+    if data is not None and data.get("pid") == pid and data.get("ct") == ct:
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
+def has_isolated_owner_marker(home: Path, pid: int) -> bool:
+    from gateway.status import get_process_start_time
+
+    data = _read_owner_marker(home / _OWNER_MARKER)
+    if data is None or data.get("pid") != pid:
+        return False
+    ct = data.get("ct")
+    actual = get_process_start_time(pid)
+    return ct is not None and actual is not None and ct == actual

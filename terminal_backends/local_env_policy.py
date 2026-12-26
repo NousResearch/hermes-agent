@@ -270,7 +270,7 @@ def _home_declared_key_env() -> frozenset:
     """Env names the bound profile's config.yaml points a credential at, upper-folded: pointer
     fields (``key_env``, ``api_key_env``, ``keyEnv``, ... :func:`_config_declared_key_envs`) and
     ``${VAR}`` refs in credential fields (:func:`_config_credential_env_refs`), ``mcp_servers``
-    skipped. A custom endpoint's key lives under a name the operator chose, which neither
+    skipped but for its ``headers``. A custom endpoint's key lives under a name the operator chose, which neither
     ``PROVIDER_REGISTRY`` nor ``OPTIONAL_ENV_VARS`` can know, so it reached terminal children and
     the persisted session snapshot (#147329). Provider tier, not internal: a credentialed child
     still drives the endpoint.
@@ -290,8 +290,7 @@ def _home_declared_key_env() -> frozenset:
     if cached is None or cached[0] is not raw:
         failed = isinstance(raw, FailedConfigRead)
         source = (load_newest_good_backup(get_config_path()) or {}) if failed else raw
-        source = {k: v for k, v in source.items() if k != "mcp_servers"}
-        pointers = _config_declared_key_envs(source)
+        pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
         names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
         templates = frozenset(p for p in pointers if "${" in p)
         if failed and cached is not None:
@@ -535,7 +534,8 @@ def _config_credential_env_refs(node: Any) -> set:
     *node* references as ``${VAR}`` / ``${env:VAR}``, whole-value or embedded
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
-    top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get."""
+    top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get.
+    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
@@ -557,6 +557,11 @@ def _config_credential_env_refs(node: Any) -> set:
     if not isinstance(node, dict):
         return set()
     names = walk({k: v for k, v in node.items() if k != "mcp_servers"})
+    servers = node.get("mcp_servers")
+    for server in servers.values() if isinstance(servers, dict) else ():
+        headers = server.get("headers") if isinstance(server, dict) else None
+        if isinstance(headers, dict):
+            names |= set().union(*(ref_name(v) for v in headers.values() if isinstance(v, str)))
     # ``model.api`` is read as the main model's key (runtime_provider_backends); elsewhere ``api``
     # is a base-URL alias, so only this one site counts.
     model = node.get("model")

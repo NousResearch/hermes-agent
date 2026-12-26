@@ -1,0 +1,22 @@
+name: kyb
+title: KYB (Know Your Business)
+repo: https://github.com/alex09x/kyb
+sha: 2b17090dec83b03ff519833c6a6b7d4ed12df3dd
+subdir: plugins/hermes
+version: "0.4.1"
+description: "Git-backed knowledge base and memory provider powered by KYB (Know Your Business) over direct HTTP using Python's standard library. Each Hermes profile is isolated by default with its own tag and key prefix; sharing one KYB store across profiles requires explicit opt-in (shared: true). Exposes kyb_search, kyb_get, and kyb_remember tools. Disclosure — By default KYB sends nontrivial user prompts as search URL parameters to your configured HTTP or HTTPS server (localhost by default). It also sends explicit lookups and saved notes, which are versioned. Recalled snippets reach your model."
+maintainer: alex09x
+tier: community
+category: memory
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/alex09x/kyb/blob/2b17090dec83b03ff519833c6a6b7d4ed12df3dd/plugins/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Requires a running KYB server (tested with KYB 0.4.1); unreachable servers fail open on prefetch and return structured JSON errors on tool calls.
+  - KYB 0.4.0+ enforces English-only entries on the server.

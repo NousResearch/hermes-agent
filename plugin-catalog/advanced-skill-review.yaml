@@ -1,23 +1,23 @@
 name: advanced-skill-review
 title: Advanced Skill Review by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "bbdc152266506972f3875944af5b7de14d80d04e"
+sha: "295a7d547e5b800eef8b605ec7b4f2393d620f3d"
 subdir: advanced-skill-review
-description: "Advanced plugins by catduckgnaf. Brings each staged skill proposal, and with Advanced Inbox in use each staged memory proposal, to its owner once, explained, and applies the owner's decision with the stock approve or reject path. Decide on the Advanced Inbox page in Hermes Desktop (Approve, Reject, Send back to improve) or from the daily digest on Telegram and Kanban, which can be turned off. A decision is final and never re-asked, routine scanning makes no model calls, and its tools live in their own toolset. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure: reads pending proposals, writes bookkeeping under plugin-data/advanced-skill-review, sends with the public hermes -p <profile> send CLI, asks through Advanced Clarify's clarify_spool.py and posts notices through Advanced Inbox's inbox_spool.py, and creates its own Kanban cards. An approved memory proposal is written by core's own /memory approve path. An explicitly configured apply script can run commands; optional publishing uses git and gh and can sync managed skills. /skill-review from a chat requires the owner_ids setting; the owner's own CLI, TUI and Desktop are also accepted. Imports private Hermes modules hermes_cli.kanban_db, hermes_cli.write_approval_commands, hermes_cli.plugin_choices, tools.memory_tool and tools.fuzzy_match. See the README for settings and migration details."
+description: "Advanced plugins by catduckgnaf. Advanced Inbox offers Retry and Reject only for a recorded failed approval in the active profile with matching proposal content. Sharing an Inbox does not authorize cross-profile decisions. Brings each staged skill proposal, and with Advanced Inbox in use each staged memory proposal, to its owner once, explained, and applies the owner's decision with the stock approve or reject path. Decide on the Advanced Inbox page in Hermes Desktop (Approve, Reject, Send back to improve) or from the daily digest on Telegram and Kanban, which can be turned off. A decision is final and never re-asked, routine scanning makes no model calls, and its tools live in their own toolset. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure — reads pending skill and memory proposals, keeps its records under plugin-data/advanced-skill-review, sends the daily digest with the hermes send command and creates its own Kanban cards. Review and revision cards are assigned to a profile, whose agent then works on them. An optional reviewer profile (off by default) adds a model-written recommendation, and \"Send back to improve\" follows it unless you write your own instruction. Changes to the same skill or memory entry become one decision; if they conflict, choosing one version rejects the versions that do not fit with it. Approved memory changes are written through Hermes' own approval code. Notices go through the active profile's own Advanced Inbox helper, which gets only that profile's home, its name and the Inbox folder override. Questions go through the Advanced Clarify helper, which can come from the root install and gets the gateway's full environment, including its keys. A script you set in apply_script runs on every skill approval or rejection. If this machine keeps managed skill copies in a git checkout, approved skill changes are pushed to a branch and opened as a GitHub pull request with your git and gh login; set publish to off to stop this. Decisions cover the active profile only unless you turn on all_profiles. In chat, /skill-review works only for the user IDs in owner_ids. Uses private Hermes modules that can break on an update."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-skill-review#readme
-version: "1.5.9"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/bbdc152266506972f3875944af5b7de14d80d04e/advanced-skill-review/assets/catalog-banner.png
+version: "1.6.3"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/295a7d547e5b800eef8b605ec7b4f2393d620f3d/advanced-skill-review/assets/catalog-banner.png
 readme: true
 platforms: [linux, macos]
 capabilities:
   provides_tools:
-    - skill_proposal_explain
+  - skill_proposal_explain
   provides_hooks:
-    - transform_tool_result
-    - on_kanban_dispatch_tick
+  - transform_tool_result
+  - on_kanban_dispatch_tick
   provides_middleware: []
   requires_env: []

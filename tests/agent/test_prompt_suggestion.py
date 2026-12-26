@@ -115,6 +115,27 @@ def test_a_provider_that_reports_no_cache_gets_no_request(provider):
     assert take_capture(parent) is None, "the prediction would replay the whole transcript uncached"
 
 
+@pytest.mark.parametrize("base_url", [
+    "http://127.0.0.1:18434/v1", "http://192.168.1.20:8000/v1", "http://ollama:11434/v1",
+])
+def test_a_model_on_a_local_server_gets_no_request(provider, base_url):
+    """A local server answers a conversation from one slot or queue. The prediction would hold it
+    for up to its timeout, and a message sent meanwhile is read again from the start."""
+    parent = _local_parent()
+    parent.base_url = base_url
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is None
+
+
+def test_a_provider_that_declares_its_cache_keeps_the_request_on_a_local_address(provider, monkeypatch):
+    """An external process is addressed locally while the cache behind it is the hosted API's."""
+    monkeypatch.setattr(prompt_suggestion, "declared_cache_spec", lambda provider, base_url="": "anthropic_spec")
+    parent = _local_parent()
+    parent.base_url = "http://127.0.0.1:18434/v1"
+    _run_parent_turn(parent, provider)
+    assert take_capture(parent) is not None
+
+
 def test_a_later_turn_voids_the_earlier_capture(provider):
     parent = _local_parent()
     _run_parent_turn(parent, provider)

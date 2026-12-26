@@ -110,7 +110,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `telegram.extra.allow_cjk_rich_messages` | `false` | Allow rich formatting for Chinese, Japanese and Korean text if your client renders it correctly. |
 | `gateway.restart_loop_guard.window_seconds` | `60` | Minimum window in seconds for grouping consecutive restarts. |
 | `gateway.restart_loop_guard.max_gap_seconds` | `300` | Maximum gap between chained restarts, floored by the window. Repeated restarts can suspend automatic resume, not inbound messages. |
-| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | Minutes of inactivity before an eligible on-demand gateway exits. Nonpositive values use the default. |
+| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | Minutes of inactivity before an eligible on-demand gateway exits. Nonpositive or non-finite values use the default. |
 | `dashboard.compute_host_heartbeat_secs` | `15` | Heartbeat interval in seconds for an isolated dashboard compute process. |
 | `dashboard.compute_host_respawn_max` | `3` | Restart allowance for the isolated compute process. |
 

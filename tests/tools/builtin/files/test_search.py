@@ -247,6 +247,27 @@ def test_repeat_guard_distinguishes_search_result_shapes(tmp_path, monkeypatch, 
     assert search(**change)["already_searched"] == 4
 
 
+@pytest.mark.parametrize("tool", ["search", "read"])
+def test_repeat_guard_does_not_claim_changed_files_are_unchanged(tmp_path, monkeypatch, tool):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "moving.txt"
+    task = f"moving-{tool}"
+    results = []
+    for i in range(1, 5):
+        path.write_text("hit" * i if tool == "search" else "hithithit\n" + "x" * i, encoding="utf-8")
+        raw = (search_tool("hit", path=str(path), task_id=task) if tool == "search"
+               else file_tool.read_file_tool(str(path), limit=1, task_id=task))
+        results.append(_j(raw))
+    assert "hithithit" in json.dumps(results[2])
+    assert "not changed" not in results[2]["_warning"].lower()
+    assert "BLOCKED" in results[3]["error"]
+    assert "not changed" not in results[3]["error"].lower()
+    if tool == "search":
+        assert "requested" in results[2]["_warning"]
+        assert "requested" in results[3]["error"]
+        assert "not run" in results[3]["error"]
+
+
 def test_negative_context_values_share_one_repeat_key(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     path = tmp_path / "sample.txt"

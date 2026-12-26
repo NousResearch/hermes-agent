@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { afterEach, test, vi } from 'vitest'
 
@@ -7,6 +8,25 @@ import { afterEach, test, vi } from 'vitest'
 // source strings or testing a second implementation of the progress client.
 const html = fs.readFileSync(new URL('../../../scripts/desktop-update/ui.html', import.meta.url), 'utf8')
 const windows = []
+
+test.each([false, true])('panel resolves its page with explicit path: %s', explicit => {
+  const script = fs.readFileSync(new URL('../../../scripts/desktop-update/update-panel.js', import.meta.url), 'utf8')
+  const args = ['/tmp/status']
+  if (explicit) args.push('/other/ui.html')
+  const reachedPage = new Error('stop before window creation')
+  let page
+  const context = {
+    ObjC: { import() {}, deepUnwrap: value => value },
+    $: {
+      NSApplication: { sharedApplication: { setActivationPolicy() {} } },
+      NSProcessInfo: { processInfo: { arguments: ['/usr/bin/osascript', '-l', 'JavaScript', '/app dir/update-panel.js', ...args] } },
+      NSURL: { fileURLWithPath(path) { page = path; throw reachedPage } }
+    }
+  }
+  vm.runInNewContext(script, context)
+  assert.throws(() => context.run(args), error => error === reachedPage)
+  assert.equal(page, explicit ? '/other/ui.html' : '/app dir/ui.html')
+})
 
 function openPage(fetch, copy) {
   vi.useFakeTimers()
@@ -50,7 +70,14 @@ test.each(['done', 'manual', 'error'])('renders %s before acknowledging terminal
   await vi.advanceTimersByTimeAsync(1000)
   assert.equal(document.body.className, status === 'error' ? 'error' : 'done')
   assert.notEqual(document.getElementById('title').textContent, 'Updating Hermes')
+  assert.equal(document.getElementById('loader').getAttribute('aria-hidden'), 'true')
+  if (status === 'error') assert.equal(document.defaultView.getComputedStyle(document.querySelector('canvas')).display, 'none')
   assert.deepEqual(requests, ['/progress', `/ack/${receipt}`])
+  if (status === 'done') {
+    await vi.advanceTimersByTimeAsync(2000)
+    assert.equal(document.body.hasAttribute('data-relaunch'), false)
+    assert.match(document.getElementById('line').textContent, /You can close this window/)
+  }
 })
 
 test.each(['disconnect', 'hung', 'hung-body', 'http', 'invalid'])('bounds %s progress failures without inventing an update outcome', async failure => {
@@ -96,17 +123,28 @@ test('continues displaying a healthy long update while progress remains reachabl
   assert.equal(document.getElementById('line').textContent, 'Building Desktop')
 })
 
-test('uses the Windows hand-off copy for the heading and duration', async () => {
+test('keeps the Windows hand-off copy through the running and relaunch states', async () => {
   const translations = JSON.parse(
     fs.readFileSync(new URL('../../../scripts/desktop-update/windows-ui.json', import.meta.url), 'utf8')
   ).ru
   const message = translations.stages['Building the desktop app']
-  const fetch = vi.fn(async () => ({ ok: true, json: async () => ({
-    status: 'running', message, elapsed_seconds: 659
-  }) }))
+  const fetch = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'running', message, elapsed_seconds: 659 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'done' }) })
   const document = openPage(fetch, { locale: 'ru', labels: translations.labels })
+  const title = document.getElementById('title')
+  const line = document.getElementById('line')
   await vi.advanceTimersByTimeAsync(0)
   assert.equal(document.documentElement.lang, 'ru')
-  assert.equal(document.getElementById('title').textContent, 'Обновление Hermes')
-  assert.equal(document.getElementById('line').textContent, `${message}\nПрошло 10 мин 59 с`)
+  assert.equal(title.textContent, 'Обновление Hermes')
+  assert.equal(line.textContent, `${message}\nПрошло 10 мин 59 с`)
+
+  await vi.advanceTimersByTimeAsync(400)
+  assert.equal(document.body.hasAttribute('data-relaunch'), true)
+  assert.equal(title.textContent, 'Обновление завершено')
+  assert.equal(line.textContent, 'Запускаем Hermes…')
+
+  await vi.advanceTimersByTimeAsync(2000)
+  assert.equal(document.body.hasAttribute('data-relaunch'), false)
+  assert.equal(line.textContent, 'Запускаем Hermes…\nЭто окно можно закрыть.')
 })

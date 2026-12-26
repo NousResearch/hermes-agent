@@ -12,7 +12,7 @@ from persistence.sqlite._schema import _parse_schema_columns
 from persistence.sqlite._schema_ddl import SCHEMA_SQL
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
@@ -66,17 +66,17 @@ _CRON_EXECUTION_SQL = (
     f" WHERE target_session_id = s.id AND {_CRON_ADMISSION_SQL} LIMIT 1)")
 
 
-def _compact_session_cols(home) -> str:
+def _compact_session_cols(holder) -> str:
     """``s.``-prefixed SELECT list of every SCHEMA_SQL ``sessions`` column except
-    prompt storage internals (the compact_rows projection)."""
+    prompt storage internals (the compact_rows projection). An optional column the
+    store of a read-only ``holder`` lacks is selected as NULL."""
     from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
-    global _session_compact_cols_sql
-    if _session_compact_cols_sql is None:
-        declared = _parse_schema_columns(SCHEMA_SQL, home)["sessions"]
-        _session_compact_cols_sql = ", ".join(
-            f"s.{name}" for name in declared if name not in _SESSION_COMPACT_EXCLUDED
-        )
-    return _session_compact_cols_sql
+    global _session_compact_col_names
+    if _session_compact_col_names is None:
+        declared = _parse_schema_columns(SCHEMA_SQL, holder.db_path.parent)["sessions"]
+        _session_compact_col_names = tuple(name for name in declared if name not in _SESSION_COMPACT_EXCLUDED)
+    missing = absent_optional_columns(holder, "sessions")
+    return ", ".join(f"NULL AS {name}" if name in missing else f"s.{name}" for name in _session_compact_col_names)
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -178,6 +178,14 @@ def cron_run_identity(holder: StoreHolder, session_id: str) -> Optional[dict[str
     return {"cron_job_id": run[0], "cron_execution_id": run[1]} if run else None
 
 
+def session_last_active(holder: StoreHolder, session_id: str) -> Optional[float]:
+    """The recency a listing row carries as ``last_active``, for one session; None for a missing row."""
+    with holder._read_ctx() as conn:
+        row = conn.execute(
+            f"SELECT {_sql_session_last_active('s')} FROM sessions s WHERE s.id = ?", (session_id,)).fetchone()
+    return row[0] if row else None
+
+
 def _get_session_rich_row(holder: StoreHolder, session_id: str, compact_rows: bool = False) -> Optional[dict[str, Any]]:
     """One session with the ``list_sessions_rich`` enriched columns, or None.
     ``compact_rows=True`` omits the ``system_prompt`` blob. Public alias:
@@ -211,7 +219,7 @@ def _get_session_rich_rows_batch(
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder.db_path.parent) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _compact_session_cols(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )
@@ -248,4 +256,4 @@ _SQLITE_INT_MIN = -(1 << 63)
 _SQLITE_INT_MAX = (1 << 63) - 1
 
 
-_session_compact_cols_sql: Optional[str] = None
+_session_compact_col_names: Optional[tuple[str, ...]] = None

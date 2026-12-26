@@ -28,7 +28,8 @@ def test_official_openai_routes_keep_the_requested_tier(provider, base_url):
     ("gpt-6.1-sol", "openai-api", "https://proxy.test/api.openai.com/v1", None),
     ("gpt-6.1-sol", "openai-api", "https://us.api.openai.com@proxy.test/v1", None),
     ("gpt-6.1-sol", "openai-api", "https://proxy.test/v1", None),
-    ("gpt-6.1-sol", "custom", "https://us.api.openai.com/v1", None),
+    # ``provider: openai`` runs as ``custom`` at OpenAI's host: for tiers it is the direct OpenAI API.
+    ("gpt-6.1-sol", "custom", "https://us.api.openai.com/v1", {"service_tier": "priority"}),
     ("gpt-6.1-sol", "openrouter", "https://us.api.openai.com/v1", None),
     ("gpt-6.1-sol", "bedrock", "https://us.api.openai.com/v1", None),
     ("gpt-5-codex", "openai-api", "https://us.api.openai.com/v1", None),

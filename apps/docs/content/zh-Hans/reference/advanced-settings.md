@@ -110,7 +110,7 @@ hermes config set cron.output_retention 100
 | `telegram.extra.allow_cjk_rich_messages` | `false` | 客户端能正确显示时允许中日韩文本使用富文本格式。 |
 | `gateway.restart_loop_guard.window_seconds` | `60` | 将连续重启计为一组的最小时间窗口（秒）。 |
 | `gateway.restart_loop_guard.max_gap_seconds` | `300` | 连续重启之间的最大间隔（秒），不小于上述窗口。频繁重启可暂停自动恢复，但不阻止接收消息。 |
-| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | 允许按需退出的网关在闲置多少分钟后退出。非正数采用默认值。 |
+| `gateway.scale_to_zero.idle_timeout_minutes` | `2` | 允许按需退出的网关在闲置多少分钟后退出。非正数或非有限值采用默认值。 |
 | `dashboard.compute_host_heartbeat_secs` | `15` | 隔离的仪表盘计算进程的心跳间隔（秒）。 |
 | `dashboard.compute_host_respawn_max` | `3` | 隔离计算进程的重启次数上限。 |
 

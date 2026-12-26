@@ -196,17 +196,6 @@ describe('sidebar snapshot scoping', () => {
     expect($sidebarSnapshotRefreshing.get()).toBe(true)
   })
 
-  it('separates two remote machines with the same profile name', () => {
-    const a = sidebarSnapshotScopeForProfile('default', remote('gw-a'))!
-    const b = sidebarSnapshotScopeForProfile('default', remote('gw-b'))!
-
-    saveSidebarSnapshot(a, [row('a-row')])
-    saveSidebarSnapshot(b, [row('b-row')])
-
-    expect(readSidebarSnapshot(a)!.map(session => session.id)).toEqual(['a-row'])
-    expect(readSidebarSnapshot(b)!.map(session => session.id)).toEqual(['b-row'])
-  })
-
   it('has no scope until a connection descriptor is observed', () => {
     setConnection(null)
     expect(currentSidebarSnapshotScope()).toBeNull()

@@ -143,8 +143,9 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
     from hermes_cli.config_route_guard import drop_carried_route_state
     drop_carried_route_state(existing.get("model"), merged.get("model"), merged)
     deleg = merged.get("delegation")
-    # A keyless delegation.base_url runs on the PARENT's key (_resolve_delegation_credentials), so a drop
-    # there sends the main model's key to the new URL; only a named provider resolves its own key.
+    # A keyless delegation.base_url on the parent's origin runs on the PARENT's key
+    # (_resolve_delegation_credentials), so a drop there sends the main model's key to the new URL; only
+    # a named provider resolves its own key.
     if not (isinstance(deleg, dict) and deleg.get("base_url")
             and str(deleg.get("provider") or "").strip().lower() in ("", "custom", "auto")):
         drop_carried_route_state(existing.get("delegation"), deleg, merged)
@@ -552,7 +553,7 @@ def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, bas
     model and route (``model.context_length`` when it describes this route, else the endpoint's
     per-model, then entry-level, override). Showing another level made the panel display a value
     the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
-    from agent.context_pin import configured_context_length_for_runtime
+    from agent.compaction.context_pin import configured_context_length_for_runtime
     if not model or not base_url:
         return None
     return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)

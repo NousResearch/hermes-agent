@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import threading
@@ -84,7 +85,7 @@ def attempt_action(kind: str, task: Mapping[str, Any]) -> dict[str, Any]:
             "execution_generation": task["execution_generation"]}
 
 
-def _member_activity(task: Mapping[str, Any]) -> dict[str, Any]:
+def _member_activity(task: Mapping[str, Any], owner: str) -> dict[str, Any]:
     identity = task["identity"]
     # The thread and round let a client scope outcomes and the round strip to the discussion that owns the task.
     row = {"member_id": task_member_id(task), "status": str(task["status"]), "thread_id": identity.thread_id}
@@ -92,7 +93,8 @@ def _member_activity(task: Mapping[str, Any]) -> dict[str, Any]:
         row["round_index"] = round_index
     if task.get("started_at") is not None:
         row["started_at"] = task["started_at"]
-    return {**row, **task_progress(identity.room_id, identity.task_id, int(task["execution_generation"]))}
+    return {**row, **task_progress(identity.room_id, identity.task_id, int(task["execution_generation"]),
+                                   owner=owner)}
 
 
 def _discussion_limits(root: Path) -> discussion.DiscussionLimits:
@@ -190,6 +192,8 @@ class HostedRoomService:
         # The room file the in-process route resolves event-bound files from; None for a store with no file.
         self.db_path = store_location(store.scope) if placement == "profile" else hosted_rooms.default_db_path(home)
         self._root = home if self.db_path is None else self.db_path.parent
+        # Which store's tasks this service's member progress belongs to (``hosted_room_member_activity``).
+        self.progress_owner = str(self.db_path) if self.db_path is not None else f"store:{id(self)}"
         self.discussion_limits = _discussion_limits(self.root)
         hosted_rooms.prune_disbanded_rooms(self.store, placement=self.placement)
         self._policy_lock = threading.RLock()
@@ -242,8 +246,9 @@ class HostedRoomService:
             store=self.store, placement=self.placement, rooms=self.bindings, rpc=self.rpc,
             transport_resolver=self._resolve_member_transport, turn_lock=self._turn_lock,
             prepare_room=self._prepare_tracked, publish_terminal=self.publish_terminal,
-            pending_action=self._set_pending_action, task_progress=record_task_progress,
-            retire_task_progress=forget_task_progress,
+            pending_action=self._set_pending_action,
+            task_progress=functools.partial(record_task_progress, owner=self.progress_owner),
+            retire_task_progress=functools.partial(forget_task_progress, owner=self.progress_owner),
             remote_member=self._member_is_peer, confirm_deferred_stop=self._stop_deferred_peer,
             maintain=self._maintain,
             poll_interval_seconds=_HOSTED_ROOM_IDLE_FALLBACK_SECONDS,
@@ -253,7 +258,8 @@ class HostedRoomService:
             _live_services.add(self)
 
     def _make_rpc(self, server):
-        return HostedRoomServerRPC(server, db_path=self.db_path, root=self._root, placement=self.placement)
+        return HostedRoomServerRPC(server, db_path=self.db_path, root=self._root, placement=self.placement,
+                                   progress_owner=self.progress_owner)
 
     def _load_stored_links(self) -> None:
         """Rehydrate persisted peer routes; collect per-link errors into one string."""
@@ -943,7 +949,8 @@ class HostedRoomService:
     def publish_terminal(self, binding: HostedRoomBinding, task: Mapping[str, Any]) -> None:
         # A deferred peer still owns this generation; Retry resumes its existing run.
         if task["status"] != "deferred" or not self._member_is_peer(binding.room_id, task_member_id(task)):
-            forget_task_progress(binding.room_id, task["identity"].task_id, int(task["execution_generation"]))
+            forget_task_progress(binding.room_id, task["identity"].task_id, int(task["execution_generation"]),
+                                 owner=self.progress_owner)
         self._prepare_tracked(binding)
         self.runtime.wakeup()
 
@@ -1091,6 +1098,8 @@ class HostedRoomService:
         # turn its gateway has not confirmed stopped holds it until confirmed or Discarded.
         if require_acknowledged and (pending or unconfirmed):
             raise self._stop_pending_refusal(room_id, unconfirmed) or RoomStopPendingError(
+                f"{task_member_id(unconfirmed[0])}'s turn is still stopping; press Stop again, "
+                "then delete." if unconfirmed else
                 "Group chat work is still stopping; retry deletion after Stop completes.")
         self.runtime.wakeup()
         return len(tasks) - len(unconfirmed)
@@ -1299,9 +1308,11 @@ class HostedRoomService:
             # peer confirms the same attempt is running. Project that observation as live work.
             recovered_active = (task["status"] == "indeterminate"
                 and self._member_is_peer(room_id, task_member_id(task))
-                and task_is_active(room_id, task["identity"].task_id, int(task["execution_generation"])))
+                and task_is_active(room_id, task["identity"].task_id, int(task["execution_generation"]),
+                                   owner=self.progress_owner))
             if task["status"] in _LIVE_STATUSES or recovered_active:
-                member_activity.append(_member_activity({**task, "status": "running"} if recovered_active else task))
+                member_activity.append(_member_activity(
+                    {**task, "status": "running"} if recovered_active else task, self.progress_owner))
         return {
             "running": runtime["running"], "working": bool(member_activity),
             "blocked": room_id in runtime["blocked_rooms"]

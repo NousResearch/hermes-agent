@@ -22,6 +22,7 @@ def _send_media_via_adapter(
     from gateway.platforms.base import (
         BasePlatformAdapter, should_send_media_as_audio, validate_media_delivery_path)
     from agent.async_utils import safe_schedule_threadsafe
+    from gateway.platforms.docker_media_paths import send_pinned_media
     job_ref = {"id": job.get("id", "?")}
     errors: list = []
     requested = [(str(p), v) for p, v in (media_files or [])]
@@ -52,8 +53,8 @@ def _send_media_via_adapter(
             # transcodes non-Opus only when it is set), matching the gateway dispatch
             # in BasePlatformAdapter._send_one.
             extra = {"is_voice": _is_voice} if method == "send_voice" else {}
-            coro = getattr(adapter, method)(
-                chat_id=chat_id, metadata=metadata, **{path_kw: media_path}, **extra)
+            coro = send_pinned_media(getattr(adapter, method), (media_path, _is_voice), path_kw,
+                                     chat_id=chat_id, metadata=metadata, **extra)
             future = safe_schedule_threadsafe(coro, loop)
             if future is None:
                 _note_target_error(

@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { payloadCopiesRoot } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { guardLinuxAppImageLaunch, type LinuxAppImageGuardDeps } from './linux-appimage-guard'
 const tempDirs: string[] = []
@@ -41,6 +42,14 @@ function makeStableStamp(tag = 'v0.25.0'): InstallStamp {
   }
 }
 
+const compatOk: LinuxAppImageGuardDeps['checkStateCompat'] = async () => ({
+  ok: true,
+  status: 'compatible',
+  targetVersion: '0.25.0',
+  profilesChecked: 1,
+  reason: 'compatible'
+})
+
 function makeDeps(overrides: Partial<LinuxAppImageGuardDeps> = {}) {
   const homeDir = makeTempDir()
   const appImagePath = path.join(homeDir, 'Downloads', 'HermesBundled-0.25.0-linux-x86_64.AppImage')
@@ -61,6 +70,13 @@ function makeDeps(overrides: Partial<LinuxAppImageGuardDeps> = {}) {
     env: { APPDIR: appDir, APPIMAGE: appImagePath },
     argv: ['hermes-desktop'],
     runningBuildKey: '0.25.0-newbuild',
+    checkStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.25.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     log: line => logs.push(line),
     ...overrides
   }
@@ -131,6 +147,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       isSecondaryHandoff: true,
       prepareNewPayload,
       stopInstalledApp: async () => ({ stopped: false, error: 'still running' }),
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(attempt1).toEqual({
@@ -158,6 +175,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       prepareNewPayload,
       stopInstalledApp: async () => ({ stopped: true }),
       relaunchTarget: target => relaunched.push(target),
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(attempt2).toEqual({ action: 'relaunching', target: installedAppImage, upgraded: true })
@@ -177,6 +195,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: installedAppImage },
       argv: ['hermes-desktop'],
       runningBuildKey: '0.25.0-new',
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(attempt3).toEqual({ action: 'continue', reason: 'already-active' })
@@ -310,6 +329,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       runningBuildKey: '0.25.0-new',
       prepareNewPayload,
       stopInstalledApp: async () => ({ stopped: false, busy: true }),
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(primaryAttempt).toEqual({
@@ -338,6 +358,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       prepareNewPayload,
       stopInstalledApp: async () => ({ stopped: true }),
       relaunchTarget: target => relaunched.push(target),
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(retryAttempt).toEqual({ action: 'relaunching', target: installedAppImage, upgraded: true })
@@ -365,6 +386,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       argv: ['hermes-desktop'],
       runningBuildKey: '0.25.0-new',
       updateCompletedAppImagePath: async () => false,
+      checkStateCompat: compatOk,
       log: line => logs.push(line)
     })
     expect(adoptFail).toEqual({
@@ -386,6 +408,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       env: { APPDIR: '/tmp/.mount_Hermes25', APPIMAGE: movedPath },
       argv: ['hermes-desktop'],
       runningBuildKey: '0.25.0-new',
+      checkStateCompat: compatOk,
       log: () => undefined
     })
     expect(adoptOk).toEqual({ action: 'continue', reason: 'no-existing-bundle' })
@@ -488,6 +511,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
         refreshCliLinks: vi.fn(),
         refreshGatewayService: realRefreshGateway,
         pruneStalePayloads: prune1,
+        checkStateCompat: compatOk,
         log: () => undefined
       })
       expect(attempt1).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
@@ -521,6 +545,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
         refreshCliLinks: vi.fn(),
         refreshGatewayService: realRefreshGateway,
         pruneStalePayloads: prune2,
+        checkStateCompat: compatOk,
         log: () => undefined
       })
       expect(attempt2).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
@@ -553,6 +578,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
         refreshCliLinks: refreshCli3,
         refreshGatewayService: realRefreshGateway,
         pruneStalePayloads: prune3,
+        checkStateCompat: compatOk,
         log: () => undefined
       })
       expect(attempt3).toEqual({ action: 'continue', reason: 'upgraded' })
@@ -567,5 +593,124 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     } finally {
       writeSpy.mockRestore()
     }
+  })
+
+  it('blocks stagedUpgrade sole-install adoption when saved-state compatibility fails, keeping staged marker and service untouched', async () => {
+    const homeDir = makeTempDir()
+    const env = {
+      APPDIR: '/tmp/.mount_Hermes25',
+      APPIMAGE: path.join(homeDir, 'Apps', 'Hermes-0.25.0.AppImage'),
+      XDG_DATA_HOME: path.join(homeDir, '.local', 'share')
+    }
+    const buildDir = path.join(payloadCopiesRoot(env, homeDir), '0.25.0-staged')
+    const payloadRoot = path.join(buildDir, 'agent-payload')
+    fs.mkdirSync(payloadRoot, { recursive: true })
+    const markerPath = path.join(buildDir, 'complete.json')
+    fs.writeFileSync(
+      markerPath,
+      JSON.stringify({
+        key: '0.25.0-staged',
+        version: '0.25.0',
+        appImagePath: env.APPIMAGE,
+        channel: 'stable',
+        staged: true,
+        stagedUpgrade: { previousBuildKey: '0.24.0-old', previousPayloadDir: '/old/payload' }
+      })
+    )
+    const refreshCli = vi.fn()
+    const refreshGateway = vi.fn()
+    const prune = vi.fn()
+    const checkStateCompat = vi.fn(async () => ({
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_upgrade',
+      reason: 'default (incompatible_upgrade: retired)',
+      explanation: { message: 'Hermes kept your install', detail: 'detail' },
+      blockedProfiles: []
+    }))
+
+    const result = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })) },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env,
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-staged',
+      refreshCliLinks: refreshCli,
+      refreshGatewayService: refreshGateway,
+      pruneStalePayloads: prune,
+      checkStateCompat,
+      log: () => undefined
+    })
+
+    expect(result).toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(checkStateCompat).toHaveBeenCalledWith(payloadRoot)
+    expect(refreshCli).not.toHaveBeenCalled()
+    expect(refreshGateway).not.toHaveBeenCalled()
+    expect(prune).not.toHaveBeenCalled()
+    expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).staged).toBe(true)
+  })
+
+  it('blocks staged-only sole-install adoption even without stagedUpgrade metadata', async () => {
+    const homeDir = makeTempDir()
+    const env = {
+      APPDIR: '/tmp/.mount_Hermes25',
+      APPIMAGE: path.join(homeDir, 'Apps', 'Hermes-0.25.0.AppImage'),
+      XDG_DATA_HOME: path.join(homeDir, '.local', 'share')
+    }
+    const buildDir = path.join(payloadCopiesRoot(env, homeDir), '0.25.0-staged-only')
+    const payloadRoot = path.join(buildDir, 'agent-payload')
+    fs.mkdirSync(payloadRoot, { recursive: true })
+    const markerPath = path.join(buildDir, 'complete.json')
+    fs.writeFileSync(
+      markerPath,
+      JSON.stringify({
+        key: '0.25.0-staged-only',
+        version: '0.25.0',
+        appImagePath: env.APPIMAGE,
+        channel: 'stable',
+        staged: true
+      })
+    )
+    const checkStateCompat = vi.fn(async () => ({
+      ok: false as const,
+      stopClass: 'state_compat_unverified' as const,
+      status: 'unverified',
+      reason: 'cannot verify',
+      explanation: { message: 'Hermes kept your install', detail: 'detail' },
+      blockedProfiles: []
+    }))
+
+    const result = await guardLinuxAppImageLaunch({
+      // Quit. The first button, Try again, runs the check again.
+      dialog: { showMessageBox: vi.fn(async () => ({ response: 1, checkboxChecked: false })) },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp('v0.25.0'),
+      execPath: '/tmp/.mount_Hermes25/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env,
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-staged-only',
+      checkStateCompat,
+      log: () => undefined
+    })
+
+    expect(result).toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(checkStateCompat).toHaveBeenCalledExactlyOnceWith(payloadRoot)
+    expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).staged).toBe(true)
   })
 })

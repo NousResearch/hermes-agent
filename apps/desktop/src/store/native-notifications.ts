@@ -322,7 +322,12 @@ export function readHostNotifySupport(): Promise<void> | undefined {
     const created = { known: Promise.resolve(), supported: false }
     created.known = (bridge.notifySupported?.() ?? Promise.resolve(false)).then(
       supported => void (created.supported = supported === true),
-      () => undefined
+      () => {
+        // Allow retry on transient IPC rejection instead of latching false for the window's lifetime.
+        if (hostNotifySupport.get(bridge) === created) {
+          hostNotifySupport.delete(bridge)
+        }
+      }
     )
     hostNotifySupport.set(bridge, (entry = created))
   }

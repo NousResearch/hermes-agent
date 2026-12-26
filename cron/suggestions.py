@@ -3,7 +3,7 @@
 A suggestion is a ready-to-run cron job spec the user accepts (creates the real job) or dismisses
 (latched by ``dedup_key`` so it is never re-offered). Every proposal flows through here regardless
 of source: ``catalog`` (curated starters), ``blueprint`` (skill ``blueprint:`` blocks, see
-``cron/skill_blueprints.py``), ``usage`` (self-improvement review), ``integration`` (connected account).
+``cron/skill_blueprints.py``), ``usage`` (a finished task, ``cron/routine_offer.py``), ``integration`` (connected account).
 Accepting calls ``cron.jobs.create_job`` with the stored ``job_spec`` — no second job engine;
 nothing auto-creates (consent-first). Storage mirrors ``cron/jobs.py`` (atomic replace, 0600).
 """
@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from hermes_cli.config import FailedConfigRead, load_config_readonly
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 from utils import atomic_json_write
@@ -90,17 +91,46 @@ def list_pending() -> list[dict[str, Any]]:
     return _pending(load_suggestions())
 
 
+_PROACTIVE_OFF = frozenset({"off", "false", "0", "no"})
+_PROACTIVE_ON = frozenset({"on", "true", "1", "yes"})
+
+
+def suggestion_policy() -> str:
+    """The current profile's ``cron.proactive`` as ``on`` / ``off`` / ``unavailable``.
+
+    Unset means on (the default). A value that is neither on nor off (or a ``cron`` key that is not a
+    mapping) is ``unavailable``: nothing proactive is offered until it resolves. So is a config.yaml that
+    cannot be read with no last good copy to fall back on: its defaults are no answer from the user."""
+    config = load_config_readonly()
+    if isinstance(config, FailedConfigRead) and getattr(config, "fallback", None) == "defaults":
+        return "unavailable"
+    cron_cfg = config.get("cron")
+    if cron_cfg is None:
+        return "on"
+    if not isinstance(cron_cfg, dict):
+        return "unavailable"
+    value = cron_cfg.get("proactive")
+    value = "on" if value is None else str(value).strip().lower()
+    return "off" if value in _PROACTIVE_OFF else "on" if value in _PROACTIVE_ON else "unavailable"
+
+
 def add_suggestion(
     *, title: str, description: str, source: str, job_spec: dict[str, Any], dedup_key: str,
+    requested: bool = False,
 ) -> Optional[dict[str, Any]]:
     """Register a pending suggestion. Returns the record, or None when skipped: the same
-    ``dedup_key`` was already decided on or is still pending (never re-offer, never duplicate), or
-    the pending list is full (``MAX_PENDING``). ``job_spec`` is passed straight to
+    ``dedup_key`` was already decided on or is still pending (never re-offer, never duplicate), the
+    pending list is full (``MAX_PENDING``), or it was not ``requested`` by the user and the profile
+    being written to is not ``on`` (:func:`suggestion_policy`, read here at the write so an allow
+    seen under another profile never lands in this one). ``job_spec`` is passed straight to
     ``cron.jobs.create_job`` on accept."""
     if source not in VALID_SOURCES:
         raise ValueError(f"unknown suggestion source: {source!r}")
     if not title.strip() or not dedup_key.strip():
         raise ValueError("title and dedup_key are required")
+    if not requested and (policy := suggestion_policy()) != "on":
+        logger.info("Suggestion %r not offered: cron.proactive is %s for this profile", title, policy)
+        return None
 
     with _suggestions_lock:
         suggestions = _load_raw().get("suggestions", [])
@@ -127,6 +157,19 @@ def add_suggestion(
         suggestions.append(record)
         _save_raw(suggestions)
         return record
+
+
+def record_answer(*, title: str, description: str, source: str, dedup_key: str, accepted: bool) -> None:
+    """Latch an offer that was shown and answered elsewhere (a card at the end of a turn): it never waits in
+    the pending list, and its ``dedup_key`` is spent like any accepted or dismissed one."""
+    with _suggestions_lock:
+        now = _hermes_now().isoformat()
+        suggestions = [s for s in _load_raw().get("suggestions", []) if s.get("dedup_key") != dedup_key]
+        suggestions.append({
+            "id": uuid.uuid4().hex[:12], "title": title.strip(), "description": description.strip(),
+            "source": source, "job_spec": {}, "dedup_key": dedup_key,
+            "status": _STATUS_ACCEPTED if accepted else _STATUS_DISMISSED, "created_at": now, "resolved_at": now})
+        _save_raw(suggestions)
 
 
 def get_suggestion(ref: str) -> Optional[dict[str, Any]]:

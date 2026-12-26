@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 
-import { MarkdownPreview } from '@/app/chat/right-rail/preview-file'
+import { MarkdownPreview, PreviewSelectAllScroller } from '@/app/chat/right-rail/preview-file'
 import { Button } from '@/components/ui/button'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PathText } from '@/components/ui/path-text'
@@ -118,7 +118,9 @@ export function MarkdownPreviewView({
         </div>
       </div>
 
-      <div className="library-markdown-stage">
+      {/* The stage owns ⌘A for both modes: its padding and min-height sit
+          outside the content, so a click there must still scope select-all. */}
+      <PreviewSelectAllScroller className="library-markdown-stage">
         {state.loading ? (
           <div aria-busy="true" className="library-markdown-skeleton" role="status">
             <Skeleton className="h-5 w-2/5" />
@@ -147,7 +149,7 @@ export function MarkdownPreviewView({
             <code>{state.text}</code>
           </pre>
         )}
-      </div>
+      </PreviewSelectAllScroller>
 
       <div className="library-preview-meta">
         <dl>

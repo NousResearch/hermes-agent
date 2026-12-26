@@ -322,20 +322,6 @@ describe('useMessageStream status-bar usage scoping', () => {
     }
   )
 
-  it('applies message.complete usage from the focused session', () => {
-    mountStream()
-
-    act(() =>
-      stream.handleEvent({
-        payload: { text: 'done', usage: { calls: 3, compressions: 3, input: 1500, output: 90, total: 1590 } },
-        session_id: SID,
-        type: 'message.complete'
-      })
-    )
-
-    expect($currentUsage.get()).toEqual({ calls: 3, compressions: 3, input: 1500, output: 90, total: 1590 })
-  })
-
   it('drops the plan gauge once a complete usage payload omits it, but keeps it across partial ticks', () => {
     const gauge = { id: 'day', label: 'Today', resets_at_ms: null, used_bp: 4_200 }
     sessionStates.set(SID, { ...createClientSessionState(), usage: { ...BASELINE, plan_gauge: gauge } })

@@ -43,6 +43,21 @@ def _mk_compressor(**overrides):
     return c
 
 
+@pytest.mark.parametrize("previous", [None, "Earlier summary"])
+@pytest.mark.parametrize("lean", [True, False])
+@pytest.mark.parametrize("size", [500, 60_000])
+def test_session_log_shares_the_summary_target(previous, lean, size):
+    c = _mk_compressor(tail_mode="lean" if lean else "legacy")
+    c._previous_summary = previous
+    turns = [{"role": "user", "content": "Keep issue #12345. " * size}]
+    budget = c._compute_summary_budget(turns)
+    prompt = c._build_summary_prompt("turns", budget, None, "", True)[0]["content"]
+    assert f"Target ~{budget} tokens" in prompt
+    assert (_LEAN_SESSION_LOG_HEADING in prompt) is lean
+    if lean:
+        assert f"up to ~{budget // 3} tokens" in prompt
+
+
 def _llm_response(text):
     resp = MagicMock()
     resp.choices = [MagicMock()]
@@ -100,16 +115,6 @@ class TestLeanSingleAuxiliaryCall:
         assert summary is not None
         # THE contract: one auxiliary request per compaction attempt, total.
         assert main_call.call_count + aux_call.call_count == 1
-
-    def test_session_log_heading_lands_in_summary(self):
-        c = _mk_compressor()
-        turns = _big_region(n_rounds=5)
-        with patch(
-            "agent.context_compressor.call_llm",
-            return_value=_llm_response(SUMMARY_BODY),
-        ):
-            summary = c._generate_summary(turns)
-        assert _LEAN_SESSION_LOG_HEADING in summary
 
 
     def test_anchor_index_and_recovery_footer_present(self):

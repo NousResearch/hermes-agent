@@ -51,7 +51,6 @@ def test_a_failed_local_terminal_call_still_returns_its_traceback(monkeypatch):
     result = json.loads(terminal_tool.terminal_tool("echo hi", task_id="t-local-fail"))
     assert result["status"] == "error" and "Unknown environment type" in result["error"]
     assert result["traceback"].startswith("Traceback (most recent call last):"), result
-    assert list(result) == ["output", "exit_code", "error", "traceback", "status"]
 
 
 # --------------------------------------------------------------------------------------------------

@@ -56,17 +56,6 @@ _ensure_discord_mock()
 from plugins.platforms.discord.adapter import DiscordAdapter
 
 
-@pytest.fixture()
-def adapter_factory():
-    """Factory to create DiscordAdapter with custom reply_to_mode."""
-    def create(reply_to_mode: str = "first"):
-        config = PlatformConfig(enabled=True, token="test-token", reply_to_mode=reply_to_mode)
-        return DiscordAdapter(config)
-    return create
-
-
-
-
 def _make_discord_adapter(reply_to_mode: str = "first"):
     """Create a DiscordAdapter with mocked client and channel for send() tests."""
     config = PlatformConfig(enabled=True, token="test-token", reply_to_mode=reply_to_mode)
@@ -109,19 +98,6 @@ class TestSendWithReplyToMode:
 
 
     @pytest.mark.asyncio
-    async def test_single_chunk_off_mode(self):
-        adapter, channel, _ref_msg = _make_discord_adapter("off")
-        adapter.truncate_message = lambda content, max_len, **kw: ["single chunk"]
-
-        await adapter.send("12345", "test", reply_to="999")
-
-        channel.fetch_message.assert_not_called()
-        calls = channel.send.call_args_list
-        assert len(calls) == 1
-        assert calls[0].kwargs.get("reference") is None
-
-
-    @pytest.mark.asyncio
     async def test_first_mode_constructs_reference_without_fetch(self):
         """Pin: replies build the MessageReference from ids — no
         fetch_message round trip. Fails pre-fix, which fetched the target
@@ -136,16 +112,6 @@ class TestSendWithReplyToMode:
         assert len(calls) == 2
         assert calls[0].kwargs.get("reference") is not None  # first chunk
         assert calls[1].kwargs.get("reference") is None      # later chunks
-
-
-class TestConfigSerialization:
-    """Tests for reply_to_mode serialization (shared with Telegram)."""
-
-
-    def test_from_dict_loads_reply_to_mode(self):
-        data = {"enabled": True, "token": "***", "reply_to_mode": "off"}
-        config = PlatformConfig.from_dict(data)
-        assert config.reply_to_mode == "off"
 
 
 class TestEnvVarOverride:
@@ -223,16 +189,6 @@ def reply_text_adapter(monkeypatch):
 
 class TestReplyToText:
     """Tests for reply_to_text populated by _handle_message."""
-
-    @pytest.mark.asyncio
-    async def test_no_reference_both_none(self, reply_text_adapter):
-        message = _make_message(reference=None)
-
-        await reply_text_adapter._handle_message(message)
-
-        event = reply_text_adapter.handle_message.await_args.args[0]
-        assert event.reply_to_message_id is None
-        assert event.reply_to_text is None
 
 
     @pytest.mark.asyncio

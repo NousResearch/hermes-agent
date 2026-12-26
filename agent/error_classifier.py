@@ -1502,7 +1502,7 @@ def _usage_window_display_message(body: Any) -> str:
 def _has_large_inline_image(content: Any) -> bool:
     """True when a rejected ``content`` list carries a ``data:image/`` part the shrink pass would rewrite
     (over ``conversation_compression_image_shrink._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
-    from agent.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
+    from agent.compaction.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
 
     for part in content if isinstance(content, list) else ():
         image = part.get("image_url") if isinstance(part, dict) else None

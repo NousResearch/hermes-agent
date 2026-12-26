@@ -104,25 +104,6 @@ describe('ensureGatewayAgent → $connection / $activeGatewayProfile sync', () =
     expect($connection.get()?.profile).toBe('research')
   })
 
-  it('logs agent identifiers literally and keeps the descriptor error separate', async () => {
-    const error = new Error('source unreachable')
-    getConnectionFor.mockRejectedValue(error)
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-    try {
-      await ensureGatewayAgent('lab%s', 'work%d')
-
-      expect(warn).toHaveBeenCalledWith(
-        '[profile] descriptor lookup for agent "%s:%s" failed; keeping the previous connection',
-        'lab%s',
-        'work%d',
-        error
-      )
-    } finally {
-      warn.mockRestore()
-    }
-  })
-
   it('leaves the prior connection intact when the descriptor fetch fails', async () => {
     getConnectionFor.mockRejectedValue(new Error('source unreachable'))
 

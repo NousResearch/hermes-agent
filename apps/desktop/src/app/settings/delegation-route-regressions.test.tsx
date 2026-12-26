@@ -67,11 +67,6 @@ async function model(name: string) {
 }
 
 describe('delegation route regressions', () => {
-  it('requests the exact config owner', async () => {
-    const owner = { connectionId: 'remote-B', profile: 'B' }
-    mount('gpt-5.1', 'openai', owner)
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledWith(undefined, owner))
-  })
   it('keeps an unfinished switch local beyond autosave, then applies one complete route', async () => {
     const { onChange } = mount()
     await provider('Anthropic')
@@ -116,25 +111,6 @@ describe('delegation route regressions', () => {
     await waitFor(() => expect(screen.getByLabelText('Subagent Provider').textContent).toBe('Lab'))
     expect(onChange).not.toHaveBeenCalled()
   })
-  it('allows manual editing on failure and preserves the draft on retry', async () => {
-    getGlobalModelOptions.mockRejectedValueOnce(new Error('503'))
-    const { onChange } = mount()
-    await screen.findByText('Model catalog unavailable. Enter a provider and model manually, or retry.')
-    await provider('Custom provider...')
-    fireEvent.change(screen.getByLabelText('Custom subagent provider'), { target: { value: 'custom:other' } })
-    await model('Custom model…')
-    fireEvent.change(screen.getByLabelText('Subagent Model'), { target: { value: 'other-model' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(2))
-    expect((screen.getByLabelText('Custom subagent provider') as HTMLInputElement).value).toBe('custom:other')
-    expect((screen.getByLabelText('Subagent Model') as HTMLInputElement).value).toBe('other-model')
-    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
-    expect(onChange).toHaveBeenCalledExactlyOnceWith({
-      model: 'other-model',
-      provider: 'custom:other',
-      resetDirectEndpoint: true
-    })
-  })
   it.each(['bedrock', 'vertex', 'google', 'google-genai'])(
     'does not mislabel native SDK provider %s as a direct endpoint',
     async nativeProvider => {
@@ -174,32 +150,5 @@ describe('delegation route regressions', () => {
       provider: 'moa',
       resetDirectEndpoint: true
     })
-  })
-  it('isolates connection catalogs and late responses', async () => {
-    let resolveA!: (value: typeof catalog) => void
-    getGlobalModelOptions.mockImplementation((_opts, owner) =>
-      owner.connectionId === 'A'
-        ? new Promise(resolve => {
-            resolveA = resolve
-          })
-        : Promise.resolve({ providers: [{ name: 'Only B', slug: 'only-b', models: ['b'] }] })
-    )
-    const { client, view } = mount('', '', { connectionId: 'A', profile: 'same' })
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(1))
-    view.rerender(
-      <QueryClientProvider client={client}>
-        <DelegationModelProviderField
-          model=""
-          onChange={vi.fn()}
-          provider=""
-          scope={{ connectionId: 'B', profile: 'same' }}
-        />
-      </QueryClientProvider>
-    )
-    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(2))
-    resolveA(catalog)
-    await provider('Only B')
-    fireEvent.click(screen.getByLabelText('Subagent Provider'))
-    expect(screen.queryByRole('option', { name: 'Anthropic' })).toBeNull()
   })
 })

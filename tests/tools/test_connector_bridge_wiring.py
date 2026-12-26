@@ -10,7 +10,8 @@ import logging
 import pytest
 
 from agent.tool_dispatch_helpers import _peel_bridge_call
-from tools.connectors.gateway.bridge import ConnectorLeg, connector_describe
+from tools.connectors.gateway.bridge import ConnectorLeg, connector_describe, connector_search_hits
+from tools.connectors.gateway.config import set_connector_allowed
 from tools.connectors.gateway.errors import GatewayAuthError
 from tools.deferral import (
     CONNECTOR_BATCH_SENTINEL,
@@ -20,7 +21,7 @@ from tools.deferral import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from session_rules.recovery import normalize_tool_call_entries
+from session_rules.tool_call_entries import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):
@@ -379,6 +380,86 @@ def test_search_drops_remote_group_with_mismatched_use_case_echo():
         )
     )
     assert not any(m.startswith("connectors__") for m in out["results"][0]["matches"])
+
+
+def _search_reply(monkeypatch, queries, body, defs=None):
+    """One dispatched search over the real client; only its transport and the metric sink are fakes."""
+    from hermes_cli.observability import shared_metrics_events
+
+    class Transport:
+        def request(self, method, url, **kwargs):
+            return _FakeResponse(body)
+
+    outcomes = []
+    monkeypatch.setattr(shared_metrics_events, "record_tool_search", lambda **row: outcomes.append(row["outcome"]))
+    out = json.loads(dispatch_tool_search(
+        {"queries": queries}, current_tool_defs=defs or _local_defs(),
+        connector_search=lambda q: connector_search_hits(
+            q, availability=lambda: True, client_factory=_recording_client_factory(Transport()))))
+    return out["results"], outcomes
+
+
+def _gmail_schemas():
+    return {"GMAIL_SEND_EMAIL": {"connector": "gmail", "tool": "GMAIL_SEND_EMAIL", "description": "Send an email"}}
+
+
+@pytest.mark.parametrize("group, schemas_key, outcome, degraded, metric", [
+    ({"useCase": "send mail", "tools": []}, "schemas", "none", None, "no_hits"),
+    ({"useCase": "send mail", "tools": ["GMAIL_SEND_EMAIL"]}, "definitions", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "send mail", "primaryTools": ["GMAIL_SEND_EMAIL"]}, "schemas", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "read mail", "tools": ["GMAIL_SEND_EMAIL"]}, "schemas", "partial", ["connectors"],
+     "connector_unavailable"),
+    ({"useCase": "\u0085send mail", "tools": []}, "schemas", "partial", ["connectors"], "connector_unavailable"),
+], ids=["empty", "schemas-renamed", "tools-renamed", "other-query", "distinct-control-character"])
+def test_an_unreadable_hosted_reply_is_not_reported_as_no_match(
+        monkeypatch, group, schemas_key, outcome, degraded, metric):
+    set_connector_allowed("slack", False)  # An app turned off for this agent sends every reply through its filter.
+    body = {"results": [{"index": 1, **group}], schemas_key: _gmail_schemas()}
+    (record,), outcomes = _search_reply(monkeypatch, ["send mail"], body)
+    assert (record["outcome"], record.get("degraded"), record["matches"]) == (outcome, degraded, [])
+    assert outcomes == [metric]
+
+
+def test_a_missing_definition_marks_only_its_own_query_and_keeps_every_usable_hit(monkeypatch):
+    from tools.registry import registry
+
+    defs, names = _registered_local_defs()
+    queries = ["archive project", "\ufeffsend mail", "both mail tools", "zebra"]
+    other_tool = {"connector": "gmail", "tool": "GMAIL_TRASH_EMAIL", "description": "Trash an email"}
+    body = {"schemas": {**_gmail_schemas(), "GMAIL_READ_EMAIL": other_tool}, "futureField": 1, "results": [
+        {"index": 9, "useCase": queries[0], "tools": ["GMAIL_GONE"]},
+        {"index": 9, "useCase": "send mail", "tools": ["GMAIL_SEND_EMAIL"], "relatedTools": ["GMAIL_GONE"], "new": {}},
+        {"index": 9, "useCase": queries[2], "tools": ["GMAIL_READ_EMAIL", "GMAIL_SEND_EMAIL"]},
+        {"index": 9, "useCase": queries[3], "tools": []}]}
+    try:
+        records, outcomes = _search_reply(monkeypatch, queries, body, defs)
+    finally:
+        for name in names:
+            registry.deregister(name)
+    mail = "connectors__gmail__SEND_EMAIL"
+    assert [(r["outcome"], r["matches"], r.get("degraded")) for r in records] == [
+        ("found", ["mcp__tracker__archive_project"], ["connectors"]),
+        ("found", [mail], None), ("found", [mail], ["connectors"]), ("none", [], None)]
+    assert outcomes == ["hits"]
+
+
+_CALENDAR_GROUP = {"index": 1, "useCase": "read calendar", "tools": []}
+_MAIL_GROUP = {"index": 2, "tools": ["GMAIL_SEND_EMAIL"]}
+
+
+@pytest.mark.parametrize("groups, calendar", [
+    ([_MAIL_GROUP], ("partial", ["connectors"])),
+    ([_MAIL_GROUP, _CALENDAR_GROUP], ("partial", ["connectors"])),
+    ([_CALENDAR_GROUP, {**_MAIL_GROUP, "useCase": ""}], ("none", None)),
+    ([_CALENDAR_GROUP, {**_MAIL_GROUP, "useCase": None}], ("partial", ["connectors"])),
+], ids=["group-missing", "sibling-out-of-place", "blank-echo", "null-echo"])
+def test_a_group_that_does_not_name_its_query_is_not_guessed_onto_one(monkeypatch, groups, calendar):
+    body = {"results": groups, "schemas": _gmail_schemas()}
+    records, outcomes = _search_reply(monkeypatch, ["read calendar", "send mail"], body)
+    assert [(r["outcome"], r.get("degraded")) for r in records] == [calendar, ("partial", ["connectors"])]
+    assert not any(r["matches"] for r in records) and outcomes == ["connector_unavailable"]
 
 
 def test_search_keeps_local_results_and_names_the_hosted_failure():

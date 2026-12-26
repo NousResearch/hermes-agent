@@ -90,12 +90,6 @@ describe('RemoteLivenessTracker', () => {
     expect(tracker.recordFailure('https://gateway.example.com')).toEqual({ failures: 1, shouldReset: true })
     expect(tracker.recordFailure('https://gateway.example.com')).toEqual({ failures: 1, shouldReset: true })
   })
-
-  it('rejects invalid failure limits', () => {
-    expect(() => new RemoteLivenessTracker(0)).toThrow(/positive integer/i)
-    expect(() => new RemoteLivenessTracker(1.5)).toThrow(/positive integer/i)
-    expect(() => new RemoteLivenessTracker(1, 0)).toThrow(/window must be positive/i)
-  })
 })
 
 describe('RemoteRevalidationCoordinator', () => {

@@ -370,8 +370,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
         "extract_backend": "",   # per-capability override for web_extract (e.g. "native")
-        # per-page char budget for web_extract; larger pages truncate, full text kept in cache/web
-        "extract_char_limit": 15000,
+        # per-page char budget for web_extract (larger pages truncate, full text in cache/web); _min = least per call
+        "extract_char_limit": 15000, "extract_char_limit_min": 2000,
         # Keyless free-tier ring: with NO web backend configured or keyed, web_search/web_extract
         # rotate round-robin across exa, parallel, firecrawl, keenable public free tiers, failing
         # over on rate limits. Never pre-empts a configured/keyed backend. false = disable.

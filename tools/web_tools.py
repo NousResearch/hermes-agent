@@ -9,6 +9,7 @@ caching, keyless rescue, and the truncate-and-store result pipeline.
 Debug: ``WEB_TOOLS_DEBUG=true`` writes ``logs/web_tools_debug_<UUID>.json``.
 """
 
+import copy
 import json
 import logging
 import os
@@ -21,7 +22,10 @@ from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
 from utils.url_safety import async_is_safe_url
 from tools.web_tools_rescue import _managed_search_fallback, _rescue_eligible, _rescue_search
-from tools.web_tools_truncate import _effective_char_limit, _trim_results, _truncate_results, convert_base64_images_to_links
+from tools.web_tools_truncate import (
+    DEFAULT_EXTRACT_CHAR_LIMIT, _effective_char_limit, _get_extract_char_limit_min, _trim_results, _truncate_results,
+    convert_base64_images_to_links,
+)
 from tools.web_tools_extract import (
     _extract_safe_urls, _merge_in_order, _no_provider_error, _resolve_extract_provider, _result_entry,
     _strict_selection_error, _validate_extract_urls,
@@ -547,7 +551,7 @@ WEB_SEARCH_SCHEMA = {
     }
 }
 
-WEB_EXTRACT_SCHEMA = {
+WEB_EXTRACT_SCHEMA: dict[str, Any] = {
     "name": "web_extract",
     "description": "Extract content from web page URLs. Returns clean page content in markdown/text (no LLM summarization — fast). Also works with PDF URLs (arxiv papers, documents) — pass the PDF link directly. Pages within the char budget (default 15000) return whole; larger pages return a head+tail window with a footer telling you the full text's saved file path and the read_file call to page through the omitted middle. Inline images appear as [IMAGE: alt] placeholders; real image URLs are kept as links. If a URL fails, times out, or needs JS, login or clicks, use a browser tool instead.",
     "parameters": {
@@ -569,6 +573,18 @@ WEB_EXTRACT_SCHEMA = {
     }
 }
 
+
+def _web_extract_schema_overrides() -> dict:
+    """State the budget and minimum config.yaml really applies, so the model does not size ``char_limit``
+    against a default this install does not use. Identical to the stock schema on stock config."""
+    params = copy.deepcopy(WEB_EXTRACT_SCHEMA["parameters"])
+    stock, actual = f"default {DEFAULT_EXTRACT_CHAR_LIMIT}", f"default {_effective_char_limit(None)}"
+    char_limit = params["properties"]["char_limit"]
+    char_limit["description"] = char_limit["description"].replace(stock, actual)
+    char_limit["minimum"] = _get_extract_char_limit_min()
+    return {"parameters": params, "description": WEB_EXTRACT_SCHEMA["description"].replace(stock, actual)}
+
+
 registry.register(
     name="web_search", toolset="web", schema=WEB_SEARCH_SCHEMA,
     handler=lambda args, **kw: web_search_tool(args.get("query", ""), limit=args.get("limit", 5)),
@@ -582,5 +598,5 @@ registry.register(
         char_limit=args.get("char_limit"),
     ),
     check_fn=check_web_api_key, requires_env=_web_requires_env(), is_async=True, emoji="📄",
-    max_result_size_chars=100_000,
+    max_result_size_chars=100_000, dynamic_schema_overrides=_web_extract_schema_overrides,
 )

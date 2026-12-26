@@ -60,7 +60,7 @@ Backends return raw page markdown, which can be huge (forum threads, docs sites,
 | Over the budget | Head+tail window (~75% head / ~25% tail, cut on markdown line boundaries) plus an explicit `[TRUNCATED]` footer. The full clean text is stored to disk and the footer tells the agent the file path and the exact `read_file` call to page through the omitted middle |
 | Over 2 000 000 | Stored text is capped at 2 MB |
 
-The per-page budget is configurable via `web.extract_char_limit` in `config.yaml` (default `15000`, clamped to 2 000–500 000), and the agent can raise it per-call with the tool's `char_limit` argument.
+The per-page budget is configurable via `web.extract_char_limit` in `config.yaml` (default `15000`, clamped to 2 000–500 000), and the agent can raise or lower it per-call with the tool's `char_limit` argument. To stop the agent from asking for less than you want it to read, set `web.extract_char_limit_min` (default `2000`, same clamp): a smaller budget is raised to it, whether it comes from a per-call `char_limit` or, when that is omitted, from `web.extract_char_limit`.
 
 Each provider dispatch is also bounded by a wall-clock timeout (`web.extract_timeout` in `config.yaml`, default `120` seconds; `0` disables it). A backend that keeps the response open without finishing returns per-URL timeout errors instead of stalling the tool call indefinitely.
 

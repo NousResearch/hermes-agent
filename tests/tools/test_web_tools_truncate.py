@@ -67,6 +67,33 @@ class TestCharLimitConfig:
             assert web_tools_truncate._get_extract_char_limit() == web_tools_truncate.DEFAULT_EXTRACT_CHAR_LIMIT
 
 
+class TestCharLimitMinimum:
+    @pytest.mark.parametrize("config, requested, effective", [
+        ({}, 3000, 3000),  # unset: a small per-call budget is honored as before
+        ({"extract_char_limit_min": 40000}, 3000, 40000),
+        ({"extract_char_limit_min": 40000}, 90000, 90000),  # a floor, not a fixed size
+        ({"extract_char_limit_min": 40000}, None, 40000),  # above the 15000 default
+        ({"extract_char_limit_min": "nope"}, 3000, 3000),
+    ])
+    def test_per_call_budget_never_drops_below_configured_minimum(self, config, requested, effective):
+        with patch("tools.web_tools._load_web_config", return_value=config):
+            assert web_tools_truncate._effective_char_limit(requested) == effective
+
+    def test_model_is_told_the_configured_budget(self):
+        entry = wt.registry.get_entry("web_extract")
+        with patch("tools.web_tools._load_web_config", return_value={}):
+            stock = wt.registry._definition(entry)["function"]
+        assert stock == wt.WEB_EXTRACT_SCHEMA
+        config = {"extract_char_limit": 60000, "extract_char_limit_min": 40000}
+        with patch("tools.web_tools._load_web_config", return_value=config):
+            served = wt.registry._definition(entry)["function"]
+        char_limit = served["parameters"]["properties"]["char_limit"]
+        assert char_limit["minimum"] == 40000
+        for text in (served["description"], char_limit["description"]):
+            assert "default 60000" in text
+            assert "default 15000" not in text
+
+
 class TestEndToEnd:
     def test_web_extract_truncates_large_page_no_llm(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))

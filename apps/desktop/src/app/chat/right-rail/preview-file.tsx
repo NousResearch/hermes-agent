@@ -40,7 +40,7 @@ import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { isComposerChord } from '@/lib/keybinds/chords'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { shikiLanguageForFilename } from '@/lib/markdown-code'
+import { shikiLanguageForFilename, wrapsLongLines } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
 import {
   decodeHashFragment,
@@ -65,6 +65,7 @@ import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 import { usePreviewSelectAll } from './preview-select-all'
+import { type SourceBodyProps, WrappedSource } from './preview-wrapped-source'
 import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -655,21 +656,6 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
  *  content has no path to reference lines against). */
 export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
   const { t } = useI18n()
-  const { ref: selectAllRef, ...selectAllProps } = usePreviewSelectAll(text)
-  const chunks = useMemo(() => chunkTextLines(text, SOURCE_CHUNK_LINES), [text])
-  const lastChunk = chunks.at(-1)
-  const totalLines = lastChunk ? lastChunk.start + lastChunk.lines.length : 0
-  const findRows = useMemo(() => chunks.flatMap(chunk => chunk.lines), [chunks])
-
-  const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
-    findRows,
-    overscanRows: SOURCE_OVERSCAN_LINES,
-    rowPx: SOURCE_LINE_PX,
-    rowsPerChunk: SOURCE_CHUNK_LINES,
-    totalRows: totalLines
-  })
-
-  const visibleChunks = chunks.slice(startChunk, endChunk + 1)
   const [selection, setSelection] = useState<LineSelection | null>(null)
   const inSelection = (line: number) => selection != null && line >= selection.start && line <= selection.end
 
@@ -735,6 +721,53 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
     return () => window.removeEventListener('keydown', onKeyDown, { capture: true })
   }, [filePath, selection])
 
+  const renderGutterCell = (line: number) => {
+    const selected = inSelection(line)
+
+    return (
+      <div
+        className={cn(
+          'h-5 w-9 pr-2 leading-5 tabular-nums transition-colors',
+          filePath && 'cursor-pointer',
+          // A line-selection highlight, not a status: stays off the ds- status roles.
+          selected
+            ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
+            : filePath && 'hover:text-foreground'
+        )}
+        draggable={Boolean(filePath)}
+        key={line}
+        onClick={event => handleLineClick(event, line)}
+        onDragStart={event => handleDragStart(event, line)}
+        title={filePath ? t.preview.sourceLineTitle : undefined}
+      >
+        {line}
+      </div>
+    )
+  }
+
+  const Body = wrapsLongLines(language) ? WrappedSource : ScrollingSource
+
+  return <Body language={language} renderGutterCell={renderGutterCell} text={text} theme={SHIKI_THEME} />
+}
+
+/** Code: every row is one fixed-height line, scrolled sideways when long. */
+function ScrollingSource({ language, renderGutterCell, text, theme }: SourceBodyProps) {
+  const { ref: selectAllRef, ...selectAllProps } = usePreviewSelectAll(text)
+  const chunks = useMemo(() => chunkTextLines(text, SOURCE_CHUNK_LINES), [text])
+  const lastChunk = chunks.at(-1)
+  const totalLines = lastChunk ? lastChunk.start + lastChunk.lines.length : 0
+  const findRows = useMemo(() => chunks.flatMap(chunk => chunk.lines), [chunks])
+
+  const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
+    findRows,
+    overscanRows: SOURCE_OVERSCAN_LINES,
+    rowPx: SOURCE_LINE_PX,
+    rowsPerChunk: SOURCE_CHUNK_LINES,
+    totalRows: totalLines
+  })
+
+  const visibleChunks = chunks.slice(startChunk, endChunk + 1)
+
   return (
     <div
       className="h-full overflow-auto"
@@ -751,37 +784,14 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
         {visibleChunks.map(chunk => (
           <Fragment key={chunk.start}>
             <div className="select-none text-right text-muted-foreground/55">
-              {chunk.lines.map((_lineText, offset) => {
-                const line = chunk.start + offset + 1
-                const selected = inSelection(line)
-
-                return (
-                  <div
-                    className={cn(
-                      'h-5 w-9 pr-2 leading-5 tabular-nums transition-colors',
-                      filePath && 'cursor-pointer',
-                      // A line-selection highlight, not a status: stays off the ds- status roles.
-                      selected
-                        ? 'bg-amber-200/45 text-amber-900 dark:bg-amber-300/20 dark:text-amber-100'
-                        : filePath && 'hover:text-foreground'
-                    )}
-                    draggable={Boolean(filePath)}
-                    key={line}
-                    onClick={event => handleLineClick(event, line)}
-                    onDragStart={event => handleDragStart(event, line)}
-                    title={filePath ? t.preview.sourceLineTitle : undefined}
-                  >
-                    {line}
-                  </div>
-                )
-              })}
+              {chunk.lines.map((_lineText, offset) => renderGutterCell(chunk.start + offset + 1))}
             </div>
             <div
               className="preview-source-code min-w-0 [&_pre]:m-0"
               data-find-row-start={chunk.start}
               data-selectable-text="true"
             >
-              <ShikiHighlighter code={chunk.text} language={language || 'text'} theme={SHIKI_THEME} />
+              <ShikiHighlighter code={chunk.text} language={language || 'text'} theme={theme} />
             </div>
           </Fragment>
         ))}
@@ -1253,6 +1263,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     return () => URL.revokeObjectURL(objectUrl)
   }, [isPdf, state.dataUrl])
 
+  const sourceLanguage = shikiLanguageForFilename(filePath) || state.language || 'text'
   const canEdit = canEditTextPreview(isText, isImage, blockedByTarget, state)
 
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
@@ -1422,6 +1433,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             onCancel={cancelEdit}
             onChange={handleEditorChange}
             onSave={() => void saveEdit()}
+            wrap={wrapsLongLines(sourceLanguage)}
           />
         </div>
       </div>
@@ -1574,7 +1586,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             ) : (
               <SourceView
                 filePath={filePath}
-                language={shikiLanguageForFilename(filePath) || state.language || 'text'}
+                language={sourceLanguage}
                 text={state.text}
               />
             )}

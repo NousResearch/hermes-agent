@@ -379,6 +379,21 @@ class ToolCallGuardrailController:
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
 
+    def reset_after_context_boundary(self) -> None:
+        """Clear the window evidence a committed compaction/prune/defrag invalidates: repeat-result
+        counts, the consecutive identical-call streak, and the batch-cycle history. Those describe tool
+        results that are no longer in the transcript, so the reload the boundary marker asks for is
+        progress, not a replay (#146217). Failure counts, ``_progress_since_failure``, an already
+        recorded halt and the per-turn loop caps survive: they describe calls, not the window."""
+        self._no_progress.clear()
+        self._identical_streak_count = 0
+        # Keep identity separate from loop counts. Assume the body is gone until
+        # release_dropped_result checks the retained window; spill files survive.
+        self._identical_streak_body_dropped = self._identical_streak_first_call_id not in self._persisted_result_paths
+        self._call_history.clear()
+
+    forget_results_after_compaction = reset_after_context_boundary
+
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
         return self._halt_decision
@@ -545,7 +560,10 @@ class ToolCallGuardrailController:
         signature = ToolCallSignature.from_call(tool_name, _coerce_args(args))
         result_hash = _result_hash(result, tool_name) if is_plain_str else ""
 
-        if is_plain_str and (signature, result_hash) == (self._identical_streak_sig, self._identical_streak_result_hash):
+        repeated = is_plain_str and (signature, result_hash) == (
+            self._identical_streak_sig, self._identical_streak_result_hash
+        )
+        if repeated:
             self._identical_streak_count += 1
         else:
             self._identical_streak_body_dropped = False
@@ -590,7 +608,7 @@ class ToolCallGuardrailController:
             kind = "identical_success_streak"
 
         stub = None
-        if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
+        if repeated and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
             if self._identical_streak_body_dropped:  # deliver this one whole; later repeats refer to it
                 self._identical_streak_body_dropped = False
                 self._identical_streak_first_call_id = tool_call_id or ""

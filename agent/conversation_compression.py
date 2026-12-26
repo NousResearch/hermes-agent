@@ -31,6 +31,7 @@ from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
+from agent.context_engine.boundaries import note_context_boundary, reset_after_context_boundary
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
@@ -1597,6 +1598,8 @@ def _adopt_live_compression_child(
             agent._memory_manager.on_session_switch(
                 child_session_id, parent_session_id=parent_session_id, reset=False, reason="compression"
             )
+    # The adopted child already carries the rewritten transcript.
+    reset_after_context_boundary(agent)
     return recovered
 
 
@@ -4069,10 +4072,7 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
-            with contextlib.suppress(Exception):
-                from tools.vision_tools_history_budget import forget_compacted_attachments
-                forget_compacted_attachments(compressed)
+            note_context_boundary(agent, task_id, messages=compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
             refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(

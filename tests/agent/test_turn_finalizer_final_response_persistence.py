@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
+from agent.session_persistence import SessionPersistenceMixin, note_persist_user_anchor
 from agent.turn_finalizer import finalize_turn
 from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -414,3 +417,49 @@ def test_hard_failure_exit_reasons_still_fail_the_turn(monkeypatch):
     result = _finalize(FakeAgent(), exit_reason="repeated_outer_errors(RuntimeError)", final_response="stopped")
     assert result["failed"] is True and result["completed"] is False
     assert result["failure_reason"] == "loop_error" and result["error"] == "stopped"
+
+
+class _GatewayAgent(FakeAgent):
+    def _apply_persist_user_message_override(self, messages):
+        SessionPersistenceMixin._apply_persist_user_message_override(self, messages)
+
+
+@pytest.mark.parametrize("rewritten", [False, True], ids=["original", "summary"])
+def test_finalize_gateway_image_turn(monkeypatch, rewritten):
+    from copy import deepcopy
+
+    from agent.turn_context import _merge_gateway_notes
+
+    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
+    agent = _GatewayAgent()
+    clean = [
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        {"type": "text", "text": "What is in this image?"},
+    ]
+    agent._persist_user_message_idx = 0
+    agent._persist_user_message_override = deepcopy(clean)
+    messages = [{"role": "user", "content": deepcopy(clean)}]
+    note_persist_user_anchor(agent, messages)
+    agent._gateway_turn_context_notes = "API-only gateway note"
+    _merge_gateway_notes(agent, messages, 0, "", "")
+    wire = messages[0]["content"]
+    assert any("API-only gateway note" in part.get("text", "") for part in wire)
+
+    expected = clean
+    if rewritten:
+        # A rewritten turn keeps the typed ask as the summary's leading text; the following prose is
+        # an unmarked summary which the finalizer must preserve.
+        expected = "What is in this image?\n\nThe image shows a red bike. Keep the repair decision."
+        messages[0]["content"] = expected
+    messages.append({"role": "assistant", "content": "Done."})
+    result = finalize_turn(
+        agent, final_response="Done.", api_call_count=1, interrupted=False, failed=False,
+        messages=messages, conversation_history=[], effective_task_id="task", turn_id="turn",
+        user_message=wire, original_user_message=clean, _should_review_memory=False,
+        _turn_exit_reason="text_response(stop)",
+    )
+
+    assert "cleanup_errors" not in result
+    assert agent.persisted_messages is not None
+    assert agent.persisted_messages[0]["content"] == expected
+    assert result["messages"][0]["content"] == expected

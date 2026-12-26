@@ -1,13 +1,16 @@
 """An unnamed m.direct room is classed "dm" whatever its size (``_resolve_room_identity``). Unless it
 provably has at most two members its one room-keyed session may be shared, so the source must say so:
-otherwise an admin's /yolo there would switch approvals off for every member."""
+otherwise an admin's /yolo there would switch approvals off for every member. A shared room's /yolo
+is sender-scoped: only the admin's own turns bypass approvals, never the whole room's."""
 
 import types
 
 import pytest
 
 import gateway.run as gateway_run
-from approval.gate import disable_session_yolo, is_session_yolo_enabled
+from approval.gate import (
+    clear_session, disable_session_yolo, is_session_yolo_enabled, is_session_yolo_enabled_for_actor,
+)
 from gateway.config import PlatformConfig
 from gateway.platforms.event import MessageEvent
 
@@ -57,6 +60,10 @@ async def test_multi_member_direct_room_is_a_shared_session(member_count, shared
     try:
         reply = await runner._handle_yolo_command(MessageEvent(text="/yolo", source=source))
         assert is_session_yolo_enabled(key) is not shared
-        assert ("shared" in reply.lower()) is shared
+        if shared:
+            # Sender-scoped: the admin's own turns bypass approvals, another member's still ask.
+            assert is_session_yolo_enabled_for_actor(key, source.user_id) is True
+            assert is_session_yolo_enabled_for_actor(key, "@member:example.org") is False
+        assert "ON" in reply
     finally:
-        disable_session_yolo(key)
+        clear_session(key)

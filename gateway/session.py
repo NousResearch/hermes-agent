@@ -562,6 +562,10 @@ class SessionEntry:
     # None means nobody toggled it (new, branched, reset, migrated, cron entries, and every conversation
     # boundary, ``_clear_session_boundary_security_state``), so the session's launch policy applies.
     yolo: Optional[bool] = None
+    # Sender-scoped ``/yolo`` toggles in a shared session (a chat or thread several people share): the
+    # sender ids whose OWN turns bypass approvals. Kept apart from ``yolo`` so one member's toggle never
+    # reaches anyone else. Append-only dataclass field. Empty for single-principal sessions.
+    yolo_actors: list[str] = field(default_factory=list)
 
     # Fields (de)serialized verbatim, in wire order (``from_dict`` reads them with
     # ``data.get(name, <dataclass default>)``), split around the three ISO-datetime/token keys.
@@ -586,6 +590,8 @@ class SessionEntry:
         result.update((name, getattr(self, name)) for name in self._PLAIN_FIELDS)
         # ``yolo`` keeps the pre-tri-state meaning (ON only) for older readers; ``yolo_toggle`` is authoritative.
         result["yolo"], result["yolo_toggle"] = self.yolo is True, self.yolo
+        if self.yolo_actors:
+            result["yolo_actors"] = list(self.yolo_actors)
         result["last_resume_marked_at"] = _iso(self.last_resume_marked_at)
         result["active_turn_token"] = self.active_turn_token
         result["active_turn_started_at"] = _iso(self.active_turn_started_at)
@@ -632,6 +638,8 @@ class SessionEntry:
         # Rows written before the tri-state stored a bare ``yolo`` bool where False also meant "never
         # toggled": only their ON is a real toggle; False follows the launch policy, as it did then.
         plain["yolo"] = data["yolo_toggle"] if "yolo_toggle" in data else (True if data.get("yolo") is True else None)
+        raw_actors = data.get("yolo_actors")
+        yolo_actors = sorted({str(a) for a in raw_actors if isinstance(a, str) and a}) if isinstance(raw_actors, list) else []
         transport_profile = data.get("transport_profile")
         return cls(
             session_key=session_key, session_id=session_id,
@@ -644,6 +652,7 @@ class SessionEntry:
             model_override=sanitize_model_override(data.get("model_override")),
             prompt_pin=sanitize_prompt_pin(data.get("prompt_pin")),
             transport_profile=transport_profile if isinstance(transport_profile, str) and transport_profile else None,
+            yolo_actors=yolo_actors,
             **plain,
         )
 
@@ -1364,12 +1373,32 @@ class SessionStore(
         self._persist_entry_candidate(session_key, _prepare, _publish)
 
     def set_session_yolo(self, session_key: str, enabled: Optional[bool]) -> bool:
-        """Persist the lane's ``/yolo`` bypass (None: back to the launch policy); False when the key has no
-        entry yet or it is unchanged."""
+        """Persist the lane's ``/yolo`` bypass (None: back to the launch policy; also clears any
+        sender-scoped toggles of a shared session); False when the key has no entry yet or it is
+        unchanged."""
         def _apply(entry: SessionEntry):
-            if entry.yolo is enabled:
+            if entry.yolo is enabled and (enabled is not None or not entry.yolo_actors):
                 return False
             entry.yolo = enabled
+            if enabled is None:
+                entry.yolo_actors = []
+        return self._update_entry(session_key, _apply)
+
+    def set_session_yolo_actor(self, session_key: str, actor_id: str, enabled: bool) -> bool:
+        """Persist one sender's ``/yolo`` bypass in a shared session; False when the key has no
+        entry yet or *actor_id*'s entry is unchanged."""
+        actor = str(actor_id or "")
+        if not actor:
+            return False
+        def _apply(entry: SessionEntry):
+            actors = list(entry.yolo_actors or [])
+            if enabled and actor not in actors:
+                actors.append(actor)
+            elif not enabled and actor in actors:
+                actors.remove(actor)
+            else:
+                return False
+            entry.yolo_actors = sorted(actors)
         return self._update_entry(session_key, _apply)
 
     def get_model_override(self, session_key: str) -> Optional[dict[str, str]]:
@@ -1591,6 +1620,7 @@ class SessionStore(
                     session_key, old_entry, target_session_id, _now(),
                     display_name=old_entry.display_name, model_override=old_entry.model_override,
                     yolo=old_entry.yolo,
+                    yolo_actors=list(old_entry.yolo_actors or []),
                     prompt_pin=(
                         dict(old_entry.prompt_pin)
                         if preserve_prompt_pin and old_entry.prompt_pin is not None else None

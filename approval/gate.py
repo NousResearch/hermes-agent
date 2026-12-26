@@ -71,6 +71,11 @@ _lock = threading.RLock()  # re-entrant: a card settle checks and resolves under
 _allowlist_write_lock = threading.RLock()
 _session_approved: dict[str | tuple[str, str], set] = {}
 _session_yolo: set[str] = set()
+# Actor-scoped `/yolo` for shared sessions (a chat or thread several people share): session key ->
+# the sender ids whose own turns get the bypass. The session-wide set above stays the whole-session
+# toggle every single-principal surface uses; a shared session's `/yolo` never adds to it, so other
+# members' turns keep their normal approvals.
+_session_yolo_actors: dict[str, set[str]] = {}
 # Session keys whose launch YOLO (`hermes chat --yolo` session policy) was already seeded by
 # ``approval.yolo.apply_launch_yolo``: once per boundary, so a later `/yolo` off sticks.
 _launch_yolo_applied: set[str] = set()
@@ -412,6 +417,62 @@ def disable_session_yolo(session_key: str) -> None:
     _set_session_yolo(session_key, False)
 
 
+def enable_session_yolo_for_actor(session_key: str, actor_id: str) -> None:
+    """Enable YOLO bypass for *actor_id*'s own turns in a shared *session_key*."""
+    actor = str(actor_id or "")
+    if not session_key or not actor:
+        return
+    with _lock:
+        _session_yolo_actors.setdefault(session_key, set()).add(actor)
+    _release_permission_mode_dependents(session_key)
+
+
+def disable_session_yolo_for_actor(session_key: str, actor_id: str) -> None:
+    """Disable *actor_id*'s YOLO bypass in a shared *session_key* (other actors keep theirs)."""
+    actor = str(actor_id or "")
+    if not session_key or not actor:
+        return
+    with _lock:
+        actors = _session_yolo_actors.get(session_key)
+        if actors is None:
+            return
+        actors.discard(actor)
+        if not actors:
+            _session_yolo_actors.pop(session_key, None)
+    _release_permission_mode_dependents(session_key)
+
+
+def session_yolo_actors(session_key: str) -> frozenset[str]:
+    """The senders whose own turns bypass approvals in shared *session_key*."""
+    if not session_key:
+        return frozenset()
+    with _lock:
+        return frozenset(_session_yolo_actors.get(session_key, ()))
+
+
+def is_session_yolo_enabled_for_actor(session_key: str, actor_id: str) -> bool:
+    """True when the session-wide bypass is on for *session_key*, or *actor_id* has their own."""
+    if not session_key:
+        return False
+    actor = str(actor_id or "")
+    with _lock:
+        if session_key in _session_yolo:
+            return True
+        return bool(actor) and actor in _session_yolo_actors.get(session_key, ())
+
+
+def transfer_session_yolo_actors(old_key: str, new_key: str) -> None:
+    """Move every actor-scoped bypass when a shared conversation continues under a new key."""
+    if not old_key or not new_key or old_key == new_key:
+        return
+    with _lock:
+        actors = _session_yolo_actors.pop(old_key, None)
+        if actors:
+            _session_yolo_actors.setdefault(new_key, set()).update(actors)
+    if actors:
+        _release_permission_mode_dependents(new_key)
+
+
 def clear_session(session_key: str) -> None:
     """Remove all approval and yolo state for a given session."""
     if not session_key:
@@ -423,6 +484,7 @@ def clear_session(session_key: str) -> None:
             if key == session_key or (isinstance(key, tuple) and key[0] == session_key):
                 _session_approved.pop(key, None)
         _session_yolo.discard(session_key)
+        _session_yolo_actors.pop(session_key, None)
         _launch_yolo_applied.discard(session_key)
         preapproved.disable(session_key)
         from approval.notify_lease import revoke_session_locked
@@ -452,9 +514,17 @@ def is_session_yolo_enabled(session_key: str) -> bool:
         return session_key in _session_yolo
 
 
+def _current_actor_id() -> str:
+    """The running turn's sender id (empty outside a bound turn, e.g. CLI or cron)."""
+    try:
+        return str(approval_context._session_env("HERMES_SESSION_ACTOR_ID") or "")
+    except Exception:
+        return ""
+
+
 def is_current_session_yolo_enabled() -> bool:
-    """Return True when the active approval session has YOLO bypass enabled."""
-    return is_session_yolo_enabled(get_current_session_key(default=""))
+    """Return True when the active approval session has YOLO bypass enabled for this turn's actor."""
+    return is_session_yolo_enabled_for_actor(get_current_session_key(default=""), _current_actor_id())
 
 
 def _bypass_honoured(approval_mode: str) -> bool:
@@ -848,7 +918,8 @@ def is_approval_bypass_active_for_session(session_key: str) -> bool:
     sub-expression only — hardline blocklist / permanent allowlist are the caller's job."""
     # A preapproved-only chat outranks every bypass source (see ``_bypass_honoured``).
     return not preapproved.is_active(session_key) and (
-        _YOLO_MODE_FROZEN or is_session_yolo_enabled(session_key) or approval_context._get_approval_mode() == "off")
+        _YOLO_MODE_FROZEN or is_session_yolo_enabled_for_actor(session_key, _current_actor_id())
+        or approval_context._get_approval_mode() == "off")
 
 
 def is_approval_bypass_active() -> bool:

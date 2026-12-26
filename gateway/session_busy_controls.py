@@ -232,7 +232,8 @@ async def yolo_config(connection, ref, params, write):
     policy = policy_for_source(runner, live.source)
     store = getattr(runner, 'session_store', None)
     entry = await runner.async_session_store.lookup_by_session_key(live.route) if store is not None else None
-    restore_gateway_yolo(live.route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo))
+    restore_gateway_yolo(live.route, getattr(entry, 'yolo', None), launch=bool(policy is not None and policy.yolo),
+                         persisted_actors=getattr(entry, 'yolo_actors', None) or ())
     # After a restart only the persisted copy is set until the next turn re-arms it: still ON.
     persisted = getattr(entry, 'yolo', False) is True
     enabled = is_session_yolo_enabled(live.route) or persisted

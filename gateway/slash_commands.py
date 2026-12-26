@@ -1270,34 +1270,64 @@ class GatewaySlashCommandsMixin(
 
     async def _handle_yolo_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /yolo — toggle dangerous command approval bypass for this session only. The flag is
-        persisted on the routing entry so it survives a gateway restart."""
-        from approval.gate import is_session_yolo_enabled
-        from approval.yolo import toggle_session_yolo
+        persisted on the routing entry so it survives a gateway restart.
+
+        In a shared session (a chat or thread several people share) the toggle is sender-scoped: only
+        the sender's own turns bypass approvals, persisted in the route's ``yolo_actors``. The
+        session-wide flag every single-principal surface uses is never set there, so other members
+        keep the normal gate.
+        """
+        from approval.gate import is_session_yolo_enabled, is_session_yolo_enabled_for_actor
+        from approval.yolo import toggle_session_yolo, toggle_session_yolo_for_actor
+        # Upstream moved the broadcast-DM constant to session_identity (renamed without underscore).
+        from gateway.session_identity import BROADCAST_DM_PLATFORMS as _BROADCAST_DM_PLATFORMS
+        from gateway.session import _NON_PERSONAL_CHAT_TYPES
         from gateway.slash_access import policy_for_runner_source
         session_key = self._session_key_for_source(event.source)
+        sender_id = str(getattr(event, "user_id", None) or event.source.user_id or "")
+        single_principal = is_single_principal_session(
+            event.source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
+            thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False))
+        platform_value = getattr(event.source.platform, "value", str(event.source.platform))
+        # A shared chat whose senders the platform authenticates gets a sender-scoped bypass; a
+        # broadcast "dm" topic (ntfy/raft/a2a), a webhook route or a participant-less key still has no
+        # single sender to scope to and stays refused.
+        identifiable_sender = (bool(sender_id) and platform_value not in _BROADCAST_DM_PLATFORMS
+                               and str(getattr(event.source, "chat_type", "")) not in _NON_PERSONAL_CHAT_TYPES)
+        actor_scope = "" if single_principal or not identifiable_sender else sender_id
         persisted, persist = False, None
         if (store := self.session_store) is not None:
             # A first-message /yolo has no routing entry yet; materialize it so the flag has a home.
-            persisted = (await self.async_session_store.get_or_create_session(event.source)).yolo is True
-            persist = lambda on: store.set_session_yolo(session_key, on)
+            entry = await self.async_session_store.get_or_create_session(event.source)
+            if actor_scope:
+                persisted = actor_scope in (getattr(entry, "yolo_actors", None) or ())
+                persist = lambda on: store.set_session_yolo_actor(session_key, actor_scope, on)
+            else:
+                persisted = entry.yolo is True
+                persist = lambda on: store.set_session_yolo(session_key, on)
         # The direction is decided once and handed to the toggle, so the checks always guard the
         # state actually written: a toggle re-reading the flag after a concurrent turn-off would turn
         # it on unchecked. Only switching ON is gated: OFF is the safe direction, and refusing it
         # would strand a bypass already on in a now-refused chat.
-        enable = not (persisted or is_session_yolo_enabled(session_key))
+        if actor_scope:
+            live = is_session_yolo_enabled_for_actor(session_key, actor_scope)
+        else:
+            live = is_session_yolo_enabled(session_key)
+        enable = not (persisted or live)
         if enable:
             # The central slash gate can expose /yolo to non-admins via user_allowed_commands, so
             # enforce admin again at this side-effect boundary, as /approvals does.
-            if not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
+            if not policy_for_runner_source(self, event.source).is_admin(sender_id or None):
                 return EphemeralReply(t("gateway.yolo.admin_only"))
-            # The bypass is keyed by session, not sender: in a chat several people share, every
-            # member would inherit it.
-            if not is_single_principal_session(
-                    event.source, group_sessions_per_user=getattr(self.config, "group_sessions_per_user", True),
-                    thread_sessions_per_user=getattr(self.config, "thread_sessions_per_user", False)):
+            # A shared session with no identifiable sender cannot scope the bypass to one person.
+            if not single_principal and not actor_scope:
                 return EphemeralReply(t("gateway.yolo.shared_refused"))
         # Off the loop: the persist is a routing-store write (thread-safe, like AsyncSessionStore's calls).
-        await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
+        if actor_scope:
+            await asyncio.to_thread(toggle_session_yolo_for_actor, session_key, actor_scope,
+                                    enabled=enable, persist=persist)
+        else:
+            await asyncio.to_thread(toggle_session_yolo, session_key, enabled=enable, persist=persist)
         return EphemeralReply(t("gateway.yolo.enabled" if enable else "gateway.yolo.disabled"))
 
     async def _handle_verbose_command(self, event: MessageEvent) -> str:

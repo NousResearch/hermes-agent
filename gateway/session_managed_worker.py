@@ -162,7 +162,8 @@ def _session_yolo(authority, route, policy):
     from approval.yolo import restore_gateway_yolo
     store = getattr(authority.runner, 'session_store', None)
     entry = store.lookup_by_session_key(route) if store is not None else None
-    restore_gateway_yolo(route, getattr(entry, 'yolo', None), launch=bool(policy.yolo))
+    restore_gateway_yolo(route, getattr(entry, 'yolo', None), launch=bool(policy.yolo),
+                         persisted_actors=getattr(entry, 'yolo_actors', None) or ())
     return is_session_yolo_enabled(route)
 
 

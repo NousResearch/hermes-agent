@@ -437,3 +437,42 @@ def test_kv_scale_prices_mtp_draft_context():
     # The safety direction: the estimate must never be BELOW measured.
     # (Calibration receipts: predicted-measured was +233..+1400 MiB.)
     assert scaled > base
+
+
+def test_prefill_overrides_can_raise_or_lower_policy_batch():
+    from hermes_cli.local_runtime.presets import _apply_prefill_overrides
+
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "gpt-oss-20b-MXFP4", {
+        "gpt-oss-20b-MXFP4": {"batch-size": 16384, "ubatch-size": 8192},
+    })
+    assert keys == {"batch-size": "16384", "ubatch-size": "8192"}
+
+    keys = {"batch-size": "4096", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "other", {"other": {"batch-size": 1024}})
+    assert keys["batch-size"] == "1024"
+    assert keys["ubatch-size"] == "2048"
+
+
+def test_prefill_overrides_clamp_ubatch_and_ignore_invalid_values():
+    from hermes_cli.local_runtime.presets import _apply_prefill_overrides
+
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "m", {"m": {"batch-size": 4096, "ubatch-size": 8192}})
+    assert keys == {"batch-size": "4096", "ubatch-size": "4096"}
+
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "m", {"m": {"batch-size": True, "ubatch-size": -1}})
+    assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "m", {"m": {"batch-size": "not-an-int"}})
+    assert keys == {"batch-size": "2048", "ubatch-size": "2048"}
+
+
+def test_no_prefill_override_keeps_policy_values_untouched():
+    from hermes_cli.local_runtime.presets import _apply_prefill_overrides
+
+    keys = {"batch-size": "2048", "ubatch-size": "2048"}
+    _apply_prefill_overrides(keys, "m", None)
+    _apply_prefill_overrides(keys, "m", {})
+    _apply_prefill_overrides(keys, "m", {"other": {"batch-size": 16384}})
+    assert keys == {"batch-size": "2048", "ubatch-size": "2048"}

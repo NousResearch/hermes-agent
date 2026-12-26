@@ -46,7 +46,10 @@ from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_on
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
-from hermes_cli.config_env_refs import _env_ref_lookup, env_snapshot_current, one_override_scope_per_read, process_env_key
+from hermes_cli.config_env_refs import (
+    _env_ref_lookup, _env_ref_var_name, _is_non_env_secret_ref, env_snapshot_current, one_override_scope_per_read,
+    process_env_key, split_env_ref_default,
+)
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
@@ -1335,13 +1338,14 @@ _ENV_REF_RE = re.compile(r"\${([^}]+)}")
 
 
 def _env_expand_match(m: re.Match) -> str:
-    """Expand one ``${VAR}`` (legacy bare name) or ``${env:VAR}`` (Cursor-style SecretRef).
+    """Expand one ``${VAR}`` (legacy bare name), ``${env:VAR}`` (Cursor-style SecretRef) or
+    ``${VAR:-default}`` (bash default: used when the var is unset OR empty).
     Other SecretRef sources (``file:``, ``bitwarden:``, ``vault:``...) are NOT resolved here:
     external backends inject their values into the environment at startup (the ``secrets:``
     block), so a config ref only ever needs the env shape. Unresolved refs stay verbatim so
     callers can detect them."""
     raw = m.group(0)
-    inner = m.group(1).strip()
+    inner, default = split_env_ref_default(m.group(1).strip())
     name = _env_ref_var_name(inner)
     if name is None:
         if not inner.startswith("env:") and _is_non_env_secret_ref(inner):
@@ -1352,6 +1356,8 @@ def _env_expand_match(m: re.Match) -> str:
                 raw, inner.split(":", 1)[0])
         return raw  # non-env source, or empty ``${env:}``
     val = _env_ref_lookup(name)
+    if default is not None:
+        return val if val else default
     if val is not None:
         return val
     if inner.startswith("env:"):
@@ -1359,21 +1365,6 @@ def _env_expand_match(m: re.Match) -> str:
             "Config ref %r: %s is not set (check ~/.hermes/.env); "
             "keeping the literal placeholder", raw, name)
     return raw
-
-
-def _is_non_env_secret_ref(ref: str) -> bool:
-    """True for a SecretRef body with a non-``env`` source (``bitwarden:FOO``, ``vault:...``)."""
-    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
-
-
-def _env_ref_var_name(ref: str) -> Optional[str]:
-    """Env-var name a ``${...}`` body reads, or None for a non-env source / empty ``env:``."""
-    ref = ref.strip()
-    if ref.startswith("env:"):
-        return ref[len("env:"):].strip() or None
-    if _is_non_env_secret_ref(ref):
-        return None
-    return ref
 
 
 def _expand_env_vars(obj):

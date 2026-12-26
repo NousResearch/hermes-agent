@@ -13,6 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Optional
 
+from hermes_cli.config_env_refs import template_env_name
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
@@ -298,7 +299,7 @@ def direct_alias_api_key(alias: DirectAlias) -> str:
     profile whatever key the process env holds — another profile's, under the multiplexed gateway."""
     raw = (alias.api_key or "").strip()
     if raw.startswith("${") and raw.endswith("}"):
-        return _scoped_key_env(raw[2:-1].strip())
+        return _scoped_key_env(template_env_name(raw))
     if raw:
         return raw
     return _scoped_key_env((alias.key_env or "").strip())
@@ -990,7 +991,7 @@ def _configured_provider_identity(slug: str, cfg: dict) -> tuple[str, str, str, 
     base_url = _clean(entry.get("base_url") or entry.get("url") or entry.get("api")).rstrip("/").lower()
     api_key, key_env = _clean(entry.get("api_key")), _clean(entry.get("key_env") or entry.get("api_key_env"))
     if api_key.startswith("${") and api_key.endswith("}"):
-        api_key, key_env = "", api_key[2:-1].strip()
+        api_key, key_env = "", template_env_name(api_key)
     credential = (f"key:{api_key}" if api_key else f"env:{key_env}" if key_env
                   else f"cmd:{_clean(entry.get('key_cmd'))}" if _clean(entry.get("key_cmd")) else "")
     api_mode = _clean(entry.get("api_mode") or entry.get("transport"))
@@ -1052,11 +1053,10 @@ def _entry_aliases(entry: dict) -> frozenset[str]:
 # --- Core model-switching pipeline
 
 def _entry_configured_key(cfg: dict, read_env) -> str:
-    """Inline ``api_key`` (a ``${VAR}`` template resolves via *read_env*), else
-    ``key_env``/``api_key_env`` via *read_env*."""
+    """Inline ``api_key`` (or its ``${VAR}`` template), else ``key_env``/``api_key_env``, read via *read_env*."""
     key = _clean(cfg.get("api_key", ""))
     if key.startswith("${") and key.endswith("}"):
-        key = read_env(key[2:-1])
+        key = read_env(template_env_name(key))
     if not key:
         key_env = _clean(cfg.get("key_env") or cfg.get("api_key_env"))
         key = read_env(key_env) if key_env else ""

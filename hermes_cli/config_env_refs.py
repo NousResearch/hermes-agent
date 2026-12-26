@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import sys
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -73,3 +74,42 @@ def one_override_scope_per_read(read: _F) -> _F:
             return read(*args, **kwargs)
 
     return cast(_F, wrapper)
+
+
+# Bash default-value operator: ``${VAR:-fallback}``. Only ``:-`` is recognized — bash's bare
+# ``-`` (unset-but-not-empty) would put two notions of "set" in one config file.
+_ENV_REF_DEFAULT_OP = ":-"
+
+
+def split_env_ref_default(body: str) -> tuple[str, Optional[str]]:
+    """Split a ``${...}`` body into ``(ref, default)`` on the first ``:-``; ``default`` is None
+    for a bare ref. A default carrying ``$`` or ``{`` is not treated as one, so nested / escaped
+    shapes (``${A:-${B}}``) keep their literal behavior instead of half-parsing. The ref half
+    keeps its ``env:`` prefix for ``_env_ref_var_name``."""
+    idx = body.find(_ENV_REF_DEFAULT_OP)
+    if idx <= 0:
+        return body, None
+    default = body[idx + len(_ENV_REF_DEFAULT_OP):]
+    if "$" in default or "{" in default:
+        return body, None
+    return body[:idx].strip(), default
+
+
+def _is_non_env_secret_ref(ref: str) -> bool:
+    """True for a SecretRef body with a non-``env`` source (``bitwarden:FOO``, ``vault:...``)."""
+    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
+
+
+def _env_ref_var_name(ref: str) -> Optional[str]:
+    """Env-var name a ``${...}`` body reads (any ``:-default`` dropped), or None for a non-env source / empty ``env:``."""
+    ref = split_env_ref_default(ref.strip())[0]
+    if ref.startswith("env:"):
+        return ref[len("env:"):].strip() or None
+    if _is_non_env_secret_ref(ref):
+        return None
+    return ref
+
+
+def template_env_name(template: str) -> str:
+    """The variable a whole ``${...}`` template reads; "" when it names none."""
+    return _env_ref_var_name(template.strip()[2:-1]) or ""

@@ -218,7 +218,8 @@ def _jittered(seconds: float) -> float:
 
 
 def _env_ref_name(ref: str) -> str:
-    ref = ref.strip()
+    from hermes_cli.config_env_refs import split_env_ref_default  # health: allow PLC0415 -- keep models import light
+    ref = split_env_ref_default(ref.strip())[0]
     if ref.startswith("env:"):
         ref = ref[len("env:"):].strip()
     return ref

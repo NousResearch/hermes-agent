@@ -55,12 +55,14 @@ def _served_env(home: Path) -> set[str]:
     return served
 
 
-def _catalog_entries(*, allow_network: bool) -> list:
-    """Live catalog when unattended network fetches are allowed; otherwise the fresh on-disk cache
-    or in-tree catalog with zero network I/O."""
-    from hermes_cli.plugin_catalog import load_catalog, load_catalog_cached, load_catalog_live
-    if allow_network:
-        return load_catalog_live()
+def _catalog_entries() -> list:
+    """Startup-safe catalog: fresh on-disk cache, else in-tree catalog — never the network.
+
+    The gateway runs this once per served profile on its startup path; a live fetch here
+    would download the same multi-MB document per profile and hold ``gateway_state:
+    starting`` for minutes on a slow link (#164039). Explicit plugin browsing/install
+    commands still use the live catalog when the user asks for it."""
+    from hermes_cli.plugin_catalog import load_catalog, load_catalog_cached
     cached = load_catalog_cached()
     return cached if cached is not None else load_catalog()
 
@@ -88,7 +90,7 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     from hermes_cli.plugin_identity import plugin_identity
     owned = {feature.plugin for feature in LEFT_CORE}
     done = _recorded(home)
-    catalog = _catalog if _catalog is not None else _catalog_entries(allow_network=fetch_allowed(home))
+    catalog = _catalog if _catalog is not None else _catalog_entries()
     candidates = [entry for entry in catalog
                   if entry.category == "platform" and entry.name not in owned and entry.name not in done
                   and _configured(entry, home) and _installed_dir(home, entry) is None
@@ -125,7 +127,7 @@ def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> li
     from hermes_cli.memory_provider_migration import _install_command
     try:
         allowed = fetch_allowed(home)
-        offline_catalog = None if allowed else _catalog_entries(allow_network=False)
+        offline_catalog = None if allowed else _catalog_entries()
         entries = [entry for entry in pending_entries(home, _catalog=offline_catalog) if entry.name not in seen]
         seen.update(entry.name for entry in entries)
         if not entries:

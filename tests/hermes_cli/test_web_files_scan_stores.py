@@ -3,10 +3,11 @@ hides must stay exactly what a check of the entry against every store hides."""
 from __future__ import annotations
 
 import os
-import random
 from pathlib import Path
 
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from agent import file_safety
 from agent.file_safety import deny_key, deny_path_under
@@ -53,9 +54,8 @@ def home(tmp_path, monkeypatch):
     return home
 
 
-@pytest.mark.parametrize("family", ["linux", "darwin"])
-def test_listing_hides_exactly_what_the_full_check_hides(home, monkeypatch, family):
-    monkeypatch.setattr(file_safety, "os_family", lambda: family)
+@pytest.mark.platforms("posix")  # the host's own case rule and filesystem, on Linux and on macOS
+def test_listing_hides_exactly_what_the_full_check_hides(home):
     stores = file_routes._local_stores()
     hidden = 0
     folders = [Path(root) for root, _d, _f in os.walk(home)] + [home / "linked-plain", home.parent, Path("/")]
@@ -72,26 +72,26 @@ def test_listing_hides_exactly_what_the_full_check_hides(home, monkeypatch, fami
     assert names == {"a.txt", "deep", "dangling", "ok-link"} | ({"loop"} & names)
 
 
-@pytest.mark.parametrize("family", ["linux", "darwin"])
-def test_narrowed_stores_agree_with_all_stores_on_any_tree(monkeypatch, family):
-    monkeypatch.setattr(file_safety, "os_family", lambda: family)
-    rng = random.Random(10)
-    parts = ["a", "A", "ab", "a.b", "ß", "SS", "İ", "home", "HOME", "x"]
+_NAMES = st.sampled_from(["a", "A", "ab", "a.b", "ß", "SS", "İ", "home", "HOME", "x"])
+_PATHS = st.lists(_NAMES, max_size=4).map(lambda parts: "/" + "/".join(parts))
 
-    def path():
-        return "/" + "/".join(rng.choice(parts) for _ in range(rng.randint(0, 4)))
 
-    matched = 0
-    for _ in range(4000):
-        stores = ({deny_key(path()) for _ in range(3)}, [deny_key(path()) for _ in range(4)],
-                  [path().casefold() for _ in range(3)])
-        base = path()
-        child = os.path.join(base, rng.choice(parts))
-        want = _reference(Path("/plain/name"), stores, child)
-        assert file_routes._is_local_sensitive_path(
-            Path("/plain/name"), file_safety.stores_near(stores, base), child) is want, (stores, base, child)
-        matched += want
-    assert 400 < matched < 3900  # both answers are exercised
+@pytest.mark.platforms("posix")
+@given(files=st.sets(_PATHS, max_size=3), dirs=st.lists(_PATHS, max_size=4), anchored=st.lists(_PATHS, max_size=3),
+       base=_PATHS, name=_NAMES)
+@example(files={"/a/x"}, dirs=[], anchored=[], base="/a", name="x")  # the child is a store
+@example(files=set(), dirs=["/a"], anchored=[], base="/a/ab", name="x")  # the folder is inside one
+@example(files=set(), dirs=["/a/x"], anchored=[], base="/a", name="x")  # a store lies below the folder
+@example(files=set(), dirs=["/a"], anchored=[], base="/ab", name="x")  # a shared prefix is no relation
+@example(files=set(), dirs=["/A"], anchored=[], base="/a", name="x")  # the host's case rule decides
+@example(files=set(), dirs=["/"], anchored=[], base="/", name="x")
+@example(files=set(), dirs=[], anchored=["/SS/x"], base="/ß", name="x")  # case folding changes the length
+def test_narrowed_stores_agree_with_all_stores_on_any_tree(files, dirs, anchored, base, name):
+    stores = ({deny_key(f) for f in files}, [deny_key(d) for d in dirs], [store.casefold() for store in anchored])
+    child = os.path.join(base, name)
+    plain = Path("/plain/name")  # so only the stores decide
+    assert file_routes._is_local_sensitive_path(
+        plain, file_safety.stores_near(stores, base), child) is _reference(plain, stores, child)
 
 
 def test_a_scan_compares_ordinary_entries_with_nearby_stores_only(home, monkeypatch):

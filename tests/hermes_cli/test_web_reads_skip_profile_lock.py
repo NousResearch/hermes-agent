@@ -106,9 +106,25 @@ def test_a_slow_backend_probe_does_not_hold_up_other_reads(client, pool, monkeyp
     assert slow.result(_DEADLINE_S).status_code == 200
 
 
-def test_writers_still_wait_for_the_lock(client, held_lock, pool):
+class _WatchedLock:
+    """*lock*, telling when a thread asks for it."""
+
+    def __init__(self, lock):
+        self._lock, self.wanted = lock, threading.Event()
+
+    def __enter__(self):
+        self.wanted.set()
+        return self._lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self._lock.__exit__(*exc)
+
+
+def test_writers_still_wait_for_the_lock(client, held_lock, pool, monkeypatch):
+    lock = _WatchedLock(web_server_profiles._SKILLS_PROFILE_LOCK)
+    monkeypatch.setattr(web_server_profiles, "_SKILLS_PROFILE_LOCK", lock)
     write = pool.submit(client.put, "/api/config", json={"config": {}})
-    with pytest.raises(TimeoutError):
-        write.result(0.5)
+    assert lock.wanted.wait(_DEADLINE_S)
+    assert not write.done()
     held_lock.set()
     assert write.result(_DEADLINE_S).status_code == 200

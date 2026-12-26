@@ -1249,10 +1249,13 @@ def _apply_managed_env(*, load_pass: int | None = None) -> None:
     if managed_dir is None:
         return
     managed_env = managed_dir / ".env"
-    if not managed_env.exists():
-        return
-    _sanitize_env_file_if_needed(managed_env)
-    _load_dotenv_with_fallback(managed_env, override=True, load_pass=load_pass, managed=True)
+    try:
+        if not managed_env.is_file():
+            return
+        _sanitize_env_file_if_needed(managed_env)
+        _load_dotenv_with_fallback(managed_env, override=True, load_pass=load_pass, managed=True)
+    except OSError as exc:
+        logger.warning("Managed .env could not be read: %s", exc)
 
 
 def _revoke_secret_source_writes(home_path: Path, *, keep) -> None:

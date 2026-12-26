@@ -55,6 +55,12 @@ _SEEDED_VERSION_INFO = _version_info.VersionInfo(
     "unknown", "git.0000000", None, "0" * 40, "main", "git")
 _version_info._cached_version_info = _SEEDED_VERSION_INFO
 
+# A real Windows machine policy naming a managed folder must not leak into the suite; tests of
+# the policy inject readers or turn this back on.
+from hermes_cli import managed_scope as _managed_scope
+
+_managed_scope.READ_MACHINE_POLICY = False
+
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
 # `hermes_cli/main.py` calls `setup_logging()` at MODULE level, which resolves

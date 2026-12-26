@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
+import { SETTINGS_ROUTE } from '@/app/routes'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
@@ -47,6 +48,7 @@ import {
   normalizeProfileKey,
   pinNewChatProfile
 } from '@/store/profile'
+import { requestRoute } from '@/store/recovery-requests'
 import {
   $connection,
   $sessions,
@@ -1545,6 +1547,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Args are ignored, matching the TUI overlay behavior.
         journey: async () => {
           openMemoryGraph()
+        },
+        storage: async () => {
+          requestRoute(`${SETTINGS_ROUTE}?tab=storage`)
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),

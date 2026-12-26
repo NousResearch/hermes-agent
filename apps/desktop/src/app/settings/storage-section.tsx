@@ -1,3 +1,4 @@
+import { useStore } from '@nanostores/react'
 import { type ReactElement, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -6,8 +7,10 @@ import type { DesktopStorageEntry, DesktopStorageSummary } from '@/global'
 import { useI18n } from '@/i18n'
 import { ChevronLeft, Database, FileText, FolderOpen, Loader2, RefreshCw } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $connection } from '@/store/session'
 
-import { SectionHeading, SettingsBreadcrumbContext } from './primitives'
+import { SectionHeading, SettingsBreadcrumbContext, SettingsContent } from './primitives'
+import { StorageCleanup } from './storage-cleanup'
 
 const UNITS: string[] = ['B', 'KB', 'MB', 'GB', 'TB']
 
@@ -23,11 +26,25 @@ export function formatBytes(bytes: number): string {
   return `${unit === 0 ? value : value.toFixed(value >= 10 ? 0 : 1)} ${UNITS[unit]}`
 }
 
+/** The Settings page. `/storage` also reaches it in the Webapp, which has no disk to measure. */
+export function StorageSettings(): ReactElement {
+  const { t } = useI18n()
+
+  return (
+    <SettingsContent>
+      {window.hermesDesktop?.storage ? <StorageSection /> : <p>{t.settings.storageSection.failed}</p>}
+    </SettingsContent>
+  )
+}
+
 export function StorageSection(): ReactElement | null {
   const hasBreadcrumb: boolean = useContext(SettingsBreadcrumbContext)
   const { t } = useI18n()
   const s = t.settings.storageSection
   const bridge: Window['hermesDesktop']['storage'] | undefined = window.hermesDesktop?.storage
+  // The breakdown measures this machine; cleanup acts on the connected backend, so a remote
+  // gateway's history is never offered for deletion under local sizes.
+  const remote: boolean = useStore($connection)?.mode === 'remote'
 
   const [summary, setSummary] = useState<DesktopStorageSummary | null>(null)
   const [loading, setLoading] = useState<boolean>(true)
@@ -201,6 +218,7 @@ export function StorageSection(): ReactElement | null {
           {summary.truncated && <p className="pt-2 text-xs text-muted-foreground">{s.truncated}</p>}
         </div>
       )}
+      {trail.length === 0 && !remote && <StorageCleanup onFreed={() => void scan(true)} />}
     </div>
   )
 }

@@ -77,14 +77,14 @@ import {
   PluginSettingsPane,
   usePluginSettingsRoute
 } from './plugin-settings'
-import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
+import { SettingsBreadcrumbContext } from './primitives'
 import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './providers-settings'
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
 import { globalSettingsPage } from './settings-back'
 import { SettingsHome } from './settings-home'
-import { StorageSection } from './storage-section'
+import { StorageSettings } from './storage-section'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
 import { SystemSettings } from './system'
@@ -125,7 +125,8 @@ const SUBPAGE_VIEWS: Partial<Record<SettingsViewId, ComponentType<{ subpage?: st
   connections: GatewaySettings,
   gateway: GatewaySettings,
   keybinds: KeybindSettings,
-  notifications: NotificationsSettings
+  notifications: NotificationsSettings,
+  storage: StorageSettings
 }
 
 // Redesign-only Settings pages whose content the Command Center used to own.
@@ -335,6 +336,25 @@ function redesignDestinationGroups(
       onSelect: () => setActiveView('system')
     }
   ]
+}
+
+/** Storage measures this machine's disk, so only the native app lists it. */
+function storageDestination(
+  t: ReturnType<typeof useI18n>['t'],
+  activeView: SettingsViewId,
+  setActiveView: (view: SettingsViewId) => void
+): OverlayNavGroup[] {
+  return window.hermesDesktop?.storage
+    ? [
+        {
+          active: activeView === 'storage',
+          icon: Database,
+          id: 'storage',
+          label: t.settings.nav.storage,
+          onSelect: () => setActiveView('storage')
+        }
+      ]
+    : []
 }
 
 /** Classic has no Usage/System Settings pages: those tabs are the Command Center's panels, so a
@@ -688,13 +708,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
             label: servedByHermesCloud() ? t.settings.nav.backupOnly : t.settings.nav.backup,
             onSelect: () => setActiveView('backup')
           },
-          {
-            active: activeView === 'storage',
-            icon: Database,
-            id: 'storage',
-            label: t.settings.nav.storage,
-            onSelect: () => setActiveView('storage')
-          },
+          ...storageDestination(t, activeView, setActiveView),
           {
             active: activeView === 'plugins',
             children: pluginSettingsNavChildren(plugins.entries, plugins.target, plugins.open),
@@ -832,10 +846,6 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     <VaultSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} subpage={subpage} />
   ) : activeView === 'backup' ? (
     <BackupSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} />
-  ) : activeView === 'storage' ? (
-    <SettingsContent>
-      <StorageSection />
-    </SettingsContent>
   ) : (
     <SessionsSettings subpage={subpage} />
   )

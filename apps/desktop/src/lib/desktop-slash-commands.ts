@@ -96,6 +96,7 @@ export type DesktopActionId =
   | 'skin'
   | 'steer'
   | 'stop'
+  | 'storage'
   | 'timestamps'
   | 'title'
   | 'undo'
@@ -268,6 +269,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     aliases: ['/learning', '/memory-graph'],
     surface: action('journey')
   },
+  // Settings > Storage: disk usage and freeing space.
+  { name: '/storage', description: 'Show disk usage and free up space', surface: action('storage') },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },

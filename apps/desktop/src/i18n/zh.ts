@@ -10,10 +10,10 @@ import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
+import { zhCustomEndpoints } from './zh_custom_endpoints'
 import { zhDesktopHalf } from './zh_desktop_half'
 import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
-import { zhCustomEndpoints } from './zh_custom_endpoints'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
@@ -1333,7 +1333,7 @@ export const zhOverrides = {
     }),
     storageSection: {
       title: '存储',
-      description: path => `Hermes 在 ${path} 中占用的磁盘空间。此页面仅显示大小，不会删除任何内容。`,
+      description: path => `Hermes 在 ${path} 中占用的磁盘空间。`,
       total: '合计',
       refresh: '重新扫描',
       scanning: '正在统计磁盘占用…',

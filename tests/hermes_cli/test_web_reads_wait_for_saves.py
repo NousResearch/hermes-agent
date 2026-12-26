@@ -146,6 +146,31 @@ def test_a_config_read_keeps_what_the_secret_sources_supplied_without_a_second_p
     assert pulls == [home]  # the scope entry's
 
 
+@pytest.mark.parametrize("path", ["/api/config", "/api/config/raw"])
+def test_an_mcp_server_appears_with_its_token(client, pool, pause, monkeypatch, path):
+    from hermes_cli import mcp_config
+    monkeypatch.setenv("MCP_NOTES_API_KEY", "")
+    pause(mcp_config, "_save_mcp_server")  # its token is in .env by now
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.post("/api/mcp/servers", json={
+        "name": "notes", "url": "https://example.com/mcp", "auth": "header", "bearer_token": "tok"}), path)
+    assert saved.status_code == 200, saved.text
+    config = seen if path == "/api/config" else yaml.safe_load(seen["yaml"])
+    token = "tok" if path == "/api/config" else "${MCP_NOTES_API_KEY}"
+    assert config["mcp_servers"]["notes"]["headers"]["Authorization"] == f"Bearer {token}"
+
+
+def test_an_endpoint_key_appears_with_the_task_that_uses_it(client, pool, pause, monkeypatch):
+    from hermes_cli import config
+    from hermes_cli.config_secret_refs import aux_api_key_env
+    monkeypatch.setenv(aux_api_key_env("vision"), "")
+    pause(config, "save_config")  # its key is in .env by now
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.post("/api/model/set", json={
+        "scope": "auxiliary", "task": "vision", "provider": "custom", "model": "m",
+        "base_url": "http://127.0.0.1:9/v1", "api_key": "sk-local", "confirm_expensive_model": True}), "/api/config")
+    assert saved.status_code == 200, saved.text
+    assert seen["auxiliary"]["vision"]["api_key"] == "sk-local"
+
+
 def test_messaging_platform_keys_appear_together(client, pool, pause, monkeypatch):
     from hermes_cli import config
     from hermes_cli.web_routers import messaging

@@ -578,8 +578,8 @@ async def update_memory_provider_config(
         provider = _load_memory_provider(name)
         if provider is None:
             raise _unknown_provider(name)
-        # The settings and the activation are one save to a reader; the readiness check between them is
-        # local by contract (``MemoryProvider.is_available``: no network).
+        # The settings and the activation are one save to a reader, so the readiness check between them holds
+        # reads up too: each external dependency the provider declares can take its check's 20 s.
         with SAVE_GATE.save():
             _write_memory_provider_config_values(name, provider, values)
             _require_memory_provider_ready(name)

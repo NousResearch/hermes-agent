@@ -5,6 +5,8 @@ content loss, that chunks are synthesized in order, and that the delivery
 packing respects platform upload limits.
 """
 
+import json
+
 import pytest
 
 from tools.tts_tool import _build_audio_delivery_files, _split_text_for_tts
@@ -43,6 +45,30 @@ class TestSplitTextForTts:
         chunks = _split_text_for_tts(text, 30)
         assert all(len(c) <= 30 for c in chunks)
         assert "".join(chunks) == text
+
+    @pytest.mark.parametrize("text", ["[laughs]", "[SILENT]", "[blocked]"])
+    def test_elevenlabs_marker_only_text_is_intentional_silence(self, text, tmp_path, monkeypatch):
+        from tools import tts_tool
+
+        calls = []
+
+        def synthesize(engine, text, file_str, _config, _instructions):
+            calls.append((engine, text))
+            with open(file_str, "wb") as audio:
+                audio.write(b"ID3audio")
+
+        monkeypatch.setattr(tts_tool, "_load_tts_config", lambda: {"provider": "elevenlabs"})
+        monkeypatch.setattr(tts_tool, "_select_builtin_engine", lambda provider: (provider, None))
+        monkeypatch.setattr(tts_tool, "_synthesize_builtin", synthesize)
+        output = tmp_path / "marker.mp3"
+
+        result = json.loads(tts_tool.text_to_speech_tool(text, output_path=str(output)))
+
+        assert result["success"] is True
+        assert result["silent"] is True
+        assert result["chunk_count"] == 0
+        assert calls == []
+        assert not output.exists()
 
 class TestSplitOversizedSentence:
     def test_short_sentence_returns_as_is(self):

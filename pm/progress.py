@@ -207,7 +207,7 @@ def run_contained(command: Sequence[str], label: str, *, stream: Optional[IO[str
                 tail.write(text)
             if not chunk:
                 break
-        code = proc.wait()
+        code = proc.wait()  # health: allow HX006 -- unbounded build/install child; stdout is already at EOF
     except BaseException:
         if proc is not None:
             _kill_child(proc)

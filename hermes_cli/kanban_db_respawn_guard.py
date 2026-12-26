@@ -10,6 +10,7 @@ keep reading/patching ``kanban_db_dispatch.check_respawn_guard``.
 
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 import time
@@ -36,6 +37,13 @@ _RESPAWN_BLOCKER_RE = re.compile(
 # Within this window a completed run counts as "recent proof"; don't re-spawn.
 _RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
 
+# ``blocker_auth`` hold after a quota/auth-flavored crash. Docs say "wait for
+# the rate window to reset"; without a bound the regex match parks a ``ready``
+# card forever (#118345) because last_failure_error is never cleared and the
+# breaker never trips on a rate-limited requeue. Overridable via
+# ``HERMES_KANBAN_BLOCKER_AUTH_TTL_SECONDS``. 0 disables the hold.
+DEFAULT_BLOCKER_AUTH_TTL_SECONDS = 3600  # 1 hour
+
 # Within this window a GitHub PR URL in a comment blocks re-spawn.
 _RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
 
@@ -43,6 +51,25 @@ _RESPAWN_GUARD_PR_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+",
     re.IGNORECASE,
 )
+
+
+def _resolve_blocker_auth_ttl_seconds() -> int:
+    """Seconds ``blocker_auth`` holds a card after the latest ended run.
+
+    ``HERMES_KANBAN_BLOCKER_AUTH_TTL_SECONDS`` overrides the default. Invalid
+    or negative values fall back to :data:`DEFAULT_BLOCKER_AUTH_TTL_SECONDS`.
+    ``0`` disables the hold so dispatch can probe the provider again.
+    """
+    raw = os.environ.get("HERMES_KANBAN_BLOCKER_AUTH_TTL_SECONDS")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_BLOCKER_AUTH_TTL_SECONDS
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return DEFAULT_BLOCKER_AUTH_TTL_SECONDS
+    if value < 0:
+        return DEFAULT_BLOCKER_AUTH_TTL_SECONDS
+    return value
 
 
 def check_respawn_guard(
@@ -125,6 +152,15 @@ def check_respawn_guard(
     err = _blocker_evidence(row["last_failure_error"], latest_run)
     latest_outcome = latest_run["outcome"] if latest_run is not None else None
     if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
+        ttl = _resolve_blocker_auth_ttl_seconds()
+        if ttl <= 0:
+            return None
+        ended_at = _kb._to_epoch(latest_run["ended_at"]) if latest_run is not None else None
+        # No ended_at: fail-closed hold (legacy rows / tests that only stamp
+        # last_failure_error). With an ended run, expire after TTL so a
+        # recovered provider is probed again (#118345).
+        if ended_at is not None and (now - ended_at) >= ttl:
+            return None
         return "blocker_auth"
 
     # Review-lane spawns stop here: a recent completed run and a fresh PR URL

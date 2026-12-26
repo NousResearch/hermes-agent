@@ -762,7 +762,7 @@ class TestToolUseEnforcementConfig:
 
     def test_no_tools_never_injects(self):
         """Even with enforcement=true, no injection when agent has no tools."""
-        from agent.prompt_builder import TOOL_USE_ENFORCEMENT_GUIDANCE
+        from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE
         with (
             patch("tools.schemas.get_tool_definitions", return_value=[]),
             patch("tools.schemas.check_toolset_requirements", return_value={}),
@@ -785,57 +785,7 @@ class TestToolUseEnforcementConfig:
             )
             a.client = MagicMock()
             prompt = a._build_system_prompt()
-            assert TOOL_USE_ENFORCEMENT_GUIDANCE not in prompt
-
-
-class TestExecutionGuidanceConfig:
-    """End-to-end tests for the agent.execution_guidance config option —
-    from config.yaml through agent_init to the built system prompt."""
-
-    def _make_agent(self, model="deepseek/deepseek-v4-pro", execution_guidance=None):
-        agent_cfg = {"tool_use_enforcement": False}
-        if execution_guidance is not None:
-            agent_cfg["execution_guidance"] = execution_guidance
-        with (
-            patch(
-                "tools.schemas.get_tool_definitions",
-                return_value=_make_tool_defs("terminal", "web_search"),
-            ),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-            patch(
-                "hermes_cli.config.load_config",
-                return_value={"agent": agent_cfg},
-            ), patch(
-                "hermes_cli.config.load_config_readonly",
-                return_value={"agent": agent_cfg},
-            ),
-        ):
-            a = AIAgent(
-                model=model,
-                api_key="test-key-1234567890",
-                base_url="https://openrouter.ai/api/v1",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            a.client = MagicMock()
-            return a
-
-
-    def test_config_false_suppresses(self):
-        from agent.prompt_builder import OPENAI_MODEL_EXECUTION_GUIDANCE
-        agent = self._make_agent(
-            model="deepseek/deepseek-v4-pro", execution_guidance=False
-        )
-        assert OPENAI_MODEL_EXECUTION_GUIDANCE not in agent._build_system_prompt()
-
-    def test_config_list_matches(self):
-        from agent.prompt_builder import OPENAI_MODEL_EXECUTION_GUIDANCE
-        agent = self._make_agent(
-            model="moonshotai/kimi-k3", execution_guidance=["kimi"]
-        )
-        assert OPENAI_MODEL_EXECUTION_GUIDANCE in agent._build_system_prompt()
+            assert FOLLOW_THROUGH_GUIDANCE not in prompt
 
 
 class TestTaskCompletionGuidance:

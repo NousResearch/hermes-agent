@@ -47,6 +47,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
@@ -190,7 +191,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+    from agent.compaction.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -231,22 +232,6 @@ def _should_rearm_compression_budget(
     return bool(
         compression_attempts and completed_compaction_pending and 0 < prompt_tokens < threshold_tokens
     )
-
-
-# Modules whose presence in a traceback (without any API-call module) marks a
-# deterministic local bug not worth retrying. NEVER add "conversation_loop" or
-# "run_agent": every exception passes through them; _hit_local would be True (#66267)
-_LOCAL_PROCESSING_MODULES = frozenset({
-    "agent_runtime_helpers",
-    "message_content",
-    "message_sanitization",
-    "chat_completion_helpers",  # only local when NOT also an API-call module
-})
-_API_CALL_MODULES = frozenset({"chat_completion_helpers"})
-
-# Max outer-loop exceptions per user turn before giving up; only exceptions that
-# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
-_MAX_OUTER_LOOP_ERRORS = 8
 
 
 def _is_interpreter_shutdown_error(exc: Exception) -> bool:
@@ -1521,6 +1506,8 @@ class _LoopState:
     pending_moa_prepared_request: Any = None
     # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
     route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
+    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542).
+    turn_compaction_guard: TurnCompactionGuard = field(default_factory=TurnCompactionGuard)
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
@@ -1672,6 +1659,7 @@ def _run_conversation_turn(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1713,6 +1701,7 @@ def _run_conversation_turn(
             persist_user_display_kind=persist_user_display_kind,
             persist_user_display_metadata=persist_user_display_metadata,
             persist_user_platform_id=persist_user_platform_id,
+            persist_user_message_uid=persist_user_message_uid,
             turn_author=turn_author,
             restore_or_build_system_prompt=_restore_or_build_system_prompt,
             install_safe_stdio=_install_safe_stdio,
@@ -1825,6 +1814,7 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1868,6 +1858,7 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
+                persist_user_message_uid=persist_user_message_uid,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,

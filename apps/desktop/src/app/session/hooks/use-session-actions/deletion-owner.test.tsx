@@ -1,13 +1,16 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { deleteSession, getSession, type SessionInfo } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearQueuedPrompts, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $backgroundStatusBySession } from '@/store/composer-status'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
@@ -181,6 +184,7 @@ afterEach(() => {
   clearQueuedPrompts(runtimeId)
   $backgroundStatusBySession.set({})
   $pinnedSessionIds.set([])
+  $fleetRoster.set(null)
   $removedSessionIds.set(new Set())
   $sessionMutationsInFlight.set(new Set())
   _resetSessionOwnerHintsForTests({ storage: true })
@@ -279,6 +283,156 @@ it('removes only the matching owner from listed and archived same-id rows', asyn
   expect($archivedSessions.get()).toEqual([kept])
   expect(view.navigate).not.toHaveBeenCalled()
   expect(getQueuedPrompts(id)).toHaveLength(1)
+})
+
+it('deletes both connections that reach one gateway and preserves a distinct twin', async () => {
+  $shellChoice.set(true)
+  $fleetRoster.set({
+    sources: [
+      { connectionId: 'direct', installId: 'gw-shared', kind: 'ssh', label: 'direct', reachable: true },
+      { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true },
+      { connectionId: 'other', installId: 'gw-other', kind: 'ssh', label: 'other', reachable: true }
+    ],
+    agents: []
+  } as never)
+  const direct = row({ connectionId: 'direct', profile: 'default' })
+  const ssh = row({ connectionId: 'ssh', profile: 'default' })
+  const twin = row({ connectionId: 'other', profile: 'default' })
+  setSessions([direct, ssh, twin])
+  const view = mountDeletion({ connectionId: 'direct', profile: 'default' })
+  view.selectedStoredSessionIdRef.current = null
+  view.activeSessionIdRef.current = null
+  view.runtimeIdByStoredSessionIdRef.current.clear()
+  $sessionTiles.set([])
+  $sessionStates.set({})
+
+  try {
+    await act(() => view.result.current.removeSession(id, ssh))
+
+    expect(deleteSession).toHaveBeenCalledWith(id, { connectionId: 'ssh', profile: 'default' })
+    expect($sessions.get()).toEqual([twin])
+  } finally {
+    $shellChoice.set(null)
+  }
+})
+
+it('restores both routes to one gateway when a shared delete fails', async () => {
+  $shellChoice.set(true)
+  $fleetRoster.set({
+    sources: [
+      { connectionId: 'direct', installId: 'gw-shared', kind: 'ssh', label: 'direct', reachable: true },
+      { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true }
+    ],
+    agents: []
+  } as never)
+  const pending = deferred<{ ok: boolean }>()
+  vi.mocked(deleteSession).mockReturnValue(pending.promise)
+  const direct = row({ connectionId: 'direct', profile: 'default' })
+  const ssh = row({ connectionId: 'ssh', profile: 'default' })
+  setSessions([direct, ssh])
+  const view = mountDeletion({ connectionId: 'direct', profile: 'default' })
+  view.selectedStoredSessionIdRef.current = null
+  view.activeSessionIdRef.current = null
+  view.runtimeIdByStoredSessionIdRef.current.clear()
+  $sessionTiles.set([])
+  $sessionStates.set({})
+
+  try {
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(id, ssh)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(id, { connectionId: 'ssh', profile: 'default' }))
+
+    // Removal folds the routes: one gateway, so the chat leaves both lists.
+    expect($sessions.get()).toEqual([])
+
+    await act(async () => {
+      pending.reject(new Error('delete rejected'))
+      await deleting
+    })
+
+    // Rollback restores each route's own copy: the `direct` row already back must not stand in
+    // for the `ssh` row's (exact connection + profile + id).
+    expect($sessions.get().map(restored => restored.connection_id).sort()).toEqual(['direct', 'ssh'])
+  } finally {
+    $shellChoice.set(null)
+  }
+})
+
+describe('an untagged primary row and its ssh alias are one owner', () => {
+  const fleet = () =>
+    $fleetRoster.set({
+      sources: [
+        { connectionId: 'local', installId: 'gw-shared', kind: 'local', label: 'local', reachable: true },
+        { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true }
+      ],
+      agents: []
+    } as never)
+  const primary = () => ({ ...row({ connectionId: 'local', profile: 'default' }), connection_id: undefined })
+  const ssh = () => row({ connectionId: 'ssh', profile: 'default' })
+
+  beforeEach(() => $shellChoice.set(true))
+  afterEach(() => $shellChoice.set(null))
+
+  it.each([
+    ['the untagged primary row', 'primary' as const],
+    ['its ssh alias', 'ssh' as const]
+  ])('clears both rows and the pin when deleting %s', async (_label, clicked) => {
+    fleet()
+    const [localRow, sshRow] = [primary(), ssh()]
+    setSessions([localRow, sshRow])
+    const view = mountDeletion({ connectionId: clicked === 'primary' ? 'local' : 'ssh', profile: 'default' })
+    view.selectedStoredSessionIdRef.current = null
+    view.activeSessionIdRef.current = null
+    view.runtimeIdByStoredSessionIdRef.current.clear()
+    $sessionTiles.set([])
+    $sessionStates.set({})
+
+    await act(() => view.result.current.removeSession(id, clicked === 'primary' ? localRow : sshRow))
+
+    expect(deleteSession).toHaveBeenCalledWith(
+      id,
+      clicked === 'primary' ? 'default' : { connectionId: 'ssh', profile: 'default' }
+    )
+    expect($sessions.get()).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it.each([
+    ['the untagged primary row', 'primary' as const],
+    ['its ssh alias', 'ssh' as const]
+  ])('restores both exact rows when deleting %s fails', async (_label, clicked) => {
+    fleet()
+    const [localRow, sshRow] = [primary(), ssh()]
+    setSessions([localRow, sshRow])
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const view = mountDeletion({ connectionId: clicked === 'primary' ? 'local' : 'ssh', profile: 'default' })
+    view.selectedStoredSessionIdRef.current = null
+    view.activeSessionIdRef.current = null
+    view.runtimeIdByStoredSessionIdRef.current.clear()
+    $sessionTiles.set([])
+    $sessionStates.set({})
+
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(id, clicked === 'primary' ? localRow : sshRow)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalled())
+
+    // Removal folds the routes: both copies of the chat leave the list.
+    expect($sessions.get()).toEqual([])
+
+    await act(async () => {
+      pending.reject(new Error('delete rejected'))
+      await deleting
+    })
+
+    expect($sessions.get()).toHaveLength(2)
+    expect($sessions.get()).toEqual(expect.arrayContaining([localRow, sshRow]))
+    expect($pinnedSessionIds.get()).toEqual([id])
+  })
 })
 
 it.each([true, false])('cleans up a primary-local project session (listed=%s)', async listed => {
@@ -784,4 +938,56 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
       updatePinIntent(workOwnedId, null)
     })
   })
+})
+
+it('deleting a tagged remote twin while that remote is in front keeps the untagged local primary row, pin, and queued prompt', async () => {
+  $shellChoice.set(true)
+  $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
+  $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+  $fleetRoster.set({
+    agents: [],
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', installId: 'gw-local', kind: 'local', label: 'Local', reachable: true },
+      { connectionId: 'remote-b', installId: 'gw-remote', kind: 'remote', label: 'Remote', reachable: true }
+    ]
+  })
+  const localRow = { ...row({ connectionId: 'local', profile: 'default' }), connection_id: undefined, id: 'twin-del', pinned: true }
+  const remoteRow = { ...row({ connectionId: 'remote-b', profile: 'default' }), id: 'twin-del', pinned: true }
+  const view = mountDeletion({ connectionId: 'remote-b', profile: 'default' })
+  setSessions([localRow, remoteRow])
+  $pinnedSessionIds.set(['twin-del'])
+  enqueueQueuedPrompt('twin-del', { attachments: [], text: 'keep me queued' })
+
+  await act(() => view.result.current.removeSession('twin-del', remoteRow))
+
+  expect($sessions.get().map(session => session.connection_id)).toEqual([undefined])
+  expect($pinnedSessionIds.get()).toEqual(['twin-del'])
+  expect(getQueuedPrompts('twin-del')).toHaveLength(1)
+  $apiRequestScope.set({ connectionId: null, profile: null })
+  clearQueuedPrompts('twin-del')
+})
+
+it('deleting a local twin keeps an unregistered remote primary row, pin, and queued prompt', async () => {
+  $shellChoice.set(true)
+  $primaryGatewayRoute.set({ connectionId: null, mode: 'remote' })
+  $fleetRoster.set(null)
+  const remotePrimaryRow = {
+    ...row({ connectionId: 'local', profile: 'default' }),
+    connection_id: undefined,
+    id: 'twin-unreg',
+    pinned: true
+  }
+  const localRow = { ...row({ connectionId: 'local', profile: 'default' }), id: 'twin-unreg', pinned: true }
+  const view = mountDeletion({ connectionId: 'local', profile: 'default' })
+  setSessions([remotePrimaryRow, localRow])
+  $pinnedSessionIds.set(['twin-unreg'])
+  enqueueQueuedPrompt('twin-unreg', { attachments: [], text: 'keep remote primary queued' })
+
+  await act(() => view.result.current.removeSession('twin-unreg', localRow))
+
+  expect($sessions.get().map(session => session.connection_id)).toEqual([undefined])
+  expect($pinnedSessionIds.get()).toEqual(['twin-unreg'])
+  expect(getQueuedPrompts('twin-unreg')).toHaveLength(1)
+  clearQueuedPrompts('twin-unreg')
 })

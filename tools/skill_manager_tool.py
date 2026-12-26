@@ -44,7 +44,7 @@ from tools.skill_manager_guards import (
     _validate_delete_target, _is_background_review, _refusal as _err)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error,
-    _provider_changed, _provider_claim, _skill_manage_batch)
+    _batch_history, _provider_changed, _provider_claim, _skill_manage_batch, _stale_match_error)
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
@@ -578,13 +578,18 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     return result
 
 
-def _edit_skill(name: str, content: str) -> dict[str, Any]:
+def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "edit")
-    # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
-    if guard := guard or _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
+    if skill_dir is None:
+        skill_dir, guard = _locate_for_write(name, "edit")
+        if guard:
+            return guard
+        if skill_dir is None:
+            return _err(_skill_not_found_error(name))
+    # SKILL.md always exists here (_find_skill or a verified catalog entry), so a blocked scan restores it.
+    if guard := _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
         return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",
@@ -620,8 +625,12 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     # Use the same fuzzy matching engine as the file patch tool.
     from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
-    new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
+    new_content, match_count, strategy, match_error = fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
+    batch = _batch_history.get()
+    history = [] if batch is None else batch.setdefault(os.path.realpath(target), [])
+    if not match_error and (stale := _stale_match_error(history, content, old_string, strategy)):
+        return _err(stale) | {"file_preview": _clip(content, 500, "...")}
     if match_error:
         with suppress(Exception):
             from tools.builtin.files.fuzzy import format_no_match_hint
@@ -633,6 +642,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         return _err(f"Patch would break SKILL.md structure: {err}")
     if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content):
         return guard
+    history.append(content)
     result = {
         "success": True,
         "message": f"Patched {target_label} in skill '{name}' ({match_count} replacement{'s' if match_count > 1 else ''}).",

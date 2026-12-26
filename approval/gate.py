@@ -1544,8 +1544,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
     approval_context._fire_approval_hook("pre_approval_request", **hook_kwargs)
     choice = prompt_dangerous_approval(prompt_command, prompt_description, allow_permanent=allow_permanent,
-                                       allow_session=not one_shot, smart_denied=smart_denied,
-                                       approval_callback=approval_callback, why=why_text, kind=kind, jobs=jobs)
+                                       allow_session=not one_shot, smart_denied=smart_denied, kind=kind, jobs=jobs,
+                                       approval_callback=approval_callback, why=why_text, pattern_key=pattern_key)
     approval_context._fire_approval_hook("post_approval_response", **hook_kwargs, choice=choice)
     if choice == "timeout":
         return deny(spec.cli_timeout, "timeout")

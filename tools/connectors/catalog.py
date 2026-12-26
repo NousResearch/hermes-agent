@@ -28,6 +28,8 @@ from hermes_constants import get_hermes_home, profile_name_for_home
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.mcp import _fail, _move
 from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
+from tools.skill_revocation import (SkillRevoked, installed_notice, match_installed, refresh, refuse_install,
+                                    revocations)
 
 logger = logging.getLogger(__name__)
 
@@ -103,28 +105,37 @@ class HostInstaller:
         Raises with the full identifier when a short name only names a skill of an unsearched registry."""
         from hermes_cli.skills_hub import _exact_name_hits, _sources  # health: allow PLC0415 -- the skills hub (~100 ms) loads for skill rows only
         from tools.skills_hub import skills_hub_http_session
-        from tools.skills_hub_search import is_short_name, short_name_refusal  # health: allow PLC0415 -- same
+        from tools.skills_hub_search import (  # health: allow PLC0415 -- same
+            is_short_name, short_name_refusal, unsearched_short_name_refusal,
+        )
 
+        refuse_install(identifier)  # before an excluded registry's "not found"
         by_name = is_short_name(identifier)
+        refused = ""
         with skills_hub_http_session():
             sources = _sources(identifier)
             for source in sources:
                 try:
                     meta = source.inspect(identifier)
+                except SkillRevoked:
+                    raise  # the row shows the reason, not "not found"
                 except Exception:
                     continue
                 if meta is not None:
                     if by_name and (refusal := short_name_refusal(meta)):
-                        raise LookupError(refusal)
+                        refused = refused or refusal
+                        continue
                     return {"name": meta.name, "description": meta.description, "source": meta.source,
                             "identifier": meta.identifier or identifier}
             if by_name:
-                # The index looks rows up by identifier; one that only shares the name is worth pointing to.
-                rows = [row for source in sources if source.source_id() == "hermes-index"
-                        for row in source.search(identifier, limit=20)]
-                hits = _exact_name_hits(rows, identifier)
-                if len(hits) == 1 and (refusal := short_name_refusal(hits[0])):
-                    raise LookupError(refusal)
+                from tools.skills_hub_search import unified_search  # health: allow PLC0415 -- short-name fallback
+                hits = _exact_name_hits(unified_search(identifier, sources, limit=20), identifier)
+                if len(hits) == 1 and not short_name_refusal(hits[0]):
+                    meta = hits[0]
+                    return {"name": meta.name, "description": meta.description, "source": meta.source,
+                            "identifier": meta.identifier or identifier}
+                if refused or (refusal := unsearched_short_name_refusal(identifier, sources)):
+                    raise LookupError(refused or refusal)
         return None
 
     def install_skill(self, identifier: str, *, force: bool, source: Optional[str] = None) -> dict[str, Any]:
@@ -142,6 +153,10 @@ class HostInstaller:
             return installed_entry(HubLockFile().by_identifier(), identifier, source)
 
         before = entry()
+        if before is not None:
+            refresh()  # "already installed" would skip do_install, which refreshes
+        if before is not None and (listed := match_installed(before, revocations())):
+            raise RuntimeError(installed_notice(str(before["name"]), listed))  # it may have run: warn
         if before is not None and not force:
             return {"name": str(before["name"]), "already_installed": True, **_upstream_of(before)}
 

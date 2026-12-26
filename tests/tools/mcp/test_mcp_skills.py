@@ -270,9 +270,9 @@ def test_only_advertised_enabled_skills_get_utilities(resources, extensions, con
 
 @pytest.mark.parametrize("family", ["skills", "resources", "prompts"])
 def test_disabling_utility_family_invalidates_lazy_schema_cache(connected, family):
-    from tools.mcp.schema import config_fingerprint, get_cached_entry
-    assert get_cached_entry("docs", config_fingerprint({})) is not None
-    assert get_cached_entry("docs", config_fingerprint({"tools": {family: False}})) is None
+    from tools.mcp.schema import cache_fingerprint, get_cached_entry
+    assert get_cached_entry("docs", cache_fingerprint({})) is not None
+    assert get_cached_entry("docs", cache_fingerprint({"tools": {family: False}})) is None
 
 
 def test_supports_maximum_manifest_and_rejects_larger_or_invalid_manifests():

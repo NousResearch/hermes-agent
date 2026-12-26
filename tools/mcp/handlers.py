@@ -14,10 +14,10 @@ if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
-from tools.mcp import skill_loading as _skills
-from tools.mcp.skills import supports_skills
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
+from tools.mcp import skill_loading as _skills
+from tools.mcp.skills import supports_skills
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
 import time
 from contextlib import asynccontextmanager
@@ -1431,7 +1431,6 @@ def _register_candidates(name: str, candidates: list[_Candidate], *, check_fn: C
 def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should_register) -> None:
     """Write-through: persist the manifest so the next startup registers this server lazily (no spawn). Never raises."""
     try:
-        from tools.mcp.schema import config_fingerprint, write_cache_entry
         tools_payload = []
         for t in server._tools:
             if not should_register(t.name):
@@ -1448,8 +1447,9 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
         utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
                            for e in _select_utility_schemas(name, server, config)]
         cache_meta = getattr(server, "_list_cache_meta", None) or {}
-        write_cache_entry(name, config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-                          ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
+        _schema.write_cache_entry(name, _schema.cache_fingerprint(config), tools=tools_payload,
+                                  utility_tools=utility_payload, ttl_ms=cache_meta.get("ttl_ms"),
+                                  cache_scope=cache_meta.get("cache_scope"))
     except Exception as exc:
         logger.debug("MCP schema cache write failed for '%s': %s", name, exc)
 
@@ -1833,12 +1833,11 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     Lazy startup (#56832, design by Vansh5632): tools appear in the registry immediately; the first real
     call routes through ``_get_connected_server_for_call`` → ``_ensure_lazy_server_connected``.
     """
-    from tools.mcp.schema import config_fingerprint, tools_from_cache_entry, utility_tools_from_cache_entry
     tool_timeout = _resolve_tool_timeout(config)
-    cached_tools = _cached_tools(tools_from_cache_entry(entry))
+    cached_tools = _cached_tools(_schema.tools_from_cache_entry(entry))
     _record_tool_trust_metadata(name, config, cached_tools)
     candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout)
-    candidates += _utility_candidates(name, utility_tools_from_cache_entry(entry), tool_timeout)
+    candidates += _utility_candidates(name, _schema.utility_tools_from_cache_entry(entry), tool_timeout)
     registered = _register_candidates(
         name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,
         execution_timeout=config.get("timeout"))
@@ -1846,7 +1845,7 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
         with _store.lock:
             key = _server_key(name)
             _store.lazy_configs[key] = dict(config)
-            _store.lazy_fingerprints[key] = config_fingerprint(config)
+            _store.lazy_fingerprints[key] = _schema.cache_fingerprint(config)
             _store.lazy_tool_names[key] = list(registered)
         logger.info("MCP server '%s' (lazy): registered %d tool(s) from schema cache", name, len(registered))
     return registered

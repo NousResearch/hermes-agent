@@ -434,8 +434,7 @@ def clear_session(session_key: str) -> None:
             entry.event.set()
     _forget_expired_rules(session_key)
     _release_permission_mode_dependents(session_key)
-    # Session-persistent code kernels (local and remote) share this owner key and die at the same boundary so a
-    # finished conversation cannot leak a live interpreter.
+    # Code kernels and loaded MCP skills share this owner key and must not outlive the conversation.
     for module, shutdown in (("tools.code_kernel", "shutdown_kernels_for_owner"),
                              ("tools.code_kernel_remote", "shutdown_remote_kernels_for_owner"),
                              ("tools.mcp.skill_loading", "clear_session")):

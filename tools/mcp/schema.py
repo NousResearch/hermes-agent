@@ -421,13 +421,19 @@ def config_fingerprint(config: dict) -> str:
         "args": config.get("args") or [],
         "url": config.get("url"),
         "transport": config.get("transport"),
-        "utility_families": {family: _parse_boolish(tools_filter.get(family), default=True)
-                             for family in ("resources", "prompts", "skills")},
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def cache_fingerprint(config: dict) -> str:
+    """The schema cache's key: ``config_fingerprint`` plus the utility families switched off, which the cached
+    manifest lacks. Not part of ``config_fingerprint``: that also decides whether profiles share one connection."""
+    tools_filter = config.get("tools") or {}
+    off = [f for f in ("resources", "prompts", "skills") if not _parse_boolish(tools_filter.get(f), default=True)]
+    return ":".join([config_fingerprint(config), *off])
 
 
 def _load_all() -> dict[str, Any]:

@@ -22,7 +22,7 @@ describe('useNewerPagePin', () => {
   it('grows a Show earlier page from the held rows, leaving out the newest group as a full-page cut does', () => {
     const grown = (newestWeight: number) => {
       const { rerender, result } = renderHook(
-        (props: PinProps) => useNewerPagePin({ ...props, holding: true, sessionKey: 's' }),
+        (props: PinProps) => useNewerPagePin({ ...props, mode: 'hold', sessionKey: 's' }),
         { initialProps: pinWindow(6) }
       )
 
@@ -39,12 +39,42 @@ describe('useNewerPagePin', () => {
     expect(grown(1000)).toBe(170)
   })
 
+  it('releases the pin on hide but bounds regrowth to its old row in the same session', () => {
+    const history = { ...pinWindow(10), budgetCut: 7 }
+
+    const { rerender, result } = renderHook(
+      ({ cut, mode, sessionKey }: { cut: number; mode: 'hold' | 'release'; sessionKey: string }) =>
+        useNewerPagePin({
+          ...history,
+          budgetCut: cut,
+          mode,
+          sessionKey
+        }),
+      { initialProps: { cut: 2, mode: 'hold', sessionKey: 's' } }
+    )
+
+    act(() => result.current.pinFirstMountedRow())
+    rerender({ cut: 7, mode: 'release', sessionKey: 's' })
+    expect(result.current.hiddenCount).toBe(7)
+    expect(result.current.releasedTargetBehindCut).toBe(false)
+
+    rerender({ cut: 7, mode: 'hold', sessionKey: 's' })
+    expect(result.current.hiddenCount).toBe(7)
+    expect(result.current.releasedTargetBehindCut).toBe(true)
+
+    rerender({ cut: 2, mode: 'hold', sessionKey: 's' })
+    expect(result.current.releasedTargetBehindCut).toBe(false)
+
+    rerender({ cut: 7, mode: 'hold', sessionKey: 'other' })
+    expect(result.current.releasedTargetBehindCut).toBe(false)
+  })
+
   it('grows a Show earlier page past mounted weight on live chats when MIN_VISIBLE_GROUPS outweighs renderBudget (HADESK-883)', () => {
     // 12 heavy turns of 400 weight each: MIN_VISIBLE_GROUPS=8 leaves budgetCut=4 (4 hidden, 7 budgeted mounted = 2800).
     const groups = Array.from({ length: 12 }, () => ({ weight: 400 }))
     const groupKeys = groups.map((_, index) => `g${index}`)
     const { result } = renderHook(() =>
-      useNewerPagePin({ budgetCut: 4, groupKeys, groups, holding: false, sessionKey: 'live' })
+      useNewerPagePin({ budgetCut: 4, groupKeys, groups, mode: 'clear', sessionKey: 'live' })
     )
 
     expect(result.current.hiddenCount).toBe(4)
@@ -57,7 +87,7 @@ describe('useNewerPagePin', () => {
     const groups = Array.from({ length: 8 }, () => ({ weight: 250 }))
     const groupKeys = groups.map((_, index) => `g${index}`)
     const { result } = renderHook(() =>
-      useNewerPagePin({ budgetCut: 0, groupKeys, groups, holding: false, sessionKey: 'live-window' })
+      useNewerPagePin({ budgetCut: 0, groupKeys, groups, mode: 'clear', sessionKey: 'live-window' })
     )
 
     expect(result.current.hiddenCount).toBe(0)

@@ -1541,9 +1541,9 @@ def register(ctx):
     ctx.register_hook("select_session_toolsets", choose)
 ```
 
-**It only narrows.** A name the platform does not enable is ignored, and a toolset you later turn off for the platform leaves conversations that had chosen it. This shapes what the model is offered; it is not a permission boundary, so keep using the platform's own toolset settings to deny a tool.
+**It only narrows.** A name the platform does not enable is ignored, and a toolset you later turn off for the platform leaves conversations that had chosen it. If that was the last one a conversation had chosen, it runs the platform's remaining toolsets rather than none. This shapes what the model is offered; it is not a permission boundary, so keep using the platform's own toolset settings to deny a tool.
 
-**Fail-open.** A callback that raises, times out (`plugins.hook_callback_timeout`) or names no enabled toolset leaves the platform's full set. A conversation that began without a choice is not asked again. Heartbeats, internal notifications, `/bg` tasks and local sessions (CLI, TUI, Desktop) never reach the hook.
+**Fail-open.** A callback that raises, times out (`plugins.hook_callback_timeout`) or names no enabled toolset leaves the platform's full set. The timeout covers `async def` callbacks only; a plain `def` one runs on the gateway loop, so keep it quick. `text` is what the person typed; a voice-only opening carries the attachment note, not the transcript. A conversation that began without a choice is not asked again. Heartbeats, internal notifications, `/bg` tasks and local sessions (CLI, TUI, Desktop) never reach the hook.
 
 ---
 

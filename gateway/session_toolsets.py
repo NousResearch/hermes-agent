@@ -7,9 +7,10 @@ session, and every later turn replays it: ``tools[]`` never changes mid-conversa
 prompt prefix holds across turns, a gateway restart, compression and ``/branch``. ``/new`` asks again.
 
 It only ever narrows: a toolset the platform does not enable is dropped, on replay as well, so turning
-one off in ``config.yaml`` still wins over a stored choice. Fail-open: a callback that raises, times out
-or names nothing usable leaves the platform's own toolsets. Local sessions keep their launch policy
-(``gateway/session_policy.py``) and never reach the hook.
+one off in ``config.yaml`` still wins over a stored choice; if none of the choice is left, the platform's
+remaining toolsets run. Fail-open: a callback that raises, times out or names nothing usable leaves the
+platform's own toolsets. Local sessions keep their launch policy (``gateway/session_policy.py``) and
+never reach the hook.
 """
 
 from __future__ import annotations

@@ -7,8 +7,8 @@ Real SessionStore, config.yaml, plugin dispatch and toolset resolution; no agent
 from __future__ import annotations
 
 import pytest
-import yaml
 
+import hermes_yaml as yaml
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
@@ -96,6 +96,8 @@ async def test_config_wins_over_a_stored_choice(open_runner):
     assert await _toolsets(runner, sid, "hello") == {"terminal", "web"}
     _config("file", "web")
     assert await _toolsets(runner, sid) == {"web"}
+    _config("file")  # nothing of the choice is left: what remains, not an empty tool list
+    assert await _toolsets(runner, sid) == {"file"}
 
 
 def _raises(**_kwargs):

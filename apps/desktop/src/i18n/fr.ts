@@ -4148,6 +4148,7 @@ export const frOverrides = {
     markAllRead: 'Tout marquer comme lu'
   },
   composer: {
+    imageAttachmentLimit: limit => `Un message peut contenir jusqu’à ${limit} images. Retirez les images en trop et renvoyez-le.`,
     ...portalComposerCopy.fr,
     message: 'Message',
     switchingProfile: profile => `Passage à ${profile}…`,

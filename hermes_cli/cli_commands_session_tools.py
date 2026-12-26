@@ -38,6 +38,12 @@ def _save(key: str, value) -> bool:
     return save_config_value(key, value)
 
 
+def _active_config_store():
+    """The active profile's ConfigStore (the store ``cli.save_config_value`` writes), resolved lazily."""
+    from hermes_cli.config_store import ConfigStore
+    return ConfigStore.active()
+
+
 def _dim(text: str) -> str:
     """Wrap ``text`` in the dim ANSI escape."""
     from cli import _DIM, _RST

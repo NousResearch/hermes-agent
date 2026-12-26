@@ -165,6 +165,16 @@ def _looks_like_cuda_lib_error(exc: BaseException) -> bool:
     return any(marker in str(exc) for marker in _CUDA_LIB_ERROR_MARKERS)
 
 
+# How CTranslate2 reports cudaErrorUnknown. After it the process's CUDA context is unusable, though a
+# fresh process may decode on the GPU again (#172290). Only an automatic device choice falls back.
+_CUDA_CONTEXT_FAULT = "CUDA failed with error unknown error"
+
+
+def cuda_failure_falls_back_to_cpu(exc: BaseException, device: Optional[str]) -> bool:
+    """Should a decode failure move the cached model to CPU? An explicit ``stt.local.device`` keeps a fault."""
+    return _looks_like_cuda_lib_error(exc) or (device in (None, "auto") and _CUDA_CONTEXT_FAULT in str(exc))
+
+
 # Why CUDA proved unusable in this process (first missing-library failure), or None. Once set,
 # every later model load goes straight to CPU: CUDA is an opportunistic choice, never a retry loop.
 _cuda_unusable: Optional[str] = None
@@ -176,8 +186,9 @@ def mark_cuda_unusable(exc: BaseException) -> None:
     if _cuda_unusable is not None:
         return
     _cuda_unusable = str(exc)
+    hint = " Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU." if _looks_like_cuda_lib_error(exc) else ""
     logger.warning("faster-whisper can't use CUDA here (%s); using CPU (int8) for the rest of this "
-                   "process. Install the NVIDIA CUDA runtime (cuBLAS/cuDNN) to use the GPU.", exc)
+                   "process.%s", exc, hint)
 
 
 def _sysctl_value(name: str) -> str:

@@ -18,7 +18,9 @@
  *   `guardedWatch` closes the FSWatcher and falls back to slow snapshot polling.
  *
  * - On Linux (`linux`), `inotify_rm_watch` is non-blocking and storm-free, so
- *   events forward directly on the underlying `fs.watch` handle.
+ *   events forward directly on the underlying `fs.watch` handle. A watch the OS
+ *   refuses for lack of inotify budget polls `snapshot()` instead of failing the
+ *   caller (see WATCH_LIMIT_ERROR_CODES).
  */
 
 import fs from 'node:fs'
@@ -61,6 +63,8 @@ export interface GuardedWatchOptions {
   onPollChange: () => void
   /** Called once when the win32 storm breaker trips (logging). */
   onTrip?: (info: { events: number; windowMs: number }) => void
+  /** Called once when the OS watch limit refused the watch and polling took over (logging). */
+  onWatchLimit?: (code: string) => void
   now?: () => number
   setInterval?: (fn: () => void, ms: number) => unknown
   clearInterval?: (handle: unknown) => void
@@ -72,6 +76,29 @@ export interface GuardedWatchOptions {
 export interface GuardedWatch {
   close(): void
   mode(): 'watch' | 'poll' | 'closed'
+}
+
+/**
+ * Linux refuses a new fs.watch once the user's inotify budget is spent
+ * (ENOSPC: max_user_watches; EMFILE: max_user_instances), a limit shared with
+ * every other process of that user (editors, file sync). That is host state,
+ * not a fault of the watched path, so the watch degrades to the same poll.
+ */
+const WATCH_LIMIT_ERROR_CODES = new Set(['EMFILE', 'ENOSPC'])
+
+function watchLimitErrorCode(error: unknown): string | null {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+
+  return typeof code === 'string' && WATCH_LIMIT_ERROR_CODES.has(code) ? code : null
+}
+
+/** The log lines a watch of `dir` writes when it falls back to polling. */
+export function watchFallbackLogs(dir: string): Pick<GuardedWatchOptions, 'onTrip' | 'onWatchLimit'> {
+  return {
+    onTrip: ({ events, windowMs }) =>
+      console.warn(`[hermes] fs.watch storm on ${dir} (${events} events within ${windowMs}ms); polling instead`),
+    onWatchLimit: code => console.warn(`[hermes] fs.watch refused on ${dir} (${code}: OS watch limit); polling instead`)
+  }
 }
 
 export function stormBreakerArmed(platform: string): boolean {
@@ -197,38 +224,51 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
     startPolling(pollMs, true)
   }
 
+  const listener: WatchListener = (eventType, filename) => {
+    if (state !== 'watch') {
+      return
+    }
+
+    if (armed) {
+      const t = now()
+
+      if (t - windowStart >= windowMs) {
+        windowStart = t
+        count = 0
+      }
+
+      count += 1
+
+      if (count > maxEvents) {
+        // Trip first so the baseline snapshot is taken before the consumer
+        // reacts, then forward this event: it may be the one change the
+        // consumer cares about (a target-file write after 1000 sibling
+        // events), and the poll baseline already includes it.
+        trip()
+        options.onEvent(eventType, filename)
+
+        return
+      }
+    }
+
+    options.onEvent(eventType, filename)
+  }
+
   if (pollOnly) {
     startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS)
   } else {
-    watcher = options.watch((eventType, filename) => {
-      if (state !== 'watch') {
-        return
+    try {
+      watcher = options.watch(listener)
+    } catch (error) {
+      const code = watchLimitErrorCode(error)
+
+      if (!code) {
+        throw error
       }
 
-      if (armed) {
-        const t = now()
-
-        if (t - windowStart >= windowMs) {
-          windowStart = t
-          count = 0
-        }
-
-        count += 1
-
-        if (count > maxEvents) {
-          // Trip first so the baseline snapshot is taken before the consumer
-          // reacts, then forward this event: it may be the one change the
-          // consumer cares about (a target-file write after 1000 sibling
-          // events), and the poll baseline already includes it.
-          trip()
-          options.onEvent(eventType, filename)
-
-          return
-        }
-      }
-
-      options.onEvent(eventType, filename)
-    })
+      options.onWatchLimit?.(code)
+      startPolling(options.pollMs ?? WATCH_STORM_POLL_MS)
+    }
   }
 
   return {

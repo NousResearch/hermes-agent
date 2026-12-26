@@ -729,7 +729,7 @@ import { filenameFromUrl } from './url-filename'
 import { registerUserDeviceIpc } from './user-device/ipc'
 import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
-import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
+import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch, watchFallbackLogs } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
 import { enumerateWindowsFrontToBack, enumerationFailed, readWindowBelow } from './window-below'
 import { type WindowChromeKind } from './window-chrome'
@@ -5480,8 +5480,7 @@ async function watchPreviewFile(owner, rawUrl) {
     initialSnapshot,
     pollMs: process.platform === 'darwin' ? 500 : undefined,
     onPollChange: emit,
-    onTrip: ({ events, windowMs }) =>
-      console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)
+    ...watchFallbackLogs(watchDir)
   })
 
   previewWatchers.set(id, {
@@ -5573,8 +5572,7 @@ async function watchDirectory(owner, rawDir) {
     initialSnapshot,
     pollMs: process.platform === 'darwin' ? 2000 : undefined,
     onPollChange: emit,
-    onTrip: ({ events, windowMs }) =>
-      console.warn(`[hermes] fs.watch storm on ${watchDir} (${events} events within ${windowMs}ms); polling instead`)
+    ...watchFallbackLogs(watchDir)
   })
 
   previewWatchers.set(id, {

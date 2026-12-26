@@ -612,6 +612,7 @@ def register(ctx):
         emoji="💬",
         pii_safe=False,  # IRC doesn't have phone numbers to redact
         allow_update_command=True,
+        display_tier="low",
         platform_hint=(
             "You are chatting via IRC. IRC does not support markdown formatting "
             "— use plain text only. Messages are limited to ~450 characters per "

@@ -246,3 +246,45 @@ class TestCleanupProgress:
                 }
             }
             assert resolve_display_setting(config, "telegram", "cleanup_progress") is True, val
+
+
+class TestNoEditBundledPlatformTiers:
+    """Bundled plugin platforms that keep BasePlatformAdapter.edit_message declare quiet tiers."""
+
+    def test_no_edit_bundled_platforms_silence_interim_and_heartbeats(self):
+        import ast
+        from pathlib import Path
+
+        from gateway.display_config import resolve_display_setting
+        from gateway.platform_registry import platform_registry
+        from hermes_cli.plugins import discover_plugins
+
+        discover_plugins()
+        plugins_root = Path(__file__).resolve().parents[2] / "plugins" / "platforms"
+        no_edit = []
+        for entry in platform_registry.all_entries():
+            plugin_dir = plugins_root / entry.name
+            if not plugin_dir.is_dir():
+                continue
+            has_edit = any(
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "edit_message"
+                for py_file in plugin_dir.rglob("*.py")
+                for node in ast.walk(ast.parse(py_file.read_text(encoding="utf-8-sig")))
+            )
+            if not has_edit:
+                no_edit.append(entry.name)
+                assert resolve_display_setting({}, entry.name, "interim_assistant_messages") is False, entry.name
+                assert resolve_display_setting({}, entry.name, "long_running_notifications") is False, entry.name
+        assert no_edit, "expected bundled no-edit platform entries to be discovered"
+
+    def test_simplex_disables_streaming_by_default_and_honors_user_override(self):
+        from gateway.config import StreamingConfig
+        from gateway.display_config import resolve_display_setting
+        from hermes_cli.plugins import discover_plugins
+
+        discover_plugins()
+        streaming = StreamingConfig(enabled=True)
+        platform_streaming = resolve_display_setting({}, "simplex", "streaming")
+        assert streaming.enabled_for(platform_streaming) is False
+        cfg = {"display": {"platforms": {"simplex": {"long_running_notifications": True}}}}
+        assert resolve_display_setting(cfg, "simplex", "long_running_notifications") is True

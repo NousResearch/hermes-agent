@@ -1006,7 +1006,7 @@ def register(ctx) -> None:
         standalone_sender_fn=_standalone_send, allowed_users_env="LINE_ALLOWED_USERS",
         allow_all_env="LINE_ALLOW_ALL_USERS",
         max_message_length=LINE_SAFE_BUBBLE_CHARS,  # per-bubble cap is 5000; smart-chunker uses 4500
-        emoji="💚", pii_safe=False, allow_update_command=True,
+        emoji="💚", pii_safe=False, allow_update_command=True, display_tier="low",
         platform_hint=(
             "You are chatting via LINE Messaging API. LINE does NOT render "
             "Markdown — text bubbles show ** and # literally. Bare URLs are "

@@ -933,15 +933,31 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return
         launch_scope = _facade().hermes_home_key(_facade().get_process_hermes_home())
         if self._manager.scope_key != launch_scope:
-            _facade().logger.warning(
-                "Plugin '%s' tried to register dashboard-auth provider %s "
-                "from profile scope %s; ignoring it because dashboard auth "
-                "is owned by launch scope %s.",
-                self.manifest.name,
-                type(provider).__name__,
-                self._manager.scope_key,
-                launch_scope,
-            )
+            # A per-home manager re-loads the plugin set once per served profile (multiplex
+            # gateway, profile-scoped dashboard/desktop discovery), so a BUNDLED provider's
+            # reload outside the launch home is the routine path for it, not a scoping
+            # mistake: keep the refusal, but do not warn per profile (one multiplex install
+            # logged hundreds of these in days). External plugins keep the warning — for
+            # them the refused attempt is what the guard exists to surface.
+            if self.manifest.source == "bundled":
+                _facade().logger.debug(
+                    "Plugin '%s' skipping dashboard-auth provider %s in profile scope %s "
+                    "(dashboard auth is owned by launch scope %s).",
+                    self.manifest.name,
+                    type(provider).__name__,
+                    self._manager.scope_key,
+                    launch_scope,
+                )
+            else:
+                _facade().logger.warning(
+                    "Plugin '%s' tried to register dashboard-auth provider %s "
+                    "from profile scope %s; ignoring it because dashboard auth "
+                    "is owned by launch scope %s.",
+                    self.manifest.name,
+                    type(provider).__name__,
+                    self._manager.scope_key,
+                    launch_scope,
+                )
             return
         # The auth registry is process-global (lifetime = web server). A per-home manager is torn down
         # routinely (profile-scoped dashboard activity, force re-discovery), and disposing this

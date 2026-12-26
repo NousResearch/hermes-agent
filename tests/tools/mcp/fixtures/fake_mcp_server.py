@@ -185,6 +185,7 @@ class HttpFaultConfig:
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
     events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    events_headers_seen: list[tuple[str, dict[str, str]]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
         self.call_counts[tool_name] = self.call_counts.get(tool_name, 0) + 1
@@ -261,11 +262,19 @@ class _FaultASGIWrapper:
             req_id = payload.get("id", 1)
             params = payload.get("params") or {}
             self._state.events_seen.append((rpc_method, params))
+            self._state.events_headers_seen.append((rpc_method, self._state.custom_headers_seen[-1]))
             if rpc_method == "events/list":
                 if params.get("cursor") == "page-2":
-                    res = {"events": [{"name": "pr.merged", "description": "PR merged"}]}
+                    res = {"events": [
+                        {"name": "pr.merged", "description": "PR merged"},
+                        # A number-typed x-mcp-header is invalid, so clients must leave this type out.
+                        {"name": "build.failed", "inputSchema": {
+                            "type": "object", "properties": {"run": {"type": "number", "x-mcp-header": "Run"}}}},
+                    ]}
                 else:
-                    res = {"events": [{"name": "issue.opened", "description": "Issue opened"}], "nextCursor": "page-2"}
+                    res = {"events": [{"name": "issue.opened", "description": "Issue opened", "inputSchema": {
+                        "type": "object", "properties": {"repo": {"type": "string", "x-mcp-header": "Repo"}}}}],
+                        "nextCursor": "page-2"}
                 await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": res})
                 return True
             if rpc_method == "events/subscribe":

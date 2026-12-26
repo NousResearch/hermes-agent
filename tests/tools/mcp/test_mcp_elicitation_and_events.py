@@ -134,6 +134,9 @@ def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscr
             timeout=10.0,
         )
         assert "error" not in sub_out, sub_out
+        sub_headers = [h for m, h in srv.faults.events_headers_seen if m == "events/subscribe"]
+        assert sub_headers[-1].get("mcp-name") == "issue.opened"
+        assert sub_headers[-1].get("mcp-param-repo") == "hermes"
         routes = _load_routes("evsrv")
         assert len(routes) == 1
         route_key = next(iter(routes))
@@ -173,6 +176,8 @@ def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscr
         assert len(unsub_calls) == 1, srv.faults.events_seen
         assert unsub_calls[0]["name"] == "pr.merged"
         assert unsub_calls[0]["delivery"]["url"] == pr_granted_url
+        unsub_headers = [h for m, h in srv.faults.events_headers_seen if m == "events/unsubscribe"]
+        assert unsub_headers[0].get("mcp-name") == "pr.merged"
 
 
 def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:

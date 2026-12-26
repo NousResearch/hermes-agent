@@ -51,7 +51,7 @@ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
-    normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
+    PROVIDER_ERROR_FINISH_REASONS, normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
 )
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
@@ -67,7 +67,6 @@ from session_rules.recovery import alias_duplicate_occurrence_wire_ids
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
-_PROVIDER_STREAM_ERROR_FINISH_REASONS = {"error", "error_finish"}
 _PROVIDER_STREAM_SSE_FIELDS = {"event", "data", "id", "retry"}
 _PROVIDER_STREAM_ERROR_TEXT_LIMIT = 4096
 
@@ -333,10 +332,8 @@ def _provider_stream_text_may_be_sse(text: str) -> bool:
 def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     response: Any = None) -> Optional[ProviderStreamError]:
     """Convert provider-streamed error text into an exception for retry logic."""
-    if not text:
-        return None
-
-    if str(finish_reason or "").lower() not in _PROVIDER_STREAM_ERROR_FINISH_REASONS:
+    reason = str(finish_reason or "").lower()
+    if reason not in PROVIDER_ERROR_FINISH_REASONS:
         return None
 
     headers = getattr(response, "headers", None) if response is not None else None
@@ -344,6 +341,10 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     def _error(payload: dict, status_code: Optional[int]) -> ProviderStreamError:
         return ProviderStreamError(status_code=status_code, body=_provider_error_body(payload, status_code),
             raw_text=text, headers=headers)
+
+    if not (text or "").strip():
+        # The finish reason alone says the reply failed: retry it, never keep a partial or empty one.
+        return _error({"error": {"code": reason, "message": f"stream ended with finish_reason={reason}"}}, None)
 
     for event in _parse_provider_sse_events(text):
         is_error_event = str(event.get("event") or "").strip().lower() == "error"
@@ -357,10 +358,7 @@ def _provider_stream_error_from_text(text: str, finish_reason: Optional[str], *,
     payload = _json_object_from_text(text)
     if payload is not None:
         return _error(payload, _status_code_from_payload(payload))
-
-    if text.strip():
-        return _error({}, None)
-    return None
+    return _error({}, None)
 
 
 def _image_part_chars(part: dict[str, Any], image_cost: int) -> int:
@@ -3282,7 +3280,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 "Clean EOF, no finish_reason: server ended the stream (no transport exception) after delivering "
                 "text with no tool calls. The server or a proxy closed the stream cleanly.")
             return _build_partial_stream_stub(role, full_content, full_reasoning, model_name, usage_obj, clean_eof=True)
-        effective_finish_reason = "length" if has_truncated_tool_args else (finish_reason or "stop")
+        # Cut-off arguments mean an output cap, unless the provider names what cut them: a safety stop or its own failure.
+        capped = has_truncated_tool_args and finish_reason not in {"content_filter", *PROVIDER_ERROR_FINISH_REASONS}
+        effective_finish_reason = "length" if capped else (finish_reason or "stop")
         provider_stream_error = _provider_stream_error_from_text(
             full_content or "", effective_finish_reason, response=getattr(stream, "response", None))
         if provider_stream_error is not None:

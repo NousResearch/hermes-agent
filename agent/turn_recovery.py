@@ -34,6 +34,7 @@ from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
     _strip_non_ascii, record_reasoning_field_rejection, strip_request_images,
 )
+from agent.transports.chat_completions import failed_finish_reason
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
@@ -1582,6 +1583,8 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
         detail = "response has no 'choices' attribute"
     elif response.choices is None:
         detail = "response.choices is None"
+    elif response.choices and (failed := failed_finish_reason(response)):
+        detail = f"provider ended the reply with finish_reason={failed}"
     else:
         detail = "response.choices is empty"
     return True, [detail]

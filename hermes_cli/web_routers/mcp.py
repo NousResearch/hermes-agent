@@ -354,19 +354,26 @@ async def mcp_oauth_callback(
          if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
         None,
     )
-    if flow is None:
-        return HTMLResponse(
-            render_oauth_callback_page(
-                heading="Sign-in link expired.",
-                subtitle="Return to Hermes Agent and start sign-in again.",
-                status="error",
-                pill=server_name,
-            ),
-            status_code=404,
-            headers=CALLBACK_SECURITY_HEADERS,
-        )
     try:
-        flow.deliver_callback(code=code, state=state, error=error, iss=iss)
+        if flow is not None:
+            flow.deliver_callback(code=code, state=state, error=error, iss=iss)
+        else:
+            from tui_gateway.mcp_oauth_sessions import deliver_callback_by_state
+
+            result = deliver_callback_by_state(server_name, code=code, state=state, error=error, iss=iss)
+            if not result["ok"]:
+                if result.get("error_message"):
+                    raise ValueError(result["error_message"])
+                return HTMLResponse(
+                    render_oauth_callback_page(
+                        heading="Sign-in link expired.",
+                        subtitle="Return to Hermes Agent and start sign-in again.",
+                        status="error",
+                        pill=server_name,
+                    ),
+                    status_code=404,
+                    headers=CALLBACK_SECURITY_HEADERS,
+                )
     except ValueError as exc:
         return HTMLResponse(
             render_oauth_callback_page(

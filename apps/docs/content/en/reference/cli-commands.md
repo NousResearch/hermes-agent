@@ -2311,6 +2311,7 @@ Manage agents — multiple isolated Hermes instances, each with its own config, 
 | `export <name> [-o FILE]` | Export an agent to a `.tar.gz` archive (local backup). |
 | `import <archive> [--name NAME]` | Import an agent from a `.tar.gz` archive (local restore). |
 | `install <source> [--name N] [--alias] [--force] [-y]` | Install an agent distribution from a git URL or local directory. |
+| `register-bot <name> [--title TITLE] [--json] [-y]` | Register an existing named profile in native Bot Mode and verify its canonical Bot Chat. |
 | `update <name> [--force-config] [-y]` | Re-pull a distribution; preserves user data (memories, sessions, auth). |
 | `info <name>` | Show an agent's distribution manifest (version, requirements, source). |
 
@@ -2328,6 +2329,16 @@ hermes profile install github.com/user/my-distro --alias
 hermes profile update work
 hermes -p work chat -q "Hello from work profile"
 ```
+
+Use `hermes profile register-bot editor --title Editor` after creating and configuring
+the profile. Run it on the host with its Hermes gateway already running. It asks
+for confirmation unless `--yes` is passed, leaves the role, access, accounts, and
+routines unchanged, and makes no model call. Repeating the same registration
+reuses the existing Bot Chat. If another title is already set, the command refuses
+to replace it; manage existing bot settings in Desktop. Profile names follow the
+same rules as other profile commands, including underscores and case normalization.
+With `--json`, the interactive confirmation goes to stderr and the successful
+registration receipt goes to stdout.
 
 ## `hermes completion`
 

@@ -627,11 +627,10 @@ async def test_strikes_belong_to_the_session_they_hit_not_its_replacement(tmp_pa
     from gateway.stuck_loop_counts import read_restart_failure_counts
     assert read_restart_failure_counts(tmp_path / GatewayRunner._STUCK_LOOP_FILE) == {key: 1}
 
-    # Compression is not a replacement: a conversation that rotates to a compression child before
-    # every crash is still the same loop, so its strikes keep counting and it is suspended on time.
-    for boot in range(threshold - 1):
-        rotated = f"{_entry_for(store, source).session_id}-c{boot}"
-        assert store.adopt_compression_child(key, _entry_for(store, source).session_id, rotated)
+    # Compression is not a replacement: compaction runs in place, so the replacement conversation
+    # keeps its session id across crashes, its strikes keep counting and it is suspended on time.
+    for _boot in range(threshold - 1):
+        assert _entry_for(store, source).session_id == replacement.session_id
         store.mark_turn_active(key)
         _close_store_handles(store)
         runner.session_store = store = _make_db_store(tmp_path)

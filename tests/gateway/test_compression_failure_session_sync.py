@@ -20,24 +20,12 @@ class _SessionStore:
             session_id="session-before-compression",
         )
         self._entries = {SESSION_KEY: self.entry}
-        self.save_calls = 0
-        self.peer_records = []
 
     def _save(self):
-        self.save_calls += 1
-
-    def adopt_compression_child(self, session_key, parent_session_id, child_session_id):
-        entry = self._entries.get(session_key)
-        if entry is None or entry.session_id != parent_session_id:
-            return False
-        entry.session_id = child_session_id
-        self._save()
-        return True
+        pass
 
     def _record_gateway_session_peer(self, session_id, session_key, source):
-        # #55300 records the child's gateway peer metadata after a compression
-        # split; the fake tracks the call so tests can assert it fired.
-        self.peer_records.append((session_id, session_key, source))
+        pass
 
 
 class _CompressionThenFailureAgent:
@@ -55,7 +43,6 @@ class _CompressionThenFailureAgent:
     def run_conversation(
         self, user_message, conversation_history=None, task_id=None, **_kwargs
     ):
-        self.session_id = "session-after-compression"
         return {
             "failed": True,
             "error": "APIConnectionError: Codex auxiliary Responses stream exceeded 120.0s total timeout",
@@ -159,31 +146,8 @@ def _run_compression_failure_turn(runner, source, *, run_generation=None):
                 session_key=SESSION_KEY,
                 run_generation=run_generation,
             ),
-            timeout=2,
+            timeout=30,  # a hang guard: the first turn in a cold worker pays the runner's imports
         )
-    )
-
-
-def test_failed_turn_still_syncs_compression_session_split(monkeypatch):
-    _install_compression_failure_agent(monkeypatch)
-
-    session_store = _SessionStore()
-    runner = _runner(session_store)
-    source = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="dm", user_id="user-1")
-
-    result = _run_compression_failure_turn(runner, source)
-
-    assert result["failed"] is True
-    assert result["session_id"] == "session-after-compression"
-    assert result["history_offset"] == 0
-    assert session_store.entry.session_id == "session-after-compression"
-    assert session_store.save_calls == 1
-    # #55300: the child's gateway peer metadata is recorded on the persist path.
-    assert session_store.peer_records == [
-        ("session-after-compression", SESSION_KEY, source)
-    ]
-    runner._sync_telegram_topic_binding.assert_called_once_with(
-        source, session_store.entry, reason="agent-run-compression"
     )
 
 

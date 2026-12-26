@@ -599,40 +599,6 @@ class SessionTranscriptMixin(SessionStoreHost):
             self._clear_dirty_transcript(session_id)
             return True
 
-    def is_published_compression_child(self, parent_session_id: str, child_session_id: str) -> bool:
-        """True when *child_session_id* is an atomically-published compression continuation of
-        *parent_session_id*: ``publish_compression_child()`` wrote the handoff (plus any cloned
-        foreign-tail rows) in the SAME transaction that ended the parent with
-        ``end_reason='compression'``, so the child transcript is already durable on disk.
-
-        Rewriting such a child is redundant AND destructive: the in-memory handoff lacks the rows
-        cloned during publication, and a failed rewrite reports a false "failed to persist
-        compressed transcript" over a committed compression. Fails open (False) on any DB error so
-        callers fall back to the rewrite."""
-        if not parent_session_id or not child_session_id:
-            return False
-        # The child id is not routed yet; the parent is, and it was ended in the same publish transaction.
-        store = self._persistence_for_session_id(parent_session_id)
-        if store is None:
-            return False
-        try:
-            child = store.sessions.get(child_session_id)
-            if not child or child.parent_session_id != parent_session_id:
-                return False
-            if not store.lineage.is_compression_child(child):
-                return False
-            return store.messages.active_watermark(child_session_id).last_active is not None
-        except Exception:
-            logger.debug("published-compression-child probe failed for %s", child_session_id, exc_info=True)
-            return False
-
-    def persist_rotated_compression_child(
-            self, parent_session_id: str, child_session_id: str, messages: list[dict[str, Any]]) -> bool:
-        """Make a rotated compression child durable before the live entry is repointed: a published
-        child already is, anything else gets *messages* written by the destructive rewrite."""
-        return (self.is_published_compression_child(parent_session_id, child_session_id)
-                or self.rewrite_transcript(child_session_id, messages))
-
     def has_input_owner(self, session_id: str, owner: str) -> bool:
         """Find this accepted input on the canonical live continuation and its ancestors.
 

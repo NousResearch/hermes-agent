@@ -72,7 +72,7 @@ class OverflowModel(BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize('ending', ['finish', 'kill'])
-def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, ending):
+def test_automatic_worker_compression_retains_retry_identity_and_fifo(tmp_path, ending):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
@@ -88,7 +88,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
         'model': {'provider': 'custom', 'default': 'original', 'base_url': url, 'context_length': 64000},
         'auxiliary': {'title_generation': {'enabled': False},
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
-        'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'threshold_tokens': 12000, 'threshold': 0.5, 'in_place': False},
+        'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'threshold_tokens': 12000, 'threshold': 0.5},
         'platform_toolsets': {'cli': []}}))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 64000 if name == 'original' else 1000000,
@@ -120,12 +120,14 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                 deadline = time.monotonic() + 40
                 while True:
                     admission = rows('SELECT * FROM session_admissions WHERE admission_id=?', (accepted['admission_id'],))[0]
-                    children = rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,))
-                    if children or admission['status'] in ('terminal', 'unknown'):
+                    # In-place compaction soft-archives the summarized rows on the same session.
+                    compacted = rows('SELECT count(*) AS n FROM messages WHERE session_id=? AND active=0 '
+                                     'AND compacted=1', (sid,))[0]['n']
+                    if compacted or admission['status'] in ('terminal', 'unknown'):
                         break
                     assert time.monotonic() < deadline, dict(admission)
                     await asyncio.sleep(.03)
-                if not children:
+                if not compacted:
                     assert admission['status'] == 'terminal', admission
                     continue
                 try:
@@ -140,7 +142,8 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                         {'admission_id': follower['admission_id'], 'target_session_id': sid, 'status': 'queued'}]
                     worker = rows('SELECT session_id FROM worker_executions WHERE execution_id=?',
                                   ('admission-worker:' + accepted['admission_id'],))[0]
-                    assert worker['session_id'] == children[0]['id'] != sid
+                    assert worker['session_id'] == sid
+                    assert rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,)) == []
                     assert sum(request.get('model') == 'summary' for request in peer.requests) == 1
                     replay_params.update(params)
                     if ending == 'kill':
@@ -166,7 +169,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     return
                 finally:
                     peer.release.set()
-            raise AssertionError('automatic compression did not publish')
+            raise AssertionError('automatic compression did not commit')
 
     try:
         with daemon(root, home, env, barrier=False) as (owner, desc):

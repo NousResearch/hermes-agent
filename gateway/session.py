@@ -1287,22 +1287,6 @@ class SessionStore(
         decision.needs_save = True
         return create_kwargs if current is candidate else None
 
-    def adopt_compression_child(self, session_key: str | None, parent_session_id: str | None,
-                                child_session_id: str) -> bool:
-        """Repoint *session_key* from a compacted session to its rotation child, as a lock-held
-        compare-and-swap that also takes the routing snapshot (written after the lock is released):
-        False (nothing written) once the route names another session, since a /resume or /new
-        during the summary owns the key."""
-        self._ensure_loaded()
-        with self._lock:
-            entry = self._entries.get(session_key) if session_key else None
-            if not session_key or entry is None or entry.session_id != parent_session_id:
-                return False
-            entry.session_id = child_session_id
-            save = self._routing_save_locked(session_key)
-        self._persist_routing_data(*save)
-        return True
-
     def update_session(
         self, session_key: str, last_prompt_tokens: int | None = None, touch_activity: bool = True,
         expected_session_id: str | None = None,

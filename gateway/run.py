@@ -175,21 +175,20 @@ def _reset_hygiene_failure_streak(gateway, session_key: str) -> None:
 
 
 def hygiene_compaction_recovered(
-    *, aborted: bool, rotated: bool, in_place: bool, msg_count: int, new_count: int,
+    *, aborted: bool, in_place: bool, msg_count: int, new_count: int,
     approx_tokens: int, new_tokens: int) -> bool:
     """True when a hygiene run actually recovered the session (extracted to be unit testable).
 
     Requires no abort, a real rewrite (the no-op path reuses pre-compression counts) and material shrink per
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
-    * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
-    either rotated into a new session or compacted in place. The degenerate "did not rotate or compact in
-    place" path (#21301) reuses the pre-compression counts, so relying on the numbers alone would read a
-    no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    * the compressor did not abort (no summary produced at all); * the transcript was actually compacted in
+    place. The degenerate "did not compact in place" path (#21301) reuses the pre-compression counts, so
+    relying on the numbers alone would read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """
-    if aborted or not (rotated or in_place):
+    if aborted or not in_place:
         return False
     return compression_made_progress(msg_count, new_count, approx_tokens, new_tokens)
 
@@ -3730,7 +3729,7 @@ class GatewayRunner(
         ("compression", "model_thresholds"), ("compression", "threshold_tokens"),
         ("compression", "codex_gpt55_autoraise"), ("compression", "codex_app_server_auto"),
         ("compression", "codex_responses_native"),
-        ("compression", "codex_responses_compact_threshold"), ("compression", "in_place"),
+        ("compression", "codex_responses_compact_threshold"),
         ("compression", "checkpoint_required"), ("compression", "micro_compact"),
         ("compression", "micro_compact_every_n_turns"),
         ("compression", "micro_compact_defrag_threshold_tokens"), ("compression", "target_ratio"),

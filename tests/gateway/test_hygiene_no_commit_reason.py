@@ -32,7 +32,7 @@ def _agent(**signals):
 
 
 async def _adopt(agent, caplog):
-    """Run the gateway adopt step for an unrotated hygiene attempt; returns (attempt, entry, result)."""
+    """Run the gateway adopt step for a hygiene attempt; returns (attempt, entry, result)."""
     runner = GatewayTurnMixin.__new__(GatewayTurnMixin)
     attempt = SimpleNamespace(agent=agent, history=_HISTORY)
     plan = SimpleNamespace(msg_count=len(_HISTORY), approx_tokens=4_000, warn_token_threshold=10**9)
@@ -48,8 +48,8 @@ async def _adopt(agent, caplog):
 async def test_aborted_attempt_on_db_backed_agent_keeps_the_transcript(caplog):
     # codex_app_server thread interrupted / summary aborted: the compressor never reached the
     # commit boundary, so `_last_compression_attempt_in_place` stays None while `_session_db` is real.
-    attempt, entry, (rotated, in_place, count, tokens) = await _adopt(_agent(), caplog)
-    assert (rotated, in_place, count, tokens) == (False, False, len(_HISTORY), 4_000)
+    attempt, entry, (in_place, count, tokens) = await _adopt(_agent(), caplog)
+    assert (in_place, count, tokens) == (False, len(_HISTORY), 4_000)
     assert attempt.history is _HISTORY and entry.last_prompt_tokens == 4_000
 
 
@@ -59,7 +59,7 @@ async def test_committed_in_place_compaction_is_adopted_not_warned_about(caplog)
     # `_last_compaction_in_place` from the same `compacted_in_place` variable that produces that
     # telemetry, so a committed in-place attempt reaches the adopt step flagged and is adopted.
     agent = _agent(_last_compaction_in_place=True, _last_compression_attempt_in_place=True)
-    attempt, entry, (rotated, in_place, count, _tokens) = await _adopt(agent, caplog)
-    assert (rotated, in_place, count) == (False, True, len(_COMPRESSED))
+    attempt, entry, (in_place, count, _tokens) = await _adopt(agent, caplog)
+    assert (in_place, count) == (True, len(_COMPRESSED))
     assert attempt.history is _COMPRESSED and entry.last_prompt_tokens == 0
-    assert "did not rotate or compact in place" not in caplog.text
+    assert "did not compact in place" not in caplog.text

@@ -149,8 +149,8 @@ async def test_viewer_compress_on_attached_messaging_chat_and_segment(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_viewer_compress_on_detached_telegram_session_with_rotation(tmp_path, monkeypatch):
-    """A detached Telegram conversation rotates cleanly via persist_manual_compression without
+async def test_viewer_compress_on_detached_telegram_session_in_place(tmp_path, monkeypatch):
+    """A detached Telegram conversation compacts in place via persist_manual_compression without
     touching the chat's newer route or Telegram topic bindings."""
     runner, authority, _source, route, viewer, root, fences = await _setup_messaging_chat(
         tmp_path, detach_after=True)
@@ -162,17 +162,11 @@ async def test_viewer_compress_on_detached_telegram_session_with_rotation(tmp_pa
     async def fake_run(src, session_entry, history, request, *, trigger=None, session_agent=None):
         assert getattr(src, 'detached_route', None) == f'agent:main:detached:{root}'
         assert session_entry.session_id == root
-        rotated_id = f'{root}-rot1'
         compressed = [{'role': 'user', 'content': 'detached summary'}, {'role': 'assistant', 'content': 'done'}]
-        authority.persistence.lineage.publish_compression_child(
-            root, CompressionChild(session_id=rotated_id, source='telegram'),
-            [NewMessage.from_live(m) for m in compressed],
-            require_compression_lease=False,
-        )
-        tmp_agent = SimpleNamespace(session_id=rotated_id, _last_compaction_in_place=False)
-        adopted = await runner._persist_manual_compression(tmp_agent, session_entry, src, compressed)
-        assert adopted is True
-        return ManualCompressionOutcome('Compressed: 6 -> 2 messages (rotated)', 'compressed', message_count=2)
+        _replace_messages(authority.persistence, root, compressed)
+        tmp_agent = SimpleNamespace(session_id=root, _last_compaction_in_place=True)
+        assert await runner._persist_manual_compression(tmp_agent, session_entry, src, compressed) is None
+        return ManualCompressionOutcome('Compressed: 6 -> 2 messages', 'compressed', message_count=2)
 
     monkeypatch.setattr(runner, '_run_manual_compression_outcome', fake_run)
     try:
@@ -181,17 +175,15 @@ async def test_viewer_compress_on_detached_telegram_session_with_rotation(tmp_pa
         assert result is not None, res
         assert result['status'] == 'compressed'
         assert result['previous_target_session_id'] == root
-        assert result['target_session_id'] == f'{root}-rot1'
+        assert result['target_session_id'] == root
         assert result['message_count'] == 2
         assert result['revision'] == fences['revision'] + 1
-        # Owner hint is registered on the detached key so multiplexed secondary profiles resolve the child.
-        assert runner.session_store._session_owner_hints.get(f'{root}-rot1') == f'agent:main:detached:{root}'
         # The chat's newer route and Telegram topic bindings were completely untouched.
         assert runner.session_store.lookup_by_session_key(route).session_id == newer_chat_sid
         assert topic_syncs == []
-        # Detached lookup now resolves to the rotated tip.
+        # Detached lookup still resolves to the same (compacted in place) session.
         detached_entry = await runner.async_session_store.get_or_create_session(authority.sessions[root].source)
-        assert detached_entry.session_id == f'{root}-rot1'
+        assert detached_entry.session_id == root
     finally:
         await viewer.close()
         runner.session_store.close_all_db_handles()
@@ -277,21 +269,11 @@ async def test_viewer_compress_surfaces_provider_failure_and_preserves_str_wrapp
 
 
 @pytest.mark.asyncio
-async def test_viewer_compress_refuses_stale_route_and_handles_unadopted_rotation(tmp_path, monkeypatch):
+async def test_viewer_compress_refuses_stale_route(tmp_path, monkeypatch):
     """If the attached route moved on without detaching, lookup refuses stale_generation instead of
-    resetting/compressing another conversation; an unadopted rotation returns False."""
+    resetting/compressing another conversation."""
     runner, authority, source, route, viewer, root, fences = await _setup_messaging_chat(tmp_path)
     try:
-        # Unadopted rotation: route already moved to another session while persist runs.
-        entry = await runner.async_session_store.lookup_by_session_key(route)
-        assert entry is not None
-        runner.session_store.reset_session(route)
-        tmp_agent = SimpleNamespace(session_id=f'{root}-orphan', _last_compaction_in_place=False)
-        monkeypatch.setattr(
-            runner.session_store, 'persist_rotated_compression_child', lambda *a, **k: True)
-        adopted = await runner._persist_manual_compression(tmp_agent, entry, source, [])
-        assert adopted is False
-
         # Viewer compress against a stale attached route (route points elsewhere without detaching)
         # refuses stale_generation rather than resetting or compressing another conversation.
         runner.session_store._entries[route].session_id = 'other-session-id'

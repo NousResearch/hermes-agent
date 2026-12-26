@@ -122,6 +122,12 @@ durable transcript never ends on an open `user` row. Without it the next prompt 
 merged into the failed request and replayed. Context-overflow failures are exempt: their
 repair is session rotation, not another row.
 
+An ACP client delivering a background prompt that may legitimately end silently can set
+`_meta.hermes.replyExpected` to the boolean `false` on `session/prompt`. This permits
+an intentional silence marker without displaying the missed-reply warning; it does not
+hide a substantive reply. Missing or malformed metadata, older gateways, and batches
+that include any reply-required input retain the default warning behavior.
+
 ### Cancelation
 
 `cancel(session_id)` cancels the prompts this editor submitted, and their response returns

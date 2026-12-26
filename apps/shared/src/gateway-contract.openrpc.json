@@ -13236,6 +13236,19 @@
             "title": "Text",
             "type": "string"
           },
+          "reply_expected": {
+            "anyOf": [
+              {
+                "const": false,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Expected"
+          },
           "submission_id": {
             "anyOf": [
               {

@@ -49,6 +49,16 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
                           'version was not saved. Send it again as a new message to continue.')
 
 
+def admit_reply_expectation(request_payload, payload, source):
+    if 'reply_expected' in request_payload:
+        from gateway.config import Platform
+        if (request_payload['reply_expected'] is not False
+                or source is None or source.platform != Platform.LOCAL):
+            raise AuthorityRefusal('invalid_params')
+        payload['reply_expected'] = False
+    return source
+
+
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
     accepted, committed = busy_acceptance.get(), busy_commit.get()
@@ -375,7 +385,9 @@ async def _execute_claimed(authority, ref, row):
     else:
         from gateway.session_ingress_media import restore_attachments
         event = MessageEvent(text=row['payload']['text'], source=live.source,
-                             message_id=row['admission_id'], **restore_attachments(row['payload']))
+                             message_id=row['admission_id'],
+                             reply_expected=False if row['payload'].get('reply_expected') is False else None,
+                             **restore_attachments(row['payload']))
         if 'local_automation_v1' in row['payload']:
             from gateway.session_automation import restore_local_automation
             event = restore_local_automation(authority, ref, row)

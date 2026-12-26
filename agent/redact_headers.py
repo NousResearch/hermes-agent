@@ -104,7 +104,31 @@ def redact_authorization_headers(text: str, mask) -> str:
             return m.group(0)
         return m.group(1) + (m.group(2) or "") + mask(m.group(3))
 
-    return _AUTH_HEADER_RE.sub(sub, text)
+    return _AUTH_QUOTED_RE.sub(lambda m: _mask_quoted_authorization(m, mask), _AUTH_HEADER_RE.sub(sub, text))
+
+
+# The same header as a quoted value: a JSON request dump (``"Authorization": "Token …"``), a
+# HAR/Postman pair (``"name": "Authorization", "value": "…"``), either escaped inside a JSON
+# string, or a JS/YAML literal (``Authorization: "Basic …"``). The raw-header regex above stops
+# at the opening quote, so every scheme leaked here. ``\2`` keeps the escape depth equal.
+_AUTH_QUOTED_RE = re.compile(
+    r'((?:(\\*)"(?:name\2"\s*:\s*\2")?(?:Proxy-)?Authorization\2"(?:\s*,\s*\2"value\2")?'
+    r'|(?<![\w"-])(?:Proxy-)?Authorization)\s*:\s*(\\*)")'
+    r'((?:(?!\3")[^"\r\n])+)(?=\3")',
+    re.IGNORECASE)
+_AUTH_SCHEME_PREFIX_RE = re.compile(r"[A-Za-z][\w.+-]*\s+(?=\S)")
+
+
+def _mask_quoted_authorization(m: "re.Match[str]", mask) -> str:
+    """Keep the scheme word and any reference; a bare value masks only when credential-shaped,
+    so a schema field like ``"authorization": "required"`` stays readable."""
+    from agent.redact import _looks_like_opaque_credential
+    value = m.group(4)
+    scheme = _AUTH_SCHEME_PREFIX_RE.match(value)
+    credential = value[scheme.end():] if scheme else value
+    if is_reference_value(credential) or (not scheme and not _looks_like_opaque_credential(credential)):
+        return m.group(0)
+    return m.group(1) + (scheme.group(0) if scheme else "") + mask(credential)
 
 
 # API-key style headers (single opaque value, no scheme word): non-vendor-prefix

@@ -31,8 +31,8 @@ from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
-    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    _UTF8_BOM, _decode_utf16_bom, _detect_line_ending, _has_bom, _normalize_line_endings,
+    _strip_bom, _strip_terminal_fence_leaks, _utf16_bom_encoding, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
@@ -159,6 +159,9 @@ MISSING_SENTINEL = "__hermes_missing__"
 _READ_SENTINEL_PREFIX = "__HERMES_RF_"
 _WRITE_SENTINEL_PREFIX = "__HERMES_WF_"
 _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
+
+# _probe_write_target's encoding slot when a UTF-16 mark was seen but the exact read failed.
+_UTF16_UNREADABLE = "unreadable"
 
 # read_file_raw loads the whole file into memory (no paging). Cap it so a huge
 # target - reached via the write path's per-path lock, among others - can't
@@ -522,6 +525,15 @@ class ShellFileOperations(FileOperations):
         self.cwd = self.shell.init_cwd
         self.linter = Linter(self.shell)
         self.searcher = Searcher(self.shell)
+
+    @property
+    def _keeps_utf16(self) -> bool:
+        """UTF-16 bytes ride stdin as surrogateescape text. A backend whose stdin would damage them
+        keeps the old behaviour: ``write_file`` converts the file to UTF-8 and patches do not match."""
+        return getattr(self.env, "stdin_carries_bytes", True)
+
+    def _decode_utf16(self, data: bytes) -> Optional[tuple[str, str]]:
+        return _decode_utf16_bom(data) if self._keeps_utf16 else None
 
     @property
     def _command_cache(self) -> dict[str, bool]:
@@ -997,7 +1009,8 @@ class ShellFileOperations(FileOperations):
             "    if enc is None:\n"
             "        print('HERMES_UTF16:NO'); sys.exit(0)\n"
             "    text = data.decode(enc, 'replace')\n"
-            "    if text[:1] == '\\ufeff':\n"
+            "    bom = text[:1] == '\\ufeff'\n"
+            "    if bom:\n"
             "        text = text[1:]\n"
             "    text = text.replace('\\r\\n', '\\n')\n"
             "    lines = text.split('\\n')\n"
@@ -1005,7 +1018,7 @@ class ShellFileOperations(FileOperations):
             "        lines.pop()  # a final newline terminates the last line, it is not one\n"
             "    total = len(lines)\n"
             "    sel = lines[offset - 1: offset - 1 + limit]\n"
-            "    out = {'total_lines': total, 'encoding': enc, 'lines': sel}\n"
+            "    out = {'total_lines': total, 'encoding': enc, 'bom': bom, 'lines': sel}\n"
             "    print('HERMES_UTF16:OK')\n"
             "    print(json.dumps(out, ensure_ascii=True))\n"
             "except Exception:\n"
@@ -1026,12 +1039,18 @@ class ShellFileOperations(FileOperations):
             page_lines = [str(line) for line in data["lines"]]
             total_lines = int(data["total_lines"])
             encoding = str(data.get("encoding", "utf-16"))
+            has_bom = bool(data.get("bom"))
         except (ValueError, KeyError, TypeError):
             return None
         end_line = offset + limit - 1
         truncated = total_lines > end_line
-        hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. "
-                      "Text edits via patch/write_file would re-encode as UTF-8."]
+        if not self._keeps_utf16:
+            edits = "On this backend patch cannot edit it and write_file would re-encode it as UTF-8."
+        elif has_bom:
+            edits = "Text edits via patch/write_file keep the file UTF-16 with its byte-order mark."
+        else:
+            edits = "No byte-order mark, so text edits via patch/write_file would re-encode as UTF-8."
+        hint_parts = [f"Transcoded from {encoding.upper()} to UTF-8 for display. {edits}"]
         if truncated:
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
@@ -1493,8 +1512,9 @@ class ShellFileOperations(FileOperations):
         if self._is_image(path):
             return ReadResult(is_image=True, is_binary=True, file_size=file_size)
         is_binary, sample_bytes = self._detect_binary(path)
-        if is_binary:
-            return ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
+        binary = ReadResult(is_binary=True, file_size=file_size, error=describe_binary_file(sample_bytes, file_size))
+        if is_binary and not (self._keeps_utf16 and sample_bytes and _utf16_bom_encoding(sample_bytes)):
+            return binary
         if file_size > _RAW_READ_MAX_BYTES:
             return ReadResult(
                 file_size=file_size, _too_large=True,
@@ -1505,12 +1525,15 @@ class ShellFileOperations(FileOperations):
             err_out = failed.stdout if failed is not None else "unknown error"
             return ReadResult(error=f"Failed to read file: {err_out}",
                               _too_large=isinstance(failed, _TooLarge))
+        utf16 = self._decode_utf16(data)
+        if is_binary and utf16 is None:
+            return binary
         # V4A writes this back, so no display cleanup (nothing has emitted the __HERMES_FENCE_ wrapper it
         # targets since d684d7ee7e; it can only eat the file's own escape bytes), and surrogateescape
         # so write_file's encode restores any byte past the sample that UTF-8 cannot decode (#79178).
         # Strip a leading BOM (a phantom U+FEFF defeats an exact first-line match);
         # write_file re-probes disk and restores it.
-        raw_content, _ = _strip_bom(data.decode("utf-8", "surrogateescape"))
+        raw_content = utf16[0] if utf16 else _strip_bom(data.decode("utf-8", "surrogateescape"))[0]
         return ReadResult(content=raw_content, file_size=file_size,
                           _content_sha256=hashlib.sha256(data).hexdigest())
 
@@ -1633,8 +1656,9 @@ class ShellFileOperations(FileOperations):
 
     def _write_probe_cmd(self, path: str, sentinel: str, body: Optional[str]) -> str:
         """One shell command for the on-disk questions ``write_file`` asks. Two
-        segments closed by a ``sentinel`` line: base64 of the first three bytes (BOM
-        detection at the byte layer, same on-disk truth as ``_file_has_bom``), then
+        segments closed by a ``sentinel`` line: base64 of the first four bytes (four, so
+        a UTF-32LE mark is not taken for UTF-16LE; BOM detection at the byte layer, same
+        on-disk truth as ``_file_has_bom``), then
         ``body``: ``"cat"`` for the full text when pre-content is wanted, ``"sample"``
         for the 4 KB line-ending sample, or None for nothing. Gated on ``[ -f ]`` so a
         FIFO/device never reaches ``head``/``cat``; a missing path echoes ``MISSING_SENTINEL``."""
@@ -1647,18 +1671,34 @@ class ShellFileOperations(FileOperations):
             body_cmd = ":"
         return (
             f"if [ -f {arg} ]; then "
-            f"head -c 3 {arg} 2>/dev/null | base64 2>/dev/null; echo {sentinel}; "
+            f"head -c 4 {arg} 2>/dev/null | base64 2>/dev/null; echo {sentinel}; "
             f"{body_cmd}; "
             f"else echo {MISSING_SENTINEL}; fi")
 
+    def _probe_utf16_target(self, path: str, pre_content: Optional[str], want_text: bool,
+                            ) -> Optional[tuple[bool, Optional[str], Optional[str], Optional[str]]]:
+        """``_probe_write_target``'s answer for a file whose head carries a UTF-16 mark. The text
+        transport mangles UTF-16, so the exact bytes are read once and decoded. None for a file that
+        does not decode cleanly: it stays on the byte-preserving UTF-8 path, as in the patch modes."""
+        data, _failed = self._read_exact_bytes(path)
+        if data is None:  # unknown bytes: a UTF-8 write would convert a real UTF-16 file
+            return False, pre_content, None, _UTF16_UNREADABLE
+        decoded = _decode_utf16_bom(data)
+        if decoded is None:
+            return None
+        text, encoding = decoded
+        return False, text if want_text else pre_content, _detect_line_ending(pre_content or text), encoding
+
     def _probe_write_target(self, path: str, pre_content: Optional[str], want_pre: bool,
-                            ) -> tuple[bool, Optional[str], Optional[str]]:
-        """``(has_bom, pre_content, original_line_ending)`` for ``path`` in ONE
+                            ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
+        """``(has_bom, pre_content, original_line_ending, utf16_encoding)`` for ``path`` in ONE
         round-trip (replaces ``cat`` when pre-content is wanted, a ``head -c 4096``
         line-ending sample and a ``head -c 3`` BOM check). Semantics unchanged:
         pre-content is read only when wanted and not supplied; the line ending comes
         from pre-content when there is any, else from the sample; the BOM always comes
-        from disk. An unparseable reply falls back to the separate probes."""
+        from disk, and so does ``utf16_encoding``: ``utf-16-le``/``-be`` when the file starts
+        with that mark and decodes, ``_UTF16_UNREADABLE`` when the exact read failed, else None.
+        An unparseable reply falls back to the separate probes."""
         if want_pre and pre_content is None:
             body_mode: Optional[str] = "cat"
         elif not pre_content:
@@ -1669,12 +1709,16 @@ class ShellFileOperations(FileOperations):
         native = _native_io.probe(self._native_path(path), body_mode == "cat") if self._native_read_enabled() else None
         if native is not None:
             has_bom, raw = native
+            if raw and _utf16_bom_encoding(raw):
+                utf16 = self._probe_utf16_target(path, pre_content, body_mode == "cat")
+                if utf16 is not None:
+                    return utf16
             # Decoded as the shell transport decodes (errors="replace"): same pre_content either way.
             body = raw.decode("utf-8", "replace") if raw else ""
             if body_mode == "cat" and body:
                 pre_content = body
             sample = pre_content or (body if body_mode == "sample" else "")
-            return has_bom, pre_content, _detect_line_ending(sample) if sample else None
+            return has_bom, pre_content, _detect_line_ending(sample) if sample else None, None
 
         sentinel = _new_sentinel(_WRITE_SENTINEL_PREFIX)
         probe = self._exec(self._write_probe_cmd(path, sentinel, body_mode))
@@ -1682,7 +1726,7 @@ class ShellFileOperations(FileOperations):
         if sentinel not in output:
             if _strip_terminal_fence_leaks(output).strip() == MISSING_SENTINEL:
                 ending = _detect_line_ending(pre_content) if pre_content else None
-                return False, pre_content, ending
+                return False, pre_content, ending, None
             logger.debug(
                 "write_file: pre-write probe reply for %s has no sentinel "
                 "(exit %s, %d chars); falling back to sequential probes",
@@ -1707,6 +1751,10 @@ class ShellFileOperations(FileOperations):
             has_bom = self._file_has_bom(path, pre_content)
         else:
             has_bom = head_bytes.startswith(_UTF8_BOM.encode("utf-8"))
+            if self._keeps_utf16 and _utf16_bom_encoding(head_bytes):
+                utf16 = self._probe_utf16_target(path, pre_content, body_mode == "cat")
+                if utf16 is not None:
+                    return utf16
 
         if body_mode == "cat" and body:
             pre_content = body
@@ -1716,13 +1764,13 @@ class ShellFileOperations(FileOperations):
             ending = _detect_line_ending(body)
         else:
             ending = None
-        return has_bom, pre_content, ending
+        return has_bom, pre_content, ending, None
 
     def _probe_write_target_sequential(self, path: str, pre_content: Optional[str], want_pre: bool,
-                                       ) -> tuple[bool, Optional[str], Optional[str]]:
+                                       ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Pre-compound form of ``_probe_write_target``: one exec per question. A
         failed ``cat`` leaves pre_content None so the lint-delta and LSP consumers
-        degrade gracefully."""
+        degrade gracefully. No byte-layer head here, so UTF-16 is not detected."""
         if want_pre and pre_content is None:
             read_result = self._cat(path)
             if read_result.exit_code == 0 and read_result.stdout:
@@ -1732,7 +1780,7 @@ class ShellFileOperations(FileOperations):
         else:
             head = self._head(path, 4096)
             ending = _detect_line_ending(head.stdout) if head.exit_code == 0 and head.stdout else None
-        return self._file_has_bom(path, pre_content), pre_content, ending
+        return self._file_has_bom(path, pre_content), pre_content, ending, None
 
     def _verify_written_hash(self, path: str, content_bytes: bytes) -> tuple[Optional[bool], Optional[WriteResult]]:
         """Compare the on-disk sha256 to the intended bytes: ``(verified, error)``.
@@ -1785,7 +1833,11 @@ class ShellFileOperations(FileOperations):
         # LSP coverage (keeps the hot path fast for binaries).
         want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
         edited_from = pre_content
-        has_bom, pre_content, original_ending = self._probe_write_target(path, pre_content, want_pre)
+        has_bom, pre_content, original_ending, utf16 = self._probe_write_target(path, pre_content, want_pre)
+        if utf16 == _UTF16_UNREADABLE:
+            return WriteResult(error=(
+                f"Refusing to write '{path}': it starts with a UTF-16 byte-order mark but its "
+                "bytes could not be read back to keep that encoding. Retry the write."))
         if ext == ".json":
             refused = _refuse_introduced_json_constant(path, content, pre_content)
             if refused is not None:
@@ -1801,11 +1853,14 @@ class ShellFileOperations(FileOperations):
         # ``dirs_created`` means "parent dirs ensured" (mkdir -p is folded into
         # _atomic_write; its failure surfaces as the atomic-write error below).
         dirs_created = bool(os.path.dirname(path))
+        # The transport carries str and encodes it as UTF-8 with surrogateescape, so UTF-16 bytes
+        # ride it decoded the inverse way. The mark is added here once: a leading U+FEFF is data.
+        transport = (_UTF8_BOM + content).encode(utf16).decode("utf-8", "surrogateescape") if utf16 else content
         # surrogateescape is the exact inverse of the decode that may have produced
         # this content, so these are the bytes on disk; the early rejection above
         # guarantees this cannot raise.
-        content_bytes = content.encode("utf-8", "surrogateescape")
-        write_result = self._atomic_write(path, content)
+        content_bytes = transport.encode("utf-8", "surrogateescape")
+        write_result = self._atomic_write(path, transport)
         if write_result.exit_code != 0:
             return WriteResult(error=f"Failed to write file: {write_result.stdout}")
         content_verified, verify_error = self._verify_written_hash(path, content_bytes)
@@ -1858,7 +1913,8 @@ class ShellFileOperations(FileOperations):
         data, _failed = self._read_exact_bytes(path)
         if data is None:
             return PatchResult(error=f"Post-write verification failed: could not re-read {path}")
-        bomless, _ = _strip_bom(data.decode("utf-8", "surrogateescape"))
+        utf16 = self._decode_utf16(data)
+        bomless = utf16[0] if utf16 else _strip_bom(data.decode("utf-8", "surrogateescape"))[0]
         on_disk = bomless.replace("\r\n", "\n").replace("\r", "\n")
         intended = new_content.replace("\r\n", "\n").replace("\r", "\n")
         if on_disk != intended:
@@ -1885,8 +1941,9 @@ class ShellFileOperations(FileOperations):
         # surrogateescape lets write_file restore any byte UTF-8 cannot decode (#79178).
         # Match and diff on BOM-stripped content (a phantom U+FEFF defeats an exact
         # first-line match); the raw read becomes write_file's pre_content.
-        raw_content = data.decode("utf-8", "surrogateescape")
-        content, _ = _strip_bom(raw_content)
+        utf16 = self._decode_utf16(data)  # mark already removed: a leading U+FEFF left is data
+        raw_content = utf16[0] if utf16 else data.decode("utf-8", "surrogateescape")
+        content = raw_content if utf16 else _strip_bom(raw_content)[0]
 
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []

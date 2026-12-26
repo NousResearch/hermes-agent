@@ -186,7 +186,9 @@ def _inspect(identifier: str, catalog_name: Optional[str], revision: Optional[st
     try:
         from hermes_cli.plugins_cmd_catalog import raise_if_removed
         raise_if_removed(identifier, git_url, *names)
-        with tempfile.TemporaryDirectory(prefix="hermes-plugin-inspect-") as tmp:
+        with tempfile.TemporaryDirectory(
+            prefix="hermes-plugin-inspect-", ignore_cleanup_errors=True,
+        ) as tmp:
             clone = Path(tmp) / "plugin"
             sha = pc._clone_plugin_repo(clone, git_url, revision, subdir)
             root = pc._resolve_subdir_within(clone, subdir) if subdir else clone

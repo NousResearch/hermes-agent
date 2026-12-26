@@ -512,7 +512,7 @@ def _run_capability_probe(
     is the ``{tools, hooks, middleware, commands, providers}`` dict on
     success, and *error* is a human-readable failure description otherwise.
     """
-    with tempfile.TemporaryDirectory(prefix="hermes-validate-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="hermes-validate-", ignore_cleanup_errors=True) as scratch:
         env = dict(probe[1] if probe else os.environ)
         env["HERMES_HOME"] = scratch
         # The probe imports this tree's ``providers``; name the tree instead of relying on the cwd.
@@ -903,7 +903,7 @@ def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path,
         from hermes_cli.agent_plugins import load_agent_plugin
         from hermes_platform.resolver.availability import availability
 
-        with tempfile.TemporaryDirectory() as data_root:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data_root:
             package = load_agent_plugin(plugin_dir, Path(data_root))
         manifest = package.manifest
         diagnostics = package.diagnostics

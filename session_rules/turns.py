@@ -24,9 +24,8 @@ from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
 )
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.tool_result_order import (
-    drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
-)
+from session_rules.tool_result_order import drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls
+from session_rules.channel_state import keep_newest_channel_state
 from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources
 
 logger = logging.getLogger(__name__)
@@ -1121,6 +1120,7 @@ def record_absorbed_message(
     now holds more than that one ask, so ``previous_message`` reads it as before stamps existed); an empty
     turn leaves the content, and so the stamp, as they were.
     """
+    keep_newest_channel_state([dropped, survivor] if dropped_leads else [survivor, dropped], [survivor], survivor)  # the survivor keeps the newer channel state
     if not _is_empty_content(dropped.get("content")):
         drop_typed_ask(survivor)
     survivor_uid = message_uid_or_none(survivor)

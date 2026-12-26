@@ -363,12 +363,14 @@ def _presentation(event: Any) -> dict:
 
 def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
-    ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
+    ``title_preview`` (titler-only) a canonical admission committed for this exact event and the chat
+    snapshot the adapter reported for this turn (``prepare_turn_context``)."""
+    from gateway.run_inbound_turn_context import channel_state_metadata
     from gateway.session_display import admission_display
     display = admission_display(event)
     preview = display.get("title_preview")
     return {**_producer_card(event), **_presentation(event), **({"title_preview": preview} if preview else {}),
-            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
+            **({"reply_to": display["reply_to"]} if display.get("reply_to") else {}), **channel_state_metadata(event)}
 
 
 def persisted_user_metadata_for_event(event: Any) -> dict:

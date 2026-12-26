@@ -378,7 +378,7 @@ async def test_group_new_keeps_existing_reset_semantics_when_dm_topic_mode_enabl
 
     await runner._handle_message(_make_group_event("/new", thread_id="555"))
 
-    runner.session_store.reset_session.assert_called_once_with(group_key)
+    runner.session_store.reset_session.assert_called_once_with(group_key, source=group_source)
 
 
 @pytest.mark.asyncio

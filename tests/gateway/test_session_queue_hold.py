@@ -843,7 +843,7 @@ def _route_runner(authority, new_session_id='s2'):
     runner = authority.runner
     runner.session_authority = authority
     entry = SimpleNamespace(session_id=new_session_id)
-    runner.session_store = SimpleNamespace(lookup_by_session_key=lambda key: entry, reset_session=lambda key: entry)
+    runner.session_store = SimpleNamespace(lookup_by_session_key=lambda key: entry, reset_session=lambda key, **_kwargs: entry)
     return runner
 
 

@@ -41,6 +41,7 @@ from hermes_cli.web_routers._common import (
 from persistence.conversation.messages import TranscriptCursor, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import SessionCountQuery, SessionOrder, SessionQuery, SessionWindow
 from persistence.core.errors import AuthorityRefusal, CorruptStoreError, PersistenceError, SearchIndexCorrupt, StoreReplaced
+from session_rules.activity import session_is_active
 from persistence.core.health import StorageState
 from persistence.housekeeping.maintenance import PruneCriteria
 from persistence_assembly import profile_scope, storage_health, store_location
@@ -146,22 +147,14 @@ def _prune_sessions(body: SessionPrune):
         return {"ok": True, "removed": outcome.count, "skipped_open": skipped_open}
 
 
-_ACTIVE_WINDOW_S = 300
-
-
 def _csv(value: Optional[str]) -> list[str]:
     """Split a comma-separated query param into stripped, non-empty items."""
     return [s.strip() for s in (value or "").split(",") if s.strip()]
 
 
 def _is_active(row: dict, now: float) -> bool:
-    if row.get("ended_at") is not None:
-        return False
     last_active = row["last_active"] if "last_active" in row else row.get("started_at")
-    return (
-        isinstance(last_active, (int, float))
-        and not isinstance(last_active, bool)
-        and (now - last_active) < _ACTIVE_WINDOW_S)
+    return session_is_active(row.get("ended_at"), last_active, now)
 
 
 def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
@@ -1355,10 +1348,16 @@ async def export_session_endpoint(session_id: str, profile: Optional[str] = None
     def _prepare_export(store):
         sid = _resolve_session_id(store, session_id)
         record = store.sessions.get(sid) if sid else None
-        return (sid, None if record is None else record.as_session_row()) if sid else None
+        if record is None:
+            return None
+        session = record.as_session_row()
+        if session["turn_started_at"] is not None and not _is_active(
+                {"ended_at": session["ended_at"], "last_active": store.sessions.last_active(sid)}, time.time()):
+            session["turn_started_at"] = None  # its process was killed mid-turn
+        return sid, session
 
     prepared = await asyncio.to_thread(_with_db, profile, _prepare_export, read_only=True)
-    if prepared is None or prepared[1] is None:
+    if prepared is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
 
     sid, session = prepared

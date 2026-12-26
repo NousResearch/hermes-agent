@@ -521,6 +521,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         advance_conversation_generation(self._backend, scope, str(session_id), reason)
 
     def reopen(self, session_id: SessionId) -> None:
+        from ..authority.admissions_rows import reopen_row
         from .transcript_store import RESET_END_REASONS
 
         scope = self._backend.scope
@@ -534,8 +535,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
                 if _legacy_reset_child(row, child):
                     child["model_config"]["_reset_from"] = row["session_id"]
                     sync_lineage_markers(child)
-        row["ended_at"] = None
-        row["end_reason"] = None
+        reopen_row(authority_state(self._backend, scope).snapshot, table, row)
         self._unarchive_auto_archived_lineage(table, str(session_id))
 
     def retire_undrained_queue_rows(self, session_id: SessionId) -> int:
@@ -579,6 +579,8 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         self, session_id: SessionId, *, provenance: str, patience_s: Optional[float] = None
     ) -> Optional[str]:
         # Reference writes never wait for admission, so every patience admits at once; the first attempt runs even when the deadline has passed.
+        from ..authority.admissions_rows import reopen_row
+
         scope = self._backend.scope
         if not session_id:
             return None
@@ -591,8 +593,7 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
             if not is_explicit_close_reason(reason) or self._has_continuation_child(table, str(session_id)):
                 return None
             # One atomic transition under the lock: the stamp cleared is exactly the stamp read.
-            row["ended_at"] = None
-            row["end_reason"] = None
+            reopen_row(authority_state(self._backend, scope).snapshot, table, row)
             return str(reason)
 
     def touch_activity(

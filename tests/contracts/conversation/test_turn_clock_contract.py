@@ -12,7 +12,7 @@ import pytest
 
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession
+from persistence.conversation.sessions import NewSession, SessionQuery, SessionWindow
 from persistence.workers.sessions import WorkerActivity
 from tests.fixtures.storage_seed import settle_claim
 
@@ -164,3 +164,84 @@ def test_a_mid_turn_compression_carries_the_clock_to_the_child(backend, scope_a)
     assert _clock(store, child) == claimed.started_at
     settle_claim(store, claimed)
     assert _clock(store, child) is None
+
+
+def _rotate(store, parent, child, **config):
+    store.lineage.publish_compression_child(
+        parent, NewSession(session_id=child, source="cli", parent_session_id=parent, model_config=config or None),
+        [NewMessage(role="user", content="summary")], require_compression_lease=False)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_a_rotated_conversation_lists_the_clock_of_its_live_tip(backend, scope_a, compact):
+    store = _store(backend, scope_a)
+    claimed = _claim(store, store.runtime.begin_epoch(instance_id="owner"))
+    _rotate(store, SID, SessionId("mid"))
+    _rotate(store, SessionId("mid"), SessionId("tip"))
+
+    def listed():
+        [entry] = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=compact)
+        assert (entry.session.session_id, entry.lineage_root_id) == ("tip", SID)
+        return entry.session.turn_started_at
+
+    assert listed() == claimed.started_at
+    settle_claim(store, claimed)
+    assert listed() is None
+
+
+def test_a_parent_ended_under_a_running_turn_hands_the_clock_to_its_child(backend, scope_a):
+    store = _store(backend, scope_a)
+    claimed = _claim(store, store.runtime.begin_epoch(instance_id="owner"))
+    store.sessions.end(SID, "ws_disconnect")
+    assert _clock(store) is None
+    child = SessionId("clock-tip")
+    _rotate(store, SID, child)
+    assert _clock(store, child) == claimed.started_at
+    store.sessions.touch_activity(child, claimed.started_at + 60, turn_started_at=claimed.started_at + 5)
+    assert _clock(store, child) == claimed.started_at
+    settle_claim(store, claimed)
+    assert _clock(store, child) is None
+
+
+@pytest.mark.parametrize("marker", ["_reset_from", "_branched_from"])
+@pytest.mark.parametrize("ended", [False, True])
+def test_a_reset_or_branch_child_gets_no_clock_from_a_running_parent(backend, scope_a, marker, ended):
+    store = _store(backend, scope_a)
+    _claim(store, store.runtime.begin_epoch(instance_id="owner"))
+    if ended:
+        store.sessions.end(SID, "ws_disconnect")
+    _rotate(store, SID, SessionId("copy"), **{marker: str(SID)})
+    assert _clock(store, SessionId("copy")) is None
+
+
+REOPENERS = {
+    "ws_disconnect": lambda store: store.sessions.reopen(SID),
+    "tui_close": lambda store: store.sessions.reopen_if_explicitly_closed(SID, provenance="test"),
+    "compression": lambda store: store.lineage.reopen_orphaned_compression(SID),
+    "ws_orphan_reap": lambda store: store.sessions.set_archived(SID, True) and store.sessions.unarchive_recoverable(SID),
+}
+
+
+@pytest.mark.parametrize("running", [True, False])
+@pytest.mark.parametrize("reason", REOPENERS)
+def test_a_reopened_session_reads_the_claim_still_running(backend, scope_a, reason, running):
+    store = _store(backend, scope_a)
+    claimed = _claim(store, store.runtime.begin_epoch(instance_id="owner"))
+    if not running:
+        settle_claim(store, claimed)
+        store.sessions.touch_activity(SID, claimed.started_at + 60, turn_started_at=claimed.started_at)
+    store.sessions.end(SID, reason)
+    assert _clock(store) is None
+    REOPENERS[reason](store)
+    row = store.sessions.get(SID)
+    assert (row.ended_at, row.turn_started_at) == (None, claimed.started_at if running else None)
+    if running:
+        settle_claim(store, claimed)
+        assert _clock(store) is None
+
+
+def test_reopening_an_open_session_keeps_the_clock_its_agent_stamped(backend, scope_a):
+    store = _store(backend, scope_a)
+    store.sessions.touch_activity(SID, T0 + 60, turn_started_at=T0)
+    store.sessions.reopen(SID)
+    assert _clock(store) == T0

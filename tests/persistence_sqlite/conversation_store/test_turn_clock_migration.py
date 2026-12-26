@@ -5,7 +5,9 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 
-from persistence.conversation.sessions import SessionQuery, SessionWindow
+from persistence import SessionId
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession, SessionQuery, SessionWindow
 from persistence_assembly import open_persistence, open_persistence_reader, open_store_admin, profile_scope
 from tests.fixtures.storage_holder import omit_session_list_revision
 from tests.fixtures.storage_seed import seed_admission, seed_messages, seed_session
@@ -14,12 +16,16 @@ from tests.persistence_sqlite.conftest import profile_home
 _COLUMNS = (("sessions", "turn_started_at"), ("session_admissions", "started_at"))
 
 
-def _previous_release_store():
+def _previous_release_store(rotated=False):
     home = profile_home("old")
     with open_persistence(profile_scope(home=home), eager=True) as store:
         seed_session(store, "s", "cli")
         seed_messages(store, "s", {"role": "user", "content": "hi"})
         seed_admission(store, "s", "r", "started")
+        if rotated:
+            store.lineage.publish_compression_child(
+                SessionId("s"), NewSession(session_id=SessionId("tip"), source="cli", parent_session_id=SessionId("s")),
+                [NewMessage(role="user", content="summary")], require_compression_lease=False)
     with closing(sqlite3.connect(home / "state.db")) as conn:
         omit_session_list_revision(conn)
         conn.execute("DROP TRIGGER IF EXISTS sessions_turn_clock_end")
@@ -48,6 +54,28 @@ def test_a_reader_of_the_old_store_answers_none_and_changes_nothing():
         assert reader.admissions.get(admission_id=ref.admission_id).started_at is None
     with closing(sqlite3.connect(path)) as conn:
         assert not any(column in _columns(conn, table) for table, column in _COLUMNS)
+
+
+def test_a_reader_of_the_old_store_lists_and_exports_a_rotated_conversation():
+    with open_persistence_reader(_previous_release_store(rotated=True) / "state.db", check_drift=True) as reader:
+        for compact in (False, True):
+            [entry] = reader.sessions.list_sessions(SessionQuery(), SessionWindow(limit=5), compact_rows=compact)
+            assert (entry.session.session_id, entry.session.turn_started_at) == ("tip", None)
+        assert [e.session.turn_started_at for e in reader.maintenance.export_session_lineage("s").segments] == [None, None]
+        assert [e.session.turn_started_at for e in reader.maintenance.export_all()] == [None, None]
+
+
+def test_the_compact_columns_name_each_column_once_and_null_only_a_missing_one():
+    from persistence.sqlite.conversation._store import portability
+    from tests.fixtures.storage_holder import raw_holder
+
+    home = _previous_release_store()
+    with open_persistence_reader(home / "state.db", check_drift=True) as reader:
+        old = portability._compact_session_cols(raw_holder(reader)).split(", ")
+    with open_persistence(profile_scope(home=home), eager=True) as store:
+        current = portability._compact_session_cols(raw_holder(store)).split(", ")
+    assert portability._session_compact_col_names == tuple(col.removeprefix("s.") for col in current)
+    assert old == ["NULL AS turn_started_at" if col == "s.turn_started_at" else col for col in current]
 
 
 def test_a_writer_adds_the_columns_once_and_then_times_turns():

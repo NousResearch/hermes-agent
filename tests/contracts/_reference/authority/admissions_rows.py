@@ -153,6 +153,14 @@ def sync_turn_clock(authority: Mapping[str, Any], scope_tables: Mapping[str, Any
             table[sid]["turn_started_at"] = started_at
 
 
+def reopen_row(authority: Mapping[str, Any], table: Mapping[str, dict[str, Any]], row: dict[str, Any]) -> None:
+    """Clear the row's end stamp: it reads the running claim's start, else an ended row gets no clock and an open one keeps its own."""
+    started_at = running_claim_started_at(authority, table, row["session_id"])
+    if started_at is not None or row["ended_at"] is not None:
+        row["turn_started_at"] = started_at
+    row.update(ended_at=None, end_reason=None)
+
+
 def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any, batch: tuple[ClaimedAdmission, ...] = ()) -> ClaimedAdmission:
     base = record(row)
     return ClaimedAdmission(**{f.name: getattr(base, f.name) for f in fields(AdmissionRecord)}, transcript_mark=mark, queued_owner_epoch=queued_owner_epoch,

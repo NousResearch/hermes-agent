@@ -28,7 +28,7 @@ from persistence.sqlite.conversation._store.compression import (
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
-from persistence.sqlite.conversation._store.turn_clock import clear_activity, stamp_activity
+from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -537,6 +537,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
+        restore_turn_clock(conn, session_id)
         # Resuming re-activates the chat: drop the idle sweep's archive (never a manual one).
         _unarchive_auto_archived_lineage(conn, session_id)
     holder._execute_write(_do)
@@ -1028,9 +1029,10 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # Clear the accidental end stamp, or a LATER deliberate archive (which never
     # writes end_reason) would auto-resurrect on the next lookup.
-    holder._write_sql(
-        "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],),
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],))
+        restore_turn_clock(conn, tip["id"])
+    holder._execute_write(_do)
     return True
 
 

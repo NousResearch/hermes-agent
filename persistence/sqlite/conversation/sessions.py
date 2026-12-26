@@ -40,10 +40,11 @@ from ._store.local_migration import LEGACY_PREFIX
 from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
 from ._store.portability import (
     cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
+    session_last_active,
 )
 from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_refresh_epoch, request_prompt_refresh
 from ._store.search import search_sessions_by_id
-from ._store.sql_common import _sql_session_last_active, absent_optional_columns
+from ._store.sql_common import absent_optional_columns
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
     backfill_null_session_profiles, backfill_repo_roots,
@@ -908,10 +909,8 @@ class SQLiteSessionRepository:
 
     def last_active(self, session_id: SessionId) -> Optional[float]:
         holder = self._store.holder()
-        with refusals(holder, session_id), holder._read_ctx() as conn:
-            row = conn.execute(
-                f"SELECT {_sql_session_last_active('s')} FROM sessions s WHERE s.id = ?", (session_id,)).fetchone()
-        return row[0] if row else None
+        with refusals(holder, session_id):
+            return session_last_active(holder, session_id)
 
     def list_sessions(
         self,

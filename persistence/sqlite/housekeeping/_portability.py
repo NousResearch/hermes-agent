@@ -22,6 +22,7 @@ from persistence.housekeeping.maintenance import (
     IMPORT_MAX_TOTAL_MESSAGES, ForeignImportResult, ForeignOrigin, ForeignTurn, ImportResult, SessionExport,
     SessionExportRow, SessionLineageExport,
 )
+from session_rules.activity import session_is_active
 from session_rules.session_ids import new_session_id
 from utils import safe_json_loads
 
@@ -31,7 +32,7 @@ from ..conversation._store.messages import (
     _active_clause, _insert_message_rows, _prune_shadowed_checkpoints, _row_to_message_dict, get_messages,
 )
 from ..conversation._store.messages_sql import _parse_tool_calls, _tool_calls_count
-from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN
+from ..conversation._store.portability import _SQLITE_INT_MAX, _SQLITE_INT_MIN, session_last_active
 from ..conversation._store.retirement import retired_in
 from ..conversation._store.rules import coerce_epoch
 from ..conversation._store.sessions import get_session, search_sessions
@@ -89,9 +90,13 @@ _IMPORT_FLAG_COLS = ("archived", "auto_archived", "pinned", "hidden")
 _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExportRow)[:-3])
 
 
-def _export_row(session: dict[str, Any]) -> SessionExportRow:
-    """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape)."""
+def _export_row(session: dict[str, Any], recency: Optional[float] = None) -> SessionExportRow:
+    """The contract record of one session row dict: the ``search_sessions`` shape, or the ``get_session`` one with its
+    ``recency`` beside it. A session that is not active exports no ``turn_started_at``: its process was killed mid-turn."""
     session = {"turn_started_at": None, **session}  # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks it
+    if session["turn_started_at"] is not None and not session_is_active(
+            session["ended_at"], session.get("last_active", recency), time.time()):
+        session["turn_started_at"] = None
     return SessionExportRow(
         **{column: session[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),
@@ -449,7 +454,8 @@ class SessionPortability:
                        include_inactive: bool = False) -> SessionExport:
         messages = get_messages(holder, session["id"], include_inactive=include_inactive,
                                 include_compacted=include_compacted)
-        return SessionExport(session=_export_row(session), messages=tuple(map(_transcript_row, messages)))
+        recency = None if "last_active" in session else session_last_active(holder, session["id"])
+        return SessionExport(session=_export_row(session, recency), messages=tuple(map(_transcript_row, messages)))
 
     @classmethod
     def _export_session(cls, holder, session_id: SessionId, include_compacted: bool = False,

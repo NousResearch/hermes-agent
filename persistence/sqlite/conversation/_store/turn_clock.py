@@ -7,6 +7,7 @@ with no admission (an in-process agent) is timed by the start its own agent send
 claim always wins, so neither a heartbeat nor an agent that finishes before its claim settles moves the clock.
 
 An ended row has no clock: the ``sessions_turn_clock_end`` trigger clears it with whichever write ends the row.
+A write that clears an end stamp calls ``restore_turn_clock``: the turn may have outlived that stamp.
 """
 
 from __future__ import annotations
@@ -49,6 +50,13 @@ def sync_turn_clock(conn, session_id: str) -> None:
     ids = _conversation(conn, session_id, _CONTINUATIONS_SQL)
     conn.execute("UPDATE sessions SET turn_started_at = ? WHERE ended_at IS NULL AND id IN "
                  f"({','.join('?' * len(ids))})", (_running_claim_started_at(conn, session_id), *ids))
+
+
+def restore_turn_clock(conn, session_id: str) -> None:
+    """In the transaction that reopens ``session_id``: its row reads the running claim's start again. With no claim
+    running it stays as it is: no clock on a row that had ended, the agent's own on one that was already open."""
+    conn.execute("UPDATE sessions SET turn_started_at = COALESCE(?, turn_started_at) WHERE id = ? AND ended_at IS NULL",
+                 (_running_claim_started_at(conn, session_id), session_id))
 
 
 def stamp_activity(conn, session_id: str, when: float, description: Optional[str], provenance: Optional[str],

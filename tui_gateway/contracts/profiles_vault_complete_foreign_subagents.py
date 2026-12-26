@@ -210,6 +210,8 @@ class ProfilesCreateParams(ProfileParams):
     clone_config: bool | str | None = None
     sync_imports: bool | str | None = None
     report: bool | str | None = None
+    # Set ``model`` + ``provider`` before the profile is published; a rejected pick refuses the create.
+    require_model: bool | str | None = None
 
 
 class ProfileMirrored(Result):

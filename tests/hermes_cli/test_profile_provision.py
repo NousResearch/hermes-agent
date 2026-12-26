@@ -365,3 +365,87 @@ def test_validating_in_another_home_runs_under_multiplex_semantics(launch, monke
     provision_profile(ProfileCreateRequest(name="a", provider="p", model="m", model_validate_in=launch))
     provision_profile(ProfileCreateRequest(name="b", provider="p", model="m", model_validate_in=other))
     assert (seen, is_multiplex_active()) == ([False, True], False)
+
+
+def _switch(monkeypatch, **result):
+    """The catalog's answer to a pick; records which home it was asked in."""
+    from hermes_cli.model_switch import ModelSwitchResult
+    from hermes_constants import get_hermes_home
+    asked: list[Path] = []
+
+    def switch(**kw):
+        asked.append(Path(get_hermes_home()))
+        return ModelSwitchResult(**{"success": True, "new_model": kw["raw_input"],
+                                    "target_provider": kw["explicit_provider"], **result})
+
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", switch)
+    return asked
+
+
+@pytest.mark.parametrize("source", [{}, {"clone_from": "src", "clone_config": True},
+                                    {"clone_from": "src", "clone_all": True}], ids=["fresh", "clone", "clone-all"])
+def test_a_required_model_never_lands_in_a_profile_that_took_the_name(launch, monkeypatch, source):
+    """The pick is in the config the profile is published with, so replacing the profile right after
+    leaves the replacement alone. Its keys' home (the clone's source, else the launch one) vouches."""
+    import shutil
+    src = _named_source(launch)
+    asked = _switch(monkeypatch)
+    published = []
+    real = profiles.create_profile
+
+    def create_then_replaced(**kw):
+        path = real(**kw)
+        published.append(profiles._read_config_model(path))
+        shutil.rmtree(path)
+        path.mkdir()
+        (path / "config.yaml").write_text("model:\n  default: theirs\n  provider: openrouter\n")
+        return path
+
+    monkeypatch.setattr(profiles, "create_profile", create_then_replaced)
+    result = provision_profile(ProfileCreateRequest(
+        name="work", provider="anthropic", model="opus", require_model=True, **source))
+    assert (published, result.model_set) == ([("opus", "anthropic")], True)
+    assert profiles._read_config_model(result.path) == ("theirs", "openrouter")
+    assert asked == [src if source else launch]
+
+
+def test_a_required_model_that_is_rejected_creates_nothing(launch, monkeypatch):
+    _switch(monkeypatch, success=False, error_message="Unknown provider 'nope'.")
+    with pytest.raises(ValueError, match="Unknown provider 'nope'"):
+        provision_profile(ProfileCreateRequest(name="work", provider="nope", model="m", require_model=True))
+    with pytest.raises(ValueError, match="go together"):
+        provision_profile(ProfileCreateRequest(name="work", model="m", require_model=True))
+    assert not list((launch / "profiles").glob("*"))  # nor a hidden staging directory
+    assert not list((launch / "profiles").glob(".*"))
+
+
+def test_a_required_custom_endpoint_comes_with_its_definition(launch, monkeypatch):
+    from hermes_cli.providers import resolve_custom_provider
+    from hermes_cli.config import get_compatible_custom_providers
+    (launch / "config.yaml").write_text(
+        "model:\n  default: m\n  provider: openrouter\ncustom_providers:\n"
+        "  - {name: lab, base_url: 'http://lab.invalid/v1', key_env: LAB_KEY}\n"
+        "  - {name: other, base_url: 'http://other.invalid/v1'}\n")
+    _switch(monkeypatch, base_url="http://lab.invalid/v1")
+    pick = {"provider": "custom:lab", "model": "lab-m", "require_model": True}
+    made = profiles._load_yaml_dict(provision_profile(ProfileCreateRequest(name="work", **pick)).path / "config.yaml")
+    assert made["model"]["default"] == "lab-m"
+    entries = get_compatible_custom_providers(made)
+    assert resolve_custom_provider(made["model"]["provider"], entries) is not None
+    assert [e["name"] for e in entries] == ["lab"]  # only the picked one
+    with pytest.raises(ValueError, match="--no-credentials does not copy"):
+        provision_profile(ProfileCreateRequest(name="bare", mirror_credentials=False, **pick))
+    assert not (launch / "profiles" / "bare").exists()
+
+
+def test_the_cli_model_flags_set_the_model_or_refuse(launch, monkeypatch, capsys):
+    from hermes_cli import profile_cmd
+    _switch(monkeypatch)
+    profile_cmd._profile_create(_cli_args("work", "--no-alias", "--provider", "anthropic", "--model", "opus"))
+    assert "Model set from --provider and --model" in capsys.readouterr().out
+    assert profiles._read_config_model(launch / "profiles" / "work") == ("opus", "anthropic")
+    for half in (("--model", "opus"), ("--provider", "anthropic"), ("--provider", " ", "--model", "opus")):
+        with pytest.raises(SystemExit):
+            profile_cmd._profile_create(_cli_args("half", "--no-alias", *half))
+        assert "--provider and --model go together" in capsys.readouterr().err
+    assert not (launch / "profiles" / "half").exists()

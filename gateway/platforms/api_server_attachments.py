@@ -15,13 +15,14 @@ import hashlib
 import inspect
 import ipaddress
 import socket
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 import aiohttp
 
 from gateway.platforms.base import (
+    CachedMedia,
     SUPPORTED_DOCUMENT_TYPES,
     _TEXT_INJECT_EXTENSIONS,
     cache_document_from_bytes_async,
@@ -431,19 +432,25 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
         max_bytes = get_inbound_media_max_bytes()
     ref, raw = await _resolve_attachment(ref, files_store, fetch_url, max_bytes)
     digest = hashlib.sha256(raw).hexdigest()
-    if seen is not None and digest in seen:
-        stored = seen[digest]
-        return replace(stored, filename=ref.filename or stored.filename)
+    stored_mime, cached = seen.get(digest, ("", None)) if seen is not None else ("", None)
     ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
-    kind, mime = classify_attachment(ext, ref.mime or "", raw[:512])
+    kind, mime = classify_attachment(ext, ref.mime or stored_mime, raw[:512])
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
-    cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
-                                  filename=filename, mime_type=mime)
-    if cached is None:
-        kind = "document"
-        cached = await cache_document_from_bytes_async(raw, filename)
-        if not cached:
-            raise ValueError("invalid_content_part:Attachment could not be cached.")
+    if cached is not None:
+        if isinstance(cached, CachedMedia):
+            cached = replace(cached, display_name=filename, kind=kind, media_type=mime)
+        elif is_dataclass(cached) and hasattr(cached, "display_name"):
+            cached = replace(cached, display_name=filename)
+    else:
+        cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
+                                      filename=filename, mime_type=mime)
+        if cached is None:
+            kind = "document"
+            cached = await cache_document_from_bytes_async(raw, filename)
+            if not cached:
+                raise ValueError("invalid_content_part:Attachment could not be cached.")
+        if seen is not None:
+            seen[digest] = (mime, cached)
     if isinstance(cached, str):
         path, cached_obj = cached, None
     else:
@@ -454,11 +461,8 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     file_ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if kind == "document" and file_ext in _TEXT_INJECT_EXTENSIONS and len(raw) <= 100_000:
         text = raw.decode("utf-8", errors="replace")
-    result = MaterializedAttachment(kind=kind, mime=mime, filename=filename, path=path,
-                                    sha256=digest, data_url=data_url, text=text, cached=cached_obj)
-    if seen is not None:
-        seen[digest] = result
-    return result
+    return MaterializedAttachment(kind=kind, mime=mime, filename=filename, path=path,
+                                  sha256=digest, data_url=data_url, text=text, cached=cached_obj)
 
 
 def ref_to_parts(ref, materialized: MaterializedAttachment) -> list[dict]:

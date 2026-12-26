@@ -17,6 +17,7 @@ from gateway.platforms.api_server_attachments import (
     materialize_content,
     request_body_max_bytes,
 )
+from gateway.platforms.base import CachedMedia
 
 
 def _b64(raw: bytes) -> str:
@@ -144,19 +145,23 @@ async def test_base64_oversized_checked_before_decode():
 
 @pytest.mark.asyncio
 async def test_dedup_shared_seen_calls_cache_once():
-    cache = FakeCache()
+    cache = Mock(return_value=CachedMedia("/cache/x", "text/plain", "document", "first.txt"))
     seen = {}
     parts = []
-    for filename in ("first.txt", "second.txt"):
+    for filename in ("first.txt", "second.bin", "second.txt", "sound.wav", "image.png"):
         ref = AttachmentRef(kind_hint=None, source="base64", data=_b64(b"same bytes"),
                             filename=filename)
         result = await materialize_attachment(ref, cache_fn=cache, max_bytes=1000, seen=seen)
         assert result.path == "/cache/x"
         parts.extend(mod.ref_to_parts(ref, result))
-    assert len(cache.calls) == 1
+    cache.assert_called_once()
+    assert cache.return_value.display_name == "first.txt"
     assert parts == [
         {"type": "text", "text": "[Content of first.txt]: same bytes"},
+        {"type": "text", "text": "[document 'second.bin' saved at: /cache/x]"},
         {"type": "text", "text": "[Content of second.txt]: same bytes"},
+        {"type": "text", "text": "[audio 'sound.wav' saved at: /cache/x]"},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_b64(b'same bytes')}"}},
     ]
 
 

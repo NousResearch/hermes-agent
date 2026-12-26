@@ -11,6 +11,7 @@ import type { RemoteLaunchTarget } from '../../electron/feature-flags'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { savedResumeLastSession } from './resume-last-session'
 import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, getSessionOwnerHints, sessionMatchesStoredId, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import type { SessionOwnerRoute } from './session-request-router'
 import { isSidebarSnapshotRow, markSidebarSnapshotRow } from './sidebar-snapshot'
 import { isMainWindow, relayedWindowOwnerRoute, windowProfileOverride } from './windows'
 
@@ -148,19 +149,37 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   setMessages([]); setSelectedStoredSessionId(null)
 }
 
+const rowIds = (row: SessionInfo): string[] => [row.id, ...(row._lineage_root_id ? [row._lineage_root_id] : []), ...(row._lineage_ids ?? [])]
+
+/** Every id a chat has answered to, with the rows that share one. Null when no row lists it, or when two profiles
+ *  share any of those ids: the Desktop name and the mapped one can both be profiles over there. */
+function chatOfOneProfile(id: string, allRows: readonly SessionInfo[]): { ids: Set<string>; profile: string; rows: SessionInfo[] } | null {
+  const ids = new Set(allRows.filter(row => sessionMatchesStoredId(row, id)).flatMap(rowIds))
+  const rows = allRows.filter(row => rowIds(row).some(own => ids.has(own)))
+  const [profile, ...others] = new Set(rows.map(row => normalizeProfileKey(row.profile)))
+  return profile && others.length === 0 ? { ids, profile, rows } : null
+}
+
+/** The last chat's saved messages, under any id it has answered to. A named owner has to be that chat's own. */
+export function savedRemoteMessages(id: string, owner?: null | SessionOwnerRoute): ChatMessage[] {
+  const pic = $remoteLaunchPicture.get()
+  const chat = pic?.lastSessionId ? chatOfOneProfile(pic.lastSessionId, pic.sessions) : null
+  if (!pic || !chat?.ids.has(id)) { return [] }
+  const owned = !owner || ((owner.connectionId || 'local') === (pic.connectionId || 'local') && normalizeProfileKey(owner.targetProfile ?? owner.profile) === chat.profile)
+  return owned ? pic.lastMessages : []
+}
+
 function selectedBelongsUniquelyToTarget(selected: string | null, allRows: readonly SessionInfo[], target: RemoteLaunchTarget): boolean {
-  if (!selected) { return false }
-  const matches = allRows.filter(row => sessionMatchesStoredId(row, selected))
-  if (matches.length === 0 || matches.some(row => !rowBelongsToTarget(row, target))) { return false }
-  // The Desktop name and the mapped one can both be profiles over there, each with this chat id.
-  if (new Set(matches.map(row => normalizeProfileKey(row.profile))).size > 1) { return false }
-  const ids = new Set([selected, ...matches.flatMap(row => [row.id, ...(row._lineage_root_id ? [row._lineage_root_id] : []), ...(row._lineage_ids ?? [])])])
+  const chat = selected ? chatOfOneProfile(selected, allRows) : null
+  if (!chat || chat.rows.some(row => !rowBelongsToTarget(row, target))) { return false }
   const ownerMatches = (rawConn: string | null | undefined) => {
     const c = (rawConn ?? '').trim()
     return target.connectionId ? c === target.connectionId : c === '' || c === 'local'
   }
-  for (const id of ids) {
-    if (!getSessionOwnerHints(id).every(owner => ownerMatches(owner.connectionId) && targetOwnsProfile(owner.targetProfile ?? owner.profile, target))) {
+  // A chat started here is remembered under the Desktop name, though its row carries the mapped one.
+  const own = [chat.profile, normalizeProfileKey(target.profile)]
+  for (const id of chat.ids) {
+    if (!getSessionOwnerHints(id).every(owner => ownerMatches(owner.connectionId) && own.includes(normalizeProfileKey(owner.targetProfile ?? owner.profile)))) {
       return false
     }
   }
@@ -249,7 +268,7 @@ export function installRemoteLaunchBoot(bootAtom: { subscribe: (fn: (b: { error:
     const sessions = pic && target && matchesTarget(pic, target) ? pic.sessions.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS) : []
     if (!pic || sessions.length === 0) { removePictureKey(); return false }
     const last = pic.lastSessionId
-    const hasLast = typeof last === 'string' && sessions.some(row => sessionMatchesStoredId(row, last))
+    const hasLast = typeof last === 'string' && chatOfOneProfile(last, sessions) !== null
     provisionalIds.clear()
     for (const row of sessions) {
       provisionalIds.add(row.id)

@@ -3,7 +3,7 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 
 import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
 import { normalizeProfileKey } from '@/store/profile'
-import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
+import { $remoteLaunchActive, savedRemoteMessages } from '@/store/remote-launch'
 import {
   $sessionResumeRequest,
   ownerLookupSessionRows,
@@ -20,30 +20,25 @@ import { transcriptRestScope } from './use-session-actions/provisional-transcrip
 import { rememberedOwnerForResume } from './use-session-actions/remembered-owner'
 import { ambientResumeConnectionId } from './use-session-actions/resume-owner'
 
-/** The owner the resume of this chat will ask: the one it was opened through, else the route's, else its only hint. */
-function resumeOwner(storedSessionId: string) {
+/** The owner this chat was asked for with: the one it was opened through, else the route's. */
+function requestedOwner(storedSessionId: string) {
   const request = $sessionResumeRequest.get()
   const routed = routeSessionId(window.location.hash.replace(/^#/, '')) === storedSessionId
 
   return (
     (request?.sessionId === storedSessionId ? request.ownerRoute : undefined) ??
-    (routed ? routeSessionOwnerFromHash() : undefined) ??
-    rememberedOwnerForResume(storedSessionId)
+    (routed ? routeSessionOwnerFromHash() : undefined)
   )
 }
 
 /** Its saved messages, read under that owner. An unknown owner shows none, and so does an id two owners share. */
 function savedMessages(storedSessionId: string) {
   if ($remoteLaunchActive.get()) {
-    const pic = $remoteLaunchPicture.get()
-    const last = pic?.lastSessionId
-    // A compressed chat keeps its older ids: the list can open it under another one than it was saved with.
-    const sameChat = pic?.sessions.some(row => [last, storedSessionId].every(id => id && sessionMatchesStoredId(row, id)))
-
-    return pic && sameChat ? pic.lastMessages : []
+    return savedRemoteMessages(storedSessionId, requestedOwner(storedSessionId))
   }
 
-  const owner = resumeOwner(storedSessionId)
+  // The owner the resume will ask: without a requested one, the chat's only hint.
+  const owner = requestedOwner(storedSessionId) ?? rememberedOwnerForResume(storedSessionId)
   const rows = ownerLookupSessionRows().filter(session => sessionMatchesStoredId(session, storedSessionId))
   const owners = new Set(rows.map(row => `${row.connection_id?.trim() || 'local'}\0${normalizeProfileKey(row.profile)}`))
 

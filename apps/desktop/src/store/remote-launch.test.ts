@@ -13,7 +13,7 @@ import {
   onRemoteLaunchLiveSessions,
   type RemoteLaunchTarget
 } from './remote-launch'
-import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessionOwnerHint, setSessions } from './session'
 import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
@@ -326,6 +326,41 @@ describe('remote-launch single picture', () => {
       _resetSessionOwnerHintsForTests({ storage: true })
       saveLive(target, [chat, { ...chat, profile: 'mara' }], 'c1', [{ id: 'm2', role: 'user', parts: [] }])
       expect(JSON.parse(localStorage.getItem(KEY)!)).toMatchObject({ lastMessages: [], lastSessionId: null })
+    } finally {
+      _resetSessionOwnerHintsForTests({ storage: true })
+    }
+  })
+
+  const row = (profile: string, id: string, older?: string) => ({ id, connection_id: 'conn-a', profile, ...(older ? { _lineage_root_id: older } : {}) })
+
+  it.each([
+    { hint: undefined, name: "the mapped profile lists the chat's older id", rows: [row('mara', 'tip', 'root'), row('work', 'root')], saves: false },
+    { hint: undefined, name: "the Desktop profile lists the mapped chat's older id", rows: [row('work', 'tip', 'root'), row('mara', 'root')], saves: false },
+    { hint: undefined, name: 'both compressed chats came from one older id', rows: [row('mara', 'tip', 'root'), row('work', 'tip2', 'root')], saves: false },
+    { hint: 'work', name: 'the older id was last opened in the mapped profile', rows: [row('mara', 'tip', 'root')], saves: false },
+    { hint: 'mara', name: 'a mapped chat was started under the Desktop name', rows: [row('work', 'tip', 'root')], saves: true },
+    { hint: undefined, name: 'one profile lists both ids', rows: [row('work', 'tip', 'root'), row('work', 'root')], saves: true }
+  ])('checks every id of the last chat before saving or reopening it: $name: $saves', ({ hint, rows, saves }) => {
+    const target = mkTarget({ profile: 'mara', remoteProfile: 'work' })
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+
+    try {
+      if (hint) { setSessionOwnerHint('root', { connectionId: 'conn-a', profile: hint }) }
+      saveLive(target, rows, 'tip', [{ id: 'm1', role: 'user', parts: [] }])
+      const saved = JSON.parse(localStorage.getItem(KEY)!)
+      expect([saved.lastSessionId, saved.lastMessages.length]).toEqual(saves ? ['tip', 1] : [null, 0])
+
+      // A picture that names the chat anyway is held to the same rows when it loads.
+      localStorage.setItem(KEY, JSON.stringify({ ...saved, lastMessages: [{ id: 'm1', role: 'user', parts: [] }], lastSessionId: 'tip' }))
+      _resetRemoteLaunchForTests()
+      $connection.set(null)
+      $gatewayState.set('connecting')
+      setupDesktop(target)
+      expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+      const reopens = saves || hint !== undefined
+      expect($remoteLaunchPicture.get()?.lastSessionId).toBe(reopens ? 'tip' : null)
+      expect($remoteLaunchPicture.get()?.lastMessages.map(m => m.id)).toEqual(reopens ? ['m1'] : [])
     } finally {
       _resetSessionOwnerHintsForTests({ storage: true })
     }

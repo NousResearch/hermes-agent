@@ -127,3 +127,33 @@ it('shows a compressed chat saved for a remote launch under any of its ids, and 
 
   expect(['root', 'tip', 'two'].map(messagesFor)).toEqual([['saved'], ['saved'], []])
 })
+
+const remote = (profile: string) => ({ connectionId: 'conn-a', profile })
+const maraTip = makeSessionInfo({ _lineage_root_id: 'root', connection_id: 'conn-a', id: 'tip', profile: 'mara' })
+const workRoot = makeSessionInfo({ connection_id: 'conn-a', id: 'root', profile: 'work' })
+const workTip = makeSessionInfo({ _lineage_ids: ['root', 'tip'], connection_id: 'conn-a', id: 'tip', profile: 'work' })
+const maraRoot = makeSessionInfo({ connection_id: 'conn-a', id: 'root', profile: 'mara' })
+
+it.each([
+  { name: "the mapped profile's chat with the same older id", open: 'root', owner: remote('work'), rows: [maraTip, workRoot] },
+  { name: "the Desktop profile's chat with the same older id", open: 'root', owner: remote('mara'), rows: [workTip, maraRoot] },
+  { name: 'an older id two profiles share, with no owner named', open: 'root', owner: undefined, rows: [maraTip, workRoot] },
+  { name: 'the saved chat itself while two profiles share its older id', open: 'tip', owner: undefined, rows: [maraTip, workRoot] },
+  { name: 'a requested profile whose chat is not listed', open: 'root', owner: remote('work'), rows: [maraTip] },
+  { name: 'the same profile on another gateway', open: 'root', owner: { connectionId: 'conn-b', profile: 'mara' }, rows: [maraTip] },
+  { expected: ['saved'], name: 'the saved chat when its own profile is requested', open: 'root', owner: remote('mara'), rows: [maraTip] },
+  { expected: ['saved'], name: 'the saved chat when its own mapped profile is requested', open: 'root', owner: remote('work'), rows: [workTip] }
+])('a remote launch shows saved messages only to their owner: $name', ({ expected = [], open, owner, rows }) => {
+  $remoteLaunchActive.set(true)
+  $remoteLaunchPicture.set({ connectionId: 'conn-a', lastMessages: said('saved'), lastSessionId: 'tip', sessions: rows } as never)
+
+  requestSessionResume(open, owner)
+  showReopenedChat(open)
+  expect(shown()).toEqual(expected)
+
+  // The same owner named by the route instead.
+  $sessionResumeRequest.set(null)
+  window.history.replaceState(null, '', owner ? `/#/${open}?connection=${owner.connectionId}&profile=${owner.profile}` : `/#/${open}`)
+  showReopenedChat(open)
+  expect(shown()).toEqual(expected)
+})

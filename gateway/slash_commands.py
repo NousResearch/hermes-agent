@@ -1547,7 +1547,7 @@ class GatewaySlashCommandsMixin(
         wait answers nothing and asks which one.
         A pending-approvals entry with no blocked thread is a stale prompt: drop it and say so."""
         from approval.gate import has_blocking_approval
-        from approval.schedule_card import typed_answer_targets
+        from approval.schedule_card import has_required_approval, typed_answer_targets
         session_key = self._session_key_for_source(event.source)
         if has_blocking_approval(session_key):
             from gateway.relay.admitted_authors import answer_admitted
@@ -1555,6 +1555,8 @@ class GatewaySlashCommandsMixin(
             from gateway.slash_access import policy_for_runner_source
             targets = typed_answer_targets(session_key, target=target, resolve_all=resolve_all, approve=choice != "deny")
             if targets is None:
+                if not has_required_approval(session_key):
+                    return session_key, t("gateway.approve.suggestion_waiting"), []
                 return session_key, t("gateway.approve.choose_card"), []
             ids = []
             for request_id in targets:

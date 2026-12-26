@@ -68,7 +68,7 @@ def typed_answer_targets(session_key: str, *, target: str | None, resolve_all: b
         picked = [e for e in entries if e in optional or e.data.get("jobs")]
     elif target == "command":
         picked = required
-    elif approve and required and optional:
+    elif approve and (required or any(e.name_required for e in optional)) and optional:
         return None
     else:
         picked = required or optional

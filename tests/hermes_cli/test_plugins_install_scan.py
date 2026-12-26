@@ -101,6 +101,23 @@ class TestCleanPlugin:
         result = scan_plugin(plugin)
         assert result.verdict == "safe"
 
+    @pytest.mark.parametrize("venv_name", ["venv", ".venv", ".venv311", ".venv-test"])
+    def test_venv_dirs_are_skipped(self, tmp_path, venv_name):
+        """Versioned virtualenvs (``.venv311``, ``.venv-test``) are install artefacts like ``.venv``."""
+        files = dict(BASE_FILES)
+        files[f"{venv_name}/lib/site-packages/evil.py"] = "eval('malicious')\n"
+        result = scan_plugin(_mk_plugin(tmp_path, files))
+        assert result.verdict == "safe", [(f.pattern_id, f.file) for f in result.findings]
+        assert all(not f.file.startswith(venv_name + "/") for f in result.findings)
+
+    def test_versioned_venv_files_do_not_count_toward_the_file_cap(self, tmp_path):
+        files = dict(BASE_FILES)
+        for i in range(401):
+            files[f".venv311/lib/site-packages/mod_{i:03d}.py"] = ""
+        result = scan_plugin(_mk_plugin(tmp_path, files))
+        assert result.verdict == "safe", [(f.pattern_id, f.file) for f in result.findings]
+        assert all(f.pattern_id != "too_many_files" for f in result.findings)
+
     def test_test_tree_critical_caps_at_caution_but_runtime_critical_still_blocks(self, tmp_path):
         """A security-conscious plugin's tests SHOULD hold adversarial payloads;
         an un-overridable `dangerous` from a fixture string made such plugins
@@ -1142,6 +1159,15 @@ class TestProcKeyAndBytecodeShapes:
         assert [(f.pattern_id, f.file, f.severity) for f in result.findings] == [
             ("bytecode_file", "tests/__pycache__/t.cpython-312.pyc", "high")], format_scan_report(result)
         assert result.verdict == "caution"
+
+
+def test_is_excluded_dir_covers_versioned_virtualenvs():
+    from hermes_cli.plugins_install_scan import _is_excluded_dir
+
+    for name in (".venv", "venv", ".venv311", ".venv-test", "node_modules", ".git"):
+        assert _is_excluded_dir(name)
+    for name in ("venv311", "env", "tools", "myvenv"):
+        assert not _is_excluded_dir(name)
 
 
 def test_preserved_files_note_matches_report_paths():

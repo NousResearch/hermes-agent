@@ -167,12 +167,11 @@ def _platform_enablement(
     enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``).
     *read_config*: the response's shared read of that config (``_platform_payloads``)."""
     required = entry["required_env"]
-    read_config = read_config or (load_config if scoped else gateway_config_module.load_gateway_config)
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
         try:
-            config = read_config()
+            config = (read_config or load_config)()
             plat_cfg = (config.get("platforms") or {}).get(platform_id)
             plat_cfg = plat_cfg if isinstance(plat_cfg, dict) else {}
             hc = plat_cfg.get("home_channel")
@@ -192,7 +191,7 @@ def _platform_enablement(
         from gateway.config import Platform, _discovered_registry_entry
         from gateway.config_env import seeded_platform_config
 
-        gateway_config = read_config()
+        gateway_config = (read_config or gateway_config_module.load_gateway_config)()
         platform = Platform(platform_id)
         platform_config = gateway_config.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)

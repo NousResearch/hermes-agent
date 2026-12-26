@@ -8,6 +8,7 @@ service_tier, the refused ``model``) stay in ``gateway.session_busy_controls``; 
 """
 import asyncio
 import copy
+from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 import threading
@@ -150,12 +151,12 @@ def _write_profile_config(connection, edit):
     managed scope pins refuses the whole edit unsaved, even one set to the value the raw file already
     holds (the managed value still wins). Runs off the loop."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.config import atomic_config_replace, get_config_path, read_user_config_raw
+    from hermes_cli.config import atomic_config_replace, get_config_path, user_config_edit
     from hermes_cli.config_backend import ConfigIgnoredError
-    with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
+    with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK, ExitStack() as held:
         path = get_config_path()
         try:
-            cfg = read_user_config_raw(path)
+            cfg = held.enter_context(user_config_edit(path))  # locked until saved: other processes write here too
         except Exception as exc:  # unparseable: never overwrite the user's file
             raise AuthorityRefusal('storage_unavailable') from exc
         before = copy.deepcopy(cfg)

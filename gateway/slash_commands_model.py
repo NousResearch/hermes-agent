@@ -16,7 +16,6 @@ from typing import Any, Optional
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
-from hermes_cli.config import atomic_config_write
 from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from utils import base_url_host_matches
 
@@ -923,15 +922,10 @@ class GatewayModelCommandsMixin:
 
     def _save_gateway_config_key(self, key_path: str, value) -> bool:
         """Save a dot-separated key to config.yaml (shared by /reasoning, /fast and their pickers)."""
-        from gateway.slash_commands import _nested_dict
+        from gateway.slash_commands import _write_raw_config_leaf
         from gateway.run import _gateway_config_home
-        from hermes_cli.config import read_user_config_raw
-        config_path = _gateway_config_home() / "config.yaml"
         try:
-            user_config = read_user_config_raw(config_path)  # raw: never persist merged defaults
-            *parents, leaf = key_path.split(".")
-            _nested_dict(user_config, *parents)[leaf] = value
-            atomic_config_write(config_path, user_config)
+            _write_raw_config_leaf(_gateway_config_home() / "config.yaml", tuple(key_path.split(".")), value)
             return True
         except Exception as e:
             logger.error("Failed to save config key %s: %s", key_path, e)

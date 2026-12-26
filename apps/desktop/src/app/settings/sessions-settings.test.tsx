@@ -7,6 +7,7 @@ import { setSessionArchived } from '@/hermes'
 import { en } from '@/i18n/en'
 import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
 import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
@@ -235,5 +236,28 @@ describe('SessionsSettings default directory in a browser tab', () => {
     await waitFor(() => expect(settings.setDefaultProjectDir).toHaveBeenCalledWith('/srv/work'))
     expect(selectDesktopPaths).toHaveBeenCalledWith(expect.objectContaining({ directories: true }))
     expect(settings.pickDefaultProjectDir).not.toHaveBeenCalled()
+  })
+})
+
+describe('SessionsSettings attachments section', () => {
+  afterEach(() => {
+    cleanup()
+    $shellChoice.set(null)
+  })
+
+  it('renders the Attachments group when an attachments slot is provided', async () => {
+    render(<SessionsSettings attachments={<div>Attachment controls</div>} />)
+
+    expect(await screen.findByText(en.settings.subpages.chatAttachments)).toBeTruthy()
+    expect(screen.getByText('Attachment controls')).toBeTruthy()
+  })
+
+  it('omits the Attachments group on Classic Archived Sessions subpage', async () => {
+    $shellChoice.set(false)
+    render(<SessionsSettings attachments={<div>Attachment controls</div>} subpage="archived" />)
+
+    expect(await screen.findByText(en.settings.sessions.archivedTitle)).toBeTruthy()
+    expect(screen.queryByText(en.settings.subpages.chatAttachments)).toBeNull()
+    expect(screen.queryByText('Attachment controls')).toBeNull()
   })
 })

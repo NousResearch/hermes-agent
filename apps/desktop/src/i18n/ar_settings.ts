@@ -530,6 +530,9 @@ export const arSettings = {
       'display.showReasoning': 'إظهار التفكير',
       'agent.maxTurns': 'الحد الأقصى لخطوات الوكيل',
       'agent.imageInputMode': 'مرفقات الصور',
+      'agent.pdfInputMode': 'مرفقات PDF',
+      'agent.audioInputMode': 'مرفقات الصوت',
+      'agent.videoInputMode': 'مرفقات الفيديو',
       'agent.apiMaxRetries': 'محاولات API',
       'agent.serviceTier': 'مستوى الخدمة',
       'agent.toolUseEnforcement': 'فرض استخدام الأدوات',
@@ -648,6 +651,12 @@ export const arSettings = {
       'display.showReasoning': 'يعرض أقسام التفكير عندما توفرها الخلفية.',
       timezone: 'تستخدم عندما يحتاج Hermes إلى سياق الوقت المحلي. اتركها فارغة لاستخدام منطقة النظام.',
       'agent.imageInputMode': 'يتحكم في طريقة إرسال مرفقات الصور إلى النموذج.',
+      'agent.pdfInputMode':
+        'يتحكم في طريقة إرسال مرفقات PDF إلى النموذج (الوضع الأصلي يتجاوز استخراج النص عند الدعم).',
+      'agent.audioInputMode':
+        'يتحكم في طريقة إرسال مرفقات الصوت إلى النموذج (الوضع الأصلي يرسل الصوت مباشرةً عند الدعم ويتجاوز النسخ النصي).',
+      'agent.videoInputMode':
+        'يتحكم في طريقة إرسال مرفقات الفيديو إلى النموذج (الوضع الأصلي يرسل الفيديو مباشرةً عند الدعم ويتجاوز التحليل المساعد).',
       'agent.maxTurns': 'الحد الأعلى لدورات استدعاء الأدوات قبل أن يوقف Hermes التشغيل.',
       'terminal.cwd': 'مجلد المشروع الافتراضي لعمل الأدوات والطرفية.',
       'terminal.persistentShell': 'يحافظ على حالة الصدفة بين الأوامر عندما تدعمها الخلفية.',

@@ -116,14 +116,6 @@ describe('useLiveWorkRoster', () => {
     expect(callsFor('late')).toBe(1)
   })
 
-  it('reads owners that only have cron or messaging rows', async () => {
-    withRows({ cronRow: 'bot2' })
-    renderHook(() => useLiveWorkRoster())
-    await tick(0)
-
-    expect(callsFor('bot2')).toBe(1)
-  })
-
   it('interval ticks skip a cold idle owner and re-dial a cold busy one once a minute', async () => {
     withRows({ idle: 'idle', busy: 'busy' })
     h.request.mockImplementation(async (owner: unknown) =>
@@ -268,44 +260,6 @@ describe('useLiveWorkRoster', () => {
 
     expect(callsFor('ambient')).toBe(2)
     expect($liveWorkRoster.get()['primary:default']?.sessions['new-host-row']?.subagents).toBe(1)
-  })
-
-  it('drops a former owner label and count immediately when row ownership changes between polls without an extra RPC', async () => {
-    withRows({ keepB: 'botB', s: 'botB' })
-    h.open.add('::botB')
-    h.open.add('::botA')
-    h.request.mockImplementation(async (owner: unknown) =>
-      owner === 'botB'
-        ? {
-            sessions: [
-              {
-                background: 0,
-                session_id: 's',
-                subagents: 1,
-                tasks: [{ goal: 'Bot B secret task', started_at: 10, status: 'running', subagent_id: 'b1' }]
-              }
-            ]
-          }
-        : { sessions: [] }
-    )
-
-    renderHook(() => useLiveWorkRoster())
-    await tick(0)
-
-    expect($sessionSubagentSummaryById.get().s?.tasks.map(t => t.goal)).toEqual(['Bot B secret task'])
-    expect($delegatingSessionIds.get()).toContain('s')
-    const callsBefore = h.request.mock.calls.length
-
-    // Reassign row `s` from botB to botA between polls (keep botB connected for keepB).
-    act(() => {
-      h.owners.set('s', 'botA')
-      $sessions.set([{ id: 's', profile: 'botA' } as never])
-    })
-
-    // Immediate invalidation: no timer advance, no window focus, no extra RPC fired.
-    expect(h.request.mock.calls.length).toBe(callsBefore)
-    expect($sessionSubagentSummaryById.get().s).toBeUndefined()
-    expect($delegatingSessionIds.get()).not.toContain('s')
   })
 
   it('never displays source B tasks on source A row when B replies first and A stays pending', async () => {

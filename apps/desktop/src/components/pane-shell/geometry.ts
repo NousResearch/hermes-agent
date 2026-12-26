@@ -1,7 +1,7 @@
 /**
- * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The native
- * window controls (macOS traffic lights top-left / Windows-WSLg overlay
- * top-right) are a rectangle in viewport pixels. Any region whose rect
+ * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The window
+ * controls (macOS traffic lights top-left; the Windows/Linux/WSLg renderer-drawn
+ * cluster top-right) are a rectangle in viewport pixels. Any region whose rect
  * intersects it must reserve that space and expose a drag strip. One
  * `intersect()` call replaces per-layout inset special cases.
  *
@@ -59,6 +59,32 @@ interface ConnectionLike {
   nativeChrome?: { start: number; top: number; end: number } | null
   nativeOverlayWidth?: number | null
   isFullscreen?: boolean | null
+  customWindowControls?: boolean | null
+}
+
+/**
+ * Whether min/max/close are a renderer-DRAWN cluster (Windows/Linux/WSLg) rather
+ * than native traffic lights. The cluster's stage is a real DOM surface with its
+ * own hit targets, so no layout may paint a `-webkit-app-region: drag` strip over
+ * its rectangle: Electron hit-tests window-drag regions before the page and the
+ * buttons would swallow no hover or press at all.
+ */
+export function windowControlsAreCustom(connection: ConnectionLike | null): boolean {
+  if (connection?.customWindowControls != null) {
+    return connection.customWindowControls
+  }
+
+  return typeof window !== 'undefined' && window.hermesDesktop?.windowControls?.custom === true
+}
+
+/**
+ * The overlap rect to paint as a window-drag strip, or null when min/max/close are renderer-drawn:
+ * that cluster is a live DOM target, and a drag region over its rect would swallow every hover and
+ * press before the page sees them (Windows/Linux/WSLg). macOS traffic lights stay native, so the
+ * strip remains for their overlap.
+ */
+export function windowControlsDragOverlap(overlap: Rect | null): Rect | null {
+  return overlap && !windowControlsAreCustom($connection.get()) ? overlap : null
 }
 
 /**
@@ -91,7 +117,8 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
     return null
   }
 
-  // Windows / WSLg fallback when nativeChrome is absent (older main/tests): native overlay on top-right.
+  // Windows / Linux / WSLg fallback when nativeChrome is absent (older main/tests): the
+  // renderer-drawn cluster owns the top-right corner.
   const overlayWidth = connection?.nativeOverlayWidth ?? 0
 
   if (overlayWidth > 0) {

@@ -53,12 +53,30 @@ function mustStoreMsix(value) {
 // never drift (see scripts/msix-shared.mjs).
 const {
   OUT_OF_STORE_PUBLISHER,
+  artifactFileVersion,
   channelBuildRequest,
+  releaseVersion,
   sideloadAutoUpdateFeed,
   stageChannelManifest
 } = require('../../scripts/msix-shared.mjs')
 const { macIconResource } = require('./scripts/mac-icon.cjs')
 const channelRequest = channelBuildRequest()
+
+// SemVer build metadata (`+canary.<stamp>`, `+commit.<stamp>`) stays intact in
+// package/feed `version`, while emitted filenames replace `+` with `_` so R2
+// object keys never carry `+` through CDN layers.
+const payloadTagVersion = releaseVersion(process.env.HERMES_PAYLOAD_TAG || '')
+const payloadEnvVersion =
+  !channelRequest &&
+  typeof process.env.HERMES_PAYLOAD_VERSION === 'string' &&
+  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\+[0-9A-Za-z.-]+$/.test(process.env.HERMES_PAYLOAD_VERSION)
+    ? process.env.HERMES_PAYLOAD_VERSION
+    : null
+const artifactVersionSource = payloadTagVersion ?? payloadEnvVersion
+const artifactVersionPattern =
+  artifactVersionSource && artifactVersionSource.includes('+')
+    ? artifactFileVersion(artifactVersionSource)
+    : '${version}'
 
 /** @typedef {import("app-builder-lib").Configuration} Configuration */
 
@@ -74,7 +92,10 @@ if (!/^\d+\.\d+\.\d+$/.test(electronVersion)) {
 const feedChannel = channel === 'canary' || channel === 'light-canary' ? 'canary' : 'stable'
 const macFeed = channelRequest ? null : feedContract.darwinFeed(feedChannel, light)
 const publicUrl = feedContract.feedBaseUrl(process.env.CLOUDFLARE_R2_PUBLIC_URL)
-const linuxFeed = channelRequest || light ? null : feedContract.linuxFeed(feedChannel, 'x64')
+// Only Canaries publish a Light AppImage feed; a stable Light would poll one that doesn't exist.
+const linuxFeed = channelRequest || (light && feedChannel !== 'canary')
+  ? null
+  : feedContract.linuxFeed(feedChannel, 'x64', light)
 const autoUpdateFeed = sideloadAutoUpdateFeed({
   tag: process.env.HERMES_PAYLOAD_TAG,
   store,
@@ -99,7 +120,7 @@ module.exports = {
   // A store build is archived, never served to a feed — prefix its artifact
   // so it can't collide with the out-of-store MSIX of the same tag/arch, and
   // the release pipeline can keep the two apart.
-  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-\${version}-\${os}-\${arch}.\${ext}`,
+  artifactName: `${store ? 'Store-' : ''}${artifactNamePascal}-${artifactVersionPattern}-\${os}-\${arch}.\${ext}`,
   icon: 'assets/icon',
   // The electron-updater feed. CI builds set CLOUDFLARE_R2_PUBLIC_URL (the R2
   // public bucket / custom domain) and publish there — the feed yml, blockmaps
@@ -117,10 +138,9 @@ module.exports = {
       ],
   extraMetadata: {
     name: appNamePascal,
-    // Electron bootstrap reads package.productName before main.ts. Keep the
-    // shipped stable default, but isolate nonstable userData from first access.
-    // A stable-branded channel has no token and keeps stable's userData.
-    ...((channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: displayName } : {}),
+    // Electron reads productName before main.ts pins userData. Only stable
+    // full Desktop (including Store and stable branding) should use Hermes.
+    ...(light || (channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: displayName } : {}),
     desktopName: appId
   },
   directories: {
@@ -143,7 +163,11 @@ module.exports = {
   afterPack: 'scripts/after-pack.mjs',
   // dmg-builder's dmg.sign omits --timestamp and pre-dates stapling; artifactBuildCompleted signs, notarizes, staples, and refreshes blockmap/feed bytes before artifactCreated fires.
   ...(process.platform === 'darwin'
-    ? { afterSign: 'scripts/notarize.mjs', artifactBuildCompleted: 'scripts/notarize-dmg.mjs' }
+    ? {
+        afterSign: 'scripts/notarize.mjs',
+        artifactBuildStarted: 'scripts/wait-for-app-staple.mjs',
+        artifactBuildCompleted: 'scripts/notarize-dmg.mjs'
+      }
     : {}),
   extraResources: [
     {
@@ -263,7 +287,9 @@ module.exports = {
     extraResources: [
       { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
       { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
-      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : []),
+      // Still packed: Light unpacks it outside the app folder (electron/light-tools.ts).
+      ...(light ? [{ from: 'build/portable-git.sfx', to: 'portable-git.sfx' }] : [])
     ],
     ...windowsSigning()
   },

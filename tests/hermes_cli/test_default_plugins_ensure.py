@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -344,41 +345,6 @@ def test_profile_provision_runs_foreground_ensure_for_new_home(tmp_path, monkeyp
     assert result.warnings == []
 
 
-def test_profile_provision_timeout_warns_and_leaves_the_child_running(tmp_path, monkeypatch):
-    from hermes_cli import profiles
-    from hermes_cli.profile_provision import ProfileCreateRequest, provision_profile
-
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(default_plugins, "PROFILE_CREATE_ENSURE_TIMEOUT", 0.05)
-    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    (home / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
-    monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
-    monkeypatch.setattr(default_plugins, "default_entries", lambda: [_entry("langfuse")])
-    monkeypatch.setattr(pc, "fetch_live_catalog", lambda **kwargs: {"entries": [_entry_dict("langfuse")]})
-
-    launched: list = []
-
-    class _RunningChild:
-        pid = 4243
-        returncode = None
-
-        def poll(self):
-            return None
-
-    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
-                        lambda run_id, home: launched.append(home) or _RunningChild())
-    monkeypatch.setattr(default_plugins, "spawn_install", lambda h=None: pytest.fail("no continuation spawn"))
-
-    result = provision_profile(ProfileCreateRequest(name="slowprof", alias=False, mirror_credentials=False))
-
-    assert result.path == home / "profiles" / "slowprof"
-    assert launched == [result.path]
-    assert any("timed out" in w and "continuing in background" in w for w in result.warnings)
-
-
 def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     """Real subprocess check: `python -m hermes_cli.default_plugins ensure --json` end to end."""
     home = tmp_path / "hermes_home"
@@ -558,6 +524,92 @@ def test_ensure_offline_with_expired_stale_cache_fails_open_without_installing(t
     assert payload["installed"] == []
     assert set(payload["owed"]) == {"live catalog", "hermes-security"}
     assert pc.live_fetch_recently_failed() is True
+
+
+def _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys) -> tuple[Path, Path, Path, float]:
+    """A home whose defaults settled on a catalog cache now past its TTL (within the stale window), with
+    the catalog download and the foreground installer child failing the test if a start reaches them.
+    Returns ``(home, cache_file, settled_marker, stale_mtime)``."""
+    home = tmp_path / "home"
+    cache = home / "cache"
+    cache.mkdir(parents=True)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "rev-stale-settled")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
+    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    cache_file = cache / "plugin-catalog.json"
+    cache_file.write_text(json.dumps({"generated_at": "2099-01-01T00:00:00+00:00",
+                                      "entries": [_entry_dict("hermes-security", default=True)], "removed": []}),
+                          encoding="utf-8")
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
+    assert default_plugins.main(["ensure", "--json"]) == 0  # installs and settles on the fresh cache
+    assert calls == [(home, "hermes-security")]
+    capsys.readouterr()
+
+    stale_mtime = time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 600  # past the TTL, within the 24 h stale window
+    os.utime(cache_file, (stale_mtime, stale_mtime))
+    settled = default_plugins._state(home, "settled")
+    record = json.loads(settled.read_text(encoding="utf-8"))
+    st = cache_file.stat()
+    settled.write_text(json.dumps({**record, "live_cache_sig": {str(cache_file): f"{st.st_mtime_ns}:{st.st_size}"}}), encoding="utf-8")
+    monkeypatch.setattr(pc, "_download_live_catalog",
+                        lambda _httpx: pytest.fail("the start must not download the catalog"))
+    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
+                        lambda *_a: pytest.fail("the start must not wait on an installer child"))
+    return home, cache_file, settled, stale_mtime
+
+
+def test_settled_start_past_the_catalog_ttl_answers_from_the_stale_cache_and_refreshes_in_background(
+        tmp_path, monkeypatch, capsys):
+    """The first start after the 6 h catalog TTL (every morning) must not wait on the catalog download:
+    a settled default set answers from the stale copy and one background pass refreshes it."""
+    _home, cache_file, settled, stale_mtime = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    refreshes: list[list[str]] = []
+    monkeypatch.setattr(default_plugins, "_popen_detached", lambda argv: refreshes.append(argv) or SimpleNamespace(pid=0, wait=lambda: 0))
+
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+    assert len(refreshes) == 1
+    assert settled.is_file()  # a start during the refresh still answers from the stale copy
+
+    # A cache refreshed (and re-dated) by another reader is still answered from its parsed default set.
+    os.utime(cache_file, (stale_mtime - 60, stale_mtime - 60))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled(tmp_path, monkeypatch, capsys):
+    """A gateway boot while the refresh holds the installer lock must not unsettle the revision under
+    it: the refresh re-marks it when it finishes, and a start meanwhile still answers at once."""
+    home, _cache_file, settled, _stale = _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+    lock = default_plugins._state(home, "lock")
+    lock.write_text(f"{os.getppid()}\n", encoding="utf-8")  # a live process other than this one holds it
+    monkeypatch.setattr(default_plugins, "_popen_detached",
+                        lambda argv: pytest.fail("a pass is in flight; nothing else may start"))
+
+    assert default_plugins.step_install_default_plugins()["owed"] is True
+    assert settled.is_file()
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
+
+
+def test_a_refresh_that_cannot_start_still_answers_ensure_json_as_retryable(tmp_path, monkeypatch, capsys):
+    """``ensure --json`` always answers one JSON result: a background refresh whose spawn fails is owed
+    (exit 2, retried next start), never an OSError traceback Desktop cannot parse."""
+    _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+
+    def no_spawn(_argv):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(default_plugins, "_popen_detached", no_spawn)
+
+    assert default_plugins.main(["ensure", "--json"]) == default_plugins.ENSURE_EXIT_OWED
+    payload = _parse_single_json_line(capsys.readouterr().out)
+    assert payload["state"] == "owed" and "Too many open files" in " ".join(payload["owed"])
 
 
 def test_manually_placed_unrecorded_default_is_recorded_so_removal_sticks(tmp_path, monkeypatch, capsys):

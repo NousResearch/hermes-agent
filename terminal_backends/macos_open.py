@@ -37,20 +37,26 @@ _MACOS_OPEN_NO_TRANSFORM_FLAGS = frozenset(
     {"-R", "-e", "-t", "-f", "-W", "-n", "-g", "-h", "-b", "-D"}
 )
 
-# Shell splice that breaks out of a single-quoted osascript argument so the
-# shell expands $_H_APP (handles app names containing spaces, e.g. "Google
-# Chrome"). Renders as:  " ' " $_H_APP " ' "
-_APP_SPLICE = '"\'"$_H_APP"\'"'
+# AppleScript reference to the target app. The name ($_H_APP) is handed to
+# osascript as a run-handler argument, never spliced into the program text: a
+# name can hold a double quote (the bare-`open` form reads it from the
+# frontmost process, i.e. a bundle's executable filename), and inside the
+# source that quote would end the string literal.
+_APP_REF = "targetApp"
 
 
 def _osascript_app(script: str) -> str:
     """Wrap an AppleScript snippet in an `osascript -e` invocation.
 
-    ``script`` may reference the target app via the ``_APP_SPLICE`` shell
-    splice (``$_H_APP``). Errors are suppressed so a swallowed AppleEvent
-    simply falls through to the next rung of the ladder.
+    ``script`` may reference the target app as ``_APP_REF``, bound from the
+    ``$_H_APP`` argument; ``--`` keeps a name starting with ``-`` (``-e...``)
+    from being parsed as another osascript option. Errors are suppressed so a
+    swallowed AppleEvent simply falls through to the next rung of the ladder.
     """
-    return f"osascript -e '{script}' 2>/dev/null"
+    return (
+        f"osascript -e 'on run argv' -e 'set {_APP_REF} to item 1 of argv' "
+        f"-e '{script}' -e 'end run' -- \"$_H_APP\" 2>/dev/null"
+    )
 
 
 def _build_macos_open_raise_ladder(app: str | None, file: str) -> str:
@@ -80,10 +86,10 @@ def _build_macos_open_raise_ladder(app: str | None, file: str) -> str:
         )
     file_q = shlex.quote(file)
 
-    activate = _osascript_app("tell application " + _APP_SPLICE + " to activate")
+    activate = _osascript_app("tell application " + _APP_REF + " to activate")
     frontmost = _osascript_app(
         'tell application "System Events" to get frontmost of application process '
-        + _APP_SPLICE
+        + _APP_REF
     )
     unminimise = _osascript_app(
         'tell application "System Events" to set visible of every process to true'

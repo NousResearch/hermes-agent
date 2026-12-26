@@ -19,6 +19,7 @@ from pathlib import Path
 from gateway.session_busy_controls import authorize
 from gateway.session_tui_reads import context_breakdown
 from persistence.core.errors import AuthorityRefusal
+from hermes_cli.profile_env import invalidate_env_file_cache
 
 
 def handlers(connection):
@@ -51,15 +52,17 @@ def _multiplexed(authority):
 def _live_ref(connection, ref, params, fields, capability):
     if set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, capability)
-    return connection.authority.sessions[ref.session_id]
+    return connection.authority.sessions[ref.session_id], ref
 
 
 async def save_session(connection, ref, params):
     """``/save``: main's ``session.save`` — the stored transcript as a ``/save json`` snapshot in the
     profile's ``sessions/saved/``. Reads the conversation's CURRENT physical row (a local session's
     reset/compression child), like main's ``_submit_row_target_key``."""
-    _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
+    _, ref = _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_ancillary import physical_target
     target = physical_target(authority, ref)
@@ -90,7 +93,7 @@ async def export_session(connection, ref, params):
     """``session.export``: the ``/save`` transcript rendered for the CLIENT to write (json/md/html,
     optional force-redaction). Nothing is written on the gateway host, so a remote Desktop and a
     local Ink both save to the user's own disk (T10/T11)."""
-    _live_ref(connection, ref, params, {'session_id', 'profile', 'format', 'redact'}, 'session:read')
+    _, ref = _live_ref(connection, ref, params, {'session_id', 'profile', 'format', 'redact'}, 'session:read')
     fmt, redact = params.get('format', 'json'), params.get('redact', False)
     if not isinstance(fmt, str) or not isinstance(redact, bool):
         raise AuthorityRefusal('invalid_params')
@@ -124,7 +127,7 @@ async def export_session(connection, ref, params):
 
 async def session_history(connection, ref, params):
     """Main's ``session.history``: the display transcript of the conversation's current physical row (compression tip or local receipt entry), ancestors included, each row with its durable ``row_id``; Desktop's edit resolves its turn by it."""
-    _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
+    _, ref = _live_ref(connection, ref, params, {'session_id', 'profile'}, 'session:read')
     authority = connection.authority
     from gateway.session_local_recovery import transcript_target
     # On the loop, as ``attach`` resolves it: a local restore publishes the live entry.
@@ -161,9 +164,9 @@ async def reload_env(connection, ref, params):
         if not _multiplexed(authority):
             from hermes_cli.config import reload_env as reload_process_env
             return reload_process_env()
-        from agent.secret_scope import build_profile_secret_scope, invalidate_env_file_cache
         from hermes_cli.env_loader import hydrate_profile_secret_sources, reset_secret_source_cache
         home = _profile_home(authority)
+        from agent.secret_scope import build_profile_secret_scope  # health: allow PLC0415 -- importing agent preloads jiter; this module imports without it
         before = build_profile_secret_scope(home)
         invalidate_env_file_cache(home / '.env')
         reset_secret_source_cache(home)
@@ -226,7 +229,7 @@ async def rollback(connection, ref, params, *, kind):
                                                          or not isinstance(params['undo_since'], (int, float)))) or (
                params.get('undo_message_id') is not None and type(params['undo_message_id']) is not int):
         raise AuthorityRefusal('invalid_params')
-    live = _live_ref(connection, ref, params, fields, 'session:read' if kind != 'restore' else 'session:control')
+    live, ref = _live_ref(connection, ref, params, fields, 'session:read' if kind != 'restore' else 'session:control')
     authority = connection.authority
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)

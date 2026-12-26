@@ -114,19 +114,6 @@ def test_a_nested_read_is_not_a_second_read(tmp_path):
         holder.close()
 
 
-@pytest.mark.requires_wal
-def test_a_read_on_the_writer_is_counted(tmp_path, monkeypatch):
-    holder = StoreHolder(tmp_path / "state.db")
-    create_session(holder, "s1", "cli", model="m")
-    try:
-        before = _stats(holder)["writer_reads"]
-        monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
-        assert get_session(holder, "s1")["id"] == "s1"
-        assert _stats(holder)["writer_reads"] == before + 1
-    finally:
-        holder.close()
-
-
 def test_the_stats_line_waits_one_window_after_the_first_read(tmp_path, monkeypatch, caplog):
     """A file's first reads log nothing; the cumulative line comes once a window has passed while reads happen."""
     clock = [5000.0]

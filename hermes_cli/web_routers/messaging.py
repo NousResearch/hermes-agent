@@ -40,8 +40,8 @@ from hermes_cli.web_server_messaging import (
     _TelegramOnboardingPairing, _WhatsAppOnboardingSession, _messaging_platform_catalog, _telegram_onboarding_error_message, _telegram_onboarding_lock, _telegram_onboarding_pairings, _whatsapp_onboarding_payload, _whatsapp_onboarding_sessions,
 )
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, http_failure, is_redacted_credential_preview,
-    redacted_credential_preview,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_write_allowed_or_409, env_write_allowed_or_409,
+    http_failure, is_redacted_credential_preview, redacted_credential_preview,
 )
 from hermes_cli.web_models import (
     MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
@@ -184,12 +184,16 @@ def _platform_enablement(
             enabled, home_channel = False, None
         return enabled, configured, home_channel
     try:
-        from gateway.config import Platform, load_gateway_config
+        from gateway.config import Platform, _discovered_registry_entry, load_gateway_config
+        from gateway.config_env import seeded_platform_config
 
         gateway_config = load_gateway_config()
         platform = Platform(platform_id)
         platform_config = gateway_config.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)
+        if not enabled and (registered := _discovered_registry_entry(platform)) is not None \
+                and registered.is_connected_reads_config:
+            platform_config = seeded_platform_config(registered, platform_config)  # the load seeds only enabled ones
         configured = bool(platform_config and gateway_config._is_platform_connected(platform, platform_config))
         home_channel = platform_config.home_channel.to_dict() if platform_config and platform_config.home_channel else None
     except Exception:
@@ -412,20 +416,11 @@ def _ensure_whatsapp_bridge_dependencies(bridge_dir: Path) -> None:
     if (bridge_dir / "node_modules").exists():
         return
 
-    from hermes_constants import find_node_executable, with_hermes_node_path
     from utils import env_int
     import pm
 
-    npm = find_node_executable("npm")
-
     try:
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm", explicit=True).env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "npm binary is missing after preparation")
-            npm = str(installed.binary)
+        npm, env = pm.npm_command(explicit=True)
         # npm output is UTF-8; encoding= guards the Windows ANSI-code-page
         # default against undefined bytes crashing the reader thread.
         result = subprocess.run(
@@ -784,6 +779,12 @@ async def apply_whatsapp_onboarding(pairing_id: str, body: WhatsAppOnboardingApp
     effective_profile = body.profile or profile or record_profile
     with _onboarding_save_errors("WhatsApp onboarding apply failed", "Failed to save WhatsApp setup."):
         with _config_profile_scope(effective_profile):
+            config_write_allowed_or_409("save WhatsApp setup")
+            keys = ["WHATSAPP_MODE", "WHATSAPP_DM_POLICY", "WHATSAPP_ENABLED"]
+            if allowed_users:
+                keys.append("WHATSAPP_ALLOWED_USERS")
+            for key in keys:
+                env_write_allowed_or_409(key, "set")
             save_env_value("WHATSAPP_MODE", mode)
             save_env_value("WHATSAPP_DM_POLICY", "pairing")
             # Blank means "keep the existing allowlist"; explicit clearing
@@ -966,6 +967,9 @@ async def apply_telegram_onboarding(pairing_id: str, body: TelegramOnboardingApp
 
     def _apply():
         with _profile_scope(effective_profile):
+            config_write_allowed_or_409("save Telegram setup")
+            env_write_allowed_or_409("TELEGRAM_BOT_TOKEN", "set")
+            env_write_allowed_or_409("TELEGRAM_ALLOWED_USERS", "set")
             save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
             save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
             _write_platform_enabled("telegram", True)
@@ -1118,6 +1122,7 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
 
     def _apply():
         with _profile_scope(target_profile):
+            config_write_allowed_or_409(f"save messaging platform {platform_id}")
             updates: dict[str, str] = {}
 
             # Validate the whole request before clearing or replacing anything.
@@ -1132,6 +1137,13 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
                     raise HTTPException(status_code=400, detail=REDACTED_CREDENTIAL_WRITE_DETAIL)
                 _validate_messaging_env_value(env_value_rules, key, trimmed)
                 updates[key] = trimmed
+
+            # Every target `.env` key is checked before the first write, so a
+            # locked key refuses the whole update instead of a partial save.
+            for key in body.clear_env:
+                env_write_allowed_or_409(key, "remove")
+            for key in updates:
+                env_write_allowed_or_409(key, "set")
 
             for key in body.clear_env:
                 remove_env_value(key)

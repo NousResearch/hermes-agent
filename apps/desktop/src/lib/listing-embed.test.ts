@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { hostLabel, parseListings } from './listing-embed'
+import { parseListings } from './listing-embed'
 
 // Shaped like what the agent actually emits after a portal sweep.
 const REAL = JSON.stringify({
@@ -97,12 +97,5 @@ describe('parseListings', () => {
     const [listing] = parseListings('{"address":"x","facts":"private dock"}')
 
     expect(listing.facts).toEqual(['private dock'])
-  })
-})
-
-describe('hostLabel', () => {
-  it('strips www so the host reads as the portal name', () => {
-    expect(hostLabel('https://www.homes.com/property/x')).toBe('homes.com')
-    expect(hostLabel('https://www.har.com/homedetail/y')).toBe('har.com')
   })
 })

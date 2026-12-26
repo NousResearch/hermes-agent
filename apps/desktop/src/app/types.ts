@@ -2,6 +2,7 @@ import type * as React from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { Tiered } from '@/store/interface-mode'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface ContextSuggestion {
@@ -75,6 +76,7 @@ export interface SessionCompressResponse {
   status?: string
   summary?: {
     aborted?: boolean
+    blocked_by_data_policy?: boolean
     headline?: string
     noop?: boolean
     note?: null | string
@@ -93,6 +95,8 @@ export interface SessionSteerResponse {
 export interface SessionRedirectResponse {
   status?: 'redirected' | 'queued' | 'rejected'
   text?: string
+  /** Accepted: the send id the stored row will carry. Absent from an older gateway. */
+  submission_id?: string
   /** TUI-26: the text was a bare stop phrase that ended the LOCAL voice chat; no turn saw it. */
   voice_stopped?: boolean
 }
@@ -150,6 +154,7 @@ export interface PersistedDisplayTranscriptProvenance {
 
 export interface ClientSessionState {
   storedSessionId: string | null
+  owner?: SessionOwnerScope
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
   messages: ChatMessage[]
@@ -181,6 +186,11 @@ export interface ClientSessionState {
    *  prompt, so the usual "I streamed it, my transcript is complete" shortcut
    *  is false and the turn must hydrate from stored history when it settles. */
   adoptedRunningTurn: boolean
+  /** This turn's `message.start` was a deferred combined queue batch
+   *  (`user_prompt_batch`): any live bubble holds only part of the stored
+   *  joined prompt, so the turn must hydrate from stored history when it
+   *  settles even though a prompt bubble is already on screen. */
+  deferredBatchPrompt?: boolean
   pendingBranchGroup: string | null
   interrupted: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */
@@ -204,9 +214,18 @@ export interface ClientSessionState {
   /** The owner admission the live turn executes, from its frames' execution stamp (`admission_id`). The in-flight
    *  journal stores it so a reopen can ask the owner whether that exact execution is still pending. */
   turnAdmissionId?: null | string
+  /** Live start (epoch seconds) for a turn without an optimistic submit, e.g. a queue drain.
+   *  Unlike the elapsed timer this is never seeded from a reconnect or running snapshot. */
+  serverTurnStart?: null | { admissionId: string; at: number }
+  /** Local submit time in ms. Only identifies a send while it matches this turn's clock. */
+  submittedTurnAt?: number
   /** Newest row on screen when that message.start arrived: rows above it are
    *  earlier turns, even when an interim seal left them marked `interim`. */
   turnAnchorId?: null | string
+  /** The owner admission stamped on that message.start (null: unstamped): with `turnAnchorId`, where
+   *  each admission's turn begins in `messages` (a live voice request's reply window). */
+  turnAnchorAdmissionId?: null | string
+  failedTurnMessageId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */
   needsInput: boolean

@@ -468,16 +468,6 @@ describe('Messaging redesign platform sheet', () => {
 
     await waitFor(() => expect(runGatewayRestart).toHaveBeenCalled())
   })
-
-  it('keeps section headings sentence-case', async () => {
-    getMessagingPlatforms.mockResolvedValue({ available: [], platforms: [platform()] })
-
-    await renderMessaging('/connections?tab=messaging&platform=teams')
-
-    expect(await screen.findByRole('heading', { name: 'Get your credentials' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Required' })).toBeTruthy()
-    expect(screen.queryByText('GET YOUR CREDENTIALS')).toBeNull()
-  })
 })
 
 describe('Messaging redesign flows', () => {

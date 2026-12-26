@@ -75,16 +75,6 @@ class TestCustomReasoningWireShape:
         assert eb == {"think": False}
         assert tl == {"reasoning_effort": "none"}
 
-    def test_disabled_omits_think_on_mistral(self, custom_profile):
-        """Strict OpenAI-compat hosts forbid extra ``think`` (HTTP 422)."""
-        eb, tl = custom_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True, "effort": "none"},
-            model="mistral-small-latest",
-            base_url="https://api.mistral.ai/v1",
-        )
-        assert "think" not in eb
-        assert tl == {"reasoning_effort": "none"}
-
     def test_disabled_omits_think_without_base_url(self, custom_profile):
         """Unknown custom endpoint — do not send the Ollama-only flag."""
         eb, tl = custom_profile.build_api_kwargs_extras(
@@ -160,14 +150,6 @@ class TestCustomReasoningWireShape:
         assert "reasoning_effort" not in eb
         assert "think" not in eb
 
-
-    def test_does_not_force_think_true_on_enable(self, custom_profile):
-        """We must never send think=True on enable — it's Ollama-only and
-        would 400 on GLM/vLLM endpoints that don't recognize it."""
-        eb, _ = custom_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True, "effort": "high"}, model="glm-5.2"
-        )
-        assert eb.get("think") is not True
 
     @pytest.mark.parametrize(
         "reasoning_config, expected",

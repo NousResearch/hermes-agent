@@ -1,0 +1,20 @@
+name: agentread
+title: agentread
+repo: https://github.com/heyytars/agentread
+sha: c9ef18ae3d42f38b06c4155ca2bce236f9e2fd3f
+subdir: integrations/hermes
+version: "0.2.1"
+description: "Stops your agent from printing secret files (.env, keys, tokens) and, optionally, from flooding its context with raw grep/find/cat over big folders. A pre_tool_call hook on the terminal tool: it blocks and shows the safe agentread command to run instead. Disclosure: it only inspects the command text and working directory (path checks and file-size stats, no file contents read); it runs no commands, makes no network calls and sends no telemetry. A JSON decision log (secrets redacted, commands cut to 400 chars) is written only if the user sets AGENTREAD_GUARD_LOG. It can only block, never approve, so Hermes approvals are untouched, and it fails open on any internal error. Installs the agentread PyPI package (>=0.2.0,<0.3) into Hermes; the agentread command-line tool the block messages mention is a separate pipx install. It is a seatbelt, not a sandbox: it judges the first real stage of a command and does not cover execute_code or file-reading tools."
+maintainer: heyytars
+tier: community
+category: tools
+docs_url: https://github.com/heyytars/agentread/tree/main/integrations/hermes
+requires_hermes: ">=1.0.0"
+image: "https://raw.githubusercontent.com/heyytars/agentread/c9ef18ae3d42f38b06c4155ca2bce236f9e2fd3f/docs/assets/hermes-banner.png"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call]
+  provides_middleware: []
+  requires_env: []

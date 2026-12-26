@@ -8,15 +8,16 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
-from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
+from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
+from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -27,6 +28,7 @@ from persistence.sqlite.conversation._store.compression import (
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.turn_clock import clear_activity, restore_turn_clock, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -106,10 +108,18 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
+
+
 # The message floor counts the whole compression lineage: a root that rotated before its first
 # message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
-# as the list CTE; the recursive walk only runs for compression-ended rows under the floor.
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (s.end_reason = 'compression' AND EXISTS (
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages).
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (s.end_reason = 'compression' AND EXISTS (
     WITH RECURSIVE _lin(id) AS (
         SELECT s.id
         UNION
@@ -130,7 +140,7 @@ def _session_filter_where(
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None,
+    workspace_key: str | None = None, include_hidden: bool = True,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -158,7 +168,7 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 2 if min_message_count > 0 else []),
+        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 3 if min_message_count > 0 else []),
     ):
         if values:
             where.append(clause)
@@ -167,6 +177,9 @@ def _session_filter_where(
         where.append("s.archived = 1")
     elif not include_archived:
         where.append("s.archived = 0")
+    # Archived-only is the recovery view for hidden Bot Mode sessions (#90946).
+    if not include_hidden and not archived_only:
+        where.append("s.hidden = 0")
     return where, params
 
 
@@ -524,6 +537,7 @@ def reopen_session(holder: StoreHolder, session_id: str) -> None:
         conn.execute(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (session_id,),
         )
+        restore_turn_clock(conn, session_id)
         # Resuming re-activates the chat: drop the idle sweep's archive (never a manual one).
         _unarchive_auto_archived_lineage(conn, session_id)
     holder._execute_write(_do)
@@ -621,7 +635,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance | str] = None,
+    provenance: Optional[ActivityProvenance | str] = None, turn_started_at: Optional[float] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -633,21 +647,14 @@ def touch_session_activity(
     if not session_id:
         return
     when = float(ts if ts is not None else time.time())
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_at = ?, "
-        "last_activity_description = ?, last_activity_provenance = ? "
-        "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
-        (
-            when, bound_activity_description(description),
-            normalize_activity_provenance(provenance).value, session_id, when,
-        ),
-        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(
+        lambda conn: stamp_activity(conn, session_id, when, description, provenance, turn_started_at),
+        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
-    """Clear activity labels after a turn (``last_activity_at`` is kept so idle / watchdog clocks stay
-    continuous). A no-op clear skips the write transaction.
+    """Clear activity labels and the turn clock after a turn (``last_activity_at`` is kept so idle / watchdog
+    clocks stay continuous). A no-op clear skips the write transaction.
 
     Description and provenance are observation labels for *what was happening at* that timestamp during
     an active turn; once the turn is idle they must not keep advertising "compressing" / "executing
@@ -660,17 +667,15 @@ def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
         return
     try:
         row = holder._read_one(
-            "SELECT last_activity_description, last_activity_provenance FROM sessions WHERE id = ?",
+            "SELECT last_activity_description, last_activity_provenance, turn_started_at FROM sessions WHERE id = ?",
             (session_id,),
         )
     except sqlite3.Error:
         row = None
-    if row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value):
+    if (row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value)
+            and row[2] is None):
         return
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
-        ("", ActivityProvenance.UNKNOWN.value, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(lambda conn: clear_activity(conn, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def update_session_meta(
@@ -686,13 +691,17 @@ def update_session_meta(
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
     """Store the full assembled system prompt snapshot."""
-    def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
-        _delete_unreferenced_system_prompts(conn)
-    holder._execute_write(_do)
+    holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
+
+
+def _update_system_prompt_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
+) -> None:
+    conn.execute(
+        "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
+        (holder._store_system_prompt(conn, system_prompt), session_id),
+    )
+    _delete_unreferenced_system_prompts(conn)
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -837,10 +846,10 @@ def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]
 
 
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
-    """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
+    """Picker/identity columns only: skips ``get_session``'s prompt/tool JOIN and usage flush (turn-path reads)."""
     row = holder._read_one(
-        "SELECT id, source, title, started_at, ended_at, message_count, model, hidden, archived "
-        "FROM sessions WHERE id = ?",
+        "SELECT id, source, title, started_at, ended_at, end_reason, parent_session_id, message_count, model, "
+        "hidden, archived FROM sessions WHERE id = ?",
         (session_id,),
     )
     return dict(row) if row else None
@@ -898,26 +907,6 @@ def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> in
                SET profile_name = ?
              WHERE profile_name IS NULL OR TRIM(profile_name) = ''""",
         (stamp,),
-    ) or 0)
-
-
-def backfill_acp_session_cwd(holder: StoreHolder) -> int:
-    """Promote ``model_config.cwd`` into the cwd column for ACP rows lacking one.
-
-    ACP sessions minted before the adapter populated the column still carry
-    their workspace inside ``model_config``, written by the same adapter that
-    knew the real directory — so this is a record being promoted, not a guess.
-    Only fills NULL/empty; an explicit column value always wins. Returns the
-    number of rows changed.
-    """
-    return int(holder._write_rowcount(
-        """UPDATE sessions
-                  SET cwd = json_extract(model_config, '$.cwd')
-                WHERE source = 'acp'
-                  AND COALESCE(cwd, '') = ''
-                  AND json_valid(model_config)
-                  AND COALESCE(json_extract(model_config, '$.cwd'), '') != ''""",
-        (),
     ) or 0)
 
 
@@ -1040,9 +1029,10 @@ def unarchive_recoverable_session(holder: StoreHolder, session_id: str) -> bool:
         return False
     # Clear the accidental end stamp, or a LATER deliberate archive (which never
     # writes end_reason) would auto-resurrect on the next lookup.
-    holder._write_sql(
-        "UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],),
-    )
+    def _do(conn):
+        conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ?", (tip["id"],))
+        restore_turn_clock(conn, tip["id"])
+    holder._execute_write(_do)
     return True
 
 
@@ -1131,7 +1121,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None,
+    lineage_limit: int | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1160,6 +1150,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    # A sender scope holds on each candidate and the shown tip; an out-of-scope root lends neither title nor start.
+    (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
+    candidate_clauses.append(scope_sql)
+    candidate_params.extend(scope_params)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
@@ -1241,8 +1235,8 @@ def list_recent_sessions_bounded(
                 tip.id,
                 tip.source,
                 tip.model,
-                COALESCE(tip.title, s.title) AS title,
-                s.started_at AS started_at,
+                CASE WHEN {scope_sql} THEN COALESCE(tip.title, s.title) ELSE tip.title END AS title,
+                CASE WHEN {scope_sql} THEN s.started_at ELSE tip.started_at END AS started_at,
                 tip.ended_at,
                 tip.end_reason,
                 tip.message_count,
@@ -1258,14 +1252,14 @@ def list_recent_sessions_bounded(
               AND s.archived = 0
               AND s.hidden = 0
               AND {_LISTABLE_CHILD_SQL}
-              AND {_delegate_from_json('s.model_config')} IS NULL
+              AND {_delegate_from_json('s.model_config')} IS NULL AND {tip_scope_sql}
             ORDER BY rt.activity DESC, s.started_at DESC, tip.id DESC
             LIMIT ?
         """
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit,
+        lineage_limit, *scope_params, *scope_params, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds
@@ -1330,14 +1324,8 @@ def list_sessions_rich(
         exclude_children=not include_children, source=source, sources=sources, session_key=session_key,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
-        local_created_sources=local_created_sources, workspace_key=workspace_key,
+        local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
     )
-    # The archived-only view is the recovery surface for rows that dropped out of every
-    # default list: a session that is archived AND hidden (Bot Mode marks its sessions
-    # hidden) must still be reachable there, or nothing but direct DB access can bring
-    # it back (#90946).
-    if not include_hidden and not archived_only:
-        where_clauses.append("s.hidden = 0")
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
     if not include_children:
@@ -1348,7 +1336,7 @@ def list_sessions_rich(
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {_compact_session_cols(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr},\n                    "
     )
@@ -1393,6 +1381,7 @@ def list_sessions_rich(
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
                       AND NOT ({_RESET_CHILD_SQL.format(a='child')})
                       AND COALESCE(child.source, '') != 'tool'
+                      {_SUBAGENT_CHILD_CLAUSE}
                 ),
                 chain_max AS (
                     SELECT
@@ -1428,7 +1417,14 @@ def list_sessions_rich(
                 LIMIT ? OFFSET ?
             """
         params.extend([limit, offset])
-    sessions = [_list_row(row) for row in holder._read_all(query, params)]
+    try:
+        rows = holder._read_all(query, params)
+    except sqlite3.OperationalError as exc:
+        # Like the tip walk, a reader on a pre-created_source store can only check markers.
+        if not order_by_last_active or "no such column: parent.created_source" not in str(exc):
+            raise
+        rows = holder._read_all(query.replace(_SUBAGENT_CHILD_CLAUSE, ""), params)
+    sessions = [_list_row(row) for row in rows]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin
@@ -1440,10 +1436,8 @@ def list_sessions_rich(
             session_key=session_key, exclude_sources=exclude_sources, cwd_prefix=cwd_prefix,
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
-            workspace_key=workspace_key,
+            workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
         )
-        if not include_hidden and not archived_only:
-            pinned_clauses.append("s.hidden = 0")
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
         pinned_clauses.append("s.pinned = 1")
@@ -1612,14 +1606,14 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    local_created_sources: Sequence[str] | None = None,
+    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True,
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
         exclude_children=exclude_children, source=source, sources=sources,
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
-        local_created_sources=local_created_sources,
+        local_created_sources=local_created_sources, include_hidden=include_hidden,
     )
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments
@@ -1936,9 +1930,10 @@ def delete_sessions(
     return count, tuple(removed_ids)
 
 
+# An abandoned empty chat (the delete-empty sweep's rows; a name it holds is free): never a voice-only chat.
 _EMPTY_SESSION_WHERE = (
     "message_count = 0 AND ended_at IS NOT NULL AND archived = 0 AND NOT EXISTS ("
-    "SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
+    f"SELECT 1 FROM messages WHERE messages.session_id = sessions.id) AND NOT {_voice_chat_sql('sessions.model_config')}"
 )
 
 

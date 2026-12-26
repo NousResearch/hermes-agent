@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
+import { AssistantRuntimeProvider, type ThreadMessageLike, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
+import { atom, type ReadableAtom } from 'nanostores'
 import type { ReactNode } from 'react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { I18nProvider } from '@/i18n'
-import { $clarifyOtherTargets, clearClarifyRequest, setClarifyOther, setClarifyRequest } from '@/store/clarify'
-import { $activeSessionId } from '@/store/session'
+import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
+import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { PortalComposer } from './portal-composer'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -43,10 +49,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  clearClarifyRequest()
-  $clarifyOtherTargets.set({})
-  $activeSessionId.set(null)
   $shellChoice.set(null)
+  resetAppLocaleRegistry()
   window.document.documentElement.removeAttribute('data-renderer-animations-paused')
   delete (window as { matchMedia?: unknown }).matchMedia
   vi.useRealTimers()
@@ -54,29 +58,12 @@ afterEach(() => {
 })
 
 describe('useCyclingPlaceholder', () => {
-  it("holds still on 'Type your answer…' while the composer types a waiting question's Other answer", () => {
-    $activeSessionId.set('session-1')
-    setClarifyRequest({
-      questions: [{ choices: ['red', 'blue'], multiSelect: false, qid: 'q0', question: 'Color?' }],
-      requestId: 'request-1',
-      sessionId: 'session-1'
-    })
-
-    const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
-
-    expect(result.current.phrase).toBe('Ask Hermes anything')
-
-    act(() => setClarifyOther('session-1', { choices: [], qid: 'q0', requestId: 'request-1' }))
-    expect(result.current).toEqual({ animated: false, leaving: null, phrase: 'Type your answer…' })
-
-    act(() => clearClarifyRequest('request-1', 'session-1'))
-    expect(result.current.phrase).toBe('Ask Hermes anything')
-  })
-
   it('starts settled on the first phrase and only animates a real cycle', () => {
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
 
@@ -93,25 +80,11 @@ describe('useCyclingPlaceholder', () => {
     expect(result.current.leaving).toBeNull()
   })
 
-  it('stops permanently once the composer is touched (including mount auto-focus)', () => {
-    vi.useFakeTimers()
-
-    const { result, rerender } = renderHook(
-      ({ stopped }: { stopped: boolean }) => useCyclingPlaceholder({ scopeKey: 'a', stopped }),
-      { initialProps: { stopped: false }, wrapper }
-    )
-
-    rerender({ stopped: true })
-    act(() => void vi.advanceTimersByTime(20_000))
-
-    expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
-  })
-
   it('restarts on another scope', () => {
     vi.useFakeTimers()
 
     const { result, rerender } = renderHook(
-      ({ scopeKey }: { scopeKey: string }) => useCyclingPlaceholder({ scopeKey, stopped: false }),
+      ({ scopeKey }: { scopeKey: string }) => useCyclingPlaceholder({ agent: 'Hermes', scopeKey, stopped: false }),
       { initialProps: { scopeKey: 'a' }, wrapper }
     )
 
@@ -126,7 +99,9 @@ describe('useCyclingPlaceholder', () => {
     mockMotion(true)
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     act(() => void vi.advanceTimersByTime(20_000))
 
@@ -137,11 +112,77 @@ describe('useCyclingPlaceholder', () => {
     window.document.documentElement.setAttribute('data-renderer-animations-paused', '')
     vi.useFakeTimers()
 
-    const { result } = renderHook(() => useCyclingPlaceholder({ scopeKey: 'a', stopped: false }), { wrapper })
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
 
     act(() => void vi.advanceTimersByTime(20_000))
 
     expect(result.current).toMatchObject({ animated: false, leaving: null })
+  })
+})
+
+describe('the chat agent’s name in the rotating placeholder', () => {
+  it('names the agent in every starter line, leaving the rest of the wording alone', () => {
+    vi.useFakeTimers()
+
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
+
+    expect(result.current.phrase).toBe('Ask Research anything')
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(result.current.phrase).toBe('Give Research a task')
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(result.current.phrase).toBe('Make a routine with Research')
+  })
+
+  it('uses “Hermes” when the chat reports no agent name', () => {
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: '   ', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
+
+    expect(result.current.phrase).toBe('Ask Hermes anything')
+  })
+})
+
+describe('placeholder copy from a language pack', () => {
+  it('renders plain-string phrases with the agent substituted', () => {
+    vi.useFakeTimers()
+    registerAppLocale(
+      'en',
+      {
+        translations: {
+          composer: { portalPlaceholders: ['Ask {agent} from the pack', 'Give {0} a packed task'] }
+        }
+      } as never,
+      'plugin:test'
+    )
+
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
+
+    expect(result.current.phrase).toBe('Ask Research from the pack')
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(result.current.phrase).toBe('Give Research a packed task')
+  })
+
+  it('falls back to the bundled starters when the override is not an array', () => {
+    registerAppLocale(
+      'en',
+      { translations: { composer: { portalPlaceholders: 'not a starter list' } } } as never,
+      'plugin:test'
+    )
+
+    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Research', scopeKey: 'a', stopped: false }), {
+      wrapper
+    })
+
+    expect(result.current.phrase).toBe('Ask Research anything')
   })
 })
 
@@ -154,12 +195,138 @@ describe('PortalPlaceholder', () => {
     expect(overlay?.textContent).toBe('Ask Hermes anything')
     expect(overlay?.hasAttribute('data-animated')).toBe(false)
   })
+})
 
-  it('marks only an animated cycle for the enter animation', () => {
-    const view = render(<PortalPlaceholder animated leaving="Ask Hermes anything" phrase="Give Hermes a task" />)
-    const overlay = view.container.querySelector('[data-slot="portal-composer-placeholder"]')
+function ComposerFixture({
+  messagesEmpty,
+  scopeKey
+}: {
+  messagesEmpty: ReadableAtom<boolean>
+  scopeKey: string
+}) {
+  const runtime = useExternalStoreRuntime({
+    convertMessage: (message: ThreadMessageLike) => message,
+    isRunning: false,
+    messages: [] as ThreadMessageLike[],
+    onNew: async () => {}
+  })
 
-    expect(overlay?.hasAttribute('data-animated')).toBe(true)
-    expect(view.container.querySelector('.is-leaving')?.textContent).toBe('Ask Hermes anything')
+  return (
+    <SessionViewProvider value={{ ...PRIMARY_SESSION_VIEW, $messagesEmpty: messagesEmpty }}>
+      <AssistantRuntimeProvider runtime={runtime}>
+        <MemoryRouter>
+          <I18nProvider configClient={null} initialLocale="en">
+            <PortalComposer
+              announce={() => {}}
+              attachments={[]}
+              autoSpeak={false}
+              busy={false}
+              canSteer={false}
+              canSubmit
+              composing={false}
+              conversation={{
+                active: false,
+                levelStore: atom(0),
+                micLevelStore: atom(0),
+                muted: false,
+                onEnd: vi.fn(),
+                onStart: vi.fn(),
+                onStopTurn: vi.fn(),
+                onToggleMute: vi.fn(),
+                status: 'idle',
+                wordsStore: atom('')
+              }}
+              dictation={{
+                activity: { elapsedSeconds: 0, levelStore: atom(0), status: 'idle' },
+                cancel: vi.fn(),
+                status: 'idle',
+                stop: vi.fn(),
+                stopAndSend: vi.fn()
+              }}
+              disabled={false}
+              editorRef={{ current: null }}
+              hasComposerPayload={false}
+              input={<div contentEditable data-slot="composer-rich-input" role="textbox" />}
+              model={{ canSwitch: false, model: 'm', provider: 'p' }}
+              onDictate={vi.fn()}
+              onInsertText={vi.fn()}
+              onOpenUrlDialog={vi.fn()}
+              onQueue={vi.fn()}
+              onStartConversation={vi.fn()}
+              onStop={vi.fn()}
+              onToggleAutoSpeak={vi.fn()}
+              queuedPrompts={[]}
+              region={null}
+              scopeKey={scopeKey}
+            />
+          </I18nProvider>
+        </MemoryRouter>
+      </AssistantRuntimeProvider>
+    </SessionViewProvider>
+  )
+}
+
+function readPlaceholder(container: HTMLElement) {
+  const el = container.querySelector('[data-slot="portal-composer-placeholder"]')
+
+  return {
+    animated: el?.hasAttribute('data-animated') ?? false,
+    text: el?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+  }
+}
+
+describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
+  it('rotates on a newly created empty tab/split tile and stops once it receives a message', () => {
+    vi.useFakeTimers()
+    const tileId = 'created-tile-fresh-1'
+    markSessionCreatedThisRun(tileId)
+    const $messagesEmpty = atom(true)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={tileId} />)
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+
+    act(() => $messagesEmpty.set(false))
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+  })
+
+  it('keeps the placeholder static on an existing chat with messages', () => {
+    vi.useFakeTimers()
+    const $messagesEmpty = atom(false)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
+
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+  })
+
+  it('keeps the placeholder static on an existing session even before history hydrates', () => {
+    vi.useFakeTimers()
+    const $messagesEmpty = atom(true)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
+
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+  })
+
+  it('stops rotation once a fresh chat receives messages and resumes on a new fresh chat', () => {
+    vi.useFakeTimers()
+    const $messagesEmpty = atom(true)
+    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+
+    act(() => $messagesEmpty.set(false))
+    act(() => void vi.advanceTimersByTime(30_000))
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+
+    act(() => $messagesEmpty.set(true))
+    view.rerender(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-2`} />)
+    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
+
+    act(() => void vi.advanceTimersByTime(9_600))
+    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
+    expect(readPlaceholder(view.container).animated).toBe(true)
   })
 })

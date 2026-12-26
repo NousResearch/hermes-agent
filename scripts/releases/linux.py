@@ -11,19 +11,22 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
+import traceback
 from typing import Any, Literal
 
 import hermes_yaml as yaml
 
-from hermes_cli.update_channel import is_canary_tag, release_version
-from scripts.releases import handoff, r2
+from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
+from scripts.releases import downloads_page, handoff, r2
+from scripts.releases.channels import R2ChannelStore
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
 ARCHES: tuple[Literal["x64", "arm64"], ...] = ("x64", "arm64")
@@ -72,14 +75,14 @@ class AdmissionResult:
     reasons: tuple[str, ...]
 
 
-def linux_feed_spec(channel: str, arch: str) -> dict[str, Any]:
+def linux_feed_spec(channel: str, arch: str, *, light: bool = False) -> dict[str, Any]:
     """Feed directory and filename contract (parity with apps/desktop/update-feed.cjs)."""
-    if channel not in {"canary", "stable"}:
+    if channel not in ({"canary"} if light else {"canary", "stable"}):
         raise ValueError(f"Unsupported Linux feed channel: {channel!r}")
     if arch not in APPIMAGE_ARCH:
         raise ValueError(f"Unsupported Linux architecture: {arch!r}")
     suffix = "" if arch == "x64" else f"-{arch}"
-    directory = f"releases/linux/{channel}"
+    directory = f"releases/linux/{'light/' if light else ''}{channel}"
     file_name = f"{channel}-linux{suffix}.yml"
     return {
         "directory": directory,
@@ -185,8 +188,9 @@ def linux_feed_references(text: str) -> list[str]:
     return refs
 
 
-def _expected_appimage_name(version: str, arch: str) -> str:
-    return f"HermesBundled-{version}-linux-{APPIMAGE_ARCH[arch]}.AppImage"
+def _expected_appimage_name(version: str, arch: str, *, light: bool = False) -> str:
+    product = "HermesLight" if light else "HermesBundled"
+    return f"{product}-{artifact_version(version)}-linux-{APPIMAGE_ARCH[arch]}.AppImage"
 
 
 def _format_feed_yaml(feed: dict[str, Any]) -> str:
@@ -198,12 +202,14 @@ def plan_linux_feeds(
     tag: str,
     *,
     archive: str | None = None,
+    light: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Prevalidate and rewrite both Linux arch feeds together before any R2 write.
 
-    Preserves literal ``+`` in canary versions and filenames. Fails closed if
-    either architecture is missing, an unexpected architecture is passed, or
-    either manifest disagrees with ``tag`` / ``archive``.
+    Preserves literal ``+`` in canary SemVer versions while requiring ``_`` in
+    artifact filenames. Fails closed if either architecture is missing, an
+    unexpected architecture is passed, or either manifest disagrees with ``tag``
+    / ``archive``.
     """
     version = release_version(tag)
     if not version or not is_valid_version(version):
@@ -229,7 +235,7 @@ def plan_linux_feeds(
         raw_url = entry["url"]
         if "/" in raw_url or "\\" in raw_url or ".." in raw_url:
             raise ValueError(f"Linux {arch} input feed url must be a bare filename, got {raw_url!r}")
-        expected_name = _expected_appimage_name(version, arch)
+        expected_name = _expected_appimage_name(version, arch, light=light)
         if raw_url != expected_name:
             raise ValueError(f"Linux {arch} feed artifact {raw_url!r} != expected {expected_name!r}")
 
@@ -247,7 +253,7 @@ def plan_linux_feeds(
         if "releaseNotes" in parsed:
             rewritten_feed["releaseNotes"] = parsed["releaseNotes"]
 
-        spec = linux_feed_spec(channel, arch)
+        spec = linux_feed_spec(channel, arch, light=light)
         plans[arch] = {
             "arch": arch,
             "channel": channel,
@@ -421,6 +427,119 @@ def _put_and_verify_feed(
         raise ValueError(f"Linux {plan['arch']} feed readback differs after PUT to {plan['key']}")
 
 
+def _try_refresh_canary_downloads_page(
+    *,
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    tag: str,
+    rows: str,
+    insert: Callable[[str], str | None],
+) -> str:
+    page_key = r2.channel_page_key_for("canary")
+    store = R2ChannelStore(creds, base, bucket)
+    for attempt in range(2):
+        current = store.get(page_key)
+        if current is None:
+            print(f"::warning::{page_key} is absent; leaving canary downloads page untouched", file=sys.stderr)
+            return "skipped:missing"
+        existing_bytes, etag = current
+        existing_html = existing_bytes.decode("utf-8")
+        existing_tag = downloads_page.recorded_build(existing_html)
+        if existing_tag != tag:
+            print(
+                f"::warning::{page_key} describes {existing_tag!r} rather than {tag!r}; "
+                "leaving canary downloads page untouched",
+                file=sys.stderr,
+            )
+            return "skipped:mismatched_build"
+        updated_html = insert(existing_html)
+        if updated_html is None:
+            print(
+                f"::warning::unable to insert {rows} rows into {page_key} for {tag}; leaving page untouched",
+                file=sys.stderr,
+            )
+            return "skipped:unparseable"
+        if updated_html == existing_html:
+            return "unchanged"
+        try:
+            r2.put_object(
+                creds,
+                base,
+                bucket,
+                page_key,
+                updated_html.encode("utf-8"),
+                r2.amz_timestamp(),
+                "text/html; charset=utf-8",
+                {"If-Match": etag},
+            )
+        except r2.R2RequestError as err:
+            if err.status == 412:
+                if attempt == 0:
+                    continue
+                print(
+                    f"::warning::{page_key} changed concurrently during retry for {tag}; leaving page untouched",
+                    file=sys.stderr,
+                )
+                return "skipped:conflict"
+            raise
+        return "updated"
+    return "skipped:conflict"
+
+
+def refresh_canary_downloads_page(
+    *,
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+    tag: str,
+    rows: str,
+    insert: Callable[[str], str | None],
+) -> str:
+    """Rewrite the live canary downloads page through ``insert`` while it still describes ``tag``.
+
+    ``insert`` maps the page's HTML to the HTML with this caller's ``rows``, or None when it cannot
+    place them. Downstream of feed publication: an error here must never undo or fail live feeds.
+    """
+    try:
+        return _try_refresh_canary_downloads_page(
+            creds=creds,
+            base=base,
+            bucket=bucket,
+            tag=tag,
+            rows=rows,
+            insert=insert,
+        )
+    except Exception as err:  # health: allow BLE001 -- downstream canary page refresh must never fail already-published feeds
+        print(
+            f"::warning::failed to refresh {r2.channel_page_key_for('canary')} for {tag} "
+            f"after {rows} feed publication: {err}",
+            file=sys.stderr,
+        )
+        traceback.print_exc(file=sys.stderr)
+        return "failed"
+
+
+def write_feeds(
+    plans: Mapping[str, dict[str, Any]],
+    creds: dict[str, str],
+    base: str,
+    bucket: str,
+) -> tuple[list[str], list[str]]:
+    """Preflight both arch feeds, then replace them; returns the (written, already live) keys."""
+    now = r2.amz_timestamp()
+    prepared = [_preflight_feed(creds, base, bucket, plans[arch], now) for arch in ARCHES]
+    written: list[str] = []
+    skipped: list[str] = []
+    for plan, live_etag, action in prepared:
+        if action == "noop":
+            skipped.append(plan["key"])
+            continue
+        _put_and_verify_feed(creds, base, bucket, plan, live_etag, now)
+        written.append(plan["key"])
+    return written, skipped
+
+
 def publish_admitted(
     *,
     tag: str,
@@ -429,6 +548,7 @@ def publish_admitted(
     arch_evidence: Mapping[str, ArchEvidence],
     authority: ChannelAuthority,
     archive: str | None = None,
+    public_base_url: str | None = None,
 ) -> dict[str, Any]:
     """Publish both Linux updater feeds only when admission and preflight pass for both arches.
 
@@ -445,31 +565,35 @@ def publish_admitted(
             "written": [],
             "skipped": [],
             "reasons": list(admission.reasons),
+            "canary_page": None,
         }
 
     plans = plan_linux_feeds(feeds_by_arch, tag, archive=archive)
     creds, base, bucket = r2.credentials()
-    now = r2.amz_timestamp()
+    written, skipped = write_feeds(plans, creds, base, bucket)
 
-    prepared = [
-        _preflight_feed(creds, base, bucket, plans[arch], now)
-        for arch in ARCHES
-    ]
-
-    written: list[str] = []
-    skipped: list[str] = []
-    for plan, live_etag, action in prepared:
-        if action == "noop":
-            skipped.append(plan["key"])
-            continue
-        _put_and_verify_feed(creds, base, bucket, plan, live_etag, now)
-        written.append(plan["key"])
+    canary_page: str | None = None
+    if authority.channel == "canary":
+        canary_page = refresh_canary_downloads_page(
+            creds=creds,
+            base=base,
+            bucket=bucket,
+            tag=tag,
+            rows="Linux AppImage",
+            insert=lambda page: downloads_page.insert_linux_rows_into_channel_page(
+                page,
+                tag=tag,
+                linux_keys=[plans[arch]["artifact_key"] for arch in ARCHES],
+                base_url=r2.public_base_url(public_base_url),
+            ),
+        )
 
     return {
         "published": True,
         "written": written,
         "skipped": skipped,
         "reasons": [],
+        "canary_page": canary_page,
     }
 
 
@@ -756,9 +880,11 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
             "written": [],
             "skipped": [],
             "reasons": list(admission.reasons),
+            "canary_page": None,
         }
     with tempfile.TemporaryDirectory() as directory:
         feeds = fetch_staged_feeds(tag, commit, directory, archive=archive)
+    public_base = (source.get("CLOUDFLARE_R2_PUBLIC_URL") or "").strip() or None
     return publish_admitted(
         tag=tag,
         commit=commit,
@@ -766,6 +892,7 @@ def publish_from_env(env: Mapping[str, str] | None = None) -> dict[str, Any]:
         feeds_by_arch=feeds,
         arch_evidence=evidence,
         authority=authority,
+        public_base_url=public_base,
     )
 
 

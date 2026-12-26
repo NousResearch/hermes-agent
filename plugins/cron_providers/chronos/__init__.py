@@ -4,7 +4,7 @@ Instead of a 60s ticker, asks NAS to arm one external one-shot per job at its ne
 NAS calls back ``/api/cron/fire`` and the job re-arms after running. start() never blocks or
 spawns a periodic wake; reconcile runs only on a warm process (start / on_jobs_changed / fire).
 Holds no scheduler credentials — speaks only to NAS ``agent-cron`` endpoints with the Nous token.
-Inert unless ``cron.provider: chronos``. Wire contract: ``website/docs/developer-guide/chronos-managed-cron-contract.md``.
+Inert unless ``cron.provider: chronos``. Wire contract: ``apps/docs/content/en/developer-guide/chronos-managed-cron-contract.md``.
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ class ChronosCronScheduler(CronScheduler):
                 return
             logger.warning("Chronos failed to %s: %s", what, e)
 
-    def _cancel(self, job_id: str) -> None:
+    def unregister_job(self, job_id: str) -> None:
         try:
             self._get_client().cancel(job_id=job_id)
         finally:
@@ -203,7 +203,7 @@ class ChronosCronScheduler(CronScheduler):
                 self._arm_logged(job, f"arm job {job_id}")
         for job_id in observed.keys() - desired.keys():
             try:
-                self._cancel(job_id)
+                self.unregister_job(job_id)
             except Exception as e:
                 logger.warning("Chronos failed to cancel orphan %s: %s", job_id, e)
 

@@ -32,9 +32,10 @@ from hermes_cli.web_models import (
     MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
-    config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
-    spawn_profile_action,
+    config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
+    http_failure, spawn_profile_action,
 )
+from hermes_cli.web_routers import import_ops
 from hermes_cli.web_routers.files import stream_upload_to_path
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -180,6 +181,7 @@ async def list_webhooks(profile: Optional[str] = None):
 async def enable_webhooks(profile: Optional[str] = None):
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("enable the webhook platform")
             _write_platform_enabled("webhook", True)
 
     with http_failure("Failed to enable webhook platform from dashboard", 500, detail="Failed to enable webhook platform."):
@@ -541,6 +543,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.
         with config_write_scope(profile):
+            config_write_allowed_or_409(f"save memory provider {provider}")
             _require_memory_provider_ready(provider)
             cfg = load_config()
             if not isinstance(cfg.get("memory"), dict):
@@ -623,8 +626,8 @@ async def run_backup(body: BackupRequest, profile: Optional[str] = None):
         except OSError as exc:
             raise HTTPException(status_code=500, detail=f"Could not create backup directory: {exc}")
         output = str(archive)
-    response = _spawn_action(["backup", "-o", output], "backup", log_msg="Failed to spawn backup",
-                             prefix="Failed to run backup", profile=profile)
+    response = _spawn_action(["backup", "-o", output, *(["--routines-paused"] if body.routines_paused else [])],
+                             "backup", log_msg="Failed to spawn backup", prefix="Failed to run backup", profile=profile)
     if archive is not None:
         response["archive"] = str(archive)
     return response
@@ -655,11 +658,13 @@ async def download_dashboard_backup(archive: str, profile: Optional[str] = None)
 
 
 def _spawn_import(archive: str, force: bool, profile: Optional[str] = None, *, keep_host: bool = False,
-                  messaging_off: bool = False, routines_paused: bool = False) -> dict:
+                  messaging_off: bool = False, routines_paused: bool = False,
+                  request_key: Optional[str] = None) -> dict:
     """``hermes import``; ``keep_host`` (the Hermes Cloud transfer and its undo) also forces it,
     ``messaging_off`` (the transfer only) brings the bots over switched off, and ``routines_paused``
     (the transfer only) brings the scheduled jobs over paused. The undo point the import
-    takes is reported by ``/api/actions/import/status`` once it exists."""
+    takes is reported by ``/api/actions/import/status`` once it exists. One import runs at a time,
+    and a repeated *request_key* answers with the import it started (``import_ops``)."""
     refuse_without_config_file("Restore")
     args = ["import", archive]
     if force or keep_host:
@@ -670,8 +675,7 @@ def _spawn_import(archive: str, force: bool, profile: Optional[str] = None, *, k
         args.append("--messaging-off")
     if keep_host and routines_paused:
         args.append("--routines-paused")
-    return _spawn_action(args, "import", log_msg="Failed to spawn import",
-                         prefix="Failed to run import", profile=profile)
+    return import_ops.start_import(args, profile, request_key, undo_archive=archive if keep_host else None)
 
 
 @router.post("/api/ops/import")
@@ -682,7 +686,7 @@ async def run_import(body: ImportRequest, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="archive path is required")
     if not os.path.isfile(archive):
         raise HTTPException(status_code=404, detail=f"Archive not found: {archive}")
-    return _spawn_import(archive, body.force, profile, keep_host=body.keep_host)
+    return _spawn_import(archive, body.force, profile, keep_host=body.keep_host, request_key=body.request_key)
 
 
 def _safe_backup_upload_name(filename: str | None) -> str:
@@ -706,10 +710,15 @@ async def run_import_upload(request: Request, profile: Optional[str] = None):
         file = form.get("file")
         if not isinstance(file, StarletteUploadFile):
             raise HTTPException(status_code=422, detail="Missing archive file")
-        return await _stage_import_upload(file, str(form.get("force") or "").strip().lower() in _FORM_TRUE, profile)
+        key = form.get("request_key")
+        if key is not None and not isinstance(key, str):
+            raise HTTPException(status_code=422, detail="request_key must be text")
+        force = str(form.get("force") or "").strip().lower() in _FORM_TRUE
+        return await _stage_import_upload(file, force, profile, key)
 
 
-async def _stage_import_upload(file: StarletteUploadFile, force: bool, profile: Optional[str]) -> dict:
+async def _stage_import_upload(file: StarletteUploadFile, force: bool, profile: Optional[str],
+                               request_key: Optional[str]) -> dict:
     staging_dir = _dashboard_backup_dir(profile)
     try:
         staging_dir.mkdir(parents=True, exist_ok=True)
@@ -725,7 +734,15 @@ async def _stage_import_upload(file: StarletteUploadFile, force: bool, profile: 
     if not zipfile.is_zipfile(target):
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail="Uploaded archive is not a valid zip file")
-    return {**_spawn_import(str(target), force, profile), "archive": str(target), "uploaded_bytes": total}
+    try:
+        started = _spawn_import(str(target), force, profile, request_key=request_key)
+    except HTTPException:
+        target.unlink(missing_ok=True)
+        raise
+    if started.get("replayed"):
+        target.unlink(missing_ok=True)
+        return started
+    return {**started, "archive": str(target), "uploaded_bytes": total}
 
 
 @router.get("/api/ops/hooks")
@@ -801,6 +818,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("add shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if not isinstance(hooks_cfg, dict):
@@ -819,7 +837,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
         approved = False
         if body.approve:
             try:
-                shell_hooks._record_approval(event, command)
+                shell_hooks.record_approval(event, command)
                 approved = True
             except Exception:
                 _log.exception("hook consent record failed")
@@ -839,6 +857,7 @@ async def delete_hook(body: HookDelete, profile: Optional[str] = None):
     def _run():
         removed = False
         with config_write_scope(profile):
+            config_write_allowed_or_409("remove shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if isinstance(hooks_cfg, dict) and isinstance(hooks_cfg.get(event), list):

@@ -145,7 +145,17 @@ export function WindowedRows({
       data-clipped-start={first && first.index > 0 ? '' : undefined}
       data-slot="windowed-rows"
       ref={listRef}
-      style={{ display: 'flex', flexDirection: 'column', gap: 'inherit', paddingBottom, paddingTop }}
+      // The virtualizer owns scroll position for its rows. Left to the browser, scroll anchoring
+      // shifts scrollTop when the window swaps rows for padding, the virtualizer re-windows to
+      // that offset, and near the end of a list the two re-trigger each other every frame.
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 'inherit',
+        overflowAnchor: 'none',
+        paddingBottom,
+        paddingTop
+      }}
     >
       {items.map(item => (
         <div data-index={item.index} key={item.key} ref={virtualizer.measureElement}>

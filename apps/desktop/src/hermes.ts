@@ -119,13 +119,6 @@ export type {
   SessionRuntimeInfo,
   SessionSearchResponse,
   SessionSearchResult,
-  SkillHubInstalledEntry,
-  SkillHubPreview,
-  SkillHubResult,
-  SkillHubScanResult,
-  SkillHubSearchResponse,
-  SkillHubSource,
-  SkillHubSourcesResponse,
   SkillInfo,
   StaleAuxAssignment,
   StarmapGraph,
@@ -140,6 +133,15 @@ export type {
   UpdateActiveWorkResponse,
   UpdateActiveWorkUnit
 } from '@/types/hermes'
+export type {
+  SkillHubInstalledEntry,
+  SkillHubPreview,
+  SkillHubResult,
+  SkillHubScanResult,
+  SkillHubSearchResponse,
+  SkillHubSource,
+  SkillHubSourcesResponse
+} from '@/types/skill-hub'
 export type {
   WebhookCreatePayload,
   WebhookCreateResponse,

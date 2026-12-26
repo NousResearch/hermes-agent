@@ -1,7 +1,15 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from '@/global'
 
 import { requireBrowserConnection } from './browser-connection'
-import { browserStartupProfileKey, readBrowserStartupProfile, requireProfileRoute } from './browser-startup-profile'
+import type { BrowserSavedConnections } from './browser-saved-connections'
+import {
+  browserStartupProfileKey,
+  parseProfileRoute,
+  readBrowserStartupProfile,
+  requireProfileRoute
+} from './browser-startup-profile'
 import { type BrowserBootstrap, browserFetchBlobResponse } from './browser-transport'
 import { downloadBlob } from './download'
 
@@ -20,6 +28,7 @@ interface BrowserProfileOptions {
   bootstrapFor?: (connectionId?: null | string) => BrowserBootstrap
   currentProfile: () => string | null
   openWindow: (target: URL) => Promise<{ ok: true }>
+  relays?: BrowserSavedConnections | null
 }
 
 function parseDispositionFilename(header: null | string, fallback: string): string {
@@ -71,7 +80,8 @@ export function createBrowserProfileBridge({
   bootstrap,
   bootstrapFor,
   currentProfile,
-  openWindow
+  openWindow,
+  relays
 }: BrowserProfileOptions): Pick<Window['hermesDesktop'], 'openWindow' | 'profile'> {
   // localStorage supplies origin isolation; the base path separates colocated servers.
   const storageKey = browserStartupProfileKey(basePath)
@@ -139,9 +149,52 @@ export function createBrowserProfileBridge({
   return {
     openWindow: async options => {
       const url = new URL(window.location.href)
-      setUrlProfile(url, options === undefined ? currentProfile() : requireProfileRoute(options).profile)
 
+      if (options === undefined) {
+        setUrlProfile(url, currentProfile())
+        url.searchParams.delete('connectionId')
+        url.searchParams.delete('peer')
+        url.searchParams.delete('profileWindow')
+        url.searchParams.delete('win')
+        url.searchParams.delete('watch')
+        url.hash = '/'
+
+        return openWindow(url)
+      }
+
+      const route = parseProfileRoute(options)
+      const connectionId = route.connectionId?.trim() || ''
+
+      if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
+        if (!relays) {
+          throw new Error(`No connection with id "${connectionId}"`)
+        }
+
+        // Check the cached registry synchronously first so a warm click keeps
+        // user activation before window.open; fall back to a read when cold.
+        if (!relays.gateway(connectionId)) {
+          await relays.gateways()
+        }
+
+        if (!relays.gateway(connectionId)) {
+          throw new Error(`No connection with id "${connectionId}"`)
+        }
+
+        setUrlProfile(url, route.profile)
+        url.searchParams.set('connectionId', connectionId)
+        url.searchParams.set('peer', '1')
+        url.searchParams.set('profileWindow', '1')
+        url.searchParams.delete('win')
+        url.searchParams.delete('watch')
+        url.hash = '/'
+
+        return openWindow(url)
+      }
+
+      setUrlProfile(url, route.profile)
       url.searchParams.delete('connectionId')
+      url.searchParams.delete('peer')
+      url.searchParams.delete('profileWindow')
       url.searchParams.delete('win')
       url.searchParams.delete('watch')
       url.hash = '/'

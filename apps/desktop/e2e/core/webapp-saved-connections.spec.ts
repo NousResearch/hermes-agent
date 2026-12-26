@@ -24,7 +24,7 @@ import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   backendProcesses,
@@ -33,6 +33,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -184,7 +185,7 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
     gateways.push(mini)
     const ancestry = path.join(mini.sandbox.root, 'tool-ancestry.txt')
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
 
     const context = await browser.newContext({
       viewport: { width: 1280, height: 820 },
@@ -204,9 +205,9 @@ test("a Webapp reaches a saved gateway through its own, with that gateway's save
     await expect(composer(page)).toBeVisible({ timeout: 180_000 })
     await beat(page)
 
-    // Add Mini from Settings → Gateways, as on native Desktop: a remote gateway with its token.
+    // Add Mini from Settings → Machines, as on native Desktop: a remote gateway with its token.
     await page.goto(`${hub.origin}/#/settings?tab=gateway`)
-    await page.getByRole('button', { name: 'Add connection' }).click()
+    await page.getByRole('button', { name: 'Add machine' }).click()
     await page.getByPlaceholder('Homelab', { exact: true }).fill('Mini')
     await page.getByLabel(/^(Machine|Gateway) URL$/).fill(mini.origin)
     await page.getByLabel('Session token').fill(miniToken)

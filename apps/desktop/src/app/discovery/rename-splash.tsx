@@ -33,7 +33,8 @@ function useRenamedCounts(): Record<RenamedDestination, Count> {
   const truncated = useStore($sessionProfilesTruncated)
   const routines = useStore($cronJobs)
   const { agents } = useSimplifiedAgents(sessions)
-  const library = useItemIndex()
+  // The kept index's count only: checking it reads chat transcripts, which is Library's own job.
+  const library = useItemIndex({ autoRefresh: false })
   const chats = sessions.filter(row => !row.hidden && !row.archived).length
 
   return {
@@ -127,9 +128,6 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
           </div>
           <MakeItYours />
           <div className="discovery-welcome-actions">
-            <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
-              {copy.renameSplash.done}
-            </Button>
             {PORTAL_SHELL_RELEASE_ENABLED && (
               <Button
                 className="discovery-welcome-action"
@@ -142,6 +140,9 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
                 {t.simplifiedAgents.switchBackToClassic}
               </Button>
             )}
+            <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
+              {copy.renameSplash.done}
+            </Button>
           </div>
         </div>
       </section>
@@ -178,9 +179,18 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
     <SplashSurface
       actions={
         <>
-          <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
-            {copy.renameSplash.done}
-          </Button>
+          {PORTAL_SHELL_RELEASE_ENABLED && (
+            <Button
+              className="discovery-welcome-action me-auto"
+              onClick={() => {
+                dismissRenameSplash('button')
+                setPortalPreferred(false)
+              }}
+              variant="ghost"
+            >
+              {t.simplifiedAgents.switchBackToClassic}
+            </Button>
+          )}
           <Button
             className="discovery-welcome-action"
             onClick={() => {
@@ -191,18 +201,9 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
           >
             {themeCopy.style.action}
           </Button>
-          {PORTAL_SHELL_RELEASE_ENABLED && (
-            <Button
-              className="discovery-welcome-action"
-              onClick={() => {
-                dismissRenameSplash('button')
-                setPortalPreferred(false)
-              }}
-              variant="ghost"
-            >
-              {t.simplifiedAgents.switchBackToClassic}
-            </Button>
-          )}
+          <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
+            {copy.renameSplash.done}
+          </Button>
         </>
       }
       eyebrow={copy.renameSplash.eyebrow}

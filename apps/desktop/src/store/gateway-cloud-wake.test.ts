@@ -37,7 +37,7 @@ const {
   setPrimaryGateway
 } = await import('./gateway')
 
-const { CloudSignInRequiredError } = await import('@/lib/browser-transport')
+const { CloudMachineAsleepError, CloudSignInRequiredError } = await import('@/lib/browser-transport')
 
 interface Dial {
   connectionId: string
@@ -98,6 +98,29 @@ it('a user’s open that joins a failing reconnect dial is redone as the user’
   expect(dials.slice(1)).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
 })
 
+it('a user’s open that joins an automatic dial refused for a sleeping machine keeps its own socket', async () => {
+  let failReconnect: (error: Error) => void = () => undefined
+
+  answerDial = () =>
+    new Promise((_resolve, reject) => {
+      failReconnect = reject
+    })
+
+  const reconnect = openGatewayForAgent('owl', 'default').catch(() => undefined)
+  await vi.waitFor(() => expect(dials).toHaveLength(1))
+
+  answerDial = async ({ profile }) => ({ port: 6161, profile, token: 'registry-token' })
+  const opening = ensureGatewayForAgent('owl', 'default')
+  // The automatic dial parks the entry (it would have woken the machine); the user's open redoes it.
+  failReconnect(new CloudMachineAsleepError('owl', 'Night owl'))
+  await reconnect
+
+  await expect(opening).resolves.toBe(true)
+  expect(dials.slice(1)).toEqual([expect.objectContaining({ connectionId: 'owl', wake: true })])
+  expect(sockets.at(-1)).toMatchObject({ connectionState: 'open' })
+  expect((sockets.at(-1) as unknown as { close: ReturnType<typeof vi.fn> }).close).not.toHaveBeenCalled()
+})
+
 it('the user’s Reconnect on the machine on screen is their open too: its redial may wake it', async () => {
   await expect(ensureGatewayForAgent('owl', 'default')).resolves.toBe(true)
   sockets.at(-1)!.connectionState = 'closed'
@@ -155,7 +178,7 @@ it('a refusal at the ticket mint, after a cached descriptor, is the one sign-in 
   const { cloudSignInIpcSentinel, unwrapCloudSignInIpc } = await import('@hermes/shared')
   const { $notifications } = await import('@/store/notifications')
   const { listenForCloudSignIn } = await import('@/lib/cloud-signin')
-  const stop = listenForCloudSignIn()
+  const stop = listenForCloudSignIn(() => undefined)
   const desktop = (window as unknown as { hermesDesktop: { getGatewayWsUrlFor: ReturnType<typeof vi.fn> } })
     .hermesDesktop
 

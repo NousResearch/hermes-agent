@@ -14,6 +14,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
-from cron.executions import _owner_is_live, _process_start_time
+from cron.executions import _owner_is_live, _process_start_time, touch_execution_progress
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -225,7 +226,7 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
-def claim_next() -> Optional[dict]:
+def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
     """Atomically claim one pending send before touching the transport."""
     pid = os.getpid()
     started = _process_start_time(pid)
@@ -233,7 +234,9 @@ def claim_next() -> Optional[dict]:
         # created_at carries a DST-varying offset: order by instant, not text.
         row = conn.execute(
             "SELECT execution_id FROM deliveries WHERE status='pending' "
-            "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1"
+            "AND (? IS NULL OR execution_id=?) "
+            "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1",
+            (execution_id, execution_id),
         ).fetchone()
         if row is None:
             return None
@@ -285,10 +288,10 @@ def recover_abandoned() -> int:
     The firer settled long ago against a ``queued`` row, so each fenced row's outcome is written
     back here (job ``delivery_failed`` + error, ledger ``failed``) instead of leaving the run at
     ``delivery_queued`` forever."""
-    fenced: list[tuple[Optional[str], str]] = []
+    fenced: list[tuple[dict, str, str, bool]] = []
     with _transaction() as conn:
         rows = conn.execute(
-            "SELECT execution_id, job_json, owner_process_id, owner_pid, owner_started_at "
+            "SELECT execution_id, job_json, for_failure, owner_process_id, owner_pid, owner_started_at "
             "FROM deliveries WHERE status='delivering'"
         ).fetchall()
         for row in rows:
@@ -315,24 +318,27 @@ def recover_abandoned() -> int:
                 ),
             )
             if cur.rowcount:
-                # Read the job id now: pruning below redacts a terminal row's job_json.
-                fenced.append((json.loads(row["job_json"] or "{}").get("id"), row["execution_id"]))
+                # Retain routing until the failure notice is queued; pruning redacts job_json.
+                fenced.append((json.loads(row["job_json"] or "{}"), row["execution_id"],
+                               error, bool(row["for_failure"])))
         _prune_terminal_unlocked(conn)
-    from cron.delivery_outcome import settle_quietly
+    from cron.delivery_outcome import record_delivery_result, settle_quietly
 
-    for job_id, execution_id in fenced:
-        settle_quietly(job_id, execution_id)
+    for job, execution_id, error, for_failure in fenced:
+        record_delivery_result(job, execution_id, error, for_failure=for_failure, uncertain=True)
+        settle_quietly(job.get("id"), execution_id)
     return len(fenced)
 
 
 def drain(
-    send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20
+    send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20,
+    execution_id: Optional[str] = None
 ) -> int:
     """Deliver pending rows through *send*, terminalizing every claimed row."""
     recover_abandoned()
     processed = 0
     for _ in range(max(0, limit)):
-        row = claim_next()
+        row = claim_next(execution_id=execution_id)
         if row is None:
             break
         with _lock:
@@ -346,8 +352,11 @@ def drain(
                 error = f"{type(exc).__name__}: {exc}"
             if _finish(row["execution_id"], error=error,
                        suppressed=bool(row["job"].get("_notification_all_targets_suppressed"))):
-                from cron.delivery_outcome import settle_quietly
+                from cron.delivery_outcome import record_delivery_result, settle_quietly
 
+                if error or not row["job"].get("_notification_all_targets_suppressed"):
+                    record_delivery_result(row["job"], row["execution_id"], error,
+                                           for_failure=bool(row["for_failure"]))
                 settle_quietly(row["job"].get("id"), row["execution_id"])
         finally:
             with _lock:
@@ -400,6 +409,20 @@ def _terminalize_wait_timeout(execution_id: str) -> str:
     return str(row["error"] or f"delivery {row['status']}")
 
 
+def enqueue_worker_delivery(execution_id: str, job: dict, content: str, *, for_failure: bool,
+                            target_count: int) -> Optional[str]:
+    # Keep the queue pickup budget separate from sequential per-target attachment sends.
+    from cron.scheduler_script import _media_send_timeout_for
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media, _ = BasePlatformAdapter.extract_media(content)
+    if not media:
+        return enqueue_and_wait(execution_id, job, content, for_failure=for_failure)
+    uploads = sum(_media_send_timeout_for(path) for path, _ in BasePlatformAdapter.filter_media_delivery_paths(media))
+    return enqueue_and_wait(execution_id, job, content, for_failure=for_failure,
+                            upload_timeout=target_count * uploads)
+
+
 def enqueue_and_wait(
     execution_id: str,
     job: dict,
@@ -407,6 +430,7 @@ def enqueue_and_wait(
     *,
     for_failure: bool = False,
     timeout: Optional[float] = None,
+    upload_timeout: float = 0.0,
 ) -> Optional[str]:
     """Queue delivery and wait for a gateway's terminal at-most-once outcome."""
     queued = enqueue(execution_id, job, content, for_failure=for_failure)
@@ -417,11 +441,29 @@ def enqueue_and_wait(
     wait_timeout = (
         DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS if timeout is None else max(0.0, timeout)
     )
+    next_stamp = 0.0
+
     def _terminal_row() -> Optional[dict]:
+        nonlocal next_stamp
         row = get_status(execution_id)
+        # Only the owning worker can stamp the execution. Keep it live during a bounded
+        # multi-upload wait; the gateway's claim and the job heartbeat do not refresh it.
+        if row and row["status"] == "delivering" and time.monotonic() >= next_stamp:
+            next_stamp = time.monotonic() + 60
+            try:
+                touch_execution_progress(execution_id)
+            except Exception:
+                logger.debug("Cron delivery %s: progress stamp failed", execution_id, exc_info=True)
         return row if row and row["status"] in _TERMINAL else None
 
     row = poll_until(_terminal_row, wait_timeout, 1.0)
+    if row is None and upload_timeout > 0:
+        # An offline gateway still gets only the normal pickup window. A pending row
+        # stays queued; never fence a claim racing this last read.
+        current = get_status(execution_id)
+        if current and current["status"] == "pending":
+            return None
+        row = poll_until(_terminal_row, upload_timeout, 1.0)
     if row is None:
         return _terminalize_wait_timeout(execution_id) or None
     return None if row["status"] in {"delivered", "suppressed"} else str(

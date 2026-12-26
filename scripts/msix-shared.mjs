@@ -115,6 +115,15 @@ export function requireReleaseVersion(tag) {
   return version
 }
 
+/** Filename-safe version token for release artifacts and R2 object keys
+ * (hermes_cli/update_channel.py artifact_version): replaces SemVer `+` with `_`
+ * while app metadata and update feeds keep the SemVer `+` version intact.
+ * @param {string} version @returns {string}
+ */
+export function artifactFileVersion(version) {
+  return String(version || '').replace(/\+/g, '_')
+}
+
 /**
  * @param {string} stamp YYYYMMDDTHHMMSSZ
  * @returns {number} epoch seconds
@@ -252,19 +261,19 @@ export const EMBEDDED_APPINSTALLER_PATH = 'app\\resources\\Update.appinstaller'
 
 /**
  * Resolve the authoritative sideload Windows App Installer feed for uap13:AutoUpdate.
- * Strictly returns null for Store, commit, light, dev/local (no release tag or no HTTPS
+ * Strictly returns null for Store, commit, dev/local (no release tag or no HTTPS
  * R2 base), and unqualified channelRequest builds so only official stable/canary sideload
- * release packages embed AutoUpdate.
+ * release packages embed AutoUpdate. Light has a feed on canary only.
  *
  * @param {{ tag?: string, store?: boolean, light?: boolean, channelRequest?: unknown, publicUrl?: string | null, variant?: string }} params
  * @returns {{ channel: 'stable' | 'canary', publicBase: string } | null}
  */
 export function sideloadAutoUpdateFeed({ tag, store, light, channelRequest, publicUrl, variant }) {
-  if (store || light || channelRequest || variant !== 'bundled') return null
+  if (store || channelRequest || variant !== (light ? 'light' : 'bundled')) return null
   const value = String(tag || '')
   /** @type {'stable' | 'canary' | null} */
   let channel = null
-  if (STABLE_TAG_RE.test(value)) channel = 'stable'
+  if (STABLE_TAG_RE.test(value) && !light) channel = 'stable'
   else if (CANARY_TAG_RE.test(value)) channel = 'canary'
   else return null
 
@@ -316,10 +325,10 @@ export function embedAutoUpdateManifest(xml) {
  * channelBuildRequest.
  *
  * @param {string} out
- * @param {{ tag: string, archive: string, bundle: string, identity: string, publisher: string, version: string, publicBase: string }} facts
+ * @param {{ tag: string, archive: string, bundle: string, identity: string, publisher: string, version: string, publicBase: string, light: boolean }} facts
  * @param {NodeJS.ProcessEnv} [env]
  */
-export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity, publisher, version, publicBase }, env = process.env) {
+export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity, publisher, version, publicBase, light }, env = process.env) {
   const writer = [
     'import json, sys',
     'from pathlib import Path',
@@ -327,7 +336,7 @@ export function writeEmbeddedAppInstaller(out, { tag, archive, bundle, identity,
     'from scripts.bundles.release_artifacts import write_embedded_appinstaller',
     'write_embedded_appinstaller(Path(sys.argv[2]), **json.loads(sys.stdin.read()))'
   ].join('; ')
-  const facts = { tag, archive, bundle, identity, publisher, version, public_base: publicBase }
+  const facts = { tag, archive, bundle, identity, publisher, version, public_base: publicBase, light }
   execFileSync(env.HERMES_PYTHON || 'python', ['-I', '-S', '-c', writer, path.resolve(import.meta.dirname, '..'), out], {
     env, input: JSON.stringify(facts), encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000
   })
@@ -390,7 +399,7 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
   }
   if (identity.store) {
     return { identity, version: storePackageVersion(String(tag), repoRoot),
-      fileVersion: requireReleaseVersion(String(tag)), name: identity.artifactNamePascal }
+      fileVersion: artifactFileVersion(requireReleaseVersion(String(tag))), name: identity.artifactNamePascal }
   }
   if (COMMIT_TAG_RE.test(String(tag)) && !process.env.HERMES_BUILD_COMMIT) {
     throw new Error('A commit build tag requires HERMES_BUILD_COMMIT (the commit identity)')
@@ -399,7 +408,7 @@ export function appIdentity(desktopDir, tag = process.env.HERMES_PAYLOAD_TAG || 
     return {
       identity,
       version: nativeQuad(String(tag), releaseEpoch(String(tag), repoRoot)),
-      fileVersion: requireReleaseVersion(String(tag)),
+      fileVersion: artifactFileVersion(requireReleaseVersion(String(tag))),
       name: identity.artifactNamePascal,
     }
   }

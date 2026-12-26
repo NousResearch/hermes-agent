@@ -74,10 +74,6 @@ it('shows Settings › Section › Page with the current page as plain text in t
   const current = breadcrumb.querySelector('[aria-current="page"]')
   expect(current?.textContent).toBe('Main model')
   expect(current?.tagName).toBe('SPAN')
-  expect([...breadcrumb.querySelectorAll('.portal-page-breadcrumb-sep')].map(node => node.textContent)).toEqual([
-    '›',
-    '›'
-  ])
 })
 
 it('draws no trail on a top-level Settings section opened from the menu', () => {

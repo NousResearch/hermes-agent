@@ -516,3 +516,13 @@ export function removePortalProjectSessionRow(
 
   return removeSupplementalPortalRows(owner, sessionId, isProjectCurrent) || removed
 }
+
+/** Drop settled removals from their own agent's Portal caches. A delete or archive tombstone only
+ *  HIDES the cached copies (a project page, a shelf, a preview); once projects.tree prunes it, a
+ *  copy still cached is back in the sidebar until the next refetch replaces it (HADESK-744). Only
+ *  the removing agent's copies go: another agent may hold a different chat with the same id. */
+export function evictRemovedPortalRows(removals: ReadonlyArray<readonly [string, AgentSidebarOwner]>): void {
+  for (const [sessionId, owner] of removals) {
+    removePortalProjectSessionRow(owner, sessionId)
+  }
+}

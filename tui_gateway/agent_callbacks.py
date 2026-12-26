@@ -416,14 +416,13 @@ def _sync_agent_fallback_with_config(sid: str, session: dict) -> None:
     if agent is None:
         return
     try:
-        from gateway.run import GatewayRunner
         from hermes_cli.config_effective import load_user_config_effective
-        from hermes_cli.fallback_config import get_fallback_chain
+        from hermes_cli.fallback_config import apply_fallback_chain_to_agent, get_fallback_chain
         chain = get_fallback_chain(load_user_config_effective(_active_config_path(), fail_closed=True))
     except Exception as e:
         logger.warning("fallback chain sync skipped for %s (keeping current chain): %s", sid, e)
         return
-    GatewayRunner._apply_fallback_chain_to_agent(agent, chain)
+    apply_fallback_chain_to_agent(agent, chain)
 
 
 def _background_agent_kwargs(agent, task_id: str) -> dict:
@@ -634,7 +633,7 @@ def _rebuild_session_agent(sid: str, session: dict, **kwargs):
 
 def _reset_session_agent(sid: str, session: dict) -> dict:
     updates = dict(
-        attached_images=[], queued_prompt=None,
+        attached_images=[], attached_media=[], queued_prompt=None,
         _queued_prompt_generation=int(session.get("_queued_prompt_generation", 0)) + 1,
         edit_snapshots={}, image_counter=0, running=False, show_reasoning=_load_show_reasoning(),
         tool_progress_mode=_load_tool_progress_mode(), tool_started_at={})

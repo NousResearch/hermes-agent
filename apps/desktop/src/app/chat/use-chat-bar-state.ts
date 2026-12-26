@@ -46,8 +46,9 @@ export function useChatBarState({
       activeSessionId,
       modelOptionsOwnerConnectionId
     ),
-    queryFn: () =>
+    queryFn: catalog =>
       requestModelOptions({
+        catalog,
         gateway: gateway || undefined,
         profile: modelOptionsProfile || activeGatewayProfile,
         request: requestModelOptionsForOwner,

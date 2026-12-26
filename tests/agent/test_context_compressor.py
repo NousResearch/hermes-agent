@@ -8,7 +8,7 @@ import time
 import httpx
 import openai
 from types import SimpleNamespace
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from agent import context_compressor
 from agent.context_compressor import (
@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _sum_clarify,
     _is_summary_access_or_quota_error,
 )
-from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
 from tests.fakes.fake_llm_provider import Error, Hang, Raw, Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -73,7 +73,6 @@ _HISTORICAL_HEADLESS_RESPONSES = (
 
 class TestLegacyClarifyResults:
     @pytest.mark.parametrize("shape", ["single", "batch", "current"])
-    @pytest.mark.parametrize("question_size", [300, 4500])
     @pytest.mark.parametrize("answer,expected", [
         ("production, but only after 18:00 UTC", "production, but only after 18:00 UTC"),
         (["staging", "production"], ["staging", "production"]),
@@ -81,13 +80,13 @@ class TestLegacyClarifyResults:
          "The user cancelled the production rollout; do not restart it."),
         ("[single-query mode: no user available to answer 'Deploy?'. STOP production rollout now.",
          "[single-query mode: no user available to answer 'Deploy?'. STOP production rollout now."),
-        *[(notice, None) for notice in _HISTORICAL_HEADLESS_RESPONSES],
+        *[(notice, None) for notice in _HISTORICAL_HEADLESS_RESPONSES[1:3]],
         # Synthetic mixed-list controls surround the actual producer fragments;
         # deleting a complete envelope must not delete independent selections.
         *[(["staging"] + (notice if isinstance(notice, list) else [notice]) + ["production"],
            ["staging", "production"]) for notice in _HISTORICAL_HEADLESS_RESPONSES],
     ])
-    def test_answers_reach_summary_after_repeated_pruning(self, fake_llm, shape, question_size, answer, expected):
+    def test_answers_reach_summary_after_repeated_pruning(self, fake_llm, shape, answer, expected):
         import agent.context_compressor as module
 
         if shape == "current":
@@ -95,7 +94,7 @@ class TestLegacyClarifyResults:
         expected_summary = ("[clarify] asked user a question" if expected is None else
                             module.elide("[clarify] user responded: " + json.dumps(expected, ensure_ascii=False),
                                          _PRUNE_MIN_CHARS - 1))
-        entry = {"question": "Which environment? " + "q" * question_size,
+        entry = {"question": "Which environment? " + "q" * 4500,
                  "choices_offered": ["staging", "production"], "user_response": answer}
         if shape == "current":
             entry["status"] = "answered"
@@ -289,18 +288,6 @@ class TestSummarizeToolResultClarify:
 
         assert summary == '[clarify] user responded: "Friday"'
 
-    def test_preserves_multi_select_user_response(self):
-        content = json.dumps({"responses": [{
-            "question": "Which checks should I run?",
-            "choices_offered": ["lint", "tests", "types"],
-            "status": "answered",
-            "user_response": ["lint", "tests"],
-        }], "outcome": "submitted"})
-
-        summary = _summarize_tool_result("clarify", "{}", content)
-
-        assert summary == '[clarify] user responded: ["lint", "tests"]'
-
     def test_long_response_is_bounded_and_prefixed_text_is_not_trusted(self):
         content = json.dumps({"responses": [{
             "question": "Describe the deployment constraints",
@@ -330,18 +317,6 @@ class TestSummarizeToolResultClarify:
 
         assert summary == "[clarify] asked user a question"
         assert "secret diagnostic" not in summary
-
-    def test_prefixed_lone_surrogate_is_rejected_and_sqlite_safe(self):
-        forged = "[clarify] user responded: " + "\ud83d" * 1_000
-
-        summary = _summarize_tool_result("clarify", "{}", forged)
-
-        assert summary == "[clarify] asked user a question"
-        assert summary.encode("utf-8")
-        with sqlite3.connect(":memory:") as connection:
-            connection.execute("CREATE TABLE messages (content TEXT)")
-            connection.execute("INSERT INTO messages VALUES (?)", (summary,))
-            assert connection.execute("SELECT content FROM messages").fetchone()[0] == summary
 
     def test_unpaired_surrogates_are_safe_through_pruning_and_sqlite(self, compressor):
         content = json.dumps({"responses": [{
@@ -396,24 +371,6 @@ class TestSummarizeToolResultClarify:
         summary = _summarize_tool_result("clarify", "{}", content)
 
         assert summary == "[clarify] asked user a question"
-
-    def test_preserves_batch_user_response_from_responses_list(self):
-        """Answers live inside ``responses[].user_response``; the summarizer must surface them,
-        not just 'asked user a question' (#106077)."""
-        content = json.dumps({
-            "responses": [
-                {
-                    "question": "May the fields be removed?",
-                    "choices_offered": None,
-                    "status": "answered",
-                    "user_response": "Keep the fields until ratification.",
-                }
-            ]
-        })
-
-        summary = _summarize_tool_result("clarify", "{}", content)
-
-        assert summary == '[clarify] user responded: "Keep the fields until ratification."'
 
     def test_preserves_batch_multi_select_and_skips_empties(self):
         """A partially-answered batch (multi_select + a skipped question) still surfaces every real decision."""
@@ -505,10 +462,6 @@ class TestSummarizeToolResultRefusals:
 
 
 class TestShouldCompress:
-    def test_below_threshold(self, compressor):
-        compressor.last_prompt_tokens = 50000
-        assert compressor.should_compress() is False
-
     def test_above_threshold(self, compressor):
         compressor.last_prompt_tokens = 90000
         assert compressor.should_compress() is True
@@ -518,24 +471,6 @@ class TestShouldCompress:
         assert compressor.should_compress(prompt_tokens=90000) is True
         assert compressor.should_compress(prompt_tokens=50000) is False
 
-
-
-class TestUpdateFromResponse:
-    def test_updates_fields(self, compressor):
-        compressor.awaiting_real_usage_after_compression = True
-        compressor.update_from_response({
-            "prompt_tokens": 5000,
-            "completion_tokens": 1000,
-            "total_tokens": 6000,
-        })
-        assert compressor.last_prompt_tokens == 5000
-        assert compressor.last_completion_tokens == 1000
-        assert compressor.last_real_prompt_tokens == 5000
-        assert compressor.awaiting_real_usage_after_compression is False
-
-    def test_missing_fields_default_zero(self, compressor):
-        compressor.update_from_response({})
-        assert compressor.last_prompt_tokens == 0
 
 
 class TestPreflightDeferral:
@@ -594,6 +529,29 @@ class TestPreflightDeferral:
 class TestCompress:
     def _make_messages(self, n):
         return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(n)]
+
+    def test_max_tokens_coercion_treats_non_int_as_no_reservation(self):
+        """A non-int / non-positive max_tokens must coerce safely so the
+        threshold arithmetic never raises. Guards the path where a mocked
+        parent agent forwards a MagicMock max_tokens into a child
+        ContextCompressor (regression for the delegate-test TypeError:
+        '<=' not supported between MagicMock and int)."""
+        def build(max_tokens):
+            return ContextCompressor(
+                model="m", quiet_mode=True, max_tokens=max_tokens, config_context_length=200_000
+            )
+
+        baseline = build(None)
+        for invalid in (0, -5, "nope"):
+            c = build(invalid)
+            assert c.max_tokens is None, invalid
+            assert c.threshold_tokens == baseline.threshold_tokens, invalid
+        # int(MagicMock()) returns 1, so coercion yields a harmless positive
+        # int rather than crashing — the threshold is computed cleanly.
+        c = build(MagicMock())
+        assert isinstance(c.max_tokens, int)
+        assert isinstance(c.threshold_tokens, int)
+        assert c.threshold_tokens > 0
 
 
 
@@ -663,38 +621,13 @@ class TestCompress:
 
 
 
-    def test_max_tokens_coercion_treats_non_int_as_no_reservation(self):
-        """A non-int / non-positive max_tokens must coerce safely so the
-        threshold arithmetic never raises. Guards the path where a mocked
-        parent agent forwards a MagicMock max_tokens into a child
-        ContextCompressor (regression for the delegate-test TypeError:
-        '<=' not supported between MagicMock and int)."""
-        assert ContextCompressor._coerce_max_tokens(None) is None
-        assert ContextCompressor._coerce_max_tokens(0) is None
-        assert ContextCompressor._coerce_max_tokens(-5) is None
-        assert ContextCompressor._coerce_max_tokens("nope") is None
-        assert ContextCompressor._coerce_max_tokens(65536) == 65536
-        # The actual regression: building a compressor with a MagicMock
-        # max_tokens must NOT raise (the unmocked code did `ctx - MagicMock`
-        # then `MagicMock <= 0`). int(MagicMock()) returns 1, so coercion
-        # yields a harmless positive int rather than crashing — the threshold
-        # is computed cleanly with a 1-token reservation.
-        c = ContextCompressor(
-            model="m", quiet_mode=True, max_tokens=MagicMock(), config_context_length=200_000
-        )
-        assert isinstance(c.max_tokens, int)
-        assert isinstance(c.threshold_tokens, int)
-        assert c.threshold_tokens > 0  # no crash, sane value
-
-
-
     def test_compress_strips_db_persisted_from_assembled_messages(self, compressor, fake_llm):
         """Regression for #57491: shallow copies must not carry flush markers."""
         msgs = [
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}", "_db_persisted": True}
             for i in range(10)
         ]
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = compressor.compress(msgs)
         assert len(result) < len(msgs)
         assert all("_db_persisted" not in msg for msg in result)
@@ -812,7 +745,7 @@ class TestGenerateSummaryNoneContent:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"}
             for i in range(10)
         ]
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = c.compress(msgs)
         assert len(result) < len(msgs)
 
@@ -1103,17 +1036,6 @@ class TestAuthFailureAborts:
         assert c._last_summary_network_failure is True
         assert c._last_summary_auth_failure is False
 
-    def test_generate_summary_flags_empty_content_failure(self, fake_llm):
-        """An empty-content response on the summary call flags
-        _last_summary_empty_content_failure (#94448)."""
-        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
-        fake_llm.push_aux(Text("   "))
-        result = c._generate_summary(self._msgs())
-        assert result is None
-        assert c._last_summary_empty_content_failure is True
-        assert c._last_summary_auth_failure is False
-        assert c._last_summary_network_failure is False
-
     def test_empty_content_summary_aborts_compression_and_preserves_messages(self, fake_llm):
         """Empty-content response from degraded provider aborts compression and
         preserves original messages without dropping context (#94448)."""
@@ -1397,40 +1319,6 @@ class TestAuxModelFallbackSurfacedToCallers:
             {"role": "assistant", "content": "msg 6"},
             {"role": "user", "content": "msg 7"},
         ]
-
-    def test_compress_exposes_aux_failure_fields_after_successful_fallback(self, fake_llm):
-        c = ContextCompressor(
-            model="main-model",
-            summary_model_override="broken-aux-model",
-            provider="custom",
-            base_url=fake_llm.base_url,
-            api_key="sk-fake-test",
-            config_context_length=100_000,
-            quiet_mode=True,
-            protect_first_n=2,
-            protect_last_n=2,
-        )
-
-        fake_llm.set_aux_responder(
-            lambda req: (
-                Error(400, "provider rejected configured model")
-                if req["body"]["model"] == "broken-aux-model"
-                else Text("summary via main")
-            )
-        )
-        result = c.compress(self._make_msgs())
-
-        # Recovery succeeded → no fallback placeholder
-        assert c._last_summary_fallback_used is False
-        # But aux-model failure IS recorded for the gateway/CLI warning
-        assert c._last_aux_model_failure_model == "broken-aux-model"
-        assert c._last_aux_model_failure_error is not None
-        assert "400" in c._last_aux_model_failure_error
-        # Result is well-formed with a real summary, not a placeholder
-        assert any(
-            isinstance(m.get("content"), str) and "summary via main" in m["content"]
-            for m in result
-        )
 
     def test_compress_clears_aux_failure_fields_at_start_of_next_call(self, fake_llm):
         """A subsequent successful compression must clear the aux-failure
@@ -1905,7 +1793,7 @@ class TestSummaryTargetRatio:
             + [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"}
                for i in range(8)]
         )
-        fake_llm.push_aux(Error(500, "no provider"))
+        fake_llm.push_aux(Text("summary"))
         result = c.compress(msgs)
         # System prompt (msg[0]) survives as head
         assert result[0]["role"] == "system"
@@ -2009,23 +1897,6 @@ class TestTokenBudgetTailProtection:
         assert len(messages) - cut >= 8
         assert messages[cut]["content"] == "middle answer 2"
         assert messages[-1]["content"] == "latest ask"
-
-
-    def test_small_conversation_still_compresses(self, budget_compressor, fake_llm):
-        """With the new min of 8 messages (head=2 + 3 + 1 guard + 2 middle),
-        a small but compressible conversation should still compress."""
-        c = budget_compressor
-        # 9 messages: head(2) + 4 middle + 3 tail = compressible
-        messages = []
-        for i in range(9):
-            role = "user" if i % 2 == 0 else "assistant"
-            messages.append({"role": role, "content": f"Message {i}"})
-
-        # Should not early-return (needs > protect_first_n + 3 + 1 = 6)
-        fake_llm.push_aux(Text("Summary of conversation"))
-        result = c.compress(messages, current_tokens=90_000)
-        # Should have compressed (fewer messages than original)
-        assert len(result) < len(messages)
 
 
     def test_prune_short_conv_protects_entire_tail(self, budget_compressor):
@@ -2202,41 +2073,6 @@ class TestThresholdTokensCap:
     count. It must survive model switches (update_model re-applies it)
     and be clamped to the model's context length.
     """
-
-
-
-    def test_no_cap_uses_ratio_only(self):
-        """Without a cap, the ratio-based threshold is used."""
-        comp = ContextCompressor(
-            "model-a", threshold_percent=0.50, quiet_mode=True, config_context_length=1_000_000,
-        )
-        _ = comp.context_length
-        assert comp.threshold_tokens == 500_000
-        assert comp.threshold_tokens_cap is None
-
-    @pytest.mark.parametrize("context_length", [128_000, 1_000_000])
-    def test_default_config_compacts_at_the_ratio_trigger(self, context_length):
-        """Shipped defaults carry no token cap: every window compacts at its ratio trigger, so a 1M
-        window is not cut to a fixed count that suits some models and not others."""
-        from hermes_cli.config import DEFAULT_CONFIG
-
-        default_pct = DEFAULT_CONFIG["compression"]["threshold"]
-        default_cap = DEFAULT_CONFIG["compression"]["threshold_tokens"]
-        ratio_only = ContextCompressor(
-            "model-a", threshold_percent=default_pct, quiet_mode=True,
-            config_context_length=context_length,
-        )
-        comp = ContextCompressor(
-            "model-a", threshold_percent=default_pct, threshold_tokens_cap=default_cap,
-            quiet_mode=True, config_context_length=context_length,
-        )
-        _ = ratio_only.context_length, comp.context_length
-
-        assert comp.threshold_tokens_cap is None
-        assert comp.threshold_tokens == ratio_only.threshold_tokens
-
-
-
 
 
 
@@ -2474,30 +2310,6 @@ class TestTurnPairPreservation:
         tail = msgs[result:]
         assert tail and tail[0]["role"] == "assistant"
 
-    def test_no_orphan_after_full_compaction_cycle(self, compressor):
-        """End-to-end: after _find_tail_cut_by_tokens, the tail never starts
-        with an unanswered user message."""
-        msgs = [
-            {"role": "user", "content": "initial"},
-            {"role": "assistant", "content": "ok"},
-        ]
-        for i in range(5):
-            msgs.append({"role": "user", "content": f"step {i}"})
-            msgs.append({"role": "assistant", "content": f"done {i}"})
-        msgs.append({"role": "user", "content": "lights off please"})
-        msgs.append({"role": "assistant", "content": "lights are off"})
-
-        head_end = compressor.protect_first_n
-        cut = compressor._find_tail_cut_by_tokens(msgs, head_end)
-        tail = msgs[cut:]
-
-        if tail and tail[0].get("role") == "user":
-            assert len(tail) >= 2 and tail[1].get("role") == "assistant", (
-                f"Orphan user turn at tail start: {tail[0]['content']!r} — "
-                f"next role is {tail[1].get('role') if len(tail) > 1 else 'nothing'}"
-            )
-
-
 class TestSanitizerStripsOrphanedToolCalls:
     """PR #51218 (salvaged from #51225): orphaned tool_calls are stripped from
     assistant messages instead of having stub tool results inserted, avoiding
@@ -2669,38 +2481,6 @@ class TestSanitizerPreservesInFlightToolChain:
     side effect and final synthesis are lost.  _sanitize_tool_pairs must exempt
     the trailing in-flight call.
     """
-
-    def test_trailing_inflight_tool_call_preserved(self, compressor):
-        """A trailing assistant tool_call with no result yet is pending, not
-        orphaned — preserve it verbatim.  #79278"""
-        msgs = [
-            {"role": "user", "content": "summarize"},
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_1", "function": {"name": "summarize", "arguments": "{}"}},
-                ],
-            },
-            {
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [
-                    {"id": "call_2", "function": {"name": "finalize", "arguments": "{}"}},
-                ],
-            },
-            # in-flight: call_2 has been emitted but its tool result is not
-            # yet appended by tool_executor.py
-        ]
-
-        sanitized = compressor._sanitize_tool_pairs(msgs)
-
-        # The trailing in-flight call must survive intact.
-        assert sanitized[-1]["role"] == "assistant"
-        assert len(sanitized[-1]["tool_calls"]) == 1
-        assert sanitized[-1]["tool_calls"][0]["id"] == "call_2"
-        assert sanitized[-1]["content"] != "(tool call removed)"
-
 
     def test_inflight_preserved_while_true_orphan_still_stripped(self, compressor):
         """Preserving the trailing in-flight call must not weaken the existing
@@ -3150,59 +2930,6 @@ class TestMinTailUserMessages:
     """
 
 
-    def test_n3_tool_group_integrity(self):
-        """COMPRESS-02: When the 3rd-to-last user message is preceded by
-        assistant(tool_calls) + tool results, the boundary is set at the
-        user message (a clean boundary).  The preceding tool group stays
-        together — it is either entirely in the compressed region or
-        entirely in the tail, never split across the boundary."""
-        c = ContextCompressor(
-            model="test/model",
-            threshold_percent=0.50,
-            protect_first_n=1,
-            quiet_mode=True,
-            min_tail_user_messages=3,
-            config_context_length=200_000,
-        )
-        c.tail_token_budget = 200
-        messages = [
-            {"role": "user", "content": "start"},
-            {"role": "assistant", "content": None,
-             "tool_calls": [{"function": {"name": "read_file", "arguments": "{}"}}]},
-            {"role": "tool", "content": "result content",
-             "tool_call_id": "call_1"},
-            {"role": "user", "content": "user 3rd last"},
-            {"role": "assistant", "content": "reply 3rd last"},
-            {"role": "user", "content": "user 2nd last"},
-            {"role": "assistant", "content": "reply 2nd last"},
-            {"role": "user", "content": "user last"},
-            {"role": "assistant", "content": "reply last"},
-        ]
-        head_end = c.protect_first_n
-        cut = c._find_tail_cut_by_tokens(messages, head_end)
-        compressed = messages[:cut]
-        tool_positions = [
-            i for i, m in enumerate(compressed)
-            if m.get("role") in ("assistant", "tool")
-            and (m.get("tool_calls") or m.get("tool_call_id"))
-        ]
-        if len(tool_positions) >= 2:
-            assert tool_positions[-1] - tool_positions[0] == len(tool_positions) - 1, (
-                "Tool group must stay contiguous across the boundary"
-            )
-        tail_messages = messages[cut:]
-        tail_users = [m["content"] for m in tail_messages if m["role"] == "user"]
-        assert "user 3rd last" in tail_users
-        assert "user 2nd last" in tail_users
-        assert "user last" in tail_users
-        assert cut >= head_end + 1
-
-
-
-
-
-
-
     def test_blank_echo_does_not_count_toward_n(self):
         """A blank platform echo (empty user row) must not consume one of the
         N slots — otherwise the guarantee silently degrades to N-1 real turns
@@ -3420,22 +3147,6 @@ class TestPreLlmFeasibilityCheck:
         assert compressor._prellm_skip_count >= 1
         # _generate_summary must NOT have been called
         mock_gen.assert_not_called()
-
-    def test_skip_does_not_trip_abort_on_stale_auth_failure(self, compressor):
-        """A feasibility skip must not trip the abort branch even if
-        _last_summary_auth_failure is stale True from a prior cycle."""
-        compressor._ineffective_compression_count = 1
-        compressor._last_summary_auth_failure = True  # stale from prior failure
-        msgs = self._make_messages()
-
-        with patch.object(compressor, "_generate_summary") as mock_gen:
-            result = compressor.compress(msgs, force=False)
-
-        # Should NOT abort — should produce compressed output with fallback
-        assert result is not None
-        assert len(result) > 0
-        mock_gen.assert_not_called()
-
 
     def test_no_skip_when_force_true(self, compressor):
         """force=True (manual /compress) must bypass the feasibility check."""

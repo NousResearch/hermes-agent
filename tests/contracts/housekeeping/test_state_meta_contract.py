@@ -8,12 +8,6 @@ from __future__ import annotations
 import pytest
 
 from persistence import PersistenceError
-from persistence.housekeeping.state_meta import StateMetaRepository
-
-
-def test_repository_satisfies_protocol(backend, scope_a):
-    # CONTRACT: the assembled attribute presents both state_meta get and set operations.
-    assert isinstance(backend.open(scope_a).state_meta, StateMetaRepository)
 
 
 def test_unknown_key_reads_none(backend, scope_a):
@@ -131,6 +125,21 @@ def test_list_prefix_is_scope_isolated(backend, scope_a, scope_b):
     store_b.state_meta.set("loop:only-b", "2")
     assert [e.key for e in store_a.state_meta.list_prefix("loop:")] == ["loop:only-a"]
     assert [e.key for e in store_b.state_meta.list_prefix("loop:")] == ["loop:only-b"]
+
+
+def test_meta_can_capture_the_admission_boundary_on_a_conditional_write(backend, scope_a):
+    from tests.contracts.authority.test_admissions_contract import _admit, _seed
+
+    epoch = _seed(backend, scope_a)
+    meta = backend.open(scope_a).state_meta
+    assert meta.set_at_admission_boundary("goal:s", str)
+    before = meta.get("goal:s")
+    first = _admit(backend, scope_a, epoch)
+    assert int(before) < first.seq
+    assert meta.set_at_admission_boundary("goal:s", str, expected=before)
+    second = _admit(backend, scope_a, epoch, request_id="next")
+    assert not meta.set_at_admission_boundary("goal:s", str, expected=before)
+    assert first.seq <= int(meta.get("goal:s")) < second.seq
 
 
 def test_replace_writes_only_over_the_expected_value(backend, scope_a):

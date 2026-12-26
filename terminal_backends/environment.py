@@ -9,6 +9,7 @@ or a temp file (local). Cohesive pieces live in sibling modules (``base_output``
 
 import contextvars
 import hashlib
+import inspect
 import logging
 import os
 import shlex
@@ -20,8 +21,9 @@ import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
+from agent.terminal_env_provider import ShellPolicy
 from hermes_constants import get_hermes_home
 from terminal_backends.teardown_scope import finalizer_must_hand_off, owner_scope, start_finalizer_worker
 from tools.context import consume_yield, is_interrupted, is_thread_interrupted
@@ -33,7 +35,7 @@ from terminal_backends.environment_output import (
 )
 from terminal_backends.environment_session_env import (
     _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _split_cwd_fallback, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -206,6 +208,11 @@ def env_uses_host_filesystem(env: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _accepts_cwd_fallback(wrap_command: Callable[..., str]) -> bool:
+    params = inspect.signature(wrap_command).parameters
+    return "cwd_fallback" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
+
+
 class BaseEnvironment(LongLivedProcessMixin, ABC):
     """Common interface and unified execution flow for all Hermes backends. Subclasses
     implement ``_run_bash()`` and ``cleanup()``; the base provides ``execute()`` with
@@ -229,6 +236,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # it False, so the file tools see exactly what its commands see. Read via env_uses_host_filesystem().
     uses_host_filesystem: bool = False
 
+    # Raw bytes one exec can return intact (``None``: no output cap). A backend that sets it
+    # implements :meth:`fetch_file_chunks`, and the file tools' byte-exact read continues there past
+    # its first chunk instead of reading the whole file in one exec.
+    exact_read_chunk_bytes: int | None = None
+
     # Snapshot creation timeout (override for slow cold-starts).
     _snapshot_timeout: int = 30
 
@@ -246,7 +258,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # Docker drops its container id, so the old object can't poll the job). Teardown then
     # settles them as lost so their pollers stop. A backend whose processes outlive cleanup()
     # and stay reachable through the same object (SSH reconnects) sets False so the poller keeps
-    # collecting the real result. Plugin contract: website/docs/developer-guide/terminal-environment-plugin.md.
+    # collecting the real result. Plugin contract: apps/docs/content/en/developer-guide/terminal-environment-plugin.md.
     cleanup_stops_processes: bool = True
 
     # Local and Docker override this because they resolve allowlisted values
@@ -255,6 +267,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
     # Per-session PIPESTATUS marker set in __init__; empty means the wrapper emits none.
     _pipe_marker: str = ""
+    _shell_policy: ShellPolicy | None = None
     # Per-session marker the wrapper prints after falling back from a dead cwd; empty = refuse.
     _cwd_fallback_marker: str = ""
 
@@ -334,6 +347,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if len(data) > max_bytes:
             raise FileFetchError(f"{remote_path!r} exceeds the {max_bytes // (1024 * 1024)} MB delivery limit")
         Path(local_dest).write_bytes(data)
+
+    def fetch_file_chunks(self, remote_path: str, size: int, prefix: bytes = b"") -> bytes:
+        """The *size* bytes of *remote_path*, continuing after *prefix* (bytes already read), in execs
+        of at most :attr:`exact_read_chunk_bytes`; a continued read is checked against a digest of the
+        whole file. Only a backend that sets that attribute implements it. Raises :class:`FileFetchError`."""
+        raise NotImplementedError(f"{type(self).__name__} has no exec output cap to read around")
 
     def fetch_realpath(self, remote_path: str) -> str | None:
         """``readlink -f`` inside the backend, or None when it cannot be resolved."""
@@ -626,7 +645,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         poller) must never expose ``/`` to a concurrent file op, even briefly."""
         self._parse_cwd_marker(result)
         if move_session and result.get("cwd_observed"):
-            self.cwd = result["cwd"]
+            accepted = self._shell_policy is None or self._shell_policy.accept_cwd(result["cwd"])
+            result["cwd_accepted"] = accepted
+            if accepted:
+                self.cwd = result["cwd"]
 
     def _parse_cwd_marker(self, result: dict):
         """Strip the ``__HERMES_CWD_{session}__`` (and PIPESTATUS) marker lines from
@@ -732,7 +754,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             exec_command = self._embed_stdin_heredoc(exec_command, effective_stdin)
             effective_stdin = None
 
-        wrapped = self._wrap_command(exec_command, effective_cwd, cwd_fallback=allow_cwd_fallback)
+        if self._shell_policy is not None:
+            exec_command = self._shell_policy.prepare(exec_command, effective_cwd)
+        # Terminal plugins override _wrap_command(command, cwd) from before cwd_fallback existed.
+        # They still run; they only lose the walk up from a deleted directory.
+        wrap_kwargs = {"cwd_fallback": allow_cwd_fallback} if _accepts_cwd_fallback(self._wrap_command) else {}
+        wrapped = self._wrap_command(exec_command, effective_cwd, **wrap_kwargs)
 
         # Login shell if the snapshot failed (so the user's profile still
         # loads), unless login itself is broken — then non-login is the only path.
@@ -800,6 +827,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             _on_timeout()
             raise
 
+        result: dict[str, Any]
         if bounded.timed_out:
             suffix = f"\n[Command timed out after {effective_timeout}s]"
             if output_holder:
@@ -813,7 +841,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # Housekeeping from "/" (the background poller) or a one-off workdir must not move the session.
         self._update_cwd(result, move_session=moves_session)
         used = output_holder[0].control_value if output_holder else None
-        if allow_cwd_fallback and not used and (split := _split_cwd_marker(result.get("output", ""), self._cwd_fallback_marker)):
+        if allow_cwd_fallback and not used and (split := _split_cwd_fallback(result.get("output", ""), self._cwd_fallback_marker)):
             used, result["output"] = split  # login-shell noise printed ahead of the wrapper's line
         if used:
             cwd_fallback = cwd_fallback or {"requested": effective_cwd, "used": used}

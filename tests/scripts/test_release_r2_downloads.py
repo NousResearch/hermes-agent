@@ -7,9 +7,9 @@ import threading
 
 import pytest
 
-from scripts.releases import r2
+from scripts.releases import r2, r2_multipart
 from tests.scripts import test_release_r2 as _r2_tests
-from tests.scripts.test_release_r2 import _R2StubHandler, _stalling_tcp_server
+from tests.scripts.test_release_r2 import AKID, NOW, SECRET, _R2StubHandler, _stalling_tcp_server
 
 r2_server = _r2_tests.r2_server
 
@@ -340,3 +340,402 @@ def test_non_idempotent_signed_post_does_not_retry_cloudflare_524(request, monke
         assert attempts[0] == 1
     finally:
         monkeypatch.setattr(_R2StubHandler, "do_POST", original_post)
+
+
+@pytest.mark.parametrize(
+    ("cache_status", "age", "protocol"),
+    [
+        ("MISS", None, "HTTP/1.1"),
+        ("EXPIRED", None, "HTTP/1.1"),
+        ("REVALIDATED", None, "HTTP/1.1"),
+        ("UPDATING", None, "HTTP/1.1"),
+        ("HIT", "0", "HTTP/1.1"),
+        ("miss", None, "HTTP/1.0"),
+        ("hit", " 0 ", "HTTP/1.0"),
+    ],
+)
+def test_ranged_download_falls_back_to_single_stream_on_cdn_cache_fill_headers(
+    request, tmp_path, monkeypatch, capsys, cache_status, age, protocol
+):
+    import contextlib
+
+    server = request.getfixturevalue("r2_server")
+    payload = os.urandom(3 * 16384 + 123)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = f"releases/tag/v1.2.3/cdn-fill-{cache_status.lower()}-{age or 'none'}-{protocol}.dmg"
+    server.store[key] = (payload, '"cdn-fill"')
+
+    monkeypatch.setattr(_R2StubHandler, "protocol_version", protocol)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
+    clock = [5000.0]
+    monkeypatch.setattr(r2.time, "monotonic", lambda: clock[0])
+    seen_ranges: list[str | None] = []
+
+    def cdn_filling_get(handler):
+        rng = handler.headers.get("Range")
+        seen_ranges.append(rng)
+        headers = {"etag": '"cdn-fill"', "CF-Cache-Status": cache_status}
+        if age is not None:
+            headers["Age"] = age
+        if rng is not None:
+            start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+            start, end = int(start_s), min(int(end_s), len(payload) - 1)
+            headers["content-range"] = f"bytes {start}-{end}/{len(payload)}"
+            try:
+                handler._send(206, payload[start:end + 1], headers)
+            except OSError:
+                pass
+            return
+        clock[0] += r2_multipart.DOWNLOAD_PART_TIMEOUT + 30.0
+        handler._send(200, payload, headers)
+
+    opened = threading.local()
+    left_open: list[object] = []
+
+    class CheckedPool(r2_multipart._RangedSlotPool):
+        @contextlib.contextmanager
+        def slot(self, *cancels):
+            with super().slot(*cancels):
+                opened.sockets = []
+                try:
+                    yield
+                finally:
+                    left_open.extend(sock for sock in opened.sockets if sock.fileno() != -1)
+                    del opened.sockets
+
+    real_connection = r2._connection
+
+    def tracked_connection(url, timeout):
+        conn = real_connection(url, timeout)
+        real_connect = conn.connect
+
+        def connect():
+            real_connect()
+            if hasattr(opened, "sockets"):
+                opened.sockets.append(conn.sock)
+
+        conn.connect = connect
+        return conn
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", cdn_filling_get)
+    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
+    monkeypatch.setattr(r2, "_connection", tracked_connection)
+    capsys.readouterr()
+
+    target = tmp_path / "cold-cdn.dmg"
+    with r2.time_budget(600.0):
+        r2.download_public_object(
+            f"http://127.0.0.1:{server.server_port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=16384,
+            ranged=True,
+        )
+    assert target.read_bytes() == payload
+    assert seen_ranges == ["bytes=0-16383", None]
+    assert left_open == []
+    err = capsys.readouterr().err
+    assert "CF-Cache-Status" in err
+    assert "falling back to single-stream GET" in err
+
+
+@pytest.mark.parametrize(
+    ("cache_status", "age"),
+    [
+        ("DYNAMIC", None),
+        ("BYPASS", None),
+        ("HIT", "42"),
+        ("HIT", None),
+    ],
+)
+def test_ranged_download_stays_parallel_on_dynamic_and_warm_cdn_hit(
+    request, tmp_path, monkeypatch, cache_status, age
+):
+    server = request.getfixturevalue("r2_server")
+    payload = os.urandom(4 * 1024 + 55)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = f"releases/tag/v1.2.3/parallel-{cache_status.lower()}-{age or 'none'}.msix"
+    server.store[key] = (payload, '"warm"')
+
+    original_get = _R2StubHandler.do_GET
+    seen_ranges: list[str | None] = []
+    lock = threading.Lock()
+    four_parallel = threading.Barrier(4, timeout=3.0)
+
+    def parallel_cdn_get(handler):
+        rng = handler.headers.get("Range")
+        with lock:
+            seen_ranges.append(rng)
+        if rng and rng != "bytes=0-1023":
+            four_parallel.wait()
+        meta = server.metadata.setdefault(key, {})
+        meta["CF-Cache-Status"] = cache_status
+        if age is not None:
+            meta["Age"] = age
+        else:
+            meta.pop("Age", None)
+        original_get(handler)
+
+    monkeypatch.setattr(_R2StubHandler, "do_GET", parallel_cdn_get)
+    target = tmp_path / "warm.msix"
+    r2.download_public_object(
+        f"http://127.0.0.1:{server.server_port}/hermes-releases",
+        key,
+        target,
+        expected_size=len(payload),
+        expected_sha256=digest,
+        part_size=1024,
+        ranged=True,
+    )
+    assert target.read_bytes() == payload
+    assert len(seen_ranges) == 5
+    assert all(rng is not None for rng in seen_ranges)
+
+
+def test_ranged_download_falls_back_to_single_stream_after_part_read_timeout(tmp_path, monkeypatch, capsys):
+    payload = os.urandom(2 * 1024 + 517)
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/stalled-part.dmg"
+
+    lock = threading.Lock()
+    stalled_attempts = [0]
+    single_hits = [0]
+    single_amz_dates: list[str] = []
+
+    def serve(conn, release):
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        lines = req.decode("iso-8859-1").split("\r\n")
+        headers = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        rng = headers.get("range")
+        if rng == "bytes=0-1023":
+            body = payload[:1024]
+            resp = (
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"CF-Cache-Status: HIT\r\n"
+                f"Age: 10\r\n"
+                f"Content-Range: bytes 0-1023/{len(payload)}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n"
+            ).encode() + body
+            conn.sendall(resp)
+            return
+        if rng == "bytes=1024-2047":
+            body = payload[1024:2048]
+            resp = (
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"Content-Range: bytes 1024-2047/{len(payload)}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n"
+            ).encode() + body
+            conn.sendall(resp)
+            return
+        if rng == f"bytes=2048-{len(payload) - 1}":
+            with lock:
+                stalled_attempts[0] += 1
+            header = (
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"Content-Range: bytes 2048-{len(payload) - 1}/{len(payload)}\r\n"
+                f"Content-Length: {len(payload) - 2048}\r\n\r\n"
+            ).encode()
+            try:
+                conn.sendall(header)
+            except OSError:
+                return
+            release.wait(timeout=10.0)
+            return
+        with lock:
+            single_hits[0] += 1
+            if "x-amz-date" in headers:
+                single_amz_dates.append(headers["x-amz-date"])
+        resp = (
+            f"HTTP/1.1 200 OK\r\n"
+            f"Content-Length: {len(payload)}\r\n\r\n"
+        ).encode() + payload
+        conn.sendall(resp)
+
+    port, _accepted, close = _stalling_tcp_server(serve)
+    real_download_file = r2_multipart.download_file
+    monkeypatch.setattr(
+        r2_multipart,
+        "download_file",
+        lambda *a, **kw: real_download_file(*a, part_idle_timeout=0.15, **kw),
+    )
+    monkeypatch.setattr(r2, "_CANCEL_POLL_INTERVAL", 0.05)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
+    try:
+        capsys.readouterr()
+        target = tmp_path / "pub" / "stalled-part.dmg"
+        target.parent.mkdir()
+        target.write_bytes(b"prior verified bytes")
+        r2.download_public_object(
+            f"http://127.0.0.1:{port}/hermes-releases",
+            key,
+            target,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+        assert target.read_bytes() == payload
+        assert list(target.parent.iterdir()) == [target]
+        assert stalled_attempts[0] == r2_multipart.DOWNLOAD_PART_ATTEMPTS
+        assert single_hits[0] == 1
+        err = capsys.readouterr().err
+        assert "parallel ranged download timed out" in err
+        assert "falling back to single-stream GET" in err
+
+        stamp_counter = [0]
+
+        def fresh_stamp():
+            with lock:
+                stamp_counter[0] += 1
+                return f"20150830T1258{stamp_counter[0]:02d}Z"
+
+        monkeypatch.setattr(r2, "amz_timestamp", fresh_stamp)
+        signed_target = tmp_path / "signed" / "stalled-part.dmg"
+        r2.download_object(
+            {"access_key_id": AKID, "secret_key": SECRET},
+            f"http://127.0.0.1:{port}",
+            "hermes-releases",
+            key,
+            signed_target,
+            NOW,
+            expected_size=len(payload),
+            expected_sha256=digest,
+            part_size=1024,
+            ranged=True,
+        )
+        assert signed_target.read_bytes() == payload
+        assert len(single_amz_dates) == 1
+        assert single_amz_dates[0] != NOW
+    finally:
+        close()
+
+
+def test_ranged_timeout_fallback_respects_outer_budget_cancellation_and_integrity(tmp_path, monkeypatch, capsys):
+    payload = os.urandom(2 * 1024 + 211)
+    corrupt = payload[:-1] + bytes([payload[-1] ^ 0xFF])
+    digest = hashlib.sha256(payload).hexdigest()
+    key = "releases/tag/v1.2.3/fallback-guards.dmg"
+
+    lock = threading.Lock()
+    single_hits = [0]
+    serve_corrupt = [False]
+
+    def serve(conn, release):
+        req = b""
+        while b"\r\n\r\n" not in req:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            req += chunk
+        rng = None
+        for line in req.decode("iso-8859-1").split("\r\n")[1:]:
+            if line.lower().startswith("range:"):
+                rng = line.split(":", 1)[1].strip()
+                break
+        if rng == "bytes=0-1023":
+            body = payload[:1024]
+            conn.sendall(
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"Content-Range: bytes 0-1023/{len(payload)}\r\n"
+                f"Content-Length: {len(body)}\r\n\r\n".encode()
+                + body
+            )
+            return
+        if rng is not None:
+            start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+            start, end = int(start_s), min(int(end_s), len(payload) - 1)
+            header = (
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"Content-Range: bytes {start}-{end}/{len(payload)}\r\n"
+                f"Content-Length: {end - start + 1}\r\n\r\n".encode()
+            )
+            try:
+                conn.sendall(header)
+            except OSError:
+                return
+            release.wait(timeout=10.0)
+            return
+        with lock:
+            single_hits[0] += 1
+        body = corrupt if serve_corrupt[0] else payload
+        conn.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+
+    port, _accepted, close = _stalling_tcp_server(serve)
+    monkeypatch.setattr(r2, "_CANCEL_POLL_INTERVAL", 0.05)
+    monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
+    try:
+        capsys.readouterr()
+        with pytest.raises(TimeoutError), r2.time_budget(0.25):
+            r2.download_public_object(
+                f"http://127.0.0.1:{port}/hermes-releases",
+                key,
+                tmp_path / "budget" / "out.dmg",
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+                ranged=True,
+            )
+        assert single_hits[0] == 0
+        assert "falling back to single-stream GET" not in capsys.readouterr().err
+
+        cancel = threading.Event()
+
+        def timeout_while_cancelling(*_args, **_kwargs):
+            cancel.set()
+            raise TimeoutError("The read operation timed out")
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(r2_multipart, "download_file", timeout_while_cancelling)
+            token = r2._ACTIVE_CANCELS.set((cancel,))
+            try:
+                with pytest.raises(r2._DownloadCancelled):
+                    r2.download_public_object(
+                        f"http://127.0.0.1:{port}/hermes-releases",
+                        key,
+                        tmp_path / "cancelled" / "out.dmg",
+                        expected_size=len(payload),
+                        expected_sha256=digest,
+                        part_size=1024,
+                        ranged=True,
+                    )
+            finally:
+                r2._ACTIVE_CANCELS.reset(token)
+        assert single_hits[0] == 0
+        assert "falling back to single-stream GET" not in capsys.readouterr().err
+
+        serve_corrupt[0] = True
+        real_download_file = r2_multipart.download_file
+        monkeypatch.setattr(
+            r2_multipart,
+            "download_file",
+            lambda *a, **kw: real_download_file(*a, part_idle_timeout=0.15, **kw),
+        )
+        guarded = tmp_path / "guarded" / "out.dmg"
+        guarded.parent.mkdir()
+        guarded.write_bytes(b"keep verified")
+        with pytest.raises(ValueError, match="checksum mismatch"):
+            r2.download_public_object(
+                f"http://127.0.0.1:{port}/hermes-releases",
+                key,
+                guarded,
+                expected_size=len(payload),
+                expected_sha256=digest,
+                part_size=1024,
+                ranged=True,
+            )
+        assert single_hits[0] == 3
+        assert guarded.read_bytes() == b"keep verified"
+        assert list(guarded.parent.iterdir()) == [guarded]
+    finally:
+        close()

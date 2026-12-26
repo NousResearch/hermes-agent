@@ -23,7 +23,7 @@ import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
   Activity,
@@ -72,6 +72,7 @@ import {
 import { completeFlow, recordAction } from '@/store/desktop-metrics'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
+import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 import { $dismissedAutoProjectIds, $pinnedSessionIds, filterVisibleProjects } from '@/store/layout'
 import { openPetGenerate } from '@/store/pet-generate'
@@ -98,6 +99,7 @@ import { luminance } from '@/themes/color'
 import { type ThemeMode, useTheme } from '@/themes/context'
 import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 
+import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
@@ -121,8 +123,9 @@ import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
-import { usePaletteContributions } from './contrib'
+import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
+import { interfaceModePaletteRow } from './interface-mode-rows'
 import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
@@ -225,6 +228,33 @@ interface PalettePage {
   groups: PaletteGroup[]
   placeholder: string
   title: string
+}
+
+/** The Commands group: the verb-led interface-mode row first, then every registry contribution. */
+function commandPaletteGroup(
+  interfaceMode: InterfaceMode,
+  t: Translations,
+  contributedItems: readonly PaletteContributionRow[]
+): PaletteGroup {
+  return {
+    heading: t.commandCenter.commands,
+    items: [
+      interfaceModePaletteRow(interfaceMode, t),
+      ...contributedItems.map(item => ({
+        action: item.action,
+        // Read on open and after every selecting row, so a row that reports state can't show the
+        // state it just left.
+        detail: item.detail?.(),
+        detailVariant: item.detailVariant,
+        icon: item.icon ?? Zap,
+        id: item.key,
+        keepOpen: item.keepOpen,
+        keywords: item.keywords,
+        label: item.label,
+        run: item.run
+      }))
+    ]
+  }
 }
 
 interface SessionEntry {
@@ -668,13 +698,22 @@ export function useEnsurePaletteProjects(): void {
   }, [])
 }
 
+/** The palette's live inputs that outlast a selecting row: the mode row reads the mode, and a
+ *  reopened page reads the stashed page/seed. */
+function usePaletteInputs() {
+  return {
+    interfaceMode: useStore($interfaceMode),
+    pendingPage: useStore($commandPalettePage),
+    pendingSeed: useStore($commandPaletteSeed)
+  }
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
   const connections = useConnectionsPaletteTerms(portal)
-  const pendingPage = useStore($commandPalettePage)
-  const pendingSeed = useStore($commandPaletteSeed)
+  const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
   const bindings = useStore($bindings)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
@@ -786,7 +825,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  // Archived-only pages also backfill active pins; those belong in Pinned, not Archived chats.
+  const archivedSessions = useMemo(
+    () => (archivedQuery.data?.sessions ?? []).filter(session => session.archived).map(toSessionEntry),
+    [archivedQuery.data]
+  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -899,7 +942,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         },
         ...filterVisibleProjects(projectTree, dismissedAutoProjects).map(project => ({
           comboHint: 'mod+enter',
-          icon: codiconIcon(project.icon || (project.isNoProject ? 'home' : 'folder-library')),
+          icon: codiconIcon(drawableProjectIcon(project.icon) ?? (project.isNoProject ? 'home' : 'folder-library')),
           id: `project-${project.id}`,
           keywords: ['project', 'workspace', 'go to', project.label, ...(project.path ? [project.path] : [])],
           label: project.label,
@@ -1010,28 +1053,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         ]
       },
       projectGroup,
-      // Registry-contributed rows (core features + plugins) — one group,
-      // omitted while nothing contributes.
-      ...(contributedItems.length > 0
-        ? [
-            {
-              heading: cc.commands,
-              items: contributedItems.map(item => ({
-                action: item.action,
-                // Read on mount and after every select (the deps below), so a
-                // row that reports state can't show the state it just left.
-                detail: item.detail?.(),
-                detailVariant: item.detailVariant,
-                icon: item.icon ?? Zap,
-                id: item.key,
-                keepOpen: item.keepOpen,
-                keywords: item.keywords,
-                label: item.label,
-                run: item.run
-              }))
-            }
-          ]
-        : []),
+      commandPaletteGroup(interfaceMode, t, contributedItems),
       {
         heading: cc.commandCenter,
         items: [
@@ -1175,6 +1197,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     contributedItems,
     dismissedAutoProjects,
     go,
+    interfaceMode,
     locale,
     portal,
     projectTree,

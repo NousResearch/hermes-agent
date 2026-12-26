@@ -44,6 +44,16 @@ def test_save_keeps_the_next_keys_comment(tmp_path, removed, doc):
     assert yaml.safe_load(text) == state
 
 
+def test_save_splits_only_divergent_aliases(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("first: &items [a, b]\nsecond: *items\nthird: *items\n", encoding="utf-8")
+    desired = {"first": ["a", "c"], "second": ["a", "b"], "third": ["a", "c"]}
+    atomic_roundtrip_yaml_save(path, desired)
+    saved = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert saved == desired
+    assert saved["first"] is saved["third"]
+
+
 def _last_line(node) -> int:
     """0-based line of the last data entry inside a non-empty round-trip collection."""
     if isinstance(node, dict):

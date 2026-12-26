@@ -90,9 +90,9 @@ def owner_is_sessions_only(home: Path, expected_pid: int | None = None) -> bool:
     return False
 
 
-SESSIONS_ONLY_FIRE_ERROR = ("this gateway serves sessions only (the dashboard started it) and runs no "
-                            "scheduled jobs; start the full gateway to run them")
+SESSIONS_ONLY_FIRE_ERROR = ("this gateway serves sessions only (started on demand for the dashboard or a "
+                            "one-shot chat) and runs no scheduled jobs; start the full gateway to run them")
 
 SESSIONS_ONLY_RECONCILE_ERROR = (
-    "this gateway serves sessions only (the dashboard started it); to run messaging platforms and scheduled "
-    "jobs, start the full gateway: `hermes gateway run`, or `hermes gateway install` to run it as a service")
+    "this gateway serves sessions only (started on demand for the dashboard or a one-shot chat); to run "
+    "messaging platforms and scheduled jobs, start the full gateway: `hermes gateway run`, or `hermes gateway install` to run it as a service")

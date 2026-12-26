@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 
 from hermes_cli import cloud_agents
 from hermes_cli.cloud_agents import machines
+from hermes_cli.cloud_agents.passes import actor_of
 from hermes_cli.cloud_agents.portal import CloudAgentsError
 from hermes_cli.cloud_agents.self_id import own_identity
 from hermes_cli.web_models import CloudAgentTokenRequest, CloudMachinesRefresh
@@ -68,12 +69,13 @@ async def connect_cloud_agent(agent_id: str, request: Request, account: Optional
 
 
 @router.post("/api/cloud/agents/{agent_id}/token")
-async def mint_cloud_agent_token(agent_id: str, response: Response, account: Optional[str] = None,
+async def mint_cloud_agent_token(agent_id: str, request: Request, response: Response, account: Optional[str] = None,
                                  body: Optional[CloudAgentTokenRequest] = None):
     """A machine pass (agent-audience token) for the install account, from the relay's pass cache:
     repeat calls reuse one portal mint until ~60 s before it expires, except the pass the body names
     as ``rejectedToken`` (the machine answered 401 to it), which is re-minted. Never HTTP-cached."""
     response.headers.update(_NO_STORE)
     rejected = (body.rejectedToken if body else None) or ""
+    actor = actor_of(getattr(request.state, "session", None))
     return await _cloud(lambda: cloud_agents.mint_agent_token(
-        cloud_agents.checked_agent_id(agent_id), account, rejected), headers=_NO_STORE)
+        cloud_agents.checked_agent_id(agent_id), account, rejected, actor), headers=_NO_STORE)

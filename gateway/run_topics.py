@@ -14,7 +14,7 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional, Tuple
 
-from agent.compaction_display import project_compaction_message_for_display
+from agent.compaction.compaction_display import project_compaction_message_for_display
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import _prefix_within_utf16_limit, utf16_len
@@ -47,6 +47,13 @@ def _collapse_title(title: str) -> str:
     return re.sub(r"\s+", " ", str(title or "")).strip() or t("gateway.topic.default_title")
 
 
+async def telegram_dm_io(operation, source: SessionSource):
+    """Skip the worker hop entirely for traffic outside Telegram DM topic mode."""
+    if not GatewayTopicThreadsMixin._is_telegram_dm(source):
+        return None
+    return await asyncio.to_thread(operation, source)
+
+
 class GatewayTopicThreadsMixin:
     """Telegram forum-topic and Discord auto-thread binding/rename methods for GatewayRunner."""
 
@@ -67,7 +74,7 @@ class GatewayTopicThreadsMixin:
 
     @staticmethod
     def _is_telegram_dm(source: SessionSource) -> bool:
-        return source.platform == Platform.TELEGRAM and source.chat_type == "dm"
+        return getattr(source, "platform", None) == Platform.TELEGRAM and getattr(source, "chat_type", None) == "dm"
 
     def _telegram_topic_mode_enabled(self, source: SessionSource) -> bool:
         """Return whether Telegram DM topic mode is active for this chat."""

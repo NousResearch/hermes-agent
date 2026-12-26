@@ -1,5 +1,8 @@
 """Author classification and fresh membership checks for owner-held durable native inputs."""
 import asyncio
+from typing import Any, Callable
+
+from plugins.platforms.discord.adapter_config_readers import _read_dm_role_auth_guild
 
 
 def is_automated_message(message) -> bool:
@@ -11,6 +14,34 @@ def is_automated_message(message) -> bool:
 
 
 class DiscordAuthorizationMixin:
+    _client: Any
+    _guild_member_has_role: Callable[..., bool]
+
+    def _role_grants(self, user_id: str, author=None, *, guild=None, is_dm: bool = False) -> bool:
+        """True only when a DISCORD_ALLOWED_ROLES role admits this actor; this is what an event's
+        ``role_authorized`` means. A user-ID or pairing admit is not a role grant: the gateway
+        re-checks those against its live allowlist. Role checks are scoped to ``guild``; a DM
+        counts only through ``discord.dm_role_auth_guild``. Callers have refreshed the live gate
+        (``_is_allowed_user`` or the slash gate), so one check sees one policy."""
+        allowed_roles = getattr(self, "_allowed_role_ids", set())
+        if not allowed_roles:
+            return False
+        # DM path: roles need explicit opt-in via ``discord.dm_role_auth_guild`` (else cross-guild leakage).
+        if is_dm or guild is None:
+            dm_guild_id = _read_dm_role_auth_guild()
+            if dm_guild_id is None or self._client is None:
+                return False
+            dm_guild = self._client.get_guild(dm_guild_id)
+            return dm_guild is not None and self._guild_member_has_role(dm_guild, user_id, allowed_roles)
+        # Guild path: scoped to THIS guild. 1) Prefer the passed Member (correct guild by construction).
+        direct_roles = getattr(author, "roles", None) if author is not None else None
+        author_guild = getattr(author, "guild", None)
+        if direct_roles and (author_guild is None or author_guild.id == guild.id):
+            if any(getattr(r, "id", None) in allowed_roles for r in direct_roles):
+                return True
+        # 2) Fallback: resolve Member in this guild only — NEVER scan other mutual guilds.
+        return self._guild_member_has_role(guild, user_id, allowed_roles)
+
     async def reauthorize_native_roles(self, source):
         from plugins.platforms.discord.adapter import _read_dm_role_auth_guild
         from gateway.config import Platform, PlatformConfig, load_gateway_config

@@ -47,7 +47,7 @@ async function setup() {
   state.directory = await mkdtemp(path.join(os.tmpdir(), 'hud-modifier-settings-'))
   const summon = vi.fn()
   const frame = { url: 'http://127.0.0.1:5174/?win=hud#/' }
-  const wc = Object.assign(new EventEmitter(), { mainFrame: frame, send: vi.fn() })
+  const wc = Object.assign(new EventEmitter(), { isDestroyed: () => false, mainFrame: frame, send: vi.fn() })
   const win = { webContents: wc, isDestroyed: () => false }
   state.windows.push(win)
   const event = { sender: wc, senderFrame: frame }

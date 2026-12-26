@@ -60,7 +60,9 @@ test('stable and canary use their own native build-time quads', () => {
     const canary = msix.appIdentity(desktop, 'canary.20260829T010203Z-v0.27.1')
     assert.equal(stable.version, '2026.5761.123.0')
     assert.equal(canary.version, '26.829.1.203')
-    assert.equal(canary.fileVersion, '0.27.1+canary.20260829T010203Z')
+    assert.equal(canary.fileVersion, '0.27.1_canary.20260829T010203Z')
+    assert.equal(msix.artifactFileVersion('0.27.1+canary.20260829T010203Z'), '0.27.1_canary.20260829T010203Z')
+    assert.equal(msix.artifactFileVersion('0.27.1'), '0.27.1')
   } finally {
     fs.rmSync(desktop, { recursive: true, force: true })
   }

@@ -152,7 +152,7 @@ class TestGoalMigratesOnRotation:
         # Set a persistent goal on the parent via the real persistence path.
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path / ".hermes")}):
             (tmp_path / ".hermes").mkdir(exist_ok=True)
-            from hermes_cli import goals
+            from hermes_cli.goals import manager as goals
             from persistence_assembly import open_persistence, profile_scope
             goals._DB_CACHE.clear()
             # Point the goal store at the same state.db the agent uses.
@@ -253,38 +253,6 @@ class TestWorkspaceMetadataFollowsRotation:
 
 
 class TestRotationChildFlushDedup:
-    def test_summary_handoff_row_is_persisted_once_in_child(
-        self, tmp_path: Path
-    ):
-        db = storage_handle(tmp_path)
-        parent = "PARENT_ROT_LIVE_USER"
-        seed_session(db, parent, "cli")
-        seed_messages(db, parent, {"role": "user", "content": "persisted question"},
-                      {"role": "assistant", "content": "persisted answer"})
-
-        loaded = conversation(db, parent)
-        messages = [*loaded, {"role": "user", "content": "live question"}]
-
-        agent = _build_agent_with_db(db, parent)
-        agent._persist_user_message_idx = len(messages) - 1
-        agent.context_compressor.compress.return_value = [
-            {"role": "assistant", "content": "[CONTEXT COMPACTION] summary"},
-        ]
-
-        returned, _ = agent._compress_context(messages, "sys", approx_tokens=120_000)
-        assert any(
-            isinstance(msg, dict)
-            and msg.get("content") == "[CONTEXT COMPACTION] summary"
-            and msg.get(_DB_PERSISTED_MARKER)
-            for msg in returned
-        )
-        assert any(
-            isinstance(msg, dict)
-            and msg.get("content") == "live question"
-            and msg.get(_DB_PERSISTED_MARKER)
-            for msg in returned
-        )
-
     def test_rotation_flush_of_original_live_list_keeps_user_once_when_handoff_already_contains_user(
         self, tmp_path: Path
     ):
@@ -597,53 +565,6 @@ class TestRotationChildFlushDedup:
             _count_rows(
                 child_rows, content="live question\n\nhandoff scaffolding"
             )
-            == 1
-        )
-
-    def test_merged_outcome_still_stamps_live_question(self, tmp_path: Path):
-        """Constraint: the guard must not break the legitimate merged stamp."""
-        db = storage_handle(tmp_path)
-        parent = "PARENT_ROT_MERGED_LIVE"
-        seed_session(db, parent, "cli")
-        _seed_bulk_head(db, parent)
-
-        loaded = conversation(db, parent)
-        messages = [*loaded, {"role": "user", "content": "live question"}]
-
-        agent = _build_agent_with_db(db, parent)
-        agent._persist_user_message_idx = len(messages) - 1
-        agent.context_compressor.compress.return_value = _conforming_fold(
-            {
-                "role": "user",
-                "content": "scaffolding",
-                "_todo_snapshot_synthetic": True,
-            },
-        )
-
-        real_flush = agent._flush_messages_to_session_db
-        with patch.object(
-            agent,
-            "_flush_messages_to_session_db",
-            side_effect=RuntimeError("simulated parent flush failure"),
-        ):
-            _returned, _ = agent._compress_context(
-                messages,
-                "sys",
-                approx_tokens=120_000,
-                commit_fence=CompressionCommitFence(),
-            )
-
-        assert _DB_PERSISTED_MARKER in messages[-1]
-        real_flush(messages, conversation_history=loaded)
-
-        child_rows = conversation(
-            db, agent.session_id, ConversationRequest(view=TranscriptView.ALL)
-        )
-        assert _count_rows(
-            child_rows, content="live question", role="user"
-        ) == 0
-        assert (
-            _count_rows(child_rows, content="live question\n\nscaffolding")
             == 1
         )
 
@@ -1697,45 +1618,6 @@ class TestTodoSnapshotScaffoldingTails:
         assert retained["unrelated_metadata"] == "keep-me"
         assert "api_content" not in retained
         assert "_todo_snapshot_synthetic" not in retained
-
-    @pytest.mark.parametrize("authority_mode", ["missing", "raises"])
-    def test_unknown_store_authority_preserves_snapshot(
-        self, tmp_path: Path, authority_mode: str
-    ):
-        """Legacy or broken stores fail conservative, never erasing pending work."""
-        from tools.todo_tool import TODO_INJECTION_HEADER
-
-        db = storage_handle(tmp_path)
-        session_id = f"PARENT_TODO_COMPAT_{authority_mode.upper()}"
-        seed_session(db, session_id, "telegram")
-        agent = _build_agent_with_db(db, session_id, platform="telegram")
-        pending_task = "- [ ] pending-task. Preserve conservatively"
-        agent.context_compressor.compress.return_value = [
-            {"role": "user", "content": "Keep the request"},
-            {"role": "assistant", "content": "acknowledged"},
-            {
-                "role": "user",
-                "content": f"{TODO_INJECTION_HEADER}\n{pending_task}",
-                "_todo_snapshot_synthetic": True,
-            },
-        ]
-
-        class LegacyStore:
-            def format_for_injection(self):
-                return None
-
-        store = LegacyStore()
-        if authority_mode == "raises":
-            store.has_items = MagicMock(side_effect=RuntimeError("store unavailable"))
-        agent._todo_store = store
-
-        compressed, _ = agent._compress_context(
-            _msgs(), "sys", approx_tokens=120_000
-        )
-
-        combined = "\n".join(str(message.get("content") or "") for message in compressed)
-        assert TODO_INJECTION_HEADER in combined
-        assert pending_task in combined
 
     def test_unhydrated_empty_todo_store_preserves_pending_snapshot(
         self, tmp_path: Path

@@ -294,6 +294,7 @@ test('§5 exchange posts exactly the contract literals with the current portal a
     refreshToken: '',
     expiresAt: 1_900,
     provider: 'hermes-cloud-agent',
+    machinePassSource: 'portal',
     userId: 'agt_1'
   })
   expect(posts).toEqual([
@@ -380,12 +381,6 @@ test('§5 exchange: invalid_target is access lost immediately, with no refresh o
   expect(error).toMatchObject({ cloudAgentAccessLost: true })
   expect(String(error.message)).toMatch(/no longer have access/i)
   expect(bodies).toHaveLength(1)
-})
-
-test('§5 exchange without a portal session is a needsCloudLogin error', async () => {
-  const { session } = makeSession({})
-
-  await expect(session.exchangeForAgent('agt_1')).rejects.toMatchObject({ needsCloudLogin: true })
 })
 
 test('logout clears the stored portal token set', async () => {

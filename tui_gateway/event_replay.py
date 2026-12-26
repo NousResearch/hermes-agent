@@ -59,13 +59,6 @@ def replay_epoch() -> str:
     return _REPLAY_EPOCH
 
 
-def _freeze_params(params: dict) -> bytes:
-    """Serialize one replay snapshot before the caller can mutate its object graph."""
-    return json.dumps(params, ensure_ascii=False, separators=(",", ":")).encode(
-        "utf-8", errors="surrogatepass"
-    )
-
-
 def _thaw_params(payload: bytes, seq: int) -> dict:
     """Rebuild a client event object and restore the server-owned sequence number."""
     event = json.loads(payload.decode("utf-8", errors="surrogatepass"))
@@ -73,21 +66,33 @@ def _thaw_params(payload: bytes, seq: int) -> dict:
     return event
 
 
-def _stamp_event(obj: dict) -> None:
-    """Stamp one outgoing event frame (mutates obj in place) and record a frozen snapshot."""
+def _stamp_event(obj: dict, *, replay_key: str | None = None) -> str | None:
+    """Stamp in place and return the wire line for a standard event notification.
+
+    An authority indexes by a private key, never by the public session id on the wire.
+    """
     if obj.get("method") != "event":
         return
     params = obj.get("params")
     if not isinstance(params, dict):
         return
-    sid = params.get("session_id") or ""
+    sid = replay_key or params.get("session_id") or ""
     if not sid:
         # Session-less global events (skin.changed etc.) are re-fetchable via their own RPCs.
         return
     # Freeze OUTSIDE the lock (same rule as transport.write) so one large payload cannot stall
     # other threads' frames. The server-owned seq is restored when replaying, so the snapshot can
     # be serialized before sequence assignment without retaining the mutable params dict.
-    payload = _freeze_params(params)
+    params.pop("seq", None)
+    frozen = json.dumps(params, ensure_ascii=False, separators=(",", ":"))
+    _record_event(sid, params, frozen.encode("utf-8", errors="surrogatepass"))
+    if len(obj) == 3 and obj.get("jsonrpc") == "2.0":
+        # Only the fixed envelope and the server-assigned integer are outside the encoder.
+        return '{"jsonrpc":"2.0","method":"event","params":' + frozen[:-1] + ',"seq":' + str(params["seq"]) + '}}'
+    return None
+
+
+def _record_event(sid: str, params: dict, payload: bytes) -> None:
     size = len(payload)
     with _replay_lock:
         global _replay_total_bytes

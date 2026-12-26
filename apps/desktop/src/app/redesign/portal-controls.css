@@ -817,6 +817,23 @@
     :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll) {
     margin-block-start: var(--portal-chat-bar-height);
   }
+
+  /* A detail page's breadcrumb moves up into that 48px band, where it sat before the scroller moved
+     down, so the H1 keeps the list pages' y. `fixed` is what leaves the scroller's clip while the
+     scroller stays the page hero's containing block (page-hero.css); the auto inline offsets keep it on
+     the H1's edge. The column starts in the window's leading half, so half the window less the - □ ×
+     cluster never reaches the buttons. RTL starts under them, so its breadcrumb stays in the flow. */
+  :root[data-shell='portal'][data-window-controls-end]:not([dir='rtl'])
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .page-stage[data-scrolls])
+    .portal-page-breadcrumb {
+    position: fixed;
+    inset-block-start: calc(
+      var(--portal-workspace-inset-top) + 1px + var(--portal-chat-bar-height) - var(--portal-breadcrumb-line) -
+        var(--portal-breadcrumb-gap)
+    );
+    max-inline-size: calc(50vw - var(--window-controls-right, 0px));
+  }
 }
 
 /* ── Touch (DESIGN.md › Responsive) ───────────────────────────────────────────

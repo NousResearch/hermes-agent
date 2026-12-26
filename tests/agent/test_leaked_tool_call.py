@@ -279,6 +279,7 @@ def test_typed_thinking_blocks_are_still_scanned(loop_agent):
 
     # List content carries its thinking as typed blocks that the reply scan can't read.
     msg = _mock_assistant_msg(content=[{"type": "thinking", "thinking": LEAKED_REASONING}])
+    loop_agent._leaked_toolcall_retries, loop_agent._leaked_toolcall_warned = 0, False  # set at turn start
     assert _reprompt_leaked_tool_call(loop_agent, msg, "stop", []) is True
 
 

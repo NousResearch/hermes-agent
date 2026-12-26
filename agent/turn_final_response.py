@@ -248,10 +248,10 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     the normal path, loudly. ``length`` stops keep the continuation path (markup cut mid-call), and
     ``tool_calls`` finishes keep the dropped-call retry and its budget."""
     if (
-        str(getattr(agent, "api_mode", "") or "chat_completions").strip().lower() != "chat_completions"
+        (agent.api_mode or "chat_completions").strip().lower() != "chat_completions"
         or assistant_message.tool_calls
         or finish_reason in ("length", "tool_calls")
-        or not getattr(agent, "valid_tool_names", None)
+        or not agent.valid_tool_names
     ):
         return False
     visible = agent._strip_think_blocks(assistant_message.content or "").strip()
@@ -262,14 +262,14 @@ def _reprompt_leaked_tool_call(agent: Any, assistant_message: Any, finish_reason
     if found is None:
         return False
     where, leak = found
-    retries = getattr(agent, "_leaked_toolcall_retries", 0)
+    retries = agent._leaked_toolcall_retries
     if retries >= _LEAKED_TOOLCALL_MAX_RETRIES:
         logger.warning(
             "Model left a %s as text in the %s again after %d re-prompts — NOT executed; ending "
             "the turn on the normal path (format=%s complete=%s model=%s provider=%s)",
             leak.label, where, retries, leak.fmt, leak.complete, agent.model, agent.provider,
         )
-        if not getattr(agent, "_leaked_toolcall_warned", False):  # once per turn, not per later reply
+        if not agent._leaked_toolcall_warned:  # once per turn, not per later reply
             agent._leaked_toolcall_warned = True
             agent._emit_diagnostic_status(
                 f"⚠ Model wrote a {leak.label} as text instead of calling it — not executed"

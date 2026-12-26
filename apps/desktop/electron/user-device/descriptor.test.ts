@@ -6,12 +6,15 @@ function host(overrides: Partial<DescriptorHost>): DescriptorHost {
   return {
     appVersion: '1.2.3',
     arch: 'x64',
+    cores: 8,
+    cpuModel: 'Test CPU',
     env: {},
     exists: () => false,
     findOnPath: () => null,
     hermesToolsDirs: [],
     home: '/home/me',
     hostname: 'box',
+    memoryBytes: 32 * 2 ** 30,
     platform: 'linux',
     readText: () => '',
     readdir: () => [],
@@ -109,6 +112,49 @@ describe('detectDeviceFacts', () => {
     )
 
     expect(facts.descriptor.os_version).toBe('macOS 15.2')
+  })
+})
+
+describe('hardware', () => {
+  const smi = (memory: string) =>
+    host({ findOnPath: name => (name === 'nvidia-smi' ? '/usr/bin/nvidia-smi' : null), run: () => `NVIDIA X, ${memory}\n` })
+
+  it('reads each Windows adapter with its own memory and skips virtual ones', () => {
+    const key = String.raw`HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}`
+    const rows = (name: string, type: string, values: string[]) =>
+      values.map((value, i) => `\r\n${key}\\000${i}\r\n    ${name}    ${type}    ${value}\r\n`).join('')
+
+    const facts = detectDeviceFacts(
+      host({
+        platform: 'win32',
+        run: (_file, args) =>
+          args.includes('DriverDesc')
+            ? rows('DriverDesc', 'REG_SZ', ['NVIDIA GeForce RTX 4090', 'AMD Radeon(TM) Graphics', 'Remote Display'])
+            : rows('HardwareInformation.qwMemorySize', 'REG_QWORD', ['0x5ff400000', '0x80000000'])
+      }),
+      'd'
+    )
+
+    expect(facts.descriptor.hardware).toEqual({
+      cores: 8,
+      cpu: 'Test CPU',
+      gpus: ['NVIDIA GeForce RTX 4090 (24 GB)', 'AMD Radeon(TM) Graphics (2 GB)'],
+      memory_gb: 32
+    })
+  })
+
+  it('says when a GPU shares the machine memory, and still offers the computer when nothing can be read', () => {
+    const gpus = (from: DescriptorHost) => detectDeviceFacts(from, 'd').descriptor.hardware?.gpus
+    const fails = () => {
+      throw new Error('no such tool')
+    }
+
+    expect(gpus(smi('24564'))).toEqual(['NVIDIA X (24 GB)'])
+    expect(gpus(smi('[N/A]'))).toEqual(['NVIDIA X (shared memory)'])
+    expect(gpus(host({ arch: 'arm64', cpuModel: 'Apple M4', platform: 'darwin' }))).toEqual([
+      'Apple M4 GPU (shared memory)'
+    ])
+    expect(gpus(host({ findOnPath: () => 'x', platform: 'linux', readdir: fails, run: fails }))).toEqual([])
   })
 })
 

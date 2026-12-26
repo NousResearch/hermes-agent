@@ -175,6 +175,14 @@ export interface QuarantinedRegistryEntry {
   entry: unknown
 }
 
+/** What the renderer may see of them: the raw entries can carry token envelopes and stay in the file (#94246). */
+export const quarantineNotices = (quarantined: QuarantinedRegistryEntry[] = []): { label: string; reason: string }[] =>
+  quarantined.map(q => {
+    const label = (q?.entry as null | undefined | { label?: unknown })?.label
+
+    return { label: typeof label === 'string' ? label : '', reason: String(q?.reason || 'unknown') }
+  })
+
 /** Upper bound on preserved quarantine entries so a pathological file cannot
  * grow the registry without limit. Oldest-first within one load pass. */
 export const REGISTRY_QUARANTINE_CAP = 20

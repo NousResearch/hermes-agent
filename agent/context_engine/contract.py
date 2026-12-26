@@ -15,10 +15,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Optional, TypeAlias
+from typing import TYPE_CHECKING, Any, Optional, TypeAlias
 
-from agent.compaction.compression_marker import elide_middle
+from agent.compaction.stubs import elide_middle
 from agent.redact import redact_sensitive_text
+
+if TYPE_CHECKING:
+    from agent.compaction.session import CompactionSession
 
 
 MEMORY_CONTEXT_MAX_CHARS = 6_000
@@ -342,6 +345,30 @@ class ContextEngine(ABC):
 
     def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn."""
+
+    # Host-owned: the session behind ``compaction_session``, built on first read.
+    _compaction_session: "CompactionSession | None" = None
+
+    @property
+    def compaction_session(self) -> "CompactionSession":
+        """Host-owned ``CompactionSession`` for this engine: its window follows ``context_length`` and
+        ``threshold_tokens`` (``agent.compaction.session_host.engine_policy``); the host reads it for
+        provider-stated window clamping and resets it at session boundaries. Engines need not touch it."""
+        from agent.compaction.session import CompactionSession
+        from agent.compaction.session_host import engine_policy
+
+        policy = engine_policy(self)
+        session = self._compaction_session
+        if session is None:
+            session = self._compaction_session = CompactionSession(policy)
+        else:
+            session.rebase(policy)
+        return session
+
+    def reset_compaction_session(self) -> None:
+        """Host-called at a session boundary: clear the ``compaction_session`` latches and window clamp."""
+        if self._compaction_session is not None:
+            self._compaction_session.reset()
 
     def discard_pending_compaction_verdict(self) -> None:
         """Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or

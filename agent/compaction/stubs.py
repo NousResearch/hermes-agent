@@ -1,11 +1,19 @@
-"""The proactive tool-result prune: deterministic passes plus the in-place row commit (#124102).
+"""Tool-result stubs: elision markers, one-line tool summaries, the proactive prune and its call sites.
 
-Split out of :mod:`agent.context_compressor` (FILE_LINES ratchet): the prune is a self-contained
-reclamation feature. The origin module keeps the ``ContextCompressor`` class; this sibling owns
-``prune_tool_results_only`` and its in-place commit helper, plus the pre-compression pressure pass over the
-protected tail and the head/tail excerpt it gives a tool round the model has not read yet (#137105). Log name parity with the origin
-module, and every origin-module symbol is read through ``_cc()`` at call time so tests that patch
-``agent.context_compressor.X`` stay effective.
+One module owns every way compaction shortens a tool result without an LLM:
+
+- **Elision markers** — the model-visible, non-imitable ``⟪HERMES-CONTEXT-COMPRESSION: …⟫`` marker,
+  its matchers, and ``elide`` / ``elide_middle``, which every model-visible renderer truncates through.
+- **One-line summaries** — ``_summarize_tool_result`` and the per-tool renderers that turn a historical
+  call + result into a ``[tool] …`` stub, plus the ``[SKILL_PRUNED: …]`` ghost-skill marker.
+- **The proactive prune** — ``ProactivePruneMixin`` (deterministic passes plus the in-place row commit,
+  #124102), the pressure pass over the protected tail and the unread head/tail excerpt (#137105).
+- **Prune call sites** — after a tool round, at turn start on a cold cache, on a route change, and the
+  idle-chat offload.
+
+Origin-module (``agent.context_compressor``) symbols are read through ``_cc()`` at call time: it avoids
+the import cycle and keeps tests that patch ``agent.context_compressor.X`` effective. Nothing here imports
+``agent.conversation_loop`` at module level (cycle).
 """
 
 from __future__ import annotations
@@ -13,13 +21,103 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
+from functools import cache
 from typing import Any, Callable, Optional
 
-from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
-from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
-from tools.results import ARCHIVE_POINTER_SEP, GUARDRAIL_REFUSAL_KEY, has_archive_pointer
+from agent.compaction.context_compressor_tail import is_demoted_stub, without_skill_safety_rule
 
+# The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
+# platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
+# the prompt-cache clock, the V4A patch parser, persistence vocabulary) are imported at call time:
+# importing ``elide`` must not pull in the prune's runtime.
+
+# Log name parity with the origin module (the prune's commit/skip lines have always logged there).
 logger = logging.getLogger("agent.context_compressor")
+
+# ------------------------------------------------------------------------------------------------
+# Elision marker (model-visible; see #83714, #121548)
+# ------------------------------------------------------------------------------------------------
+
+# #83714 — this text lands inside the model's OWN replayed tool call, so it must not read like
+# something the model would write itself: the bare "...[truncated]" it replaced was imitated into
+# new calls and written to disk. Non-prose delimiters, an explicit "not original content"
+# disclaimer, and per-instance counts keep a copied marker visibly wrong; the counts also make a
+# verbatim copy stale, which is why the marker must never be re-applied.
+_COMPRESSION_MARKER_PREFIX = "⟪HERMES-CONTEXT-COMPRESSION:"
+_COMPRESSION_MARKER_TEMPLATE = (
+    _COMPRESSION_MARKER_PREFIX
+    + " {omitted:,} of {total:,} chars omitted here by Hermes's context compressor. "
+    "This is NOT part of the original tool call and must never be reproduced in new "
+    "output — always write full, untruncated content.⟫"
+)
+
+# A rendered omitted/total count inside a minted marker.
+_MARKER_COUNT_RE = r"\d[\d,]*"
+
+# Full rendered first sentence of a minted marker; renderer tests assert this shape
+# (the dispatch guard uses _COMPRESSION_MARKER_ARTIFACT_RE below).
+_COMPRESSION_MARKER_RE = re.compile(
+    re.escape(_COMPRESSION_MARKER_TEMPLATE.split(". ", 1)[0] + ".")
+    .replace(re.escape("{omitted:,}"), _MARKER_COUNT_RE)
+    .replace(re.escape("{total:,}"), _MARKER_COUNT_RE)
+)
+
+# A marker cut by a later boundary may never reach the fixed sentence above. The
+# dispatch guard therefore recognizes a minted marker as soon as its first numeric
+# count is present. Requiring that rendered count keeps the bare prefix/template
+# editable in source and documentation.
+_COMPRESSION_MARKER_ARTIFACT_RE = re.compile(
+    re.escape(_COMPRESSION_MARKER_PREFIX) + r"\s+" + _MARKER_COUNT_RE
+)
+
+# #121548 — every OTHER model-visible elision (turn text, summaries, skill bodies, diagnostics)
+# mints the args marker's first sentence only (so the dispatch-boundary artifact
+# matcher catches a copy from any renderer) and fits small caps like clarify's 199.
+_ELISION_MARKER_TEMPLATE = _COMPRESSION_MARKER_TEMPLATE.split(". ", 1)[0] + ".⟫"
+
+
+def _elision_marker(omitted: int, total: int) -> str:
+    """Render the non-imitable elision marker with per-instance byte counts."""
+    return _ELISION_MARKER_TEMPLATE.format(omitted=omitted, total=total)
+
+
+# Widest marker for any text under ~1 TB: callers with a small leftover budget skip the item
+# when the budget cannot hold the marker plus content, instead of emitting a marker-only line.
+ELISION_MARKER_MAX_LEN = len(_elision_marker(omitted=10**12 - 1, total=10**12 - 1))
+
+
+def elide(text: str, limit: int) -> str:
+    """Cap ``text`` at ``limit`` chars, marking the elision with ``_elision_marker``.
+
+    Every model-visible renderer must truncate through here (#121548). ``text`` is
+    returned unchanged when it already fits. Otherwise the result is ``head + marker``
+    with accurate omitted/total counts and never exceeds ``limit`` (sized against the
+    widest rendering the counts can take), unless ``limit`` cannot hold the marker at
+    all, in which case the marker alone is returned.
+    """
+    if len(text) <= limit:
+        return text
+    total = len(text)
+    head_len = limit - len(_elision_marker(omitted=total, total=total))
+    if head_len <= 0:
+        return _elision_marker(omitted=total, total=total)
+    kept = text[:head_len].rstrip()
+    return kept + _elision_marker(omitted=total - len(kept), total=total)
+
+
+def elide_middle(text: str, head: int, tail: int) -> str:
+    """Keep ``head`` chars from the start and ``tail`` from the end, eliding the middle."""
+    if len(text) <= head + tail:
+        return text
+    marker = _elision_marker(omitted=len(text) - head - tail, total=len(text))
+    return text[:head] + marker + text[len(text) - tail:]
+
+
+# ------------------------------------------------------------------------------------------------
+# Proactive tool-result prune: outcome parsing, stub renderers, the prune mixin
+# ------------------------------------------------------------------------------------------------
+
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 _EFFECT_UNKNOWN = "effect unknown; check before repeating"
@@ -75,6 +173,8 @@ def _unwrapped(content: str) -> str:
 
 def is_outcome_stub(content: str) -> bool:
     """Recognize our short verdicts even when the backend omitted an archive pointer."""
+    from tools.results import ARCHIVE_POINTER_SEP
+
     content = content.partition(ARCHIVE_POINTER_SEP)[0]
     return content.startswith("[") and "] " in content and len(content) < 400 and (
         content.endswith((" FAILED", ", not run", " INTERRUPTED, did not complete", _EFFECT_UNKNOWN))
@@ -166,11 +266,11 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     budget = configured if isinstance(configured, int) and configured > 0 else 8000
     if size <= budget:
         return
+    from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
+
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
-    from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
-
     # A full unread stub per call can itself overflow a wide parallel round.
     # Keep both ends even at the expense of the target when markers alone won't fit.
     share = budget // len(tools)
@@ -213,7 +313,11 @@ _LOOP_APPENDED_OPENERS = tuple(
 
 
 # Every key an executor refusal can carry. A tool that ran adds its own (``bytes_written``, ``output``), so its text is not believed.
-_EXECUTOR_REFUSAL_KEYS = frozenset({"error", "message", "argument_paths", "guardrail", GUARDRAIL_REFUSAL_KEY, "executed"})
+@cache
+def _executor_refusal_keys() -> frozenset[str]:
+    from tools.results import GUARDRAIL_REFUSAL_KEY
+
+    return frozenset({"error", "message", "argument_paths", "guardrail", GUARDRAIL_REFUSAL_KEY, "executed"})
 
 
 def _is_native_refusal(tool_name: str, body: Any) -> bool:
@@ -221,7 +325,7 @@ def _is_native_refusal(tool_name: str, body: Any) -> bool:
     text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
     if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
         return False
-    if body.get("executed") is False and set(body) <= _EXECUTOR_REFUSAL_KEYS:
+    if body.get("executed") is False and set(body) <= _executor_refusal_keys():
         return True
     if error.startswith("BLOCKED"):
         if set(body) == {"error"}:  # policy, plugin, or write guard
@@ -406,6 +510,9 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
     unread excerpt, or a ``[``-led stub naming its archived original; a JSON envelope merely quoting a
     pointer is still parsed) keeps its own generated summary: re-summarizing it turned "did not run" into
     "ran ... -> exit ?". Only that summary line is kept, never the excerpt of output after it."""
+    from agent.message_metadata import is_unread_excerpt
+    from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+
     cc = _cc()
     content = msg.get("content")
     if isinstance(content, str) and (
@@ -560,6 +667,9 @@ class ProactivePruneMixin:
         if session_db and session_id:
             _cc_ = _cc()
             from persistence.core.errors import HeldRowRewritten
+            from persistence.workers.vocabulary import (
+                PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY,
+            )
             model_config_patch = {PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: next_rearm_tokens,
                                   PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: cold_credit}
             StaleHeldHistory = _cc_.StaleHeldHistory
@@ -684,6 +794,8 @@ class ProactivePruneMixin:
         not read yet, so a one-line stub makes it answer blind or re-run the call (#137105). A row the
         excerpt cannot shrink (an image payload, a body barely past the excerpt size) takes the ordinary
         demotion instead: an unread round over the hard share must still give way."""
+        from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
+
         cc = _cc()
         msg = result[idx]
         if is_unread_excerpt(msg):
@@ -772,3 +884,468 @@ class ProactivePruneMixin:
             getattr(self, "context_length", 0) or 0, getattr(self, "max_tokens", None))
         hard_share = int(input_window * cc.TAIL_MAX_CONTEXT_FRACTION)
         return pending if sum(cc._estimate_msg_budget_tokens(messages[i]) for i in pending) <= hard_share else range(0)
+
+
+# ------------------------------------------------------------------------------------------------
+# One-line tool-result summaries and the [SKILL_PRUNED: ...] ghost-skill marker
+# ------------------------------------------------------------------------------------------------
+
+_PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
+# Shared floor; the clarify summary cap must stay strictly BELOW it so a preserved
+# user answer is never re-summarized away on a later prune pass.
+_PRUNE_MIN_CHARS = 200
+
+# Ghost-skill defense: the ONE canonical prune marker; emit sites and presence
+# checks must use the same string so they cannot drift.
+SKILL_PRUNED_MARKER_PREFIX = "[SKILL_PRUNED:"
+_MAX_PRUNED_SKILL_MARKERS = 20
+
+
+def _skill_pruned_marker(skill_name: str) -> str:
+    """Return the canonical prune marker for *skill_name* (shared by emit and check sites)."""
+    return (
+        f"{SKILL_PRUNED_MARKER_PREFIX} content lost in compression; "
+        f"reload with skill_view(name='{skill_name}')]"
+    )
+
+
+_SKILL_PRUNED_MARKER_RE = re.compile(
+    re.escape(SKILL_PRUNED_MARKER_PREFIX) + r"[^\]]*?reload with skill_view\(name='([^']+)'\)",
+)
+
+
+def _extract_pruned_skill_names(text: str) -> list[str]:
+    """Return skill names referenced by prune markers in *text*, in order."""
+    return list(dict.fromkeys(m.group(1) for m in _SKILL_PRUNED_MARKER_RE.finditer(text or "")))
+
+
+def _is_summary_stub(content: str) -> bool:
+    """True for a ``[tool] ... (N chars)`` summary or a lean-tail demotion stub."""
+    s = without_skill_safety_rule(content)
+    return is_outcome_stub(s) or is_demoted_stub(s) or (
+        s.startswith("[") and len(s) < 400 and (" chars)" in s or " chars result)" in s)
+    )
+
+
+def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
+    """A string tool body the prune may still shorten: not empty, not already a placeholder or stub."""
+    return (
+        isinstance(content, str) and len(content) > min_prune_chars and content != _PRUNED_TOOL_PLACEHOLDER
+        and not content.startswith(("[Duplicate tool output", "[screenshot removed")) and not _is_summary_stub(content)
+    )
+
+
+def _is_protected_skill_row(tool_name: str, tool_args: str, protected_skills: Optional[set[str]]) -> bool:
+    """A skill_view result whose skill (lower-cased) is in ``protected_skills``; None protects nothing."""
+    return bool(protected_skills) and tool_name == "skill_view" and isinstance(
+        skill := _json_dict(tool_args).get("name", ""), str) and bool(skill) and skill.lower() in protected_skills
+
+
+def _skill_view_failed(content: Any) -> bool:
+    """True for a ``skill_view`` that loaded nothing: the raw failure payload or its ``[skill_view] … FAILED`` stub."""
+    if not isinstance(content, str):
+        return False
+    return bool(_result_failure_suffix(content) or unfinished_outcome("skill_view", content)) or (
+        content.startswith("[skill_view] ") and (is_outcome_stub(content) or " FAILED" in content.split(" (", 1)[0])
+    )
+
+
+def _str_arg(args: dict, key: str, default: str = "") -> str:
+    """Coerce a parsed tool arg to ``str`` (models emit non-string values)."""
+    val = args.get(key, default)
+    return val if isinstance(val, str) else default if val is None else str(val)
+
+
+def _summarize_tool_result(
+    tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None,
+) -> str:
+    """1-line summary of a tool call + result. Never raises: a malformed historical call must not crash-loop compression."""
+    try:
+        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content, disposition)
+    except Exception as exc:
+        logger.debug("Tool-result summary failed for %s: %s", tool_name, exc)
+        _len = len(tool_content) if isinstance(tool_content, str) else 0
+        return f"[{tool_name}] ({_len:,} chars result)"
+
+
+def _sum_terminal(name, args, content, content_len, line_count):
+    return terminal_stub(args, content, line_count)
+
+
+def _sum_write_file(name, args, content, content_len, line_count):
+    if failed := _result_failure_suffix(content):
+        return f"[write_file] {args.get('path', '?')}{failed}"
+    written_lines = _str_arg(args, "content").count("\n") + 1 if args.get("content") else "?"
+    return f"[write_file] wrote to {args.get('path', '?')} ({written_lines} lines)"
+
+
+def _sum_search_files(name, args, content, content_len, line_count):
+    return search_stub(args, content)
+
+
+def _sum_browser(name, args, content, content_len, line_count):
+    url, ref = args.get("url", ""), args.get("ref", "")
+    detail = f" {url}" if url else (f" ref={ref}" if ref else "")
+    return f"[{name}]{detail} ({content_len:,} chars)" + _result_failure_suffix(content)
+
+
+def _sum_web_extract(name, args, content, content_len, line_count):
+    urls = args.get("urls", [])
+    first = urls[0] if isinstance(urls, list) and urls else "?"
+    if isinstance(first, dict):
+        first = first.get("url") or first.get("href") or "?"
+    elif not isinstance(first, str):
+        first = "?"
+    if isinstance(urls, list) and len(urls) > 1:
+        first += f" (+{len(urls) - 1} more)"
+    return f"[web_extract] {first} ({content_len:,} chars)" + _result_failure_suffix(content)
+
+
+def _sum_delegate_task(name, args, content, content_len, line_count):
+    return delegate_stub(args, content, content_len)
+
+
+def _sum_execute_code(name, args, content, content_len, line_count):
+    code_str = _str_arg(args, "code")
+    code_preview = code_str[:60].replace("\n", " ") + ("..." if len(code_str) > 60 else "")
+    return f"[execute_code] `{code_preview}` ({line_count} lines output)"
+
+
+def _sum_skill_view(name, args, content, content_len, line_count):
+    skill = args.get("name", "?")
+    failed = _result_failure_suffix(content) or (" FAILED" if _skill_view_failed(content) else "")
+    keep = SKILL_PRUNED_MARKER_PREFIX in content if _is_summary_stub(content) else not failed
+    marker = " " + _skill_pruned_marker(str(skill)) if skill != "?" and keep else ""
+    return f"[skill_view] name={skill}{failed} ({content_len:,} chars)" + marker
+
+
+_CLARIFY_NON_RESPONSE_PREFIXES = (
+    "The user did not provide a response",
+    "[user did not respond",
+    "[clarify prompt could not be delivered",
+    "[oneshot mode:",
+)
+_CLARIFY_NON_RESPONSE_TEXTS = (
+    "The user cancelled. Use your best judgement to proceed.",
+)
+
+_CLARIFY_QUOTED_TEXT = r"(?:'[^'\\]*(?:\\.[^'\\]*)*'|\"[^\"\\]*(?:\\.[^\"\\]*)*\")"
+_CLARIFY_HEADLESS_NOTICE = re.compile(
+    r"\[(?:oneshot mode: no user available\. |"
+    rf"single-query mode: no user available to answer {_CLARIFY_QUOTED_TEXT}\. )"
+    r"(?:Make the most reasonable assumption you can and continue\.|"
+    rf"Pick the best (?:option|subset) from \[{_CLARIFY_QUOTED_TEXT}"
+    rf"(?:,\s*{_CLARIFY_QUOTED_TEXT})*\] using your own judgment and continue\.)\]",
+    re.DOTALL,
+)
+
+
+def _is_clarify_non_response(item) -> bool:
+    if not isinstance(item, str):
+        return False
+    text = item.strip()
+    return (
+        text in _CLARIFY_NON_RESPONSE_TEXTS
+        or text.startswith(_CLARIFY_NON_RESPONSE_PREFIXES)
+        or _CLARIFY_HEADLESS_NOTICE.fullmatch(text) is not None
+    )
+
+
+def _filter_legacy_clarify_answers(values):
+    """Remove complete notices, including contiguous comma-normalized fragments."""
+    answers = []
+    index = 0
+    while index < len(values):
+        item = values[index]
+        if isinstance(item, str) and item.strip().startswith((
+            "[oneshot mode: no user available.",
+            "[single-query mode: no user available to answer ",
+        )):
+            text = ""
+            notice_end = None
+            for end in range(index, len(values)):
+                if not isinstance(values[end], str):
+                    break
+                text += ("," if end > index else "") + values[end].strip()
+                if _CLARIFY_HEADLESS_NOTICE.fullmatch(text):
+                    notice_end = end
+                    break
+            if notice_end is not None:
+                index = notice_end + 1
+                continue
+        if not _is_clarify_non_response(item):
+            answers.append(item)
+        index += 1
+    return answers
+
+
+def _sum_clarify(name, args, content, content_len, line_count):
+    response_prefix = "[clarify] user responded: "
+    max_summary_chars = _PRUNE_MIN_CHARS - 1
+    payload = _json_dict(content)
+    responses = payload.get("responses")
+    if not isinstance(responses, list) and "user_response" in payload:
+        responses = [payload]
+    answers: list = []
+    for entry in responses if isinstance(responses, list) else ():
+        if isinstance(entry, dict) and (
+            entry.get("status") == "answered"
+            or ("status" not in entry and "user_response" in entry)
+        ):
+            value = entry.get("user_response")
+            values = value if isinstance(value, list) else [value]
+            if "status" not in entry:
+                values = _filter_legacy_clarify_answers(values)
+            answers.extend(values)
+    answers = [answer for answer in answers if isinstance(answer, str) and answer]
+    if not answers:
+        return "[clarify] asked user a question"
+    serialized = json.dumps(
+        answers[0] if len(answers) == 1 else answers, ensure_ascii=False,
+    ).encode("utf-8", errors="backslashreplace")
+    return elide(response_prefix + serialized.decode("utf-8"), max_summary_chars)
+
+
+def _sum_skill_manage(name, args, content, content_len, line_count):
+    ops = args.get("operations")
+    if isinstance(ops, list) and ops:
+        rendered = []
+        for op in ops:
+            if not isinstance(op, dict):
+                continue
+            action = _str_arg(op, "action", "?")
+            op_name = _str_arg(op, "name", "?")
+            rendered.append(f"{action} {op_name}")
+        summary = f"[skill_manage] {'; '.join(rendered[:3])}"
+        if len(ops) > 3:
+            summary += f" (+{len(ops) - 3} more)"
+    else:
+        action = _str_arg(args, "action", "?")
+        op_name = _str_arg(args, "name", "?")
+        summary = f"[skill_manage] {action} {op_name}"
+    return f"{summary}{_result_failure_suffix(content)} ({content_len:,} chars)"
+
+
+def _sum_skills_list(name, args, content, content_len, line_count):
+    category = _str_arg(args, "category")
+    scope = f" category={category}" if category else ""
+    payload = _json_dict(content)
+    count = payload.get("count")
+    listed = f" {count} skills" if isinstance(count, int) else ""
+    return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
+
+
+def _sum_cronjob_manage(name, args, content, content_len, line_count):
+    """``[cronjob] <action>``, plus the outcome of the run it triggered."""
+    stub = f"[cronjob] {args.get('action', '?')}"
+    payload = _json_dict(content)
+    suffix = _payload_failure_suffix(payload)
+    if not suffix:
+        job = payload.get("job")
+        job = job if isinstance(job, dict) else {}
+        error, skipped = job.get("execution_error"), job.get("execution_skipped")
+        if error is not None or (skipped is None and job.get("execution_success") is False):
+            suffix = _failure_suffix(error)
+        elif skipped is not None:
+            suffix = _failure_suffix(skipped, "SKIPPED")
+    return stub + suffix
+
+
+def _sum_process_manage(name, args, content, content_len, line_count):
+    """``[process] <action> session=<id>``, plus how the process itself ended."""
+    stub = f"[process] {args.get('action', '?')} session={args.get('session_id', '?')}"
+    payload = _json_dict(content)
+    suffix = _payload_failure_suffix(payload)
+    if not suffix:
+        exit_code = payload.get("exit_code")
+        if (
+            isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0
+            and payload.get("completion_reason") != "killed"
+        ):
+            suffix = _failure_suffix(f"exit code {exit_code}")
+    return stub + suffix
+
+
+def _patch_shape(args: dict) -> Any:
+    from tools.builtin.files.v4a import patch_shape
+
+    return patch_shape(args)
+
+
+def _sum_template(template: str, **defaults):
+    """Summarizer formatting ``template`` from parsed args plus ``content_len`` and outcome."""
+    def summarize(name, args, content, content_len, line_count):
+        return (
+            template.format_map({**defaults, **args, "content_len": content_len})
+            + _result_failure_suffix(content)
+        )
+    return summarize
+
+
+_TOOL_RESULT_SUMMARIZERS = {
+    "terminal": _sum_terminal,
+    "read_file": _sum_template("[read_file] read {path} from line {offset} ({content_len:,} chars)", path="?", offset=1),
+    "write_file": _sum_write_file,
+    "search_files": _sum_search_files,
+    "patch": lambda name, args, *rest, _sum=_sum_template("[patch] {shape} in {path} ({content_len:,} chars result)", path="?"):
+        _sum(name, {**args, "shape": getattr(_patch_shape(args), "value", "replace")}, *rest),
+    **dict.fromkeys(
+        ("browser_navigate", "browser_click", "browser_snapshot", "browser_type", "browser_scroll", "browser_vision"),
+        _sum_browser,
+    ),
+    "web_search": _sum_template("[web_search] query='{query}' ({content_len:,} chars result)", query="?"),
+    "web_extract": _sum_web_extract,
+    "delegate_task": _sum_delegate_task,
+    "execute_code": _sum_execute_code,
+    "skill_view": _sum_skill_view,
+    "skills_list": _sum_skills_list,
+    "skill_manage": _sum_skill_manage,
+    "vision_analyze": lambda name, args, content, content_len, line_count: (
+        f"[vision_analyze] '{_str_arg(args, 'question')[:50]}' ({content_len:,} chars)"
+        + _result_failure_suffix(content)
+    ),
+    "memory": _sum_template("[memory] {action} on {target}", action="?", target="?"),
+    "todo_list": lambda *a: "[todo] updated task list",
+    "clarify": _sum_clarify,
+    "text_to_speech": _sum_template("[text_to_speech] generated audio ({content_len:,} chars)"),
+    "cronjob_manage": _sum_cronjob_manage,
+    "process_manage": _sum_process_manage,
+}
+
+
+def _summarize_refused_tool_result(
+    tool_name: str, args: dict, content: str, disposition: str | None = None,
+) -> str | None:
+    """Preserve non-completion and no-retry instructions before any tool-specific success summary."""
+    payload = _result_dict(content)
+    status = payload.get("status")
+    error = payload.get("error") if isinstance(payload.get("error"), str) else ""
+    if not error and content.lstrip().startswith("BLOCKED"):
+        error = content.strip()
+    if status == "pending_approval":
+        outcome = "awaiting the user's approval, not run"
+    elif error and (status == "blocked" or error.lstrip().startswith("BLOCKED")):
+        outcome = "BLOCKED, not run"
+        if "NOT consented" in error:
+            outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
+    elif (outcome := unfinished_outcome(tool_name, content, disposition)) is None:
+        return None
+    target = _str_arg(args, "command") or _str_arg(args, "path")
+    if not target and not outcome.startswith(("BLOCKED", "awaiting")):
+        target = stub_arguments(args).strip()
+    target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
+    return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
+
+
+def _summarize_tool_result_unguarded(
+    tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None,
+) -> str:
+    """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
+    args = _json_dict(tool_args)
+    content = without_loop_text(tool_name, tool_content or "")
+    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
+        return refused
+    content_len = len(content)
+    output_text = tool_output_text(tool_name, content)
+    line_count = output_text.count("\n") + 1 if output_text.strip() else 0
+    summarizer = _TOOL_RESULT_SUMMARIZERS.get(tool_name)
+    if summarizer is not None:
+        return summarizer(tool_name, args, content, content_len, line_count)
+    first_arg = stub_arguments(args)
+    return f"[{tool_name}]{first_arg} ({content_len:,} chars result)" + _result_failure_suffix(content)
+
+
+# ------------------------------------------------------------------------------------------------
+# Prune call sites: post-tool round, cold turn start, route change, idle offload
+# ------------------------------------------------------------------------------------------------
+
+def run_proactive_prune(
+    agent: Any, messages: list[dict[str, Any]], current_tokens: int, effective_task_id: Any,
+) -> list[dict[str, Any]]:
+    """Run the post-tool prune helper once (same gates, suppression accounting and commit contract);
+    the read dedup resets on a commit. Returns the list the loop continues with."""
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
+
+    return _proactive_tool_result_prune(agent, agent.context_compressor, messages, current_tokens,
+                                        effective_task_id=effective_task_id)
+
+
+def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
+    """Turn-start prune, only on an already-expired provider cache (the rewrite then costs no cache break).
+
+    Runs on the history BEFORE this turn's user row and only while that row (and everything after it) is
+    still unwritten: the commit then cannot touch it, so the turn-start persist and ``api_content`` stamp
+    handle it exactly as on an unpruned turn. A row the TUI/Desktop already wrote at submit is skipped: the
+    commit would clone it under a new id while the live dict keeps the old ``_row_id``. The prune replaces
+    bodies in place and never drops rows, so ``current_turn_user_idx`` stays valid.
+    """
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    idx = out.current_turn_user_idx
+    _DB_PERSISTED_MARKER = _cc()._DB_PERSISTED_MARKER
+    if (out.compressed or out.blocked or not agent.compression_enabled
+            or not isinstance(idx, int) or not 0 < idx < len(out.messages)
+            or any(isinstance(m, dict) and (m.get("_row_id") or m.get(_DB_PERSISTED_MARKER))
+                   for m in out.messages[idx:])
+            or not prompt_cache_is_cold(agent)):
+        return
+    from agent import turn_context as _tc
+
+    prefix = out.messages[:idx]
+    tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
+    pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
+    if pruned is not prefix and len(pruned) == len(prefix):
+        out.messages = pruned + out.messages[idx:]
+
+
+@dataclass
+class RouteOffloadVerdict:
+    action: str
+    messages: Any
+
+
+def route_change_offload(
+    agent: Any, *, messages: Any, current_turn_user_idx: Any, active_system_prompt: Any, effective_task_id: Any,
+) -> RouteOffloadVerdict:
+    """Before every request: the cold offload on a route that has not answered this prefix yet.
+
+    A fallback switches provider/model inside the turn and its restart never reaches the turn-start prune,
+    so without this the new route's first request writes all the old tool output and marks it warm. Only
+    ``route_changed`` counts here (an expiry is the turn-start job). The running turn is never shortened
+    (``turn_start``), so this is safe on any iteration. Each clock event is checked once per route: a retry
+    on the same route before a response does not redo the estimate, and a commit makes the window
+    ``compacted`` so the next iteration stands down."""
+    from agent.prompt_cache_clock import _display_route, cache_window
+
+    window = cache_window(agent)
+    if window is None or window.reason != "route_changed" or not agent.compression_enabled:
+        return RouteOffloadVerdict("fallthrough", messages)
+    seen = (getattr(agent, "_prompt_cache_clock", None), _display_route(agent))
+    previous = getattr(agent, "_route_offload_checked", None)
+    if previous is not None and previous[0] is seen[0] and previous[1] == seen[1]:
+        return RouteOffloadVerdict("fallthrough", messages)
+    agent._route_offload_checked = seen
+    from agent import turn_context as _tc
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
+
+    tokens = _tc._preflight_request_tokens(agent, messages, active_system_prompt or "")
+    pruned = _proactive_tool_result_prune(agent, agent.context_compressor, messages, tokens,
+                                          turn_start=current_turn_user_idx, effective_task_id=effective_task_id)
+    return RouteOffloadVerdict("fallthrough", pruned)
+
+
+def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: Any = None) -> list[dict[str, Any]]:
+    """Step 3's offload on an idle chat whose cache is over (``PromptCacheWarmer.claim_edge`` answered
+    ``"offload"``):
+    the same cold prune a return after expiry runs (byte-exact archive + pointer, protected tail, the
+    16k reclaim gate), run by the surface that owns the chat so it is already small when the person comes
+    back. Returns the history to keep (the input object when nothing committed)."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    if not messages or not agent.compression_enabled or not prompt_cache_is_cold(agent):
+        return messages
+    from agent.compaction.conversation_compression_manual import estimate_request_tokens
+
+    pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
+                                 task_id or getattr(agent, "session_id", None) or "default")
+    return pruned if pruned is not messages and len(pruned) == len(messages) else messages

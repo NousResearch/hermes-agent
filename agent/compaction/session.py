@@ -5,7 +5,11 @@
 overflow errors go to ``on_overflow``, ``/compress`` asks ``manual_check``, and every admitted pass
 runs through ``run``, which drives either the default compressor or a plugin ``ContextEngine``
 behind the same ``EngineAdapter`` and folds the outcome back into the latches. ``reset`` returns
-the session to a clean slate at ``/new`` or any other session boundary.
+the session to a clean slate at ``/new`` or any other session boundary; ``rebase`` adopts a window
+the host re-resolved (model switch, adopted provider limit) without touching the latches.
+
+A host whose latches live in a durable store (the default compressor) assigns ``guard_snapshot``
+from that store before asking, and persists any ``new_*`` mutation the returned decision carries.
 
 The module is pure apart from the engine call: clocks are passed in, nothing is persisted, and
 the heavy compressor modules load only when ``ContextEngineAdapter`` actually wraps one.
@@ -185,7 +189,10 @@ class CompactionSession:
 
     # -- admission ---------------------------------------------------------------------------
 
-    def _evaluate(self, trigger: Trigger, *, now_monotonic: float, now_wall: float) -> GuardDecision:
+    def evaluate_guard(self, trigger: Trigger, *, now_monotonic: float, now_wall: float) -> GuardDecision:
+        """Evaluate the latches for *trigger* (no threshold): ``OVERFLOW`` skips the elective
+        cooldown and rapid-refill pause, every other class honours them. Any probation or recovery
+        mutation the decision carries is applied to ``guard_snapshot`` before returning."""
         decision = evaluate_local(
             self.guard_snapshot,
             now_monotonic=now_monotonic,
@@ -200,14 +207,18 @@ class CompactionSession:
         self.guard_snapshot = snap
         return decision
 
-    def before_request(self, request_tokens: int, *, now_monotonic: float, now_wall: float) -> GuardDecision:
-        """Should this request be compacted first? Elective: every latch applies."""
+    def before_request(
+        self, request_tokens: int, *, now_monotonic: float, now_wall: float, trigger: Trigger = Trigger.PRE_API,
+    ) -> GuardDecision:
+        """Should this request be compacted first? Threshold, then the latches for *trigger*:
+        elective (``PRE_API``) honours every latch; the re-check after a provider overflow
+        (``OVERFLOW``) bypasses the elective cooldown, never the breaker or structural backoff."""
         self.last_prompt_tokens = max(0, request_tokens)
         if not self.policy.enabled:
             return _DISABLED
         if request_tokens < self.policy.threshold:
             return _BELOW_THRESHOLD
-        return self._evaluate(Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall)
+        return self.evaluate_guard(trigger, now_monotonic=now_monotonic, now_wall=now_wall)
 
     def on_overflow(
         self, error_message: str, request_tokens: int, *, now_monotonic: float, now_wall: float,
@@ -220,7 +231,7 @@ class CompactionSession:
             self.policy = _clamp_policy(self.policy, stated)
         if not self.policy.enabled:  # compression.enabled: false forbids overflow recovery too
             return self.policy, _DISABLED
-        return self.policy, self._evaluate(Trigger.OVERFLOW, now_monotonic=now_monotonic, now_wall=now_wall)
+        return self.policy, self.evaluate_guard(Trigger.OVERFLOW, now_monotonic=now_monotonic, now_wall=now_wall)
 
     def manual_check(self, message_count: int, *, min_messages: int = MANUAL_MIN_MESSAGES) -> GuardDecision:
         """``/compress``: the user's explicit ask clears every automatic latch and is refused only
@@ -323,6 +334,15 @@ class CompactionSession:
         )
 
     # -- boundary ----------------------------------------------------------------------------
+
+    def rebase(self, policy: CompactionPolicy) -> None:
+        """The host re-resolved the window (model switch, adopted provider limit): make *policy* the
+        baseline ``reset`` returns to. A no-op when it is already the baseline, so a stated-window
+        clamp the host has not adopted yet survives; latches and counters are untouched."""
+        if policy == self._initial_policy:
+            return
+        self._initial_policy = policy
+        self.policy = policy
 
     def reset(self) -> None:
         """Forget everything this session learned: latches, counters, and any stated window."""

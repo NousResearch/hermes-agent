@@ -194,6 +194,22 @@ Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn.
 ContextEngine.on_session_end(session_id: str, messages: list[dict[str, Any]]) -> None
 ```
 
+### ContextEngine.compaction_session [#context-engine-compaction-session]
+
+Host-owned `CompactionSession` for this engine: its window follows `context_length` and `threshold_tokens` (`agent.compaction.session_host.engine_policy`); the host reads it for provider-stated window clamping and resets it at session boundaries. Engines need not touch it.
+
+```python
+ContextEngine.compaction_session: CompactionSession
+```
+
+### ContextEngine.reset_compaction_session [#context-engine-reset-compaction-session]
+
+Host-called at a session boundary: clear the `compaction_session` latches and window clamp.
+
+```python
+ContextEngine.reset_compaction_session() -> None
+```
+
 ### ContextEngine.discard_pending_compaction_verdict [#context-engine-discard-pending-compaction-verdict]
 
 Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or provider change, session reset): the pending verdict (`awaiting_real_usage_after_compression`) goes.

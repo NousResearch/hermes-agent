@@ -240,7 +240,9 @@ export function useSelectModelFamily({
       controller.applyPreset(
         {
           effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
-          ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
+          // A sibling selection already encoded speed in the model ID. Applying
+          // a normal tier here would clear the family's remembered fast choice.
+          ...(!variantFast && controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
         },
         { model: family.id, provider: provider.slug },
         pickToken

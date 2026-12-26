@@ -1121,6 +1121,34 @@ describe('the catalog renders per-model pricing', () => {
 })
 
 describe('row speed chip gating', () => {
+  it('previews an inactive fast sibling and keeps it selected across repeated picks', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          capabilities: { 'claude-sonnet-5': { fast: false, reasoning: true } },
+          models: ['claude-sonnet-5', 'claude-sonnet-5-fast'],
+          name: 'Anthropic',
+          slug: 'anthropic'
+        }
+      ]
+    })
+
+    const preset = { fast: true }
+    const applyPreset = vi.fn((patch: Partial<typeof preset>) => {
+      Object.assign(preset, patch)
+    })
+    const select = renderMenu({}, { applyPreset, presetFor: () => preset })
+    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
+    expect(row.textContent).toContain('Fast')
+
+    for (const count of [1, 2]) {
+      fireEvent.click(row)
+      await waitFor(() => expect(applyPreset).toHaveBeenCalledTimes(count))
+      expect(select.mock.calls[count - 1][0]).toBe('claude-sonnet-5-fast')
+      expect(preset.fast).toBe(true)
+    }
+  })
+
   it('never labels a fast-only or -fast variant row as Ultrafast when serviceTier is ultrafast', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [

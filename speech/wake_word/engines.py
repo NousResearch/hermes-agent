@@ -111,11 +111,11 @@ class _OpenWakeWordEngine(_Engine):
             self._model = OpenWakeWord.from_builtin(builtin)
         else:
             path = os.path.expanduser(model_ref)
-            self._refuse_unloadable(path, [m.value for m in Model])
+            self._refuse_unloadable(path)
             self._model = OpenWakeWord.from_model(path)
         self._labels = [self._model.id]
 
-    def _refuse_unloadable(self, path: str, builtin_names: list[str]) -> None:
+    def _refuse_unloadable(self, path: str) -> None:
         """Raise when TFLite cannot load ``path``. pyopen-wakeword never checks the NULL model
         TFLite returns for a missing or damaged file, and using it segfaults the whole process."""
         lib = self._features.lib
@@ -126,8 +126,8 @@ class _OpenWakeWordEngine(_Engine):
         self._features.close()
         problem = "is not a valid .tflite model" if os.path.exists(path) else "was not found"
         raise ValueError(
-            f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model to the full path of a "
-            f".tflite model, to hey_hermes, or to a built-in name ({', '.join(builtin_names)}).")
+            f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model "
+            "to the full path of a .tflite file, or to hey_hermes.")
 
     def process(self, frame) -> bool:
         # frame is a 1-D int16 ndarray; the features pipeline consumes int16

@@ -88,12 +88,18 @@ def test_an_empty_alias_whose_anchor_is_core_does_not_rebuild_a_healthy_generati
     assert sorted(_recorded(legacy_tree)) == ["all", "telegram"]
 
 
-def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree):
+def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree, monkeypatch):
     """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop python-olm."""
     import tomllib
     from pathlib import Path
 
     import pm
+    from pm import extras as extras_mod
+
+    # pm caches the gates it read from whichever pyproject asked first; on a host where
+    # [matrix-e2ee]'s gate excludes it (darwin), a cached linux gate silently drops the carry this
+    # test is about. Let the fixture's own pyproject decide.
+    monkeypatch.setattr(extras_mod, "_PLATFORM_GATES", None)
 
     real = tomllib.loads((Path(__file__).resolve().parents[2] / "pyproject.toml").read_text(encoding="utf-8-sig"))
     matrix = {name: real["project"]["optional-dependencies"][name] for name in ("matrix", "matrix-e2ee")}

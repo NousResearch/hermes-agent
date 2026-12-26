@@ -172,6 +172,48 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+_PLATFORM_LABELS = {'api_server': 'api'}
+
+
+def _nonlocal_owner_detail(source, shown):
+    """Where a refused write actually runs: a messaging chat, or a non-chat session."""
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
+    platform = getattr(getattr(source, 'platform', None), 'value', None)
+    label = _PLATFORM_LABELS.get(platform, platform)
+    if platform and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        where = f'the {label} chat that owns this session'
+    elif label:
+        where = f'the {label} session'
+    else:
+        where = 'the session that owns this conversation'
+    return f'{shown} runs in {where}, not from this viewer'
+
+
+def refuse_unless_local_command(runner, source, *, command='', label=None):
+    """Refuse a write on a nonlocal route, or fail closed when the source is not local.
+
+    ``authorize_local_source`` answers True for this runtime's local sessions, False for a
+    LOCAL source naming a profile this runtime does not serve, and None for messaging and
+    other nonlocal routes. A missing source, or a LOCAL source on a runtime with no
+    authorities, fails closed. Callers admit reviewed reads before reaching this helper.
+    """
+    verdict = authorize_local_source(runner, source)
+    if verdict is True:
+        return
+    if (verdict is False or source is None
+            or getattr(source, 'platform', None) == Platform.LOCAL):
+        raise AuthorityRefusal('permission_denied')
+    if label:
+        shown = label
+    elif (command := (command or '').strip()):
+        shown = command if command.split()[0].startswith('/') else f'/{command}'
+    else:
+        shown = 'This command'
+    raise AuthorityRefusal(
+        'unsupported_command', field='session_source',
+        detail=_nonlocal_owner_detail(source, shown))
+
+
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot

@@ -464,6 +464,91 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 
 
+def _read_command_write_form(canonical, arg, verdict):
+    """A write subcommand of a command whose bare form is a reviewed read (``/usage reset``)."""
+    return verdict == 'refused' and canonical in _READ_COMMANDS and bool(arg.strip())
+
+
+def _interactive_skill(name):
+    """The interactive skill key for *name*, else None. Unknown names stay unknown."""
+    from agent.skill_commands import get_interactive_skill_commands, resolve_slash_key
+    return resolve_slash_key(name, get_interactive_skill_commands())
+
+
+@contextmanager
+def _skill_lookup_workspace(authority, session_id, live):
+    """Bind the session cwd so trusted project skills resolve, including after a handoff."""
+    from gateway.session_policy import policy_for_source
+    if policy_for_source(authority.runner, live.source) is not None:
+        with _session_workspace(authority.runner, live.source):
+            yield
+        return
+    cwd = None
+    try:
+        from gateway.session_persistence import authority_persistence
+        policy = authority_persistence(authority).bindings.receipt(session_id).policy
+        cwd = policy.get('cwd') if isinstance(policy, dict) else getattr(policy, 'cwd', None)
+    except (AuthorityRefusal, KeyError, TypeError, AttributeError):
+        cwd = None
+    if not isinstance(cwd, str) or not cwd:
+        yield
+        return
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    token = set_session_cwd(cwd)
+    try:
+        yield
+    finally:
+        reset_session_cwd(token)
+
+
+def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
+    """Authorize the session source, then refuse unsupported or nonlocal writes.
+
+    Wrong-profile LOCAL fails closed first. History mounts stay read-only. Globally refused
+    and unknown commands keep their own hints. A real write or interactive skill on a
+    messaging-owned session names the owning chat; a write form names only its subcommand.
+    """
+    from gateway.config import Platform
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_history_mount import is_history_mount, read_only
+    from gateway.session_local import authorize_local_source, refuse_unless_local_command
+    local = authorize_local_source(connection.authority.runner, live.source)
+    if local is False:
+        raise AuthorityRefusal('permission_denied')
+    if is_history_mount(live):
+        raise read_only()  # no policy or agent to run even a read command against
+    if live.source is None or (live.source.platform == Platform.LOCAL and local is not True):
+        raise AuthorityRefusal('permission_denied')
+    write_form = _read_command_write_form(canonical, arg, verdict)
+    if local is True or (verdict == 'refused' and not write_form):
+        _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+        if local is True:
+            return
+    if local is None and definition is None and runner_command is None:
+        with (_profile_runtime_scope(Path(connection.authority.profile_id)),
+              _skill_lookup_workspace(connection.authority, ref.session_id, live)):
+            skill = _interactive_skill(canonical)
+        if skill is None:
+            raise AuthorityRefusal('unsupported_command')
+        refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
+        return
+    if local is None and verdict != 'read' and (
+            write_form or verdict == 'control' or definition is not None or runner_command is not None):
+        refuse_unless_local_command(
+            connection.authority.runner, live.source,
+            command=_nonlocal_command_label(canonical, arg, write_form))
+
+
+def _nonlocal_command_label(canonical, arg, write_form):
+    """Name a refused write: the subcommand only for a bounded write-form token."""
+    if not write_form:
+        return canonical
+    word = _first_word(arg)
+    if not word or word.startswith('-') or len(word) > 32:
+        return canonical
+    return f'{canonical} {word}'
+
+
 def _notice_only(name):
     """The rename line for a retired name (no quick alias may claim it), else None."""
     from hermes_cli.commands import retired_command_notice
@@ -545,13 +630,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
-    from gateway.session_history_mount import is_history_mount, read_only
-    if is_history_mount(live):
-        raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import authorize_local_source
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.

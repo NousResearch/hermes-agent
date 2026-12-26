@@ -1,0 +1,15 @@
+name: ateve-search
+repo: https://github.com/zoe-ateve/hermes-ateve-search
+sha: 08fa114d91a4161a1d8d6752b63363a836879c88
+description: Ateve web search provider for Hermes (keyless MCP default, optional API key)
+maintainer: zoe-ateve
+tier: community
+category: web
+requires_hermes: ">=1.0.6"
+version: "0.2.0"
+docs_url: https://github.com/zoe-ateve/hermes-ateve-search#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

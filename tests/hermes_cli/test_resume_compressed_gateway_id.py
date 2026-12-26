@@ -130,7 +130,7 @@ def test_resume_of_a_compressed_root_addresses_the_receipt_owner(rig, path, monk
     # History comes from the live tip segment (what main shows) ...
     assert [m['content'] for m in cli.conversation_history] == ['retained seg-3', 'history']
     # ... but the CLI keeps addressing the gateway by the id it owns a receipt for, as Ink and
-    # session.resume do. The segment id fails the receipt check with storage_unavailable.
+    # session.resume do. The segment id fails the receipt check with receipt_missing.
     assert cli.session_id == rig.owner
     _gateway_accepts(rig, cli.session_id)
 
@@ -140,4 +140,4 @@ def test_the_tip_segment_alone_still_has_no_receipt(rig):
     from persistence.core.errors import AuthorityRefusal
     with pytest.raises(AuthorityRefusal) as refused:
         _gateway_accepts(rig, 'seg-3')
-    assert refused.value.reason == 'storage_unavailable'
+    assert refused.value.reason == 'receipt_missing'

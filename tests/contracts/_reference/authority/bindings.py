@@ -333,7 +333,10 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
     def receipt(self, session_id: SessionId) -> SessionBinding:
         stored = self._committed()[0].get(RECEIPT_PREFIX + str(session_id))
         if stored is None:
-            raise AuthorityRefusal("storage_unavailable")
+            # Absent receipt row = missing receipt, not a storage outage (mirrors the SQLite
+            # backend's ``local_receipt``; t_f4800267 — the masked reason read as "storage is
+            # down" during a purged session's zombie-receipt loop).
+            raise AuthorityRefusal("receipt_missing")
         return _to_binding(stored)
 
     def local_session_ids(self) -> list[SessionId]:

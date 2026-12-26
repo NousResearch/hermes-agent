@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from functools import partial
 from pathlib import Path
@@ -73,6 +74,16 @@ def diagnostic_event(ev) -> bool:
 # every 5 seconds forever. A genuinely dead chat still drops, just ~60s later — a fine trade for an
 # unattended gate where a false drop means silent work pileup.
 MAX_SEND_FAILURES = 12
+
+# Consecutive WAKE rewinds (WakeNotAccepted -> rewind, the claim is kept and retried
+# next tick) for one subscription before the notifier says so at WARNING. A rewind is
+# a retry, not a failure — the sub is never dropped for it — but a rewind that never
+# clears is a delivery stall: t_f4800267 saw a 2h23m review-gate batch catch-up leave
+# no trace in the journal because the WakeNotAccepted -> rewind path was silent by
+# design. 12 ≈ 60s at the 5s cadence, mirroring MAX_SEND_FAILURES: past this the wake
+# target is likely dead (purged session) or the queue is wedged, and the reason on each
+# line names the admission refusal so the next stall is diagnosable at a glance.
+_REWIND_STALL_AFTER = 12
 
 _LOCAL_PATH_RE = re.compile(r"(?<![\w:/])(?:/(?:Users|home|private|tmp|var|etc|workspace)/[^\s,;]+|" r"[A-Za-z]:\\[^\s,;]+)")
 
@@ -515,11 +526,16 @@ class _KanbanNotification:
     is at-least-once queueing, not an execution or final-response receipt.
     """
 
-    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict) -> None:
+    def __init__(self, runner: Any, d: dict, *, platform_cls: Any, sub_fail_counts: dict,
+                 sub_rewind_counts: Optional[dict] = None) -> None:
         self.runner = runner
         self.d = d
         self.platform_cls = platform_cls
         self.sub_fail_counts = sub_fail_counts
+        # Consecutive wake-rewind counter per sub, persisted across ticks by the watcher
+        # so a stall (rewind every tick, never a success) is visible. Optional for callers
+        # that construct a one-shot notification; a fresh dict just never escalates.
+        self.sub_rewind_counts = sub_rewind_counts if sub_rewind_counts is not None else {}
         self.sub = sub = d["sub"]
         self.task = task = d["task"]
         self.board_slug = d.get("board")
@@ -559,6 +575,20 @@ class _KanbanNotification:
 
     def clear_failures(self) -> None:
         self.sub_fail_counts.pop(self.sub_key, None)
+        self.sub_rewind_counts.pop(self.sub_key, None)
+
+    def clear_send_failures(self) -> None:
+        """Resolve the send-failure counter after a ping landed. The rewind counter
+        tracks the WAKE leg only — a successful ping says nothing about wake
+        admission, so clearing it here would let a sub that keeps receiving new
+        events mask a wake refused every tick (the stall would never escalate)."""
+        self.sub_fail_counts.pop(self.sub_key, None)
+
+    def _note_rewind(self) -> int:
+        """Count this sub's consecutive wake rewinds; a success clears it via clear_failures."""
+        count = self.sub_rewind_counts.get(self.sub_key, 0) + 1
+        self.sub_rewind_counts[self.sub_key] = count
+        return count
 
     async def delivery_failed(self, fmt: str, prefix: tuple, drop_fmt: str, exc: Exception, exc_info: bool) -> None:
         """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries."""
@@ -756,7 +786,7 @@ class _KanbanNotification:
                     self.runner._kanban_sub_op, self.board_slug, "record_notify_ping", self.sub,
                     event_id=ev.id,
                 ))
-                self.clear_failures()
+                self.clear_send_failures()
             except Exception as exc:
                 await self.delivery_failed(
                     "kanban notifier: send failed for %s on %s (attempt %d/%d): %s", (self.task_id, self.platform_str),
@@ -834,9 +864,23 @@ class _KanbanNotification:
                 for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
                     await self.wake()
                 self.clear_failures()
-            except WakeNotAccepted:
+            except WakeNotAccepted as exc:
                 # Startup / full queue is not a dead destination. Keep the durable
-                # subscription alive regardless of how long admission takes.
+                # subscription alive regardless of how long admission takes. But a
+                # rewind that never clears is a delivery stall — t_f4800267's 2h23m
+                # review-gate batch catch-up left no trace here because this path was
+                # silent by design. Count consecutive rewinds per sub and escalate to
+                # WARNING once one has run for a minute straight; every line carries the
+                # admission refusal reason so a dead wake target is diagnosable.
+                consecutive = self._note_rewind()
+                logger.log(
+                    logging.WARNING if consecutive >= _REWIND_STALL_AFTER and consecutive % _REWIND_STALL_AFTER == 0
+                    else logging.INFO,
+                    "kanban notifier: wake for %s on %s/%s not accepted (reason=%s); rewound claim, "
+                    "retrying next tick (consecutive=%d)",
+                    self.task_id, self.platform_str, self.sub["chat_id"],
+                    getattr(exc, "reason", None) or "unspecified", consecutive,
+                )
                 await self.rewind()
                 return
             except Exception as _wk_err:

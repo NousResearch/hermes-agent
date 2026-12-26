@@ -1,5 +1,6 @@
 """Push admission and durable notifier retries use real adapter/SQLite lifecycles."""
 import asyncio
+import logging
 
 import pytest
 
@@ -191,5 +192,96 @@ async def test_suppressed_ping_has_no_sent_receipt_but_wake_executes(tmp_path, m
             assert row["last_event_id"] > 0
         finally:
             conn.close()
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_rewind_stall_counts_consecutive_refusals_and_escalates(tmp_path, monkeypatch, caplog):
+    """The watcher persists one rewind dict across ticks: a wake refused every tick
+    counts up per sub and logs a WARNING stall at the threshold; a delivered wake
+    clears it. Red on main: the counter and escalation did not exist (the
+    constructor took no sub_rewind_counts)."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    runner, adapter, _source, key = setup_route()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="stall", assignee="worker", session_id=key)
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42",
+                           user_id="42", chat_type="dm", delivery_mode="notify+wake")
+        kb.complete_task(conn, tid, summary="handoff")
+    finally:
+        conn.close()
+    sub_key = (tid, "telegram", "42", "")
+    failures, rewinds = {}, {}
+
+    async def tick():
+        deliveries = await asyncio.to_thread(_notifier_collect, runner, kb,
+            notifier_profile=None, gc_due=False, gc_retention_days=30)
+        for delivery in deliveries:
+            await _KanbanNotification(runner, delivery, platform_cls=Platform,
+                                      sub_fail_counts=failures, sub_rewind_counts=rewinds).deliver()
+
+    await adapter.connect()
+    try:
+        with caplog.at_level(logging.INFO, logger="gateway.run"):
+            for _ in range(13):
+                await tick()  # the ping lands once; every wake is refused (no handler yet)
+        assert len(adapter.wire) == 1
+        assert rewinds == {sub_key: 13}
+        assert any(r.levelno >= logging.WARNING and "consecutive=12" in r.getMessage()
+                   for r in caplog.records)
+        received = []
+
+        async def handler(event):
+            received.append(event.text)
+
+        adapter.set_message_handler(handler)
+        await tick()
+        await drain(adapter)
+        assert len(received) == 1 and "handoff" in received[0]
+        assert rewinds == {}  # a delivered wake clears the stall count
+    finally:
+        await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_landed_ping_does_not_reset_the_rewind_stall_count(tmp_path, monkeypatch):
+    """A sub that keeps receiving new events must not mask a wake refused every
+    tick: the ping leg resolves the send counter only. Pre-fix the ping success
+    cleared both counters, so a chatty sub's stall never escalated."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "board.db"))
+    runner, adapter, _source, key = setup_route()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(conn, title="mask", assignee="worker", session_id=key)
+        kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42",
+                           user_id="42", chat_type="dm", delivery_mode="notify+wake")
+        kb.complete_task(conn, tid, summary="first")
+    finally:
+        conn.close()
+    sub_key = (tid, "telegram", "42", "")
+    failures, rewinds = {}, {}
+
+    async def tick():
+        deliveries = await asyncio.to_thread(_notifier_collect, runner, kb,
+            notifier_profile=None, gc_due=False, gc_retention_days=30)
+        for delivery in deliveries:
+            await _KanbanNotification(runner, delivery, platform_cls=Platform,
+                                      sub_fail_counts=failures, sub_rewind_counts=rewinds).deliver()
+
+    await adapter.connect()
+    try:
+        await tick()  # E1 pinged; the handler-less wake is refused
+        assert rewinds == {sub_key: 1}
+        conn = kbc.connect()
+        try:
+            kb._append_event(conn, tid, "completed", {"summary": "second"})
+            conn.commit()
+        finally:
+            conn.close()
+        await tick()  # the new event's ping lands ...
+        assert len(adapter.wire) == 2  # ... the ping really landed ...
+        assert rewinds == {sub_key: 2}  # ... yet the stall count survived it
     finally:
         await adapter.disconnect()

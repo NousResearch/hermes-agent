@@ -59,8 +59,9 @@ def local_source(authority, chat_id, user_id):
 
 def _refused_check(exc):
     """``<reason[field: detail] at <function>:<line>``: where a receipt check raised, and why, followed
-    through every chained ``__cause__`` (``restore_policy`` and ``local_receipt`` wrap the check
-    that failed into a bare ``storage_unavailable``). A refusal that names its field shows it here,
+    through every chained ``__cause__`` (``restore_policy`` wraps the check that failed into a bare
+    ``storage_unavailable``; ``local_receipt`` names an absent row ``receipt_missing`` and a corrupt
+    stored receipt ``storage_unavailable``). A refusal that names its field shows it here,
     so the log identifies the check rather than only its line (#148540)."""
     import traceback
     frames = traceback.extract_tb(exc.__traceback__)
@@ -73,7 +74,9 @@ def _refused_check(exc):
 
 
 class _ReceiptRefused(AuthorityRefusal):
-    """A refused receipt ``restore_local_session`` already logged with its failing check."""
+    """A refused receipt ``restore_local_session`` already logged with its failing check. An absent
+    receipt (a purged session) carries ``receipt_missing`` — terminal for that resume: a client must
+    not retry it the way it may retry ``storage_unavailable``, which the wire asks it to retry on."""
 
 
 class LocalPolicyPending(AuthorityRefusal):

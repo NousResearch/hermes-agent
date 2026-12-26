@@ -105,6 +105,21 @@ describe('the tab-strip "+" reuses an untouched New session draft (#145594)', ()
     expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-a', 'used-b'])
   })
 
+  it('fronts the RIGHTMOST blank draft, keeping important tabs at the front', () => {
+    // Two blank Home drafts bracket a used tab: the last (rightmost) blank is the
+    // reusable "public / scratch" slot, so "+" lands on it rather than pulling the
+    // earlier draft forward over the important tabs.
+    session.$selectedStoredSessionId.set('loaded-chat')
+    openTile('draft-a', 'rt-a')
+    openTile('used-b', 'rt-b', 2)
+    openTile('home-d', 'rt-d')
+    expect(activePane()).toBe('session-tile:home-d')
+
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(activePane()).toBe('session-tile:home-d')
+    expect(states.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['draft-a', 'used-b', 'home-d'])
+  })
+
   it('fronts main when main is the blank new chat', () => {
     openTile('used-b', 'rt-b', 2)
     expect(activePane()).toBe('session-tile:used-b')

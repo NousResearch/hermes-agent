@@ -143,6 +143,25 @@ describe('ChatIdentityChip', () => {
     expect(screen.getByTestId('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
   })
 
+  it('renders host and agent as two independent capsules with a dash between', () => {
+    renderChip()
+
+    const agent = screen.getByTestId('chat-agent-chip')
+    const hostButton = screen.getByText('beta').closest('button')
+
+    expect(hostButton).toBeTruthy()
+    expect(hostButton?.getAttribute('data-slot')).toBe('chat-agent-chip-host')
+    // Two separate buttons: the host capsule is not the agent capsule.
+    expect(hostButton).not.toBe(agent)
+    expect(agent.getAttribute('data-slot')).toBe('chat-agent-chip')
+    expect(screen.getByText('-')).toBeTruthy()
+
+    // Clicking the host capsule opens the Machines settings page, while the
+    // agent capsule navigates to the agent's settings.
+    fireEvent.click(hostButton as HTMLButtonElement)
+    expect(screen.getByTestId('route').textContent).toBe('/settings?tab=gateway')
+  })
+
   it('flips to the avatar-only state from the right-click menu and persists it across remounts', () => {
     const first = renderChip()
 

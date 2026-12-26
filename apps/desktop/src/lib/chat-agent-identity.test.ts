@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopAgentRoster } from '@/global'
 
-import { agentNameWithMachine, resolveChatAgent } from './chat-agent-identity'
+import { agentNameWithMachine, chatHostLabel, resolveChatAgent } from './chat-agent-identity'
 
 const LOCAL_DEFAULT = {
   display_name: 'Hermes',
@@ -102,5 +102,23 @@ describe('agentNameWithMachine', () => {
 
   it.each(['This device', '127.0.0.1:9119', 'planner'])('leaves out %s, which is no name', label => {
     expect(nameOf({ display_name: 'Marco' }, label)).toBe('Marco')
+  })
+})
+
+describe('chatHostLabel', () => {
+  it('shows the local label for the local connection (null or "local")', () => {
+    expect(chatHostLabel(null, ROSTER, 'This device')).toBe('This device')
+    expect(chatHostLabel('local', ROSTER, 'This device')).toBe('This device')
+    expect(chatHostLabel(undefined, ROSTER, 'This device')).toBe('This device')
+  })
+
+  it('shows the roster connection label for a remote machine', () => {
+    expect(chatHostLabel('beta', ROSTER, 'This device')).toBe('Beta')
+    expect(chatHostLabel('alpha', ROSTER, 'This device')).toBe('Alpha')
+  })
+
+  it('falls back to the raw connection id when the roster has not listed it yet', () => {
+    expect(chatHostLabel('gamma', ROSTER, 'This device')).toBe('gamma')
+    expect(chatHostLabel('gamma', null, 'This device')).toBe('gamma')
   })
 })

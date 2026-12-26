@@ -44,6 +44,7 @@ import { runtimeTranslations, useI18n } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
 import { useMachineState } from '@/store/machine-status'
@@ -150,16 +151,49 @@ export function tileBackendIdentityChanged(
   return Boolean(active) && owner !== active
 }
 
+/** Connection ids the app can route a tile to. `null` until the registry has
+ *  loaded (or in a registry-less legacy topology): we cannot judge a missing
+ *  owner yet, so nothing is latched. */
+function knownConnectionIds(): ReadonlySet<string> | null {
+  const registry = $connectionsRegistry.get()
+
+  if (!registry?.connections?.length) {
+    return null
+  }
+
+  return new Set(registry.connections.map(connection => connection.id))
+}
+
+/** Only a tile whose owner connection is GONE is a wrong-backend tile. With the
+ *  cumulative tab strip a tile owned by another LIVE connection stays open and
+ *  resumes through its own route — a host switch is not an error for it. */
+function tileOwnerConnectionGone(ownerConnectionId: string | null | undefined): boolean {
+  const owner = String(ownerConnectionId ?? '').trim()
+  const known = knownConnectionIds()
+
+  return known !== null && Boolean(owner) && !known.has(owner)
+}
+
 export function unbindTilesForBackendIdentityChange<
   T extends { error?: string; ownerRoute?: { connectionId?: string }; runtimeId?: string }
 >(
   tiles: readonly T[],
-  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined
+  activeConnection: { connectionId?: string | null; mode?: string | null } | null | undefined,
+  knownOwners: ReadonlySet<string> | null = null
 ): T[] {
   let changed = false
 
   const next = tiles.map(tile => {
     if (!tileBackendIdentityChanged(tile.ownerRoute?.connectionId, activeConnection)) {
+      return tile
+    }
+
+    // A tile owned by another LIVE connection can resume through its own route
+    // (session-request-router). Only an owner connection that no longer exists
+    // latches the wrong-backend error.
+    const owner = String(tile.ownerRoute?.connectionId ?? '').trim()
+
+    if (!knownOwners || (owner && knownOwners.has(owner))) {
       return tile
     }
 
@@ -852,7 +886,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // reconnect-time lookup.
         const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
         const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
-        const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
+        const identityChanged =
+          tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get()) &&
+          tileOwnerConnectionGone(ownerRoute?.connectionId)
 
         const error = sessionTileResumeFailure(
           message,
@@ -1016,7 +1052,10 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
               current &&
               !current.runtimeId &&
               !tileStoredRow(tile.storedSessionId) &&
-              !tileBackendIdentityChanged(tile.ownerRoute?.connectionId, $connection.get()) &&
+              !(
+                tileBackendIdentityChanged(tile.ownerRoute?.connectionId, $connection.get()) &&
+                tileOwnerConnectionGone(tile.ownerRoute?.connectionId)
+              ) &&
               !draft.text.trim() &&
               draft.attachments.length === 0
             ) {
@@ -1039,14 +1078,13 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
   }
 }
 
-/** Drop persisted tile bindings that belong to a different backend than the
- *  one that just became active, and latch the wrong-backend error so a later
- *  resume cannot turn a cross-backend 404 into the durable-session retry copy. */
+/** Latch a wrong-backend error on tiles whose OWNER connection no longer exists
+ *  (a live other connection is routable, so a host switch never latches). */
 export function startTileBackendIdentityGuard(activeConnection = () => $connection.get()): () => void {
   const run = () => {
     const connection = activeConnection()
     const tiles = $sessionTiles.get()
-    const next = unbindTilesForBackendIdentityChange(tiles, connection)
+    const next = unbindTilesForBackendIdentityChange(tiles, connection, knownConnectionIds())
 
     if (next !== tiles) {
       $sessionTiles.set(next)
@@ -1054,9 +1092,13 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
   }
 
   const off = $connection.listen(run)
+  const offRegistry = $connectionsRegistry.listen(run)
   run()
 
-  return off
+  return () => {
+    off()
+    offRegistry()
+  }
 }
 
 /** The tab's REGISTERED name. Deliberately the bare placeholder for a draft

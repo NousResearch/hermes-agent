@@ -721,6 +721,16 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const viewedAgentKeyOf = (focused: null | string) =>
     viewedAgentKey({ activeConnection, activeProfile, allSessions: props.allSessions, focused, owner, tiles })
 
+  // The machine owning the focused chat: the agent marker's own route, reduced to its machine key
+  // (agentSidebarKey is JSON [connectionId, profile]). The gateway heading exposes it as
+  // data-active-host so themes can highlight the focused chat's machine without :has() on chat rows,
+  // which the windowed session list unmounts on scroll.
+  const focusedMachineKey = useStoreSelector($focusedStoredSessionId, focused => {
+    const [connection] = JSON.parse(viewedAgentKeyOf(focused)) as [null | string, string]
+
+    return machineOrderKey(connection)
+  })
+
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
   const hiddenAgents = agents.filter(isHidden)
@@ -1000,6 +1010,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             >
               <SimplifiedGatewayHeader
                 agentCount={listedAgentCounts.get(machineKey) ?? 0}
+                containsFocusedChat={focusedMachineKey === machineKey}
                 machine={machine}
                 moveDownDisabled={machineIndex >= machineKeys.length - 1}
                 moveUpDisabled={machineIndex <= 0}

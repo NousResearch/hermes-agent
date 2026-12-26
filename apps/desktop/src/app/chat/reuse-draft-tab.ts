@@ -128,6 +128,12 @@ function mainIsUntouchedDraft(): boolean {
  * project a new chat starts in, front it
  * instead of minting another identical "New session" tab, so repeated clicks land on the one pending draft (#145594).
  * Returns true when a draft was fronted and the caller must not create one.
+ *
+ * The RIGHTMOST blank draft is the reusable "public / scratch" slot: important,
+ * frequently-used tabs sit at the front of the strip and new drafts append to the
+ * end, so a "+" lands on the last blank tab rather than pulling an earlier one
+ * forward. `$sessionTiles` is kept in strip order (syncTileStripOrder), so the
+ * last match is the visually rightmost draft.
  */
 export function frontUntouchedDraftTab(): boolean {
   if (mainIsUntouchedDraft()) {
@@ -137,7 +143,15 @@ export function frontUntouchedDraftTab(): boolean {
     return true
   }
 
-  const tile = $sessionTiles.get().find(isUntouchedDraftTile)
+  const tiles = $sessionTiles.get()
+  let tile: SessionTile | undefined
+
+  for (let index = tiles.length - 1; index >= 0; index -= 1) {
+    if (isUntouchedDraftTile(tiles[index])) {
+      tile = tiles[index]
+      break
+    }
+  }
 
   return Boolean(tile && focusOpenSession(tile.storedSessionId) === 'tile')
 }

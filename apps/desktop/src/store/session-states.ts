@@ -1298,10 +1298,63 @@ export function setZoneParkedTiles(zoneKey: string, storedSessionIds: readonly s
   $parkedTileStoredIds.set(next)
 }
 
+// One cumulative tab strip across every connection/profile bucket: a host or
+// agent switch must NOT replace the open tabs (#167578 made tiles carry their
+// own owner so they can sit side by side). Ordered bucket-by-bucket, deduped.
+function allVisibleTiles(): SessionTile[] {
+  const seen = new Set<string>()
+  const out: SessionTile[] = []
+
+  const push = (tiles: readonly StoredTile[] | undefined) => {
+    for (const tile of tiles ?? []) {
+      if (seen.has(tile.storedSessionId)) {
+        continue
+      }
+
+      seen.add(tile.storedSessionId)
+      out.push(tile)
+    }
+  }
+
+  for (const [bucket, tiles] of Object.entries(tilesByProfile)) {
+    if (bucket === BOTS_TILE_BUCKET) {
+      continue
+    }
+
+    push(tiles)
+  }
+
+  push(tilesByProfile[BOTS_TILE_BUCKET])
+
+  return out
+}
+
+// Which bucket a stored tile persists under: its own owner's scope, so a tab
+// keeps its host/agent across saves. Owner-less legacy tiles keep the bucket
+// they were loaded from (fallback) instead of following the active scope.
+function storedTileBucket(tile: StoredTile, fallback: string): string {
+  if (tile.workspaceMode === 'bots') {
+    return BOTS_TILE_BUCKET
+  }
+
+  const route = tile.ownerRoute
+
+  if (route) {
+    const id = String(route.connectionId ?? '').trim()
+    const local = !id || id === LOCAL_CONNECTION_ID || route.mode === 'local'
+
+    return backendScopeKey(local ? null : id, normalizeProfileKey(route.profile))
+  }
+
+  if (tile.ownerProfile) {
+    return backendScopeKey(null, normalizeProfileKey(tile.ownerProfile))
+  }
+
+  return fallback
+}
+
 export const $sessionTiles = atom<SessionTile[]>(
-  isSecondaryWindow() || isBrowserWindow()
-    ? []
-    : [...(tilesByProfile[visibleTileScope] ?? []), ...(tilesByProfile[BOTS_TILE_BUCKET] ?? [])]
+  isSecondaryWindow() || isBrowserWindow() ? [] : allVisibleTiles()
 )
 
 function persistTiles() {
@@ -1316,13 +1369,42 @@ function persistTiles() {
 
 export function saveTiles(tiles: SessionTile[]) {
   const stored = tiles.map(toStoredTile)
-  const sessionTiles = stored.filter(tile => tile.workspaceMode !== 'bots')
-  const botTiles = stored.filter(tile => tile.workspaceMode === 'bots')
 
-  if (sessionTiles.length > 0) {
-    tilesByProfile[visibleTileScope] = sessionTiles
-  } else {
-    delete tilesByProfile[visibleTileScope]
+  // Remember each existing tile's bucket so an owner-less legacy tile keeps its
+  // original bucket instead of drifting to the active scope on every save.
+  const previousBucket = new Map<string, string>()
+
+  for (const [bucket, list] of Object.entries(tilesByProfile)) {
+    if (bucket === BOTS_TILE_BUCKET) {
+      continue
+    }
+
+    for (const tile of list) {
+      previousBucket.set(tile.storedSessionId, bucket)
+    }
+  }
+
+  const nextBuckets: Record<string, StoredTile[]> = Object.create(null)
+  const botTiles: StoredTile[] = []
+
+  for (const tile of stored) {
+    if (tile.workspaceMode === 'bots') {
+      botTiles.push(tile)
+      continue
+    }
+
+    const bucket = storedTileBucket(tile, previousBucket.get(tile.storedSessionId) ?? visibleTileScope)
+    ;(nextBuckets[bucket] ??= []).push(tile)
+  }
+
+  for (const key of Object.keys(tilesByProfile)) {
+    if (key !== BOTS_TILE_BUCKET) {
+      delete tilesByProfile[key]
+    }
+  }
+
+  for (const [bucket, list] of Object.entries(nextBuckets)) {
+    tilesByProfile[bucket] = list
   }
 
   if (botTiles.length > 0) {
@@ -1347,7 +1429,9 @@ function saveTileBucket(bucket: string, tiles: SessionTile[]) {
   persistTiles()
 }
 
-// Profile or connection switch: surface only this backend's stored tiles.
+// Profile or connection switch only retargets where NEW owner-less tiles land
+// (the active scope key); the visible tab strip is one cumulative set across
+// hosts, so open tabs are NOT replaced on a host/agent switch.
 // Null connection is a reconnect blip, not a switch; keep the last scope.
 // A secondary window never carries tiles, so it stays out entirely.
 if (!isSecondaryWindow() && !isBrowserWindow()) {
@@ -1359,7 +1443,6 @@ if (!isSecondaryWindow() && !isBrowserWindow()) {
     }
 
     visibleTileScope = nextScope
-    $sessionTiles.set([...(tilesByProfile[nextScope] ?? []), ...(tilesByProfile[BOTS_TILE_BUCKET] ?? [])])
   }
 
   $activeGatewayProfile.subscribe(restoreVisibleTiles)
@@ -2581,14 +2664,27 @@ export function dropTilesForProfile(
   // belong to that bucket; the caller re-homes afterwards).
   const live = $sessionTiles.get()
 
+  // The strip is cumulative across scopes, so what survives is read from the
+  // buckets that remain after the drop (session tiles) and the owner-filtered
+  // Bot bucket — not from a single active scope key.
+  const survivingSessionIds = new Set<string>()
+
+  for (const [bucket, list] of Object.entries(tilesByProfile)) {
+    if (bucket === BOTS_TILE_BUCKET) {
+      continue
+    }
+
+    for (const tile of list) {
+      survivingSessionIds.add(tile.storedSessionId)
+    }
+  }
+
+  const survivingBotIds = new Set((tilesByProfile[BOTS_TILE_BUCKET] ?? []).map(tile => tile.storedSessionId))
+
   const next = live.filter(tile =>
-    // Bot tiles map to the shared Bot bucket (keyed by ownerRoute here): drop
-    // the deleted profile's bots, matched by owner.
     tile.workspaceMode === 'bots'
-      ? !ownerMatches(tile.ownerRoute)
-      : // Session tiles map to the owning profile's own bucket: drop only when
-        // the deleted profile IS the live gateway's profile.
-        visibleTileScope !== removedScope
+      ? survivingBotIds.has(tile.storedSessionId)
+      : survivingSessionIds.has(tile.storedSessionId)
   )
 
   if (next.length !== live.length) {

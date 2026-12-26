@@ -38,39 +38,37 @@ beforeEach(() => {
   $sessionTiles.set([])
 })
 
-describe('session tiles across registered backend switches (#120106)', () => {
-  it('keeps each same-named profile on its own connection and restores its tabs on return', async () => {
+describe('session tiles across registered backend switches (cumulative strip)', () => {
+  it('keeps the open tabs when the host switches and still buckets each owner for persistence', async () => {
     openSessionTile('stored-local', 'right', undefined, undefined, {
       workspaceMode: 'sessions',
       ownerRoute: { connectionId: 'local', profile }
     })
     expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
 
+    // Switching host must NOT replace the tab strip: the local tab stays.
     setConnection(remote)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([])
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
 
+    // Opening a remote tab ADDS to the strip; the local tab remains beside it.
     openSessionTile('stored-remote', 'right', undefined, undefined, {
       workspaceMode: 'sessions',
       ownerRoute: { connectionId: 'homelab', profile }
     })
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-remote'])
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local', 'stored-remote'])
 
     // A disconnect is not a source change; another remote with the same
-    // profile is a different workspace.
+    // profile is a different workspace, but the open strip is unchanged.
     setConnection(null)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-remote'])
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local', 'stored-remote'])
     setConnection(otherRemote)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([])
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local', 'stored-remote'])
     setConnection(remote)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-remote'])
+    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local', 'stored-remote'])
 
-    setConnection(local)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
+    // Each tab still remembers its own owner, whichever host is active.
     expect($sessionTiles.get()[0]?.ownerRoute?.connectionId).toBe('local')
-
-    setConnection(remote)
-    expect($sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-remote'])
-    expect($sessionTiles.get()[0]?.ownerRoute?.connectionId).toBe('homelab')
+    expect($sessionTiles.get()[1]?.ownerRoute?.connectionId).toBe('homelab')
 
     // A restart must keep the composite key; profile-only migration would
     // silently fold remote tabs back into the local bucket.
@@ -88,19 +86,28 @@ describe('session tiles across registered backend switches (#120106)', () => {
     const reloadedTiles = await import('./session-states')
     reloadedProfile.$activeGatewayProfile.set(profile)
     reloadedSession.setConnection(remote)
-    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-remote'])
+    // The cumulative strip hydrates every bucket, and switching host keeps it.
+    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([
+      'stored-local',
+      'stored-remote'
+    ])
     reloadedSession.setConnection(local)
-    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
+    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([
+      'stored-local',
+      'stored-remote'
+    ])
 
-    // A source-scoped deletion must leave the same-named local profile alone.
+    // A source-scoped deletion drops ONLY that connection's tab; the local
+    // tab survives and switching hosts never drops anything else.
     reloadedTiles.dropTilesForProfile(profile, { connectionId: 'homelab', profile })
+    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
     reloadedSession.setConnection(remote)
-    expect(reloadedTiles.$sessionTiles.get()).toEqual([])
+    expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
     reloadedSession.setConnection(local)
     expect(reloadedTiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['stored-local'])
   })
 
-  it('migrates legacy remote-owned tabs out of a profile-only bucket', async () => {
+  it('migrates legacy remote-owned tabs out of a profile-only bucket and keeps them all visible', async () => {
     window.localStorage.setItem(
       'hermes.desktop.sessionTiles.v2',
       JSON.stringify({
@@ -118,11 +125,16 @@ describe('session tiles across registered backend switches (#120106)', () => {
     gatewayProfile.$activeGatewayProfile.set(profile)
 
     session.setConnection(remote)
-    expect(tiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['legacy-remote'])
+    expect(tiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([
+      'legacy-local',
+      'legacy-unknown-owner',
+      'legacy-remote'
+    ])
     session.setConnection(local)
     expect(tiles.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([
       'legacy-local',
-      'legacy-unknown-owner'
+      'legacy-unknown-owner',
+      'legacy-remote'
     ])
   })
 })

@@ -5,6 +5,7 @@ import type { HermesConnection } from '@/global'
 import { getSession } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, stashSessionDraft } from '@/store/composer'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $activeGatewayProfile, $profiles } from '@/store/profile'
 import { approvalKindFields, clearAllPrompts, setApprovalRequest } from '@/store/prompts'
@@ -104,7 +105,7 @@ describe('sessionTileResumeFailure', () => {
 })
 
 describe('unbindTilesForBackendIdentityChange', () => {
-  it('clears a runtime binding and latches the wrong-backend error when the active backend is not the tile owner', () => {
+  it('clears a runtime binding and latches the wrong-backend error when the tile owner connection is GONE', () => {
     const tiles: SessionTile[] = [
       {
         ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' },
@@ -118,7 +119,7 @@ describe('unbindTilesForBackendIdentityChange', () => {
       }
     ]
 
-    const next = unbindTilesForBackendIdentityChange(tiles, { mode: 'local' })
+    const next = unbindTilesForBackendIdentityChange(tiles, { mode: 'local' }, new Set(['local']))
 
     expect(next[0]).toEqual({
       error: WRONG_BACKEND_TILE_ERROR,
@@ -129,12 +130,38 @@ describe('unbindTilesForBackendIdentityChange', () => {
     expect(next[1]?.error).toBeUndefined()
   })
 
+  it('keeps a tile bound when its owner is another LIVE connection (cumulative strip: host switch is not an error)', () => {
+    const tiles: SessionTile[] = [
+      {
+        ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' },
+        runtimeId: 'rt-ssh',
+        storedSessionId: 'ssh-chat'
+      }
+    ]
+
+    const next = unbindTilesForBackendIdentityChange(tiles, { mode: 'local' }, new Set(['local', '100-106-105-2']))
+
+    expect(next).toBe(tiles)
+    expect(next[0]?.error).toBeUndefined()
+    expect(next[0]?.runtimeId).toBe('rt-ssh')
+  })
+
+  it('latches nothing while the registry has not loaded (cannot judge the owner)', () => {
+    const tiles: SessionTile[] = [
+      { ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' }, storedSessionId: 'ssh-chat' }
+    ]
+
+    expect(unbindTilesForBackendIdentityChange(tiles, { mode: 'local' })).toBe(tiles)
+  })
+
   it('leaves a durable same-backend miss retryable', () => {
     const tiles: SessionTile[] = [
       { ownerRoute: { connectionId: 'local', profile: 'default' }, storedSessionId: 'local-chat' }
     ]
 
-    expect(unbindTilesForBackendIdentityChange(tiles, { connectionId: 'local', mode: 'local' })).toBe(tiles)
+    expect(unbindTilesForBackendIdentityChange(tiles, { connectionId: 'local', mode: 'local' }, new Set(['local']))).toBe(
+      tiles
+    )
   })
 })
 
@@ -142,9 +169,15 @@ describe('startTileBackendIdentityGuard', () => {
   afterEach(() => {
     $connection.set(null)
     $sessionTiles.set([])
+    $connectionsRegistry.set(null)
   })
 
-  it('unbinds persisted tiles when an unqualified local boot replaces their owner', () => {
+  it('unbinds persisted tiles when their owner connection no longer exists', () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'local', kind: 'local' }],
+      primary: 'local',
+      version: 2
+    } as never)
     $sessionTiles.set([
       {
         ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' },
@@ -158,6 +191,27 @@ describe('startTileBackendIdentityGuard', () => {
 
     expect($sessionTiles.get()[0]?.error).toBe(WRONG_BACKEND_TILE_ERROR)
     expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
+    stop()
+  })
+
+  it('leaves tiles of another LIVE connection bound across a host switch (cumulative strip)', () => {
+    $connectionsRegistry.set({
+      connections: [{ id: 'local', kind: 'local' }, { id: '100-106-105-2', kind: 'remote' }],
+      primary: 'local',
+      version: 2
+    } as never)
+    const tile: SessionTile = {
+      ownerRoute: { connectionId: '100-106-105-2', profile: 'writer' },
+      runtimeId: 'rt-ssh',
+      storedSessionId: 'ssh-chat'
+    }
+    $sessionTiles.set([tile])
+
+    const stop = startTileBackendIdentityGuard()
+    $connection.set(localConnection())
+
+    expect($sessionTiles.get()[0]?.error).toBeUndefined()
+    expect($sessionTiles.get()[0]?.runtimeId).toBe('rt-ssh')
     stop()
   })
 })

@@ -31,6 +31,9 @@ interface SimplifiedGatewayHeaderProps {
   /** The machine, and where New agent stands for it. */
   machine: NewAgentOffer
   open: boolean
+  /** The focused chat belongs to this machine. A stable theme marker: `aria-current` tracks the
+   *  window's own connection, which never moves when the focused chat is on another machine. */
+  containsFocusedChat?: boolean
   /** Non-hidden agents listed on the machine: the collapsed row's count, never its chats. */
   agentCount?: number
   /** Absent while a search holds the machine open: the row then stands as a disabled disclosure. */
@@ -55,6 +58,7 @@ function preferredMenuSide(rightEdge: number, viewport: number): 'right' | 'top'
 export function SimplifiedGatewayHeader({
   machine,
   open,
+  containsFocusedChat = false,
   agentCount = 0,
   onToggle,
   onNewAgent,
@@ -108,6 +112,9 @@ export function SimplifiedGatewayHeader({
         <div
           aria-current={selected ? 'true' : undefined}
           aria-label={label}
+          // The focused chat's machine, for themes: unlike aria-current (the window's connection),
+          // this follows the chat across machines and survives the chat row scrolling out of view.
+          data-active-host={containsFocusedChat ? '' : undefined}
           // Keep the status slot narrow until the folded agent count finishes fading out and unmounts,
           // so expanding never reserves both the 88px status slot and the count width on the same frame.
           data-collapsed={!open || showingCount ? 'true' : undefined}

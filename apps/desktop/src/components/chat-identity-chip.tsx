@@ -8,6 +8,7 @@ import { useNavigate } from 'react-router'
 
 import { agentPageHref } from '@/app/agent-settings/landing'
 import { useSessionView } from '@/app/chat/session-view'
+import { SETTINGS_ROUTE } from '@/app/routes'
 import { isCanonicalBotChatScope, sessionTabScope } from '@/components/chat-agent-tab'
 import { useChatHeaderIdentity } from '@/components/chat-header-identity-slot'
 import { usePaneGroup, usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -17,7 +18,7 @@ import { HERMES_CONTEXT_MENU_TRIGGER_ATTR } from '@/components/ui/context-menu'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { chatAgentCount, resolveChatAgent } from '@/lib/chat-agent-identity'
+import { chatAgentCount, chatHostLabel, resolveChatAgent } from '@/lib/chat-agent-identity'
 import type { ChatHeaderIdentity } from '@/lib/chat-header-identity'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { $simpleChatChipHosts, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
@@ -103,7 +104,14 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
   const navigate = useNavigate()
   const { t } = useI18n()
   const compact = useStore($chatAgentChipCompact)
+  const roster = useStore($fleetRoster)
   const [menuOpen, setMenuOpen] = useState(false)
+
+  // Two independent capsules — "host - agent": the host capsule names the
+  // machine (clicking it reveals the task-list sidebar); the agent capsule
+  // names the owning agent (clicking it opens its settings). Each is its own
+  // pill button, separately clickable.
+  const hostLabel = chatHostLabel(identity.connectionId, roster, t.commandCenter.thisDevice)
 
   const openAgent = () => {
     if (!identity.profile) {
@@ -111,6 +119,13 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
     }
 
     void navigate(agentPageHref({ connectionId: identity.connectionId ?? null, profile: identity.profile }))
+  }
+
+  // Clicking the host capsule opens the Machines settings page (this computer
+  // and the connected machines).
+  const openMachines = (event: { stopPropagation: () => void }) => {
+    event.stopPropagation()
+    void navigate(`${SETTINGS_ROUTE}?tab=gateway`)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
@@ -128,39 +143,57 @@ function ChatIdentityChipMenu({ identity, inBand }: ChipMenuProps) {
         data-placement={inBand ? 'band' : 'floating'}
         data-slot="chat-agent-chip-anchor"
       >
-        <Tip label={compact && !menuOpen ? identity.title : undefined}>
-          <button
-            {...{ [HERMES_CONTEXT_MENU_TRIGGER_ATTR]: '' }}
-            aria-expanded={menuOpen}
-            aria-haspopup="menu"
-            aria-label={compact ? identity.title : undefined}
-            className="chat-agent-chip"
-            data-compact={compact || undefined}
-            data-slot="chat-agent-chip"
-            data-testid="chat-agent-chip"
-            onClick={openAgent}
-            onContextMenu={event => {
-              // This trigger owns its whole gesture: keep the shell's image/
-              // selection menu and the native menu from replacing Hide/Show.
-              event.stopPropagation()
-              event.preventDefault()
-              setMenuOpen(true)
-            }}
-            onKeyDown={onKeyDown}
-            type="button"
-          >
-            <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
-              {identity.badge ?? (
-                <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />
-              )}
-            </span>
-            {!compact && (
-              <span className="chat-agent-chip-name" data-slot="chat-agent-chip-name">
-                {identity.title}
+        <span className="chat-agent-chip" data-compact={compact || undefined} data-slot="chat-agent-chip-shell">
+          {!compact && (
+            <>
+              <button
+                className="chat-agent-pill chat-agent-chip-host"
+                data-slot="chat-agent-chip-host"
+                onClick={openMachines}
+                title={t.settings.nav.gateway}
+                type="button"
+              >
+                {hostLabel}
+              </button>
+              <span aria-hidden="true" className="chat-agent-chip-sep">
+                -
               </span>
-            )}
-          </button>
-        </Tip>
+            </>
+          )}
+          <Tip label={compact && !menuOpen ? identity.title : undefined}>
+            <button
+              {...{ [HERMES_CONTEXT_MENU_TRIGGER_ATTR]: '' }}
+              aria-expanded={menuOpen}
+              aria-haspopup="menu"
+              aria-label={compact ? identity.title : undefined}
+              className="chat-agent-pill chat-agent-chip-agent"
+              data-compact={compact || undefined}
+              data-slot="chat-agent-chip"
+              data-testid="chat-agent-chip"
+              onClick={openAgent}
+              onContextMenu={event => {
+                // This trigger owns its whole gesture: keep the shell's image/
+                // selection menu and the native menu from replacing Hide/Show.
+                event.stopPropagation()
+                event.preventDefault()
+                setMenuOpen(true)
+              }}
+              onKeyDown={onKeyDown}
+              type="button"
+            >
+              <span className="chat-agent-chip-avatar" data-slot="chat-agent-chip-avatar">
+                {identity.badge ?? (
+                  <AgentOrb connectionId={identity.connectionId} profile={identity.profile} size={20} />
+                )}
+              </span>
+              {!compact && (
+                <span className="chat-agent-chip-agent-name" data-slot="chat-agent-chip-agent-name">
+                  {identity.title}
+                </span>
+              )}
+            </button>
+          </Tip>
+        </span>
       </PopoverAnchor>
       <PopoverContent
         align="start"

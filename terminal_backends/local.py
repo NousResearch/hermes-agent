@@ -29,6 +29,7 @@ from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
+from hermes_cli.config import load_config_readonly
 from hermes_cli.plugins_session_env import session_env_names
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
@@ -1724,6 +1725,21 @@ class LocalEnvironment(HostEnvShell):
 
     def _launch_prefix(self, launch: HostLaunch) -> tuple[str, ...]:
         return ()
+
+    def _foreground_prelude(self) -> str:
+        """Caps a foreground terminal command at ``terminal.memory_limit_mb`` (``""`` when unset: the
+        default). ``ulimit -v`` sets the soft and hard address-space limit, which every descendant inherits,
+        so a runaway build fails with an allocation error instead of pushing the machine into swap. A
+        prelude, not ``preexec_fn``, which is unsafe in a threaded process. Never blocks the command: an
+        unreadable setting or a refused ``ulimit`` runs it without the cap."""
+        if _IS_WINDOWS:
+            return ""
+        try:
+            limit_mb = int(((load_config_readonly() or {}).get("terminal") or {}).get("memory_limit_mb") or 0)
+        except Exception as exc:  # health: allow BLE001 -- a bad setting must never stop the terminal; logged
+            logger.warning("terminal.memory_limit_mb could not be read (%s); commands run without a memory limit", exc)
+            return ""
+        return f"ulimit -v {limit_mb * 1024} 2>/dev/null || true; " if limit_mb > 0 else ""
 
     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                   stdin_data: str | None = None) -> subprocess.Popen:

@@ -84,6 +84,9 @@ def _pin_environment() -> None:
     # (psutil loads ``_pslinux`` and its POSIX-only imports); load them for the real host first.
     import psutil
     sys.platform = "linux"  # skills index ``platforms:`` gate
+    # WSL detection reads /proc/version independently of sys.platform and adds Windows mount guidance.
+    from hermes_platform.host import runtime as host_runtime
+    host_runtime._wsl_detected = False
 
     import hermes_time
     hermes_time.now = lambda: FIXED_NOW  # type: ignore[assignment]

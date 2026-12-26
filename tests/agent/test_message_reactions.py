@@ -235,3 +235,45 @@ def test_lineage_scope_still_rejects_foreign_and_branch_rows(compacted, db):
     assert db.messages.set_reaction(tip, foreign, "👍", author="user") is None
     assert db.messages.set_reaction(branch, rows[0], "👍", author="user") is None
     assert message_reactions(db, branch, rows[0]) == ()
+
+
+@pytest.mark.parametrize("loaded", ["before the reaction", "after the reaction"])
+def test_compaction_keeps_one_copy_of_a_reaction(session, db, loaded):
+    """The agent compacts the messages it holds in memory, loaded before or after a reaction was stored:
+    the kept message still shows it, and it is announced once, not once per stored copy (#175651)."""
+    key, rows = session
+    held = conversation(db, key, _WITH_ROW_IDS)
+    db.messages.set_reaction(key, rows[1], "👍", author="user")
+    if loaded == "after the reaction":
+        held = conversation(db, key, _WITH_ROW_IDS)
+
+    db.messages.compact(key, [NewMessage.from_live(m) for m in ({"role": "user", "content": "summary"}, *held)])
+    shown = [[r["emoji"] for r in (m.display_metadata or {}).get("reactions", ())]
+             for m in db.messages.read_resume_conversations(key).display if m.content == "use flexbox"]
+    assert shown == [["👍"]]
+    assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["👍"]
+
+
+@pytest.mark.parametrize("second", [False, True], ids=["compacted once", "compacted twice"])
+def test_a_reaction_follows_its_message_through_compactions(session, db, second):
+    """A compaction re-inserts a kept message under a new row id, and the next one may summarize that copy
+    away, which shows the original again. The reaction stays on screen, and Desktop, still holding the row
+    id it loaded, can take it back or replace it (#175651)."""
+    key, rows = session
+    held = conversation(db, key, _WITH_ROW_IDS)
+    db.messages.set_reaction(key, rows[1], "👍", author="user")
+    summary = {"role": "user", "content": "summary"}
+    db.messages.compact(key, [NewMessage.from_live(m) for m in (summary, *held)])
+    if second:
+        db.messages.compact(key, [NewMessage.from_live(summary)])
+
+    def shown():
+        return [[r["emoji"] for r in (m.display_metadata or {}).get("reactions", ())]
+                for m in db.messages.read_resume_conversations(key).display if m.content == "use flexbox"]
+
+    assert shown() == [["👍"]]
+    assert db.messages.set_reaction(key, rows[1], "👍", author="user") == ()
+    assert shown() == [[]]
+    db.messages.set_reaction(key, rows[1], "😂", author="user")
+    assert shown() == [["😂"]]
+    assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["😂"]

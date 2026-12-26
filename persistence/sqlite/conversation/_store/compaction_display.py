@@ -8,6 +8,7 @@ from session_rules.turns import _STEER_MARKER_LEAD, MODEL_ONLY_DISPLAY_METADATA_
 from persistence.sqlite._schema_ddl import _sql_json_extract
 
 
+_REACTIONS_SQL = _sql_json_extract("display_metadata", "$.reactions")
 _ORIGINAL_VISIBLE_SQL = (
     f"COALESCE({_sql_json_extract('original.display_metadata', '$.' + MODEL_ONLY_DISPLAY_METADATA_KEY)}, 0) = 0")
 
@@ -18,15 +19,17 @@ def carried_text(conn, session_id: str, messages: list[dict[str, Any]]) -> dict[
     A restore strips outer whitespace for the model. That view must not replace the
     original bytes when a carried message is written back: content keys its display slot.
     Only active rows of this parent can donate, never a rewound or earlier generation.
+    The stored row also holds the message's current reactions; :func:`durable_copy` puts them on the copy.
     """
     uids = [uid for msg in messages if msg.get("role") in ("user", "assistant")
-            and isinstance(msg.get("content"), str) and (uid := message_uid_or_none(msg))]
+            and not msg.get("_compressed_summary") and (uid := message_uid_or_none(msg))]
     if not uids:
         return {}
     rows = conn.execute(
-        "SELECT message_uid, role, timestamp, display_kind, content FROM messages "
+        "SELECT message_uid, role, timestamp, display_kind, content, tool_calls, "
+        f"{_REACTIONS_SQL} AS reactions FROM messages "
         "WHERE session_id = ? AND active = 1 AND message_uid IN (SELECT value FROM json_each(?)) "
-        "AND _compressed_summary = 0 AND tool_calls IS NULL AND content IS NOT NULL",
+        "AND _compressed_summary = 0",
         (session_id, json.dumps(uids)))
     return {row["message_uid"]: row for row in rows}
 
@@ -34,7 +37,16 @@ def carried_text(conn, session_id: str, messages: list[dict[str, Any]]) -> dict[
 def durable_copy(msg: dict[str, Any], originals: dict[str, Any], timestamp: float) -> dict[str, Any]:
     """Override the insert only, never the live model dict or an actual edit."""
     original = originals.get(msg["message_uid"])
-    if (original is not None and original["role"] == msg.get("role") and original["timestamp"] == timestamp
+    if original is None or original["role"] != msg.get("role"):
+        return msg
+    # The live dict's reactions are the ones it was loaded with; the stored row's are current.
+    loaded = msg.get("display_metadata")
+    metadata = {key: value for key, value in loaded.items() if key != "reactions"} if isinstance(loaded, dict) else {}
+    if original["reactions"]:
+        metadata["reactions"] = json.loads(original["reactions"])
+    if metadata != (loaded or {}):
+        msg = {**msg, "display_metadata": metadata or None}
+    if (original["timestamp"] == timestamp and original["tool_calls"] is None
             and original["display_kind"] == msg.get("display_kind") != STEER_DISPLAY_KIND
             and not msg.get("_compressed_summary") and not msg.get("tool_calls")
             and isinstance(original["content"], str) and original["content"] != msg.get("content")

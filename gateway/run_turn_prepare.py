@@ -17,6 +17,7 @@ from agent.stream_diag import turn_trace_await
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.reaction_notes import pending_reaction_note
 from gateway.run_topics import telegram_dm_io
 from gateway.turn_setup_io import run_store_setup
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -1002,6 +1003,11 @@ class GatewayTurnPrepareMixin:
         message_text, persist_user_message, persist_user_timestamp = (
             self._hmwa_apply_message_timestamp(event, message_text)
         )
+
+        # Taken after the early-out: the read marks the reactions announced.
+        if persist_user_display_kind is None and not event.internal:
+            if _reaction_note := await pending_reaction_note(self, session_key, session_entry.session_id):
+                turn_sidecar_notes.append(_reaction_note)
 
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.

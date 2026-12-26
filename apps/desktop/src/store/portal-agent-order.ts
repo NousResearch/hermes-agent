@@ -85,6 +85,21 @@ function reorderWithinList(keys: string[], fromId: string, toId: string): string
   return next
 }
 
+/** The edge of `toId` that `fromId` lands on when dropped there by the splice reorder above: a row
+ *  moved up takes the target's slot and pushes it down (lands before it), a row moved down lands
+ *  after it. Undefined for a drop that changes nothing. A drop indicator drawn on this edge shows
+ *  exactly where the row will go, never "into" the row under the pointer. */
+export function reorderDropEdge(keys: readonly string[], fromId: string, toId: string): 'after' | 'before' | undefined {
+  const from = keys.indexOf(fromId)
+  const to = keys.indexOf(toId)
+
+  if (from === -1 || to === -1 || from === to) {
+    return undefined
+  }
+
+  return from < to ? 'after' : 'before'
+}
+
 /** Move a machine one slot up (`-1`) or down (`1`); a no-op at either edge. */
 export function moveMachineOrder(keys: string[], id: string, delta: Direction): string[] {
   return moveWithinOrder(keys, id, delta)

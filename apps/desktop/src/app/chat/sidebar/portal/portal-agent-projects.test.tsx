@@ -625,6 +625,9 @@ describe('PortalAgentProjects reordering', () => {
 
     fireEvent.dragOver(item('Gamma'), { dataTransfer })
     expect(item('Gamma').getAttribute('data-drop-hover')).toBe('true')
+    // Alpha moves down past Gamma: the insertion line sits under Gamma's whole group (where Alpha
+    // lands), not an outline around Gamma that would read as dropping into it.
+    expect(item('Gamma').closest('[data-slot="portal-project-group"]')?.getAttribute('data-drop-edge')).toBe('after')
 
     fireEvent.drop(item('Gamma'), { dataTransfer })
 

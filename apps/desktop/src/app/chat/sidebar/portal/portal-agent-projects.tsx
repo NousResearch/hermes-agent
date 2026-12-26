@@ -32,6 +32,7 @@ import {
   $portalProjectOrderByAgent,
   moveProjectOrder,
   persistProjectOrder,
+  reorderDropEdge,
   reorderProjectList,
   sortPortalProjects
 } from '@/store/portal-agent-order'
@@ -89,13 +90,6 @@ import { agentsOnMachine, backendProfileOf, isSharedProject, ShareAgentsDialog }
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
 const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
 
-/** The drop affordance, painted with the sidebar's own focus ring token. */
-const DROP_TARGET = [
-  'data-[drop-hover=true]:outline-2',
-  'data-[drop-hover=true]:-outline-offset-2',
-  'data-[drop-hover=true]:outline-sidebar-ring'
-].join(' ')
-
 /** The dragged row's dimmed state, so the source reads as lifted. */
 const DRAGGING = 'opacity-60'
 
@@ -126,6 +120,8 @@ interface ProjectRowProps {
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
   /** Reorder state/handlers; absent for a lone project and while the row renames. */
   dragging?: boolean
+  /** The row's edge a dragged project would land on (the insertion line), while one hovers it. */
+  dropEdge?: 'after' | 'before'
   dropHover?: boolean
   hasMore?: boolean
   loadingMore?: boolean
@@ -577,6 +573,7 @@ function PortalProjectRow({
   worktreeTags,
   onNewSessionSplit,
   dragging = false,
+  dropEdge,
   dropHover = false,
   moveDownDisabled = false,
   moveUpDisabled = false,
@@ -762,7 +759,12 @@ function PortalProjectRow({
   }
 
   return (
-    <div className="portal-project-group" data-open={open || undefined} data-slot="portal-project-group">
+    <div
+      className="portal-project-group"
+      data-drop-edge={dropEdge}
+      data-open={open || undefined}
+      data-slot="portal-project-group"
+    >
       <ActionsContextMenu
         ariaLabel={copy.projectActions(project.name)}
         disabled={renaming}
@@ -770,7 +772,7 @@ function PortalProjectRow({
         onCloseAutoFocus={onMenuCloseAutoFocus}
       >
         <div
-          className={cn('portal-project-item', DROP_TARGET, dragging && DRAGGING)}
+          className={cn('portal-project-item', dragging && DRAGGING)}
           data-dragging={dragging ? 'true' : undefined}
           data-drop-hover={dropHover ? 'true' : undefined}
           data-slot="portal-project-item"
@@ -998,10 +1000,12 @@ export function PortalAgentProjects({
 
   const orderFor = (projectId: string, index: number) => {
     const isDragging = dragProject === projectId
+    const dropHover = dropTarget === projectId && !isDragging
 
     return {
       dragging: isDragging,
-      dropHover: dropTarget === projectId && !isDragging,
+      dropEdge: dropHover && dragProject ? reorderDropEdge(keys, dragProject, projectId) : undefined,
+      dropHover,
       moveDownDisabled: index >= keys.length - 1,
       moveUpDisabled: index <= 0,
       onDragEnd: (event: DragEvent<HTMLDivElement>) => {
@@ -1112,6 +1116,7 @@ export function PortalAgentProjects({
             allAgentSessionIds={allAgentSessionIds}
             count={count}
             dragging={order.dragging}
+            dropEdge={order.dropEdge}
             dropHover={order.dropHover}
             failed={projectFailed?.get(project.id) ?? false}
             gatewayOpen={gatewayOpen}

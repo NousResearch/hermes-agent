@@ -555,6 +555,35 @@
   outline-offset: 0.375rem;
 }
 
+/* A section heading being dragged to reorder lifts its section, as an agent card does in the sidebar. */
+.agent-directory-group[data-dragging] {
+  opacity: 0.6;
+}
+
+/* A section dragged to reorder shows WHERE it lands: a line on the edge of the section under the
+   pointer (before it when moving up, after it when moving down), halfway into the gap between the
+   sections, never the outline above, which means "file into this section". */
+.agent-directory-group[data-drop-edge] {
+  position: relative;
+}
+
+.agent-directory-group[data-drop-edge]::after {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  height: 2px;
+  background: var(--sidebar-ring);
+  pointer-events: none;
+}
+
+.agent-directory-group[data-drop-edge='before']::after {
+  top: calc(-0.375rem - 1px);
+}
+
+.agent-directory-group[data-drop-edge='after']::after {
+  bottom: calc(-0.375rem - 1px);
+}
+
 .agent-directory-group-toggle {
   display: inline-flex;
   max-width: 100%;

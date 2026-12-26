@@ -8,7 +8,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/ui/search-field'
 import { useI18n } from '@/i18n'
@@ -17,12 +17,20 @@ import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
-import { createBotSection, moveBotsToSection } from '@/plugins/hermes-bots/user-sections'
+import {
+  $botSections,
+  BOT_SECTION_DRAG_MIME,
+  createBotSection,
+  moveBotSection,
+  moveBotsToSection,
+  reorderBotSection
+} from '@/plugins/hermes-bots/user-sections'
 import { SectionNameDialog } from '@/plugins/hermes-bots/user-sections-ui'
 import { $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { refreshFleetRoster } from '@/store/fleet-roster'
+import { reorderDropEdge } from '@/store/portal-agent-order'
 import { $profiles, refreshProfiles } from '@/store/profile'
 
 import { agentRosterRow, type AgentSectionBlock, useAgentSections } from '../chat/sidebar/agent-sections'
@@ -259,6 +267,10 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
   const roster = useStore($lastRoster)
   const owner = useSimplifiedOwner()
   const [dropTarget, setDropTarget] = useState<null | string>(null)
+  // A section heading in flight: sections reorder by dropping one heading on another section, in
+  // the one stored order the sidebar and the classic Bots pane read too.
+  const [draggingSection, setDraggingSection] = useState<null | string>(null)
+  const sectionOrder = useStore($botSections).map(section => section.id)
   // The card whose Move to section → New section… is naming a section that then files it.
   const [naming, setNaming] = useState<null | RosterRow>(null)
   const agentsById = new Map(blocks.flatMap(block => block.rows).map(agent => [agent.id, agent]))
@@ -269,12 +281,50 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
       const id = JSON.stringify(['agents-page-section', block.id])
       const open = searching || (expanded[id] ?? true)
       const name = block.name || b.sections.unassigned
+      const sectionId = block.id
+      // Unassigned has no record to reorder; a search narrows the page, so reordering waits for it.
+      const reorderable = Boolean(sectionId) && !searching && sectionOrder.length > 1
+      const sectionIndex = sectionId ? sectionOrder.indexOf(sectionId) : -1
+      const takesSection = (types: readonly string[]) =>
+        reorderable &&
+        Boolean(draggingSection) &&
+        draggingSection !== sectionId &&
+        types.includes(BOT_SECTION_DRAG_MIME)
+      const hovered = dropTarget === block.key
+
+      const heading = (
+        <PageSectionHeader
+          heading="h3"
+          meta={block.rows.length}
+          title={
+            <button
+              aria-expanded={open}
+              aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
+              className="agent-directory-group-toggle"
+              disabled={searching}
+              onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
+              type="button"
+            >
+              <span className="agent-directory-group-name">{name}</span>
+              <ChevronDown aria-hidden className="agent-directory-group-chevron" />
+            </button>
+          }
+        />
+      )
 
       return (
         <div
           aria-label={name}
           className="agent-directory-group"
-          data-drop-hover={dropTarget === block.key ? 'true' : undefined}
+          data-dragging={draggingSection && draggingSection === sectionId ? 'true' : undefined}
+          // A card dropped here is filed INTO the section (the outline); a section dropped here is
+          // reordered beside it (a line on the edge it lands on, never the outline).
+          data-drop-edge={
+            hovered && draggingSection && sectionId
+              ? reorderDropEdge(sectionOrder, draggingSection, sectionId)
+              : undefined
+          }
+          data-drop-hover={hovered && !draggingSection ? 'true' : undefined}
           key={block.key}
           onDragLeave={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -282,7 +332,7 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
             }
           }}
           onDragOver={event => {
-            if (!event.dataTransfer.types.includes(AGENT_CARD_DRAG_MIME)) {
+            if (!event.dataTransfer.types.includes(AGENT_CARD_DRAG_MIME) && !takesSection(event.dataTransfer.types)) {
               return
             }
 
@@ -291,8 +341,17 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
             setDropTarget(block.key)
           }}
           onDrop={event => {
-            const agent = agentsById.get(event.dataTransfer.getData(AGENT_CARD_DRAG_MIME))
             setDropTarget(null)
+
+            if (takesSection(event.dataTransfer.types) && draggingSection && sectionId) {
+              event.preventDefault()
+              reorderBotSection(draggingSection, sectionId)
+              setDraggingSection(null)
+
+              return
+            }
+
+            const agent = agentsById.get(event.dataTransfer.getData(AGENT_CARD_DRAG_MIME))
 
             if (agent) {
               event.preventDefault()
@@ -301,23 +360,41 @@ function AgentDirectorySections({ blocks, isDefault, searching }: AgentDirectory
           }}
           role="group"
         >
-          <PageSectionHeader
-            heading="h3"
-            meta={block.rows.length}
-            title={
-              <button
-                aria-expanded={open}
-                aria-label={`${open ? t.common.collapse : t.common.expand}: ${name}`}
-                className="agent-directory-group-toggle"
-                disabled={searching}
-                onClick={() => $sidebarAgentExpanded.set({ ...$sidebarAgentExpanded.get(), [id]: !open })}
-                type="button"
-              >
-                <span className="agent-directory-group-name">{name}</span>
-                <ChevronDown aria-hidden className="agent-directory-group-chevron" />
-              </button>
-            }
-          />
+          {reorderable && sectionId ? (
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                {/* The heading is the section's drag handle; its fold button stays a click. */}
+                <div
+                  className="agent-directory-group-head"
+                  draggable
+                  onDragEnd={() => {
+                    setDraggingSection(null)
+                    setDropTarget(null)
+                  }}
+                  onDragStart={event => {
+                    event.dataTransfer.setData(BOT_SECTION_DRAG_MIME, sectionId)
+                    event.dataTransfer.effectAllowed = 'move'
+                    setDraggingSection(sectionId)
+                  }}
+                >
+                  {heading}
+                </div>
+              </ContextMenuTrigger>
+              <ContextMenuContent className="portal-agent-menu">
+                <ContextMenuItem disabled={sectionIndex <= 0} onSelect={() => moveBotSection(sectionId, -1)}>
+                  {b.sections.moveUp}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  disabled={sectionIndex < 0 || sectionIndex >= sectionOrder.length - 1}
+                  onSelect={() => moveBotSection(sectionId, 1)}
+                >
+                  {b.sections.moveDown}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
+          ) : (
+            heading
+          )}
           {open && block.rows.length > 0 && (
             <AgentDirectoryGrid agents={block.rows} isDefault={isDefault} onNewSection={setNaming} />
           )}

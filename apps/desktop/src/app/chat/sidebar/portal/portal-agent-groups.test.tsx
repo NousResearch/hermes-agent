@@ -1111,6 +1111,86 @@ describe('Bot Mode roster sections', () => {
     }
   })
 
+  it('reorders sections by dragging one heading onto another, and from the heading’s menu', async () => {
+    stubMenuDomApis()
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'r', name: 'Research' },
+      { id: 'o', name: 'Ops' }
+    ])
+    $botMeta.set({
+      ...filed('studio', 'drafts', 'w'),
+      ...filed('studio', 'research', 'r'),
+      ...filed('studio', 'ops', 'o')
+    })
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio'),
+      agent('studio', 'ops', 'Studio')
+    ])
+
+    const names = () => sectionsShown().map(([name]) => name)
+    const sectionOf = (name: string) => screen.getByRole('group', { name })
+    const headerOf = (name: string) => sectionOf(name).querySelector<HTMLElement>(':scope > .portal-section-header')!
+    expect(names()).toEqual(['Writing', 'Research', 'Ops', expect.stringMatching(/unassigned/i)])
+
+    // Unassigned is what is left over: it is never a drag handle.
+    const unassigned = sectionOf(names()[3] as string).querySelector(':scope > .portal-section-header')!
+    expect(unassigned.getAttribute('draggable')).toBeNull()
+    expect(headerOf('Writing').getAttribute('draggable')).toBe('true')
+
+    const data = new Map<string, string>()
+    const dataTransfer = {
+      dropEffect: 'none',
+      effectAllowed: 'all',
+      getData: (type: string) => data.get(type) ?? '',
+      setData: (type: string, value: string) => void data.set(type, value),
+      get types() {
+        return [...data.keys()]
+      }
+    }
+
+    // Writing dragged down onto Ops takes Ops' slot; the order is the one stored list.
+    fireEvent.dragStart(headerOf('Writing'), { dataTransfer })
+    fireEvent.dragOver(sectionOf('Ops'), { dataTransfer })
+    // Writing moves down past Ops: a line under Ops (where it lands), never an outline around Ops.
+    expect(sectionOf('Ops').getAttribute('data-drop-edge')).toBe('after')
+    expect(sectionOf('Ops').getAttribute('data-drop-hover')).toBeNull()
+    fireEvent.drop(sectionOf('Ops'), { dataTransfer })
+    fireEvent.dragEnd(headerOf('Writing'))
+
+    expect(names()).toEqual(['Research', 'Ops', 'Writing', expect.stringMatching(/unassigned/i)])
+    expect($botSections.get().map(section => section.id)).toEqual(['r', 'o', 'w'])
+    expect(sectionOf('Ops').getAttribute('data-drop-edge')).toBeNull()
+
+    // An agent card's drag is not a section drag: dropping it on a section reorders nothing.
+    const cardDrag = { effectAllowed: 'none', setData: vi.fn(), types: ['application/x-hermes-portal-agent'] }
+    fireEvent.dragOver(sectionOf('Research'), { dataTransfer: cardDrag })
+    expect(sectionOf('Research').getAttribute('data-drop-edge')).toBeNull()
+    fireEvent.drop(sectionOf('Research'), { dataTransfer: cardDrag })
+    expect($botSections.get().map(section => section.id)).toEqual(['r', 'o', 'w'])
+
+    // The keyboard-and-mouse path: the heading's right-click Move up / Move down, disabled at the edges.
+    fireEvent.contextMenu(headerOf('Research'))
+    expect((await screen.findByRole('menuitem', { name: 'Move up' })).hasAttribute('data-disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Move down' }))
+    await waitFor(() => expect(names()).toEqual(['Ops', 'Research', 'Writing', expect.stringMatching(/unassigned/i)]))
+  })
+
+  it('holds sections in place while a search narrows the list', () => {
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'r', name: 'Research' }
+    ])
+    $botMeta.set({ ...filed('studio', 'drafts', 'w'), ...filed('studio', 'research', 'r') })
+    mount([agent('studio', 'drafts', 'Studio'), agent('studio', 'research', 'Studio')], {}, () => {}, 'r')
+
+    for (const section of window.document.querySelectorAll('.portal-agent-section > .portal-section-header')) {
+      expect(section.getAttribute('draggable')).toBeNull()
+    }
+  })
+
   it('sorts a pinned agent to the top of its own section without leaving it', async () => {
     $botSections.set([{ id: 'w', name: 'Writing' }])
     $lastRoster.set([
@@ -1251,6 +1331,7 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   fireEvent.dragStart(headingOf('alpha'), { dataTransfer: crossDrag })
   fireEvent.dragOver(headingOf('delta'), { dataTransfer: crossDrag })
   expect(headingOf('delta').getAttribute('data-drop-hover')).toBeNull()
+  expect(headingOf('delta').closest('[data-slot="agent-group"]')?.getAttribute('data-drop-edge')).toBeNull()
   fireEvent.drop(headingOf('delta'), { dataTransfer: crossDrag })
   fireEvent.dragEnd(headingOf('alpha'))
   expect($portalAgentOrderByMachine.get()).toEqual({})
@@ -1259,6 +1340,8 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   fireEvent.dragStart(headingOf('delta'), { dataTransfer: pinnedDrag })
   fireEvent.dragOver(headingOf('gamma'), { dataTransfer: pinnedDrag })
   expect(headingOf('gamma').getAttribute('data-drop-hover')).toBe('true')
+  // delta moves up onto gamma: the insertion line sits on gamma's top edge, where delta lands.
+  expect(headingOf('gamma').closest('[data-slot="agent-group"]')?.getAttribute('data-drop-edge')).toBe('before')
   fireEvent.drop(headingOf('gamma'), { dataTransfer: pinnedDrag })
   fireEvent.dragEnd(headingOf('delta'))
   expect($portalAgentOrderByMachine.get().studio).toEqual([agentKey(delta), agentKey(gamma)])

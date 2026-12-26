@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Awaitable, Callable, Sequence
 
-from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
+from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under, is_project_env_basename
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
 from utils.path_containment import is_within
 from hermes_cli._subprocess_compat import (
@@ -575,12 +575,48 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
             _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
         result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
+        if result.returncode == 0:  # a patch that failed or outgrew the output cap is not attached: no paths to judge
+            _ensure_git_patch_paths_allowed(cwd, git, env, args)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
+
+
+def _ensure_git_patch_paths_allowed(cwd: Path, git: str, env: dict, args: list[str]) -> None:
+    """Refuse the patch of ``git <args>`` when it touches a path ``@file`` refuses (a staged ``.env``,
+    a credential store in a dotfiles repository): the patch carries that file's lines.
+
+    The paths come from a NUL-separated ``--name-only`` listing of the same range, never from the
+    patch text, whose headers are spelled by repository config (``diff.mnemonicPrefix``,
+    ``diff.noprefix``, quoting). ``--no-renames`` names both sides of a rename.
+    """
+    def run(*argv: str) -> subprocess.CompletedProcess:
+        return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env)
+
+    # ``--name-only`` replaces the patch ``-p`` asks for; ``--format=`` drops the log's commit headers.
+    names = run(*args, "--name-only", "--no-renames", "-z", *(["--format="] if args[0] == "log" else []))
+    if names.returncode != 0:
+        raise ValueError((names.stderr or "").strip() or "git command failed")
+    # Names are relative to the work tree root, or to *cwd* under ``diff.relative``. A repository
+    # without a work tree has no root: its names are judged below *cwd*.
+    if run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true":
+        root = cwd
+    else:
+        root = cwd / run("rev-parse", "--show-toplevel").stdout.removesuffix("\n")
+    # A log listing puts a newline before a commit's first name whenever its header is not empty.
+    for name in sorted({entry.strip("\n") for entry in names.stdout.split("\0")} - {""}):
+        # The name itself too: the deny-list judges a file replaced by a link as the link's target.
+        refused = is_project_env_basename(name.rpartition("/")[2])
+        if not refused:
+            try:
+                _ensure_reference_path_allowed(root / name)
+            except ValueError:
+                refused = True
+        if refused:
+            raise ValueError(f"git patch touches a sensitive credential path ({name}) and cannot be attached")
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:

@@ -22,8 +22,8 @@ Repro shape on Damien's machine:
 
 This regression simulates the two concurrent ``compress_context`` calls
 against a shared ``state.db`` and asserts that the per-session compression
-lock added in this PR prevents the orphan child.  Without the lock the
-fixture deterministically produces 2 children; with the lock, exactly 1.
+lock serializes them.  Compaction now always runs in place (same session id),
+so neither path may mint a child session and both stay on the shared id.
 """
 
 from __future__ import annotations
@@ -69,7 +69,7 @@ def _build_agent_with_db(
         )
 
     # Stub the compressor so it returns deterministic output and DOESN'T make
-    # an LLM call.  Sleep inside compress() so the two threads' rotations
+    # an LLM call.  Sleep inside compress() so the two threads' compactions
     # actually overlap — without that the OS could happen to serialize them
     # and hide the bug.
     if not stub_compressor:
@@ -98,12 +98,8 @@ def _build_agent_with_db(
     # token exchanges over the network on some dev machines). That makes the
     # first _compress_context call in a test nondeterministically slow (>2s)
     # and flakes event-based timing assertions. Mark it done: these tests
-    # exercise locking/fencing/rotation, never aux-model feasibility.
+    # exercise locking/fencing, never aux-model feasibility.
     agent._compression_feasibility_checked = True
-    # These tests cover the ROTATION fallback path (forking, child sessions,
-    # lock contention) — pin in_place=False so they keep exercising it
-    # regardless of the global default (which flipped to True in #38763).
-    agent.compression_in_place = False
     return agent
 
 def _count_children(db, parent_sid: str) -> int:
@@ -114,21 +110,6 @@ def _count_children(db, parent_sid: str) -> int:
             (parent_sid,),
         ).fetchall()
     return len(rows)
-
-def _live_child_id(db, parent_sid: str) -> str | None:
-    """The single child id of ``parent_sid``, or None when there is none.
-
-    Fails loudly on more than one child: callers use this to prove the agents
-    converged on the winner's session, so a multi-child state is a fork and
-    must not be silently reduced to 'the first row'.
-    """
-    with raw_holder(db)._read_ctx() as conn:
-        rows = conn.execute(
-            "SELECT id FROM sessions WHERE parent_session_id = ?",
-            (parent_sid,),
-        ).fetchall()
-    assert len(rows) <= 1, f"expected at most one child of {parent_sid}, got {rows!r}"
-    return rows[0][0] if rows else None
 
 def _wait_for_touch(touch_calls: list[str], value: str, timeout: float = 1.0) -> None:
     deadline = time.monotonic() + timeout
@@ -284,31 +265,6 @@ def test_lock_contender_preserves_terminal_compaction_lifecycle(tmp_path: Path) 
     assert getattr(agent, "_compression_skipped_due_to_lock", None) == "winner"
     assert status_events.count(("compacted", COMPACTION_DONE_STATUS)) == 1
 
-def test_failed_session_split_does_not_announce_compaction_complete(tmp_path: Path) -> None:
-    """A failed durable split must not emit a successful completion edge."""
-    from agent.conversation_compression import COMPACTION_DONE_STATUS
-
-    db = storage_handle(tmp_path)
-    session_id = "FAILED_SPLIT_STATUS_TEST"
-    seed_session(db, session_id, "discord")
-    agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = False
-    db.lineage.publish_compression_child = MagicMock(side_effect=RuntimeError("split boom"))
-    status_events: list[tuple[str, str]] = []
-    agent.status_callback = lambda event, message: status_events.append((event, message))
-    messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
-
-    agent._compress_context(
-        messages,
-        "sys",
-        approx_tokens=120_000,
-        force=True,
-    )
-
-    db.lineage.publish_compression_child.assert_called_once()
-    assert ("compacted", COMPACTION_DONE_STATUS) not in status_events
-    assert db.coordination.get_compression_lock_holder(session_id=session_id) is None
-
 def test_failed_in_place_split_does_not_announce_compaction_complete(tmp_path: Path) -> None:
     """An in-place persistence failure must not emit a completion edge."""
     from agent.conversation_compression import COMPACTION_DONE_STATUS
@@ -317,7 +273,6 @@ def test_failed_in_place_split_does_not_announce_compaction_complete(tmp_path: P
     session_id = "FAILED_IN_PLACE_STATUS_TEST"
     seed_session(db, session_id, "discord")
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     db.messages.compact = MagicMock(side_effect=RuntimeError("archive boom"))
     status_events: list[tuple[str, str]] = []
     agent.status_callback = lambda event, message: status_events.append((event, message))
@@ -559,14 +514,11 @@ def test_compression_heartbeat_stops_when_commit_fence_cancelled() -> None:
     assert agent._last_activity_desc == "context compression started"
 
 def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
-    """Two AIAgents that share a session_id MUST NOT both rotate it.
+    """Two AIAgents that share a session_id MUST NOT fork it.
 
-    Without the per-session compression lock this fixture deterministically
-    produces 2 child sessions (transcript fork). With the lock at most one
-    path rotates: normally exactly 1 canonical child, or — under heavy DB
-    write contention that makes the winner's child create_session exhaust its
-    retries — 0, because _compress_context safely rolls back to the parent
-    instead of orphaning a child. The forbidden outcome is 2+ (the fork).
+    The per-session compression lock serializes the two compactions; both run
+    in place, so no child session appears and both agents stay on the shared
+    id. The lock is released once both paths finish.
     """
     db = storage_handle(tmp_path)
 
@@ -579,13 +531,13 @@ def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
     agent_a = _build_agent_with_db(db, parent_sid)
     agent_b = _build_agent_with_db(db, parent_sid)
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
+    errors: list[BaseException] = []
 
     def run(agent):
         try:
-            agent._compress_context(messages, "sys", approx_tokens=120_000)
-        except Exception:
-            # Surface to the test if either raises — should not happen.
-            raise
+            agent._compress_context(copy.deepcopy(messages), "sys", approx_tokens=120_000)
+        except BaseException as exc:  # surfaced below; should not happen
+            errors.append(exc)
 
     t_a = threading.Thread(target=run, args=(agent_a,), name="main_turn")
     t_b = threading.Thread(target=run, args=(agent_b,), name="review_fork")
@@ -594,78 +546,47 @@ def test_concurrent_compression_does_not_fork_session(tmp_path: Path) -> None:
     t_a.join(timeout=10)
     t_b.join(timeout=10)
 
-    # The invariant Damien's incident is about: the parent must NEVER end up
-    # with two (or more) children — that is the transcript fork. The lock
-    # guarantees only one path rotates.
-    #
-    # Zero children is also a valid, non-forking outcome: under heavy DB write
-    # contention the winner's child ``create_session`` can exhaust its retry
-    # budget, and ``_compress_context`` deliberately rolls the live id back to
-    # the (still-indexed) parent rather than stranding an orphan child — see
-    # the create-failure rollback in agent/conversation_compression.py. That
-    # safe rollback leaves 0 children and is correct. So the contract is
-    # ``children <= 1``; only ``>= 2`` is the bug. Asserting an exact ``== 1``
-    # made this test flaky under the concurrent CI load that triggers the
-    # contention rollback (#54465 churn surfaced it).
-    n_children = _count_children(db, parent_sid)
-    assert n_children <= 1, (
-        f"Compression lock failed: parent session has {n_children} children in "
-        "state.db (transcript fork). This is Damien's incident shape — see the "
-        "test docstring. Two or more children means the lock did not serialize "
-        "the concurrent rotations."
+    assert not errors, errors
+    assert _count_children(db, parent_sid) == 0, (
+        "Compaction minted a child session (transcript fork). This is Damien's "
+        "incident shape — see the test docstring."
     )
-
-    # Every agent that moved off the parent must have landed on the SAME id.
-    # Counting movers is the wrong contract: the loser can legitimately end up
-    # on the child too, without rotating anything itself — it takes the lock
-    # after the winner released it, sees the parent was already rotated, and
-    # _adopt_live_compression_child() points it at the winner's single child
-    # (the "compression recovery: stale session=... adopted live child=..."
-    # path). That convergence is the fix working, not a fork; the fork is two
-    # DIFFERENT live ids. Asserting ``movers <= 1`` failed on that healthy
-    # outcome under concurrent load.
-    moved = {a.session_id for a in (agent_a, agent_b) if a.session_id != parent_sid}
-    assert len(moved) <= 1, (
-        f"Expected at most one post-compression session id, got {sorted(moved)}. "
-        "Two distinct ids means the lock didn't serialize them (transcript fork)."
-    )
-    assert len(moved) == n_children, (
-        f"Inconsistent state: agents live on {sorted(moved)} but {n_children} "
-        "child session(s) exist — rotation and child creation diverged."
-    )
-    if moved:
-        child = _live_child_id(db, parent_sid)
-        assert moved == {child}, (
-            f"Agents live on {sorted(moved)} but the parent's only child is "
-            f"{child} — an agent is writing to a session outside the lineage."
-        )
-
-    # The lock must be released after both paths finished, regardless of
-    # whether the winner committed a child or rolled back.
+    assert agent_a.session_id == agent_b.session_id == parent_sid
+    assert session_row(db, parent_sid)["end_reason"] is None
     assert db.coordination.get_compression_lock_holder(session_id=parent_sid) is None, (
         "Compression lock leaked: still held after both paths completed."
     )
 
-def test_durable_message_committed_before_lease_is_adopted(
+def test_durable_message_committed_before_lease_is_kept(
     tmp_path: Path,
 ) -> None:
-    """A durable row absent from the caller snapshot must still be compressed.
+    """A durable row absent from the caller snapshot must not wedge or be lost.
 
     Previously this path aborted and returned the stale snapshot unchanged,
     which permanently wedged busy sessions: every compress attempt saw the
     DB ahead of the in-memory list, logged "changed before lease
-    acquisition", and never called the compressor. Adopting the durable
-    transcript keeps the late-committed turn and lets compression proceed.
+    acquisition", and never called the compressor. The in-place commit
+    compacts the snapshot it holds and keeps the late-committed row live after
+    the compacted set (the archive watermark is capped at the newest held row).
     """
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
     db = storage_handle(tmp_path)
     parent_sid = "PRE_LEASE_DURABLE_RACE"
     seed_session(db, parent_sid, "webui")
-    seed_messages(db, parent_sid, {"role": "user", "content": "old durable"})
+    old = [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"old durable {i} " + "x" * 200}
+        for i in range(10)
+    ]
+    row_ids = seed_messages(db, parent_sid, *old)
 
-    # Frontend takes its snapshot, then another producer commits before this
-    # compressor acquires the lease.
-    stale_snapshot = [{"role": "user", "content": "old durable"}]
-    seed_messages(db, parent_sid, {"role": "assistant", "content": "late committed before lease"})
+    # Frontend loads its snapshot from the DB, then another producer commits
+    # before this compressor acquires the lease.
+    stale_snapshot = [
+        dict(message, _row_id=row_id, **{_DB_PERSISTED_MARKER: True})
+        for message, row_id in zip(old, row_ids)
+    ]
+    seed_messages(db, parent_sid, {"role": "user", "content": "late committed before lease"})
     agent = _build_agent_with_db(db, parent_sid)
 
     returned, _system_prompt = agent._compress_context(
@@ -674,18 +595,17 @@ def test_durable_message_committed_before_lease_is_adopted(
 
     agent.context_compressor.compress.assert_called_once()
     compressed_arg = agent.context_compressor.compress.call_args.args[0]
-    assert [m["content"] for m in compressed_arg] == [
-        "old durable",
-        "late committed before lease",
-    ]
-    # Must not echo the stale snapshot — compression proceeded on the
-    # adopted durable transcript (rotation publishes a child session).
+    assert [m["content"] for m in compressed_arg] == [m["content"] for m in old]
+    # Must not echo the stale snapshot — compression proceeded in place.
     assert returned is not stale_snapshot
     assert returned[0]["content"] == "[CONTEXT COMPACTION] summary"
-    assert agent.session_id != parent_sid
-    child_id = _live_child_id(db, parent_sid)
-    assert child_id is not None
-    assert child_id == agent.session_id
+    assert agent.session_id == parent_sid
+    assert _count_children(db, parent_sid) == 0
+    # The late row the compressor never saw stays live after the compacted set.
+    assert [m["content"] for m in conversation(db, parent_sid)] == [
+        *(m["content"] for m in returned),
+        "late committed before lease",
+    ]
 
 def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) -> None:
     """A fence-cancelled attempt must not poison the per-session lock.
@@ -704,7 +624,6 @@ def test_fence_cancelled_compression_leaves_lock_reacquirable(tmp_path: Path) ->
     seed_session(db, session_id, "telegram")
 
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     agent._cached_system_prompt = "sys"
     summary_started = threading.Event()
     release_summary = threading.Event()
@@ -808,46 +727,6 @@ def test_total_deadline_cancellation_retains_lock_until_worker_cleanup() -> None
 
     assert not released.is_set()
 
-def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
-    """A stale agent must continue on the winner's compacted child transcript."""
-    db = storage_handle(tmp_path)
-    parent_sid = "STALE_PARENT"
-    child_sid = "CANONICAL_CHILD"
-    seed_session(db, parent_sid, "webui")
-    db.sessions.end(parent_sid, "compression")
-    seed_session(db, child_sid, "webui", parent_session_id=parent_sid)
-    compacted = [
-        {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
-        {"role": "assistant", "content": "compacted tail"},
-    ]
-    db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
-
-    agent = _build_agent_with_db(db, parent_sid)
-    stale_messages = [
-        {"role": "user", "content": "stale"},
-        {"role": "assistant", "content": "x" * 1000},
-    ]
-    recovered, _system_prompt = agent._compress_context(
-        stale_messages, "sys", approx_tokens=120_000
-    )
-
-    assert agent.session_id == child_sid
-    assert [(m["role"], m["content"]) for m in recovered] == [
-        ("user", "[CONTEXT COMPACTION] summary"),
-        ("assistant", "compacted tail"),
-    ]
-    assert agent._session_db_created is True
-    assert agent._flushed_db_message_session_id == child_sid
-    assert agent._last_flushed_db_idx == len(recovered)
-    agent.context_compressor.compress.assert_not_called()
-    lifecycle_args, lifecycle_kwargs = agent.context_compressor.on_session_start.call_args
-    assert lifecycle_args == (child_sid,)
-    assert lifecycle_kwargs["boundary_reason"] == "compression"
-    assert lifecycle_kwargs["old_session_id"] == parent_sid
-    # A context engine other than the built-in compressor gets the agent's SessionDB over db's profile.
-    assert lifecycle_kwargs["session_db"] is agent._context_engine_session_db
-    assert lifecycle_kwargs["session_db"].get_session(child_sid) == db.sessions.get(child_sid).as_session_row()
-
 def _no_consecutive_user_roles(messages: list) -> bool:
     roles = [m.get("role") for m in messages if isinstance(m, dict)]
     return all(
@@ -899,25 +778,25 @@ def test_restored_anchor_never_creates_consecutive_user_roles() -> None:
     assert compressed[0]["content"].startswith("REAL HUMAN ASK")
     assert not compressed[0].get("_todo_snapshot_synthetic")
 
-def test_compression_persists_child_handoff_immediately(tmp_path: Path) -> None:
+def test_compression_persists_compacted_transcript_immediately(tmp_path: Path) -> None:
     db = storage_handle(tmp_path)
-    parent_sid = "HEADLESS_PREFLIGHT_PARENT"
-    seed_session(db, parent_sid, "cli")
+    session_id = "HEADLESS_PREFLIGHT_SESSION"
+    seed_session(db, session_id, "cli")
 
-    agent = _build_agent_with_db(db, parent_sid)
+    agent = _build_agent_with_db(db, session_id)
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
 
     compressed, _sp = agent._compress_context(messages, "sys", approx_tokens=120_000)
-    child_sid = agent.session_id
 
-    assert child_sid != parent_sid
-    assert session_row(db, parent_sid)["end_reason"] == "compression"
-    assert len(transcript_rows(db, child_sid)) == len(compressed)
+    assert agent.session_id == session_id
+    assert session_row(db, session_id)["end_reason"] is None
+    assert len(conversation(db, session_id)) == len(compressed)
 
+    # The committed rows are stamped persisted: a later flush adds nothing.
     agent._flush_messages_to_session_db(compressed, None)
-    assert len(transcript_rows(db, child_sid)) == len(compressed)
+    assert len(conversation(db, session_id)) == len(compressed)
 
-def test_rotation_publish_failure_restores_proactive_prune_runway(
+def test_compaction_commit_failure_restores_proactive_prune_runway(
     tmp_path: Path,
 ) -> None:
     db = storage_handle(tmp_path)
@@ -943,9 +822,9 @@ def test_rotation_publish_failure_restores_proactive_prune_runway(
     agent.context_compressor.compress.side_effect = _compress
     durable_before = conversation(db, parent_sid)
     with patch.object(
-        db.lineage,
-        "publish_compression_child",
-        side_effect=RuntimeError("publish failed"),
+        db.messages,
+        "compact",
+        side_effect=RuntimeError("compact failed"),
     ):
         returned, _sp = agent._compress_context(
             messages, "sys", approx_tokens=120_000,
@@ -972,7 +851,6 @@ def test_full_in_place_compression_atomically_clears_durable_prune_runway(
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     db.messages.append_batch(session_id, [NewMessage.from_live(message) for message in messages])
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     agent.context_compressor._proactive_prune_rearm_tokens = 120_000
 
     compressed, _sp = agent._compress_context(
@@ -985,37 +863,14 @@ def test_full_in_place_compression_atomically_clears_durable_prune_runway(
     ]
     assert json.loads(session_row(db, session_id)["model_config"]) == {"keep": "value"}
 
-def test_rotation_child_starts_without_durable_prune_runway(tmp_path: Path) -> None:
-    db = storage_handle(tmp_path)
-    parent_sid = "ROTATION_CLEARS_PRUNE_RUNWAY"
-    seed_session(
-        db, parent_sid, "cli",
-        model_config={"keep": "parent", "_proactive_prune_rearm_tokens": 120_000},
-    )
-    messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
-    db.messages.append_batch(parent_sid, [NewMessage.from_live(message) for message in messages])
-    agent = _build_agent_with_db(db, parent_sid)
-
-    agent._compress_context(messages, "sys", approx_tokens=120_000)
-
-    assert agent.session_id != parent_sid
-    child_config = json.loads(session_row(db, agent.session_id)["model_config"])
-    assert "_proactive_prune_rearm_tokens" not in child_config
-    assert json.loads(session_row(db, parent_sid)["model_config"])[
-        "_proactive_prune_rearm_tokens"
-    ] == 120_000
-
-@pytest.mark.parametrize("in_place", [False, True])
 def test_equal_copy_compression_result_does_not_rewrite_session(
     tmp_path: Path,
-    in_place: bool,
 ) -> None:
     db = storage_handle(tmp_path)
-    parent_sid = f"EQUAL_COPY_NOOP_{in_place}"
+    parent_sid = "EQUAL_COPY_NOOP"
     seed_session(db, parent_sid, "cli")
 
     agent = _build_agent_with_db(db, parent_sid)
-    agent.compression_in_place = in_place
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     compressor = agent.context_compressor
     compressor.compress.side_effect = lambda incoming, **_kw: list(incoming)
@@ -1121,7 +976,7 @@ def test_real_lock_api_internal_errors_fail_closed_skips_compression(
 
     compressed, _sp = agent._compress_context(messages, "sys", approx_tokens=120_000)
 
-    # Skipped: messages returned verbatim, no rotation, compressor never ran.
+    # Skipped: messages returned verbatim, no commit, compressor never ran.
     assert compressed is messages or compressed == messages
     assert agent.session_id == parent_sid
     assert _count_children(db, parent_sid) == 0
@@ -1568,7 +1423,6 @@ def test_late_hard_interrupt_restores_full_compressor_attempt_state_and_retry(
     session_id = "LATE_HARD_INTERRUPT_STATE_TEST"
     seed_session(db, session_id, "cli")
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     agent._cached_system_prompt = "sys"
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     provider_returned = threading.Event()
@@ -1694,7 +1548,6 @@ def test_force_cancel_restores_newer_durable_cooldown_captured_under_lease(
     stale._compression_telemetry_seed = copy.deepcopy(stale_seed)
     stale._previous_summary = "pre-attempt-summary"
     stale_agent._compression_feasibility_checked = True
-    stale_agent.compression_in_place = True
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
 
     real_clear = ContextCompressor._clear_compression_failure_cooldown
@@ -1801,7 +1654,6 @@ def test_hard_cancel_between_compress_return_and_commit_begin_wins_atomically(
     session_id = "HARD_CANCEL_COMMIT_RACE"
     seed_session(db, session_id, "tui")
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     agent._cached_system_prompt = "sys"
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     before_commit = threading.Event()
@@ -1846,7 +1698,6 @@ def test_hard_stop_waits_for_commit_already_admitted(tmp_path: Path) -> None:
     session_id = "HARD_CANCEL_AFTER_COMMIT_ADMISSION"
     seed_session(db, session_id, "tui")
     agent = _build_agent_with_db(db, session_id)
-    agent.compression_in_place = True
     agent._cached_system_prompt = "sys"
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     commit_started = threading.Event()
@@ -1922,7 +1773,6 @@ def test_force_cancel_restores_exact_expired_or_expiring_cooldown_row(
     # once the raw durable row was captured authoritatively under the lease.
     compressor._cooldown_persist_failed = True
     agent._compression_feasibility_checked = True
-    agent.compression_in_place = True
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     real_clear = ContextCompressor._clear_compression_failure_cooldown
 
@@ -2006,7 +1856,6 @@ def test_cooldown_rollback_failure_surfaces_and_releases_lease(
     compressor = agent.context_compressor
     assert isinstance(compressor, ContextCompressor)
     agent._compression_feasibility_checked = True
-    agent.compression_in_place = True
     messages = [{"role": "user", "content": f"m{i}"} for i in range(20)]
     real_clear = ContextCompressor._clear_compression_failure_cooldown
 
@@ -2055,3 +1904,44 @@ def test_exact_cooldown_restore_api_propagates_sqlite_write_failure(
             CooldownSnapshot(True, time.time() + 10.0, "must propagate"),
         )
     assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
+
+
+def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
+    """A stale agent must continue on the winner's compacted child transcript."""
+    db = storage_handle(tmp_path)
+    parent_sid = "STALE_PARENT"
+    child_sid = "CANONICAL_CHILD"
+    seed_session(db, parent_sid, "webui")
+    db.sessions.end(parent_sid, "compression")
+    seed_session(db, child_sid, "webui", parent_session_id=parent_sid)
+    compacted = [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+        {"role": "assistant", "content": "compacted tail"},
+    ]
+    db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
+
+    agent = _build_agent_with_db(db, parent_sid)
+    stale_messages = [
+        {"role": "user", "content": "stale"},
+        {"role": "assistant", "content": "x" * 1000},
+    ]
+    recovered, _system_prompt = agent._compress_context(
+        stale_messages, "sys", approx_tokens=120_000
+    )
+
+    assert agent.session_id == child_sid
+    assert [(m["role"], m["content"]) for m in recovered] == [
+        ("user", "[CONTEXT COMPACTION] summary"),
+        ("assistant", "compacted tail"),
+    ]
+    assert agent._session_db_created is True
+    assert agent._flushed_db_message_session_id == child_sid
+    assert agent._last_flushed_db_idx == len(recovered)
+    agent.context_compressor.compress.assert_not_called()
+    lifecycle_args, lifecycle_kwargs = agent.context_compressor.on_session_start.call_args
+    assert lifecycle_args == (child_sid,)
+    assert lifecycle_kwargs["boundary_reason"] == "compression"
+    assert lifecycle_kwargs["old_session_id"] == parent_sid
+    # A context engine other than the built-in compressor gets the agent's SessionDB over db's profile.
+    assert lifecycle_kwargs["session_db"] is agent._context_engine_session_db
+    assert lifecycle_kwargs["session_db"].get_session(child_sid) == db.sessions.get(child_sid).as_session_row()

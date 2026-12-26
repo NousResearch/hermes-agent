@@ -214,7 +214,6 @@ class TestFlushAfterCompression:
         with open_persistence(scope) as db:
             sid = seed_session(db, "original-session", "cli", system_prompt="OLD PROMPT")
             agent = self._make_agent(db)
-            agent.compression_in_place = True
             agent._session_db_created = True
             # The real detached gateway mode retains a seeded prompt at the boundary.
             agent._retain_seeded_system_prompt = True
@@ -306,7 +305,6 @@ class TestFlushAfterCompression:
         with tempfile.TemporaryDirectory() as tmpdir:
             db = open_persistence(profile_scope(home=Path(tmpdir)))
             agent = self._make_agent(db)
-            agent.compression_in_place = True
             original = [
                 {"role": "user", "content": "old question"},
                 {"role": "assistant", "content": "old answer"},
@@ -345,60 +343,6 @@ class TestFlushAfterCompression:
                 "new answer",
             ]
             resumed_db.close()
-
-    def test_rotation_child_session_flushes_full_compressed_transcript_with_markers(self):
-        """Regression for #57491: live cached-agent markers must not block child flush."""
-        from agent.conversation_compression import compress_context
-        from persistence_assembly import open_persistence, profile_scope
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db = open_persistence(profile_scope(home=Path(tmpdir)))
-            parent_sid = "20260701_152840_parent"
-            seed_session(db, parent_sid, "gateway", model="test/model")
-
-            agent = self._make_agent(db)
-            agent.session_id = parent_sid
-            agent.compression_in_place = False
-            agent._ensure_db_session()
-
-            # Plain marked messages only: the exact-equality assertion below
-            # relies on `compressed` containing no message that _flush filters
-            # for a reason INDEPENDENT of _db_persisted (ephemeral scaffolding,
-            # synthetic recovery turns). Keep this fixture free of such messages
-            # or the row count would legitimately differ from len(compressed).
-            # The transcript must also be large enough that the provider-less
-            # static fallback net-shrinks it (middle drops must outweigh the
-            # fixed compaction marker overhead), or the no-growth commit guard
-            # correctly refuses the rotation this test exercises. Sized for
-            # the lean tail default: the 10K-token tail floor must leave a
-            # substantial compressible middle (~2K chars/message × 40 ≈ 20K
-            # estimated tokens total).
-            messages = [
-                {
-                    "role": "user" if i % 2 == 0 else "assistant",
-                    "content": f"message {i} " + "x" * 2000,
-                    "_db_persisted": True,
-                }
-                for i in range(40)
-            ]
-
-            with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("no provider")):
-                compressed, _ = compress_context(
-                    agent, messages, approx_tokens=100_000, system_message="sys"
-                )
-
-            assert agent.session_id != parent_sid
-            child_sid = agent.session_id
-
-            agent._flush_messages_to_session_db(compressed, None)
-
-            child_rows = transcript_rows(db, child_sid)
-            assert len(child_rows) == len(compressed), (
-                f"Expected {len(compressed)} rows in child session, got {len(child_rows)}. "
-                f"_db_persisted marker propagation bug (#57491)."
-            )
-            db.close()
-
 
 
 # ---------------------------------------------------------------------------

@@ -148,9 +148,13 @@ export function setActiveProfile(name: string): void {
 // every in-flight fetch: the response still resolves for its caller, but it
 // no longer writes the shared cache ("guard against the past").
 let profileListEpoch = 0
+let lastProfilesFetchedAt = -Infinity
+let lastProfilesFetchedEpoch = -1
 
 export function invalidateProfileListFetches(): void {
   profileListEpoch += 1
+  lastProfilesFetchedAt = -Infinity
+  lastProfilesFetchedEpoch = -1
   // Detach the single-flight slot too: a caller arriving AFTER a backend
   // switch must start a fresh fetch against the new backend, not ride the
   // previous backend's in-flight retry chain.
@@ -207,9 +211,25 @@ function sameUnfinishedDeletes(prev: UnfinishedProfileDelete[], next: Unfinished
   )
 }
 
-export function refreshProfiles(): Promise<ProfileInfo[]> {
+export interface RefreshProfilesOptions {
+  /** Reuse the cached `$profiles` list when it was fetched in the current epoch
+   *  within this many milliseconds. Omit (or pass `0`) for an authoritative read. */
+  maxAgeMs?: number
+}
+
+export function refreshProfiles(options?: RefreshProfilesOptions): Promise<ProfileInfo[]> {
   if (refreshInFlight) {
     return refreshInFlight
+  }
+
+  const maxAgeMs = options?.maxAgeMs ?? 0
+
+  if (
+    maxAgeMs > 0 &&
+    lastProfilesFetchedEpoch === profileListEpoch &&
+    Date.now() - lastProfilesFetchedAt < maxAgeMs
+  ) {
+    return Promise.resolve($profiles.get())
   }
 
   const flight = (async () => {
@@ -224,6 +244,8 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
         const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
+          lastProfilesFetchedAt = Date.now()
+          lastProfilesFetchedEpoch = epoch
           batch(() => {
             if (source !== null) {
               const byConnection = $profilesByConnection.get()

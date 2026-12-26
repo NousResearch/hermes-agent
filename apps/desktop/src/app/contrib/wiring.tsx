@@ -1090,11 +1090,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   // The MAIN tab's Close. The workspace pane can't leave the tree, so its
   // closer empties it instead: the next stacked session shifts in, else main
-  // drops to a fresh draft. Registering it is also what gives the tab its
-  // close affordance (✕, ⌘-click, middle-click) — the strip reads the closer,
-  // not the `uncloseable` flag, so the pane stays undismissable either way.
-  // The closer is only held while a real chat occupies main: a blank draft has
-  // nothing to close, so its untitled tab carries no dead ✕.
+  // drops to a fresh draft. Registering it gives the tab its close affordance
+  // (✕, ⌘-click, middle-click); the strip reads the closer, not `uncloseable`.
+  // A blank draft has nothing to close, so it keeps no dead ✕.
   useEffect(() => bindWorkspaceCloser((id, owner) => promoteSessionToMain(id, navigate, owner)), [navigate])
 
   const openStoredSession = (sessionId: string, session?: SessionInfo) =>

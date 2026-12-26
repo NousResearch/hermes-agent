@@ -6039,6 +6039,7 @@ export interface CanonicalEventsParams {
   last_sequence?: number
   last_seen?: number
   replay_epoch?: string | null
+  max_bytes?: number | null
 }
 export interface CanonicalEventsResult {
   events: CanonicalReplayEvent[]
@@ -6049,6 +6050,7 @@ export interface CanonicalEventsResult {
   truncated: boolean
   snapshot_required: boolean
   count: number
+  more?: boolean | null
   open_requests?: OpenRequestEntry[] | null
 }
 export interface CanonicalReplayEvent {
@@ -6157,6 +6159,7 @@ export interface ClientHelloParams {
   watermarks?: Record<string, number>
   session_epochs?: Record<string, string>
   session_profiles?: Record<string, string>
+  replay_budget_bytes?: number | null
 }
 /** The ``client.hello`` answer — capabilities, skin identity, every session's replay and the open server→client requests, in ONE response. */
 export interface SessionResumedResult {
@@ -6175,6 +6178,7 @@ export interface SessionReplaySnapshot {
   truncated: boolean
   snapshot_required: boolean
   count: number
+  more?: boolean | null
   open_requests?: OpenRequestEntry[] | null
   session_id: string
   error?: string | null
@@ -6703,6 +6707,7 @@ export interface GatewayReadyPayload {
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
   resumed_handshake?: boolean | null
+  replay_paging?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {

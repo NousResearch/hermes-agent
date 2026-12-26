@@ -97,6 +97,30 @@ describe('sidebar snapshot cold boot', () => {
   })
 })
 
+describe('sidebar snapshot on a launch whose gateway is still starting', () => {
+  const firstRender = async (localProfile: null | string) => {
+    saveSidebarSnapshot(localScope, [row('kept')])
+    vi.stubGlobal('hermesDesktop', { localProfile })
+    vi.resetModules()
+    // The classic shell lists one agent's chats at a time.
+    ;(await import('@/store/shell-variant')).$shellChoice.set(false)
+    ;(await import('./sidebar-snapshot')).installSidebarSnapshotBoot()
+
+    return (await import('@/store/session')).$sessions.get().map(session => session.id)
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.resetModules()
+  })
+
+  it('already has the list this machine kept, and never paints it for a window opening elsewhere', async () => {
+    expect(await firstRender('default')).toEqual(['kept'])
+    expect(await firstRender(null)).toEqual([])
+    expect(await firstRender('work')).toEqual([])
+  })
+})
+
 describe('sidebar snapshot reconciliation', () => {
   it('adopts the reconciled live page and rewrites the cache', () => {
     saveSidebarSnapshot(localScope, [

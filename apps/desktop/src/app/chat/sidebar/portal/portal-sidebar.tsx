@@ -26,6 +26,7 @@ import {
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import { $portalDensity } from '@/store/portal-density'
+import { backendProjectOwnerMapForAgent } from '@/store/portal-project-owner-map'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -36,7 +37,6 @@ import {
   $portalProjectSessions,
   activePortalProjects,
   agentPortalProjectsFor,
-  backendProjectOwnerMapForAgent,
   claimPendingPortalProjectSession,
   clearPendingPortalProjectNewChat,
   markPendingPortalProjectLeftArmed,
@@ -342,13 +342,11 @@ function measureAgentChats(params: {
   archivedIds: ReadonlySet<string>
   expanded: Record<string, boolean>
   expandedProjects: Record<string, boolean>
-  activeConnection: string | null
-  activeProfile: string | null
   /** Chats the Pinned section owns: an agent's resting list, and its cap, leaves them out. */
   pinnedKeys: ReadonlySet<string>
 }) {
   const machineIds = new Set(params.agents.agents.map(a => a.connectionId))
-  const openAgents: { key: string; count: number; showAll: boolean; active: boolean }[] = []
+  const openAgents: { connectionId: null | string; count: number; key: string; profile: string; showAll: boolean }[] = []
   const resolvedProjectsByAgent = new Map<string, Map<string, string | null>>()
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
@@ -386,9 +384,18 @@ function measureAgentChats(params: {
     provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
     const projectCounts = new Map<string, number>()
+    // Only an expanded project's chats take rows, so only those are counted here.
+    const expandedList = activePortalProjects(agentProjects.projects).filter(p => params.expandedProjects[p.id])
+    const loadedByProject = new Map(expandedList.map(project => [project.id, [] as SessionInfo[]]))
 
-    for (const project of agentProjects.projects) {
-      const loaded = agentSessions.filter(row => !row.provisional && resolved.map.get(row.id) === project.id)
+    if (expandedList.length) {
+      for (const row of agentSessions) {
+        loadedByProject.get(resolved.map.get(row.id) ?? '')?.push(row)
+      }
+    }
+
+    for (const project of expandedList) {
+      const loaded = loadedByProject.get(project.id) ?? []
       const view = mergePortalProjectView({
         agentProjects,
         allAgentSessionsById,
@@ -419,10 +426,11 @@ function measureAgentChats(params: {
       projectCounts
     )
     openAgents.push({
-      key,
+      connectionId: agent.connectionId,
       count: resolved.looseCount,
-      showAll: false,
-      active: agent.connectionId === params.activeConnection && agent.profile === params.activeProfile
+      key,
+      profile: agent.profile,
+      showAll: false
     })
   }
 
@@ -441,6 +449,8 @@ function measureAgentChats(params: {
 function buildAgentChatLimits(
   measured: ReturnType<typeof measureAgentChats>,
   layout: {
+    activeConnection: string | null
+    activeProfile: string | null
     agentsViewportHeight: number
     compact: boolean
     groupRows: number
@@ -460,7 +470,10 @@ function buildAgentChatLimits(
     extraChromePx: layout.screenChromePx + provisionalPx,
     groupRows: layout.groupRows,
     machineCount: measured.machineCount,
-    openAgents: measured.openAgents,
+    openAgents: measured.openAgents.map(({ connectionId, profile, ...agent }) => ({
+      ...agent,
+      active: connectionId === layout.activeConnection && profile === layout.activeProfile
+    })),
     pinnedRows: layout.pinnedRows
   })
 }
@@ -536,8 +549,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const agentChats = useMemo(
     () =>
       measureAgentChats({
-        activeConnection,
-        activeProfile,
         agents,
         allProjects,
         archivedIds: archivedSessionIds,
@@ -551,8 +562,6 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
         removedIds: removedSessionIds
       }),
     [
-      activeConnection,
-      activeProfile,
       agents,
       allProjects,
       archivedSessionIds,
@@ -722,6 +731,8 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     const { backendOwnersByAgent, resolvedProjectsByAgent } = agentChats
     const dynamicLimits = buildAgentChatLimits(agentChats, {
+      activeConnection,
+      activeProfile,
       agentsViewportHeight: layoutMetrics.agentsViewportHeight,
       compact: compactDensity,
       groupRows: groups ? groups.rooms.length + groups.names.length : 0,

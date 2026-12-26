@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
-import type { LaunchFacts } from './feature-flags'
+import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import type { UserDeviceBridge } from './user-device/bridge-types'
@@ -19,6 +19,35 @@ import { customWindowControlsEnabled } from './window-controls'
 const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
+
+const REMOTE_KINDS = new Set<RemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
+const REMOTE_AUTH_MODES = new Set<RemoteLaunchTarget['authMode']>(['oauth', 'ssh', 'token'])
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.length > 0
+
+function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
+  if (!value || typeof value !== 'object') { return null }
+  const r = value as Record<string, unknown>
+  if (
+    typeof r.baseUrl !== 'string' ||
+    !nonEmpty(r.profile) ||
+    !nonEmpty(r.identityFingerprint) ||
+    (r.connectionId !== null && typeof r.connectionId !== 'string') ||
+    !REMOTE_KINDS.has(r.remoteKind as RemoteLaunchTarget['remoteKind']) ||
+    !REMOTE_AUTH_MODES.has(r.authMode as RemoteLaunchTarget['authMode'])
+  ) { return null }
+  return {
+    authMode: r.authMode as RemoteLaunchTarget['authMode'],
+    baseUrl: r.baseUrl,
+    connectionId: r.connectionId as null | string,
+    identityFingerprint: r.identityFingerprint,
+    ...(r.isCloud === true ? { isCloud: true } : {}),
+    profile: r.profile,
+    ...(nonEmpty(r.remoteHost) ? { remoteHost: r.remoteHost } : {}),
+    ...(nonEmpty(r.remoteProfile) ? { remoteProfile: r.remoteProfile } : {}),
+    remoteKind: r.remoteKind as RemoteLaunchTarget['remoteKind'],
+    ...(typeof r.sshPort === 'number' && Number.isInteger(r.sshPort) && r.sshPort > 0 ? { sshPort: r.sshPort } : {})
+  }
+}
 
 const launchFlags: Partial<LaunchFacts> | undefined = ipcRenderer.sendSync('hermes:feature-flags')
 
@@ -57,6 +86,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   assumeFreshInstall: launchFlags?.assumeFreshInstall === true,
   // This app launch's id: the same in every window until the app quits.
   launchId: typeof launchFlags?.launchId === 'string' ? launchFlags.launchId : undefined,
+  // The profile this machine serves the window's first connection as, before that connection exists.
+  localProfile: typeof launchFlags?.localProfile === 'string' ? launchFlags.localProfile : null,
+  remoteLaunch: sanitizeRemoteLaunch(launchFlags?.remoteLaunch),
   localSkin: localSkin && typeof localSkin === 'object' ? localSkin : null,
   uiPreferences: {
     snapshot: uiPreferencesSnapshot && typeof uiPreferencesSnapshot === 'object' ? uiPreferencesSnapshot : null,
@@ -415,6 +447,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   readWindowBelow: () => ipcRenderer.invoke('hermes:window:readBelow'),
   readFileDataUrl: (filePath, mode) => ipcRenderer.invoke('hermes:readFileDataUrl', filePath, mode),
   readFileDataUrlForAttach: filePath => ipcRenderer.invoke('hermes:readFileDataUrlForAttach', filePath),
+  uploadLocalFile: request => ipcRenderer.invoke('hermes:uploadLocalFile', request).then(unwrapCloudSignInIpc),
   dataUrlReadMax: {
     get: () => ipcRenderer.invoke('hermes:data-url-read-max:get'),
     set: maxMb => ipcRenderer.invoke('hermes:data-url-read-max:set', maxMb)

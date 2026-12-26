@@ -33,6 +33,7 @@ from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.call_failures import _unwrap_exception_group
+from tools.mcp.header_command import build_headers_command_auth
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -118,7 +119,7 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
 
 class MCPServerTask:
     _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "headers_command", "transport", "client_cert", "client_key")
 
     def __init__(self, name: str):
         self.name = name
@@ -651,6 +652,7 @@ class MCPServerTask:
                 and liveness_for(self.name).kind != "server_json"
                 and not self._ready.is_set()
                 and self._auth_type != "oauth"
+                and not config.get("headers_command")  # unauthenticated, it may see a login page
             ):
                 await self._preflight_content_type(
                     config["url"],
@@ -945,7 +947,9 @@ class MCPServerTask:
             self._auth_park = (storage, storage.credential_stamp())
 
     def _arm_header_auth_park(self, root: BaseException) -> None:
-        if self._auth_type != "oauth" and isinstance(root, _errors.McpCredentialsRejectedError):
+        # A headers_command can print a good token on the next probe with the config unchanged: never gate it.
+        if (self._auth_type != "oauth" and not (self._config or {}).get("headers_command")
+                and isinstance(root, _errors.McpCredentialsRejectedError)):
             self._header_auth_park = _header_auth_park_key(self._resolved_identity, self._config or {})
 
     def _header_auth_inputs_unchanged(self) -> bool:
@@ -1285,12 +1289,21 @@ class MCPServerTask:
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
 
+    def _request_auth(self, url: str, config: dict):
+        """The httpx ``auth=`` for this attempt: OAuth, else a ``headers_command`` runner, else None."""
+        command = config.get("headers_command")
+        if command and self._auth_type == "oauth":
+            raise ValueError(f"MCP server '{self.name}': headers_command and auth: oauth are exclusive; pick one")
+        if command:
+            return build_headers_command_auth(sdk_httpx(), self.name, command, self._http_rejection)
+        return self._build_oauth_auth(url, config)
+
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():
             raise _sdk_unavailable_error(self.name)
         inputs, configured_header_names = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
-        self._sends_header_credentials = bool(configured_header_names)
+        self._sends_header_credentials = bool(configured_header_names or config.get("headers_command"))
         url, headers = inputs
         logger.debug("MCP server '%s': connecting to %s", self.name, url)
         self._http_rejection = {}
@@ -1301,7 +1314,7 @@ class MCPServerTask:
         read_timeout = _resolve_http_read_timeout(config)
         common = (
             url, headers, connect_timeout, config.get("ssl_verify", True),
-            _resolve_client_cert(self.name, config), self._build_oauth_auth(url, config),
+            _resolve_client_cert(self.name, config), self._request_auth(url, config),
             bool(config.get("strict_redirect_headers")),
         )
         handshake_before = self.initialize_result

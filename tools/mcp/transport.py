@@ -144,6 +144,7 @@ def _build_mcp_http_client(
         httpx_mod.URL(url),
         strict=strict_redirect_headers,
         configured_header_names=configured_header_names or set(),
+        credential_header_names=getattr(oauth_auth, "minted_names", frozenset()),
     )
     kwargs: dict = {
         "follow_redirects": True,

@@ -585,7 +585,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             """One poll of the CURRENTLY-SCOPED store; ``profile_name`` (None = root) routes delivery
             to that profile's OWN adapter. A closure, not a method: tests bind ``_handoff_watcher`` onto
             a ``SimpleNamespace`` with only ``persistence``/``_running``/``_process_handoff``."""
-            store = getattr(self, "persistence", None)
+            # Resolving the scoped store can stat and canonicalize the profile home.
+            store = await asyncio.to_thread(getattr, self, "persistence", None)
             if store is None:
                 return
             pending = await store.aio.coordination.list_pending_handoffs()

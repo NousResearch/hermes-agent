@@ -50,10 +50,13 @@ class _SlowDB:
 
     def __init__(self):
         self.polls = 0
+        self.second_poll = asyncio.Event()
         self.claimed = []
 
     async def list_pending_handoffs(self):
         self.polls += 1
+        if self.polls == 2:
+            self.second_poll.set()
         return (PendingHandoff(session_id="slow-row", platform=None, title=None, started_at=0.0),)
 
     async def claim_handoff(self, *, session_id):
@@ -74,11 +77,8 @@ class _SlowDB:
 async def test_slow_handoff_does_not_block_later_polls(monkeypatch):
     """A handoff that never returns must not stop the poll loop.
 
-    Mutation-survivable by construction: ``_process_handoff`` blocks on an
-    Event that is only set AFTER the watcher has been given room to keep
-    polling. Restoring the inline ``await self._process_handoff`` deadlocks
-    tick 1 — the watcher never reaches tick 2, ``release`` is never set, and
-    ``wait_for`` raises TimeoutError.
+    The first handoff stays blocked until we observe a second poll or time
+    out. An inline ``await self._process_handoff`` would prevent tick 2.
 
     Note the sleep stub must yield control (``asyncio.sleep(0)``); a stub that
     returns immediately without yielding lets an inline dispatch monopolise
@@ -113,21 +113,14 @@ async def test_slow_handoff_does_not_block_later_polls(monkeypatch):
         await run.GatewayRunner._handoff_watcher(fake, interval=0.0, drain_timeout=0.01)
 
     task = asyncio.ensure_future(_watch())
-    await asyncio.wait_for(started.wait(), timeout=5)
-
-    # Give the loop real turns to poll while the handoff is stuck.
-    for _ in range(20):
-        await _real_sleep(0)
-
-    polls_while_stuck = db.polls
-    release.set()
-    # The watcher may already have exited its loop and be draining; either way
-    # it must finish once the stuck handoff is released.
     try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        # Count real polls, not loop turns: store lookup may run in a worker.
+        await asyncio.wait_for(db.second_poll.wait(), timeout=5)
+        polls_while_stuck = db.polls
+    finally:
+        release.set()
         await asyncio.wait_for(task, timeout=5)
-    except TimeoutError:
-        task.cancel()
-        raise AssertionError("watcher did not finish after the handoff was released")
 
     assert polls_while_stuck >= 2, (
         "poll loop must keep polling while a handoff is in flight; "

@@ -784,8 +784,10 @@ def collect_state_db_stats(db_path: Path) -> dict[str, Any]:
             stats["fts_teardown_pending"] = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE 'fts\\_v22\\_trash\\_%' ESCAPE '\\' "
                 "LIMIT 1").fetchone() is not None
-        stats["fts_rebuild_high_water"] = high_water = _meta_int("fts_rebuild_high_water")
-        stats["fts_rebuild_progress"] = progress = _meta_int("fts_rebuild_progress")
+        # storage v4 has its own marker pair; the older one is a backfill an earlier release left unfinished
+        prefix = "fts_v4_rebuild" if _meta_int("fts_v4_rebuild_high_water") is not None else "fts_rebuild"
+        stats["fts_rebuild_high_water"] = high_water = _meta_int(f"{prefix}_high_water")
+        stats["fts_rebuild_progress"] = progress = _meta_int(f"{prefix}_progress")
         stats["fts_rebuild_pending"] = False if high_water is None else (progress or 0) < high_water
         with contextlib.suppress(Exception):
             row = conn.execute("SELECT value FROM state_meta WHERE key = ? LIMIT 1",

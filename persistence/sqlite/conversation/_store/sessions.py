@@ -25,6 +25,7 @@ from persistence.sqlite.conversation._store.sql_common import (
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
+from persistence.sqlite._arabic_marks import has_arabic, mark_free_sql, strip_marks
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
@@ -1100,16 +1101,20 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
+        # harakat are ignored in titles; a session id is matched as typed
+        title, title_needle = "LOWER(COALESCE(cs.title, ''))", search_needle
+        if has_arabic(search_needle):
+            title, title_needle = mark_free_sql(title), strip_marks(search_needle)
+        compact_needle = re.sub(r"[\W_]+", "", title_needle)
         search_clause = (
             "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
+            f" WHERE cq.root_id = s.id AND ({title} LIKE ? ESCAPE '\\'"
             " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
         )
-        params.extend([like(search_needle)] * 2)
+        params.extend([like(title_needle), like(search_needle)])
         if compact_needle:
             search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
+                f" OR REPLACE(REPLACE(REPLACE(REPLACE({title},"
                 " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
             )
             params.append(like(compact_needle))

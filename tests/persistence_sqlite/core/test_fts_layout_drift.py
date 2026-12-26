@@ -39,7 +39,8 @@ def _install_v1_trigram(db: StoreHolder) -> None:
         DROP TRIGGER messages_fts_trigram_delete;
         DROP TRIGGER messages_fts_trigram_update;
         DROP TABLE messages_fts_trigram;
-        DROP VIEW messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src_v4;
         CREATE VIEW messages_fts_trigram_src AS
             SELECT id, role, content, tool_name, tool_calls FROM messages WHERE role <> 'tool';
         CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(
@@ -315,8 +316,8 @@ def test_optimize_settle_refuses_pending_backfill(tmp_path):
         db._conn.execute("DELETE FROM state_meta WHERE key = 'fts_storage_version'")
         db._conn.commit()
         # Plant markers without going through demote.
-        db.set_meta("fts_rebuild_high_water", "1")
-        db.set_meta("fts_rebuild_progress", "0")
+        db.set_meta(_schema_ddl.FTS_REBUILD_HIGH_WATER_KEY, "1")
+        db.set_meta(_schema_ddl.FTS_REBUILD_PROGRESS_KEY, "0")
         # The public contract: optimize returns ok=False when still
         # pending. Simulate an unfinishable backfill by stubbing the
         # chunk step to a no-op while markers stay.
@@ -326,7 +327,7 @@ def test_optimize_settle_refuses_pending_backfill(tmp_path):
         assert result["ok"] is False
         assert result.get("reason") == "backfill_incomplete"
         assert db.get_meta("fts_storage_version") is None
-        assert db.get_meta("fts_rebuild_high_water") is not None
+        assert db.get_meta(_schema_ddl.FTS_REBUILD_HIGH_WATER_KEY) is not None
     finally:
         db.close()
 
@@ -338,9 +339,9 @@ def test_a_stale_base_source_view_is_replaced_before_the_store_is_stamped(tmp_pa
     db = StoreHolder(db_path=db_path)
     _seed(db)
     append_message(db, "cli", role="tool", content="x" * FTS_TOOL_CONTENT_PREFIX_CHARS + " trailingneedle")
-    current_view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src'").fetchone()[0]
-    db._conn.execute("DROP VIEW messages_fts_src")
-    db._conn.execute("CREATE VIEW messages_fts_src AS SELECT id, content, tool_name, tool_calls FROM messages")
+    current_view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src_v4'").fetchone()[0]
+    db._conn.execute("DROP VIEW messages_fts_src_v4")
+    db._conn.execute("CREATE VIEW messages_fts_src_v4 AS SELECT id, content, tool_name, tool_calls FROM messages")
     db._conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
     db._conn.execute("DELETE FROM state_meta WHERE key = 'fts_storage_version'")
     db._conn.commit()
@@ -348,13 +349,37 @@ def test_a_stale_base_source_view_is_replaced_before_the_store_is_stamped(tmp_pa
 
     db = StoreHolder(db_path=db_path)
     try:
-        view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src'").fetchone()[0]
+        view = db._conn.execute("SELECT sql FROM sqlite_master WHERE name = 'messages_fts_src_v4'").fetchone()[0]
         assert " ".join(view.split()) == " ".join(current_view.split())
         assert search_messages(db, "trailingneedle") == []
         db._conn.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES('integrity-check', 1)")
     finally:
         db.close()
     assert _stamp(db_path) == str(FTS_STORAGE_VERSION)
+
+
+def test_a_stale_trigram_source_view_is_not_a_current_layout(tmp_path):
+    """The view name is a layout's key: a trigram view that differs from this code's is not current, so no stamp."""
+    from persistence.sqlite._schema_ddl import fts_layout_current
+
+    db_path = tmp_path / "state.db"
+    db = StoreHolder(db_path=db_path)
+    _require_trigram(db)
+    _seed(db)
+    db._conn.execute("DROP VIEW messages_fts_trigram_src_v4")
+    db._conn.execute("CREATE VIEW messages_fts_trigram_src_v4 AS "
+                     "SELECT id, role, content, tool_name FROM messages WHERE role <> 'tool'")
+    db._conn.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
+    db._conn.execute("DELETE FROM state_meta WHERE key = 'fts_storage_version'")
+    db._conn.commit()
+    assert fts_layout_current(db._conn.cursor()) is False
+    db.close()
+
+    db = StoreHolder(db_path=db_path)
+    try:
+        assert _stamp(db_path) is None
+    finally:
+        db.close()
 
 
 def _interrupted_raw_base_backfill(db_path: pathlib.Path) -> int:
@@ -448,8 +473,8 @@ def test_a_stale_source_view_does_not_replace_a_newer_base_index(tmp_path):
     db = StoreHolder(db_path=db_path)
     _seed(db)
     newer = _install_newer_base_layout(db)
-    db._conn.execute("DROP VIEW messages_fts_src")
-    db._conn.execute("CREATE VIEW messages_fts_src AS SELECT id, content, tool_name, tool_calls FROM messages")
+    db._conn.execute("DROP VIEW messages_fts_src_v4")
+    db._conn.execute("CREATE VIEW messages_fts_src_v4 AS SELECT id, content, tool_name, tool_calls FROM messages")
     db._conn.commit()
     db.close()
 

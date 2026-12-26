@@ -27,12 +27,13 @@ from .._schema import (
     _meta_row, _present_fts_tables,
 )
 from .._schema_ddl import (
-    _FTS5_SHADOW_SUFFIXES, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_SQL,
-    SCHEMA_VERSION, fts_layout_current, fts_layout_drift,
+    _FTS5_SHADOW_SUFFIXES, FTS_SOURCE_VIEWS, FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL,
+    SCHEMA_VERSION, FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY, FTS_V3_REBUILD_HIGH_WATER_KEY,
+    FTS_V3_REBUILD_PROGRESS_KEY, fts_backfill_pending, fts_layout_current, fts_layout_drift,
 )
 from ..conversation._store.search import (
-    _BASE_BOUNDARY_SWEEP_SQL, _CHUNK_INSERT_SQL, _HOLDER_SCAN_INTERVAL_S, _OPTIMIZE_CHUNK_ATTEMPTS,
-    _TRIGRAM_BOUNDARY_SWEEP_SQL, _TRIGRAM_CHUNK_INSERT_SQL, _VACUUM_TICK_S, _backfill_progress, _BackfillProgress,
+    _HOLDER_SCAN_INTERVAL_S, _OPTIMIZE_CHUNK_ATTEMPTS, _VACUUM_TICK_S, _backfill_progress, _BackfillProgress,
+    _boundary_sweep_sql, _chunk_insert_sql,
     fts_rebuild_status,
 )
 from . import _reconcile
@@ -54,7 +55,7 @@ def _stage_fts_rebuild(holder: StoreHolder, optimizer: _FtsStorageOptimizer, res
         raise StoreReplaced(f"{holder.db_path} is not the file that was checked")
     if not holder._fts_enabled or _meta_row(conn, FTS_STALE_KEY) is not None:
         raise StoreContention("the store's own search index recovery is pending or full-text search is off")
-    pending = _meta_row(conn, "fts_rebuild_high_water") is not None or _has_fts_trash(holder, conn)
+    pending = fts_backfill_pending(conn) or _has_fts_trash(holder, conn)
     if not restart:
         if not pending:
             _delete_meta(conn, FTS_SELF_REPAIR_KEY)
@@ -173,6 +174,24 @@ class _HolderWatch:
             self._thread.join()
 
 
+def _fts_window_indexed(conn) -> bool:
+    """A backfill's triggers skip the rows it has not reached, so that window of every index is empty by
+    construction. Rows there were written by a release that does not know these markers, with unstripped text."""
+    done = _meta_row(conn, FTS_REBUILD_PROGRESS_KEY)
+    high_water = _meta_row(conn, FTS_REBUILD_HIGH_WATER_KEY)
+    if done is None or high_water is None:
+        return False
+    for table in ("messages_fts_docsize", "messages_fts_trigram_docsize"):
+        try:
+            hit = conn.execute(f"SELECT 1 FROM {table} WHERE id > ? AND id <= ? LIMIT 1",
+                               (int(done[0]), int(high_water[0]))).fetchone()
+        except sqlite3.OperationalError:
+            continue  # demoted, or no trigram tokenizer: that table was never created
+        if hit is not None:
+            return True
+    return False
+
+
 class _FtsStorageOptimizer:
     """The opt-in FTS storage rewrite on one holder.
 
@@ -215,13 +234,13 @@ class _FtsStorageOptimizer:
         activation. The trigram half is gated on ``_trigram_available``: without the
         tokenizer/table an unconditional INSERT raises and aborts the whole rebuild."""
         def _do(conn):
-            hw_row = _meta_row(conn, "fts_rebuild_high_water")
+            hw_row = _meta_row(conn, FTS_REBUILD_HIGH_WATER_KEY)
             if hw_row is not None:
                 hw = int(hw_row[0])
-                conn.execute(_BASE_BOUNDARY_SWEEP_SQL, (FTS_TOOL_CONTENT_PREFIX_CHARS, hw - 1000, hw + 1000))
+                conn.execute(_boundary_sweep_sql(conn, "messages_fts"), (hw - 1000, hw + 1000))
                 if self._holder._trigram_available:
-                    conn.execute(_TRIGRAM_BOUNDARY_SWEEP_SQL, (hw - 1000, hw + 1000))
-            _delete_meta(conn, "fts_rebuild_high_water", "fts_rebuild_progress")
+                    conn.execute(_boundary_sweep_sql(conn, "messages_fts_trigram"), (hw - 1000, hw + 1000))
+            _delete_meta(conn, FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY)
         self._holder._execute_write(_do)
         logger.info("Deferred FTS rebuild complete — all messages indexed.")
 
@@ -232,10 +251,10 @@ class _FtsStorageOptimizer:
         the caller decides whether to retry). *progress* gains the messages the chunk covered."""
         if not self._holder._fts_enabled:
             return False
-        inserts = [_CHUNK_INSERT_SQL]
+        tables = ["messages_fts"]
         if self._holder._trigram_available:
-            inserts.append(_TRIGRAM_CHUNK_INSERT_SQL)
-        high_water_raw = self._holder.get_meta("fts_rebuild_high_water")
+            tables.append("messages_fts_trigram")
+        high_water_raw = self._holder.get_meta(FTS_REBUILD_HIGH_WATER_KEY)
         if high_water_raw is None:
             return False
         high_water = int(high_water_raw)
@@ -244,7 +263,7 @@ class _FtsStorageOptimizer:
         def _do(conn):
             # Re-reading progress inside the BEGIN IMMEDIATE held by _execute_write IS
             # the claim: two workers cannot read the same value.
-            row = _meta_row(conn, "fts_rebuild_progress")
+            row = _meta_row(conn, FTS_REBUILD_PROGRESS_KEY)
             if row is None:
                 return False, 0  # finished (or cleared) by another process
             done = int(row[0])
@@ -259,10 +278,10 @@ class _FtsStorageOptimizer:
             if nth is None and progress is not None:  # the last, short window (< chunk rows)
                 covered = conn.execute("SELECT COUNT(*) FROM messages WHERE id > ? AND id <= ?",
                                        (done, upper)).fetchone()[0]
-            for sql in inserts:
-                conn.execute(sql, (done, upper))
+            for table in tables:
+                conn.execute(_chunk_insert_sql(conn, table), (done, upper))
             # Progress lands in the same transaction as its rows (crash-atomic).
-            conn.execute("UPDATE state_meta SET value = ? WHERE key = ?", (str(upper), "fts_rebuild_progress"))
+            conn.execute("UPDATE state_meta SET value = ? WHERE key = ?", (str(upper), FTS_REBUILD_PROGRESS_KEY))
             return upper < high_water, covered
 
         more, covered = self._holder._execute_write(_do)
@@ -364,10 +383,10 @@ class _FtsStorageOptimizer:
         the index when indexed rows diverged from ``messages``); the backfill worker replays
         without an anti-join, so it needs a known-empty index. A missing docsize table counts
         as empty."""
-        if _meta_row(conn, "fts_rebuild_progress") is None:
+        if _meta_row(conn, FTS_REBUILD_PROGRESS_KEY) is None:
             if not self._fts_index_known_empty(conn):
                 self._reset_fts_index_to_empty(conn)
-            self._holder.set_meta("fts_rebuild_progress", "0", cursor=conn)
+            self._holder.set_meta(FTS_REBUILD_PROGRESS_KEY, "0", cursor=conn)
 
     @staticmethod
     def _fts_index_known_empty(conn) -> bool:
@@ -389,13 +408,13 @@ class _FtsStorageOptimizer:
         """Write ``fts_rebuild_high_water`` / ``fts_rebuild_progress`` for a full backfill; returns
         the high-water id. Without ``force`` an existing high_water only gets a missing
         progress key repaired. Caller holds the write transaction."""
-        existing_hw = _meta_row(conn, "fts_rebuild_high_water")
+        existing_hw = _meta_row(conn, FTS_REBUILD_HIGH_WATER_KEY)
         if existing_hw is not None and not force:
             self._reseed_missing_progress(conn)
             return int(existing_hw[0])
         hw = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
-        self._holder.set_meta("fts_rebuild_high_water", str(hw), cursor=conn)
-        self._holder.set_meta("fts_rebuild_progress", "0", cursor=conn)
+        self._holder.set_meta(FTS_REBUILD_HIGH_WATER_KEY, str(hw), cursor=conn)
+        self._holder.set_meta(FTS_REBUILD_PROGRESS_KEY, "0", cursor=conn)
         return int(hw)
 
     def _repair_optimize_bookkeeping(self) -> None:
@@ -406,7 +425,7 @@ class _FtsStorageOptimizer:
         holder = self._holder
 
         def _do(conn):
-            if _meta_row(conn, "fts_rebuild_high_water") is not None:
+            if _meta_row(conn, FTS_REBUILD_HIGH_WATER_KEY) is not None:
                 self._reseed_missing_progress(conn)
                 return
             if _db_has_legacy_inline_fts(conn):
@@ -426,7 +445,7 @@ class _FtsStorageOptimizer:
         with holder._read_ctx() as conn:
             return (
                 _db_needs_fts_storage_upgrade(conn.cursor())
-                or _meta_row(conn, "fts_rebuild_high_water") is not None  # interrupted optimize
+                or fts_backfill_pending(conn)  # interrupted optimize
                 or _has_fts_trash(holder, conn)
                 or _fts_external_index_empty_with_messages(holder, conn)
             )
@@ -434,8 +453,8 @@ class _FtsStorageOptimizer:
     def _demote_fts_tables(self, conn: sqlite3.Connection, tag: str) -> int:
         """Detach only the indexes' own tables and claim their backfill in the caller's transaction."""
         _drop_fts_triggers(conn.cursor())
-        conn.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-        conn.execute("DROP VIEW IF EXISTS messages_fts_src")
+        for view in FTS_SOURCE_VIEWS:
+            conn.execute(f"DROP VIEW IF EXISTS {view}")
         conn.execute("PRAGMA writable_schema=ON")
         try:
             conn.execute("DELETE FROM sqlite_master WHERE type = 'table' "
@@ -447,6 +466,7 @@ class _FtsStorageOptimizer:
                 name = f"{table}_{suffix}"
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)).fetchone():
                     conn.execute(f"ALTER TABLE {name} RENAME TO {tag}{name}")
+        _delete_meta(conn, FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY)
         return self._seed_fts_rebuild_markers(conn, force=True)
 
     def _demote_legacy_fts_to_trash(self) -> int:
@@ -454,7 +474,8 @@ class _FtsStorageOptimizer:
         holder = self._holder
 
         def _stage(conn):
-            hw = self._demote_fts_tables(conn, _FTS_TRASH_PREFIX)
+            # A tag per demote: shadows an earlier, unfinished teardown left must not collide.
+            hw = self._demote_fts_tables(conn, f"{_FTS_TRASH_PREFIX}{time.time_ns()}_")
             _delete_meta(conn, "fts_optimize_available")
             return hw
 
@@ -568,7 +589,7 @@ class _FtsStorageOptimizer:
         Refuses while optimize work remains; an empty base index against non-empty messages
         also refuses (settling there meant permanent search-index loss)."""
         holder = self._holder
-        if _meta_row(conn, "fts_rebuild_high_water") is not None:
+        if fts_backfill_pending(conn):
             return "backfill_incomplete"
         if _has_fts_trash(holder, conn):
             return "teardown_incomplete"
@@ -609,10 +630,12 @@ class _FtsStorageOptimizer:
             if conn is None:
                 raise sqlite3.ProgrammingError(f"SessionDB for {holder.db_path} is closed")
             needs_storage_upgrade = _db_needs_fts_storage_upgrade(conn.cursor())
-        pending = holder.get_meta("fts_rebuild_high_water") is not None
-        if needs_storage_upgrade and not pending:
+            foreign = _meta_row(conn, FTS_V3_REBUILD_HIGH_WATER_KEY) is not None or _fts_window_indexed(conn)
+        # An older layout, or a backfill another release started or wrote into, starts over as the current
+        # layout: this release only finishes an index that is entirely its own.
+        if needs_storage_upgrade or foreign:
             self._demote_legacy_fts_to_trash()
-        elif pending and not needs_storage_upgrade:
+        elif holder.get_meta(FTS_REBUILD_HIGH_WATER_KEY) is not None:
             # Resume mid-demote: the process may have died between the staged demote
             # commit and schema ensure.
             self._ensure_v23_fts_tables("failed to re-create v23 messages_fts on optimize-storage resume")
@@ -629,7 +652,7 @@ class _FtsStorageOptimizer:
             # Phase 2: tear down the demoted legacy shadow tables in chunks.
             self._optimize_drive(partial(self._fts_teardown_trash_step, teardown), teardown.info, emit, watch)
         with holder._read_ctx() as conn:
-            still_pending = _meta_row(conn, "fts_rebuild_high_water") is not None
+            still_pending = fts_backfill_pending(conn)
             still_trash = _has_fts_trash(holder, conn)
             empty_index = _fts_external_index_empty_with_messages(holder, conn)
         if still_pending or still_trash or empty_index:
@@ -842,10 +865,7 @@ class MaintenanceAdmin(AdminFile):
                 drift = fts_layout_drift(cursor)
                 legacy_inline = _db_has_legacy_inline_fts(cursor)
                 interrupted = bool(
-                    conn.execute(
-                        "SELECT 1 FROM state_meta "
-                        "WHERE key = 'fts_rebuild_high_water' LIMIT 1"
-                    ).fetchone()
+                    fts_backfill_pending(conn)
                     or conn.execute(
                         "SELECT 1 FROM sqlite_master WHERE type = 'table' "
                         "AND name LIKE 'fts\\_v22\\_trash\\_%' ESCAPE '\\' LIMIT 1"

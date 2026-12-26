@@ -259,6 +259,26 @@ def _linux_session_locked() -> Optional[bool]:
     except Exception:
         return None
 
+def _mac_display_note() -> str:
+    """One-line truth about the main macOS display for the discovery diagnosis. Checking this beats guessing:
+    the old message blamed a sleeping panel/headless Mac even while the virtual display was online and awake
+    (ProRDP/remote display showing only the desktop) — the compositor just flagged every app window off-screen."""
+    try:
+        import ctypes
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGMainDisplayID.restype = ctypes.c_uint32
+        for fn in (cg.CGDisplayIsAsleep, cg.CGDisplayIsOnline):
+            fn.argtypes = [ctypes.c_uint32]
+            fn.restype = ctypes.c_bool
+        did = cg.CGMainDisplayID()
+        if cg.CGDisplayIsAsleep(did):
+            return "the main display is ASLEEP"
+        if not cg.CGDisplayIsOnline(did):
+            return "the main display is OFFLINE (headless Mac)"
+        return "the main display is online and awake"
+    except Exception:
+        return "display state unknown"
+
 def _empty_discovery_reason() -> str:
     """One-line diagnosis for 'window discovery found nothing'."""
     if _linux_session_locked() is True:
@@ -266,9 +286,15 @@ def _empty_discovery_reason() -> str:
                 "a locked compositor hides windows and freezes app renderers")
     if sys.platform == "linux" and not os.environ.get("DISPLAY"):
         return "no DISPLAY is set — X11/XWayland is not reachable from this process"
-    if sys.platform == "darwin":  # headless Mac / asleep panel: ScreenCaptureKit has 0 shareable displays while TCC looks fine
-        return ("window discovery returned no windows; on macOS this usually means no shareable display (headless Mac or "
-                "panel asleep) — wake the display or attach a monitor/HDMI dummy, then run `hermes computer-use doctor`")
+    if sys.platform == "darwin":
+        note = _mac_display_note()
+        if note == "the main display is online and awake":
+            return (f"window discovery returned no on-screen app windows, but {note} — the compositor currently "
+                    "flags every app window off-screen (usual on a remote/virtual display such as ProRDP/RDP that is "
+                    "showing only the desktop). Bring an app window on screen, or target a listed window explicitly "
+                    "with capture(pid=…, window_id=…) (the unfiltered list_windows shows them)")
+        return (f"window discovery returned no windows and {note} — wake the display or attach a monitor/HDMI dummy, "
+                "then run `hermes computer-use doctor`")
     return "window discovery returned no windows; run `hermes computer-use doctor` (display reachability, AX capability)"
 
 

@@ -1137,6 +1137,30 @@
   gap: 0.625rem;
 }
 
+/* After a first result: the optional specialist under "Welcome back.", a quiet card in the
+   composer's column, one line of type and its two answers. */
+:root[data-shell='portal'] .discovery-specialist-offer {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-block-start: 1rem;
+  padding: 0.875rem 1rem;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-surface);
+}
+
+:root[data-shell='portal'] .discovery-specialist-offer-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .discovery-specialist-offer .discovery-check-in-answers {
+  margin-block-start: 0.25rem;
+}
+
 /* C7: the check-in in the heading's place, its text 32 in from the column like the welcome splash,
    its card the column's width; 24 between its groups and to the composer. */
 :root[data-shell='portal'] .discovery-landing-greeting:has(> .discovery-check-in) {

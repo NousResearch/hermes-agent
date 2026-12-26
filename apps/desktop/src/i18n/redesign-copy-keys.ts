@@ -26,6 +26,7 @@ import { portalProjectsCopy } from '@/app/chat/sidebar/portal/portal-projects-co
 import { newSessionCopy } from '@/app/chat/sidebar/simplified-new-session-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
+import { specialistOfferCopy } from '@/app/discovery/specialist-offer-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { pageFrameCopy } from '@/app/overlays/page-frame-copy'
@@ -81,6 +82,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   routinesCopy,
   settingsHomeCopy,
   settingsPagesCopy,
+  specialistOfferCopy,
   usageStatsCopy,
   voiceKindsCopy
 ]

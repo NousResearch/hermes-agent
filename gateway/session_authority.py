@@ -1971,6 +1971,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority = SessionAuthority(runner, profile_id=profile_id, instance_id=instance_id, epoch=epoch,
                                  persistence=persistence)
     authority._loop = asyncio.get_running_loop()
+    from gateway.session_local_recovery import adopt_local_routes
+    await adopt_local_routes(authority)  # chats the profile's other kind of gateway keyed, before any restore
     # Prepare while private; publish and register in one loop step, with no intervening await.
     from gateway.session_local_startup import recover_local_sessions_async
     await recover_local_sessions_async(authority, initial=True)

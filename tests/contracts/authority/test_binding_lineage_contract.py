@@ -10,7 +10,7 @@ import json
 
 from persistence import SessionId
 from persistence.authority.bindings import local_session_id
-from persistence.conversation.messages import NewMessage
+from persistence.conversation.messages import ConversationPeer, NewMessage
 from persistence.conversation.sessions import NewSession
 from tests.contracts.authority.test_bindings_contract import assert_refusal, begin, make_binding
 
@@ -105,6 +105,108 @@ def test_validate_lineage_refuses_receipts_the_rows_do_not_support(backend, scop
         assert_refusal(lambda broken=broken: store_a.bindings.validate_lineage(broken), "storage_unavailable")
     _untracked_step(store_a, sid, "cmp-1", sid, binding.route)
     assert_refusal(lambda: store_a.bindings.validate_lineage(store_a.bindings.receipt(sid)), "storage_unavailable")
+
+
+def test_move_local_routes_moves_one_profiles_local_conversations_whole(backend, scope_a):
+    # CONTRACT: ``move_local_routes``: the receipt, every segment and the route entry take the new namespace's key and origin profile, there and back; a receipt of a third profile and a key that is not a local one stay as they are; a stale epoch is refused.
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+
+    def reserve(request_id: str, namespace: str, profile: str | None = None) -> SessionId:
+        sid = local_session_id("default", PRINCIPAL, request_id)
+        binding = make_binding(sid, route=f"agent:{namespace}:local:dm:{sid}", request_id=request_id)
+        if profile is not None:
+            binding.entry["origin"]["profile"] = profile
+        store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+        return SessionId(sid)
+
+    def stored(sid: SessionId):
+        receipt = store_a.bindings.receipt(sid)
+        rows = [store_a.sessions.get(segment) for segment in receipt.lineage]
+        return receipt.route, receipt.entry["session_key"], receipt.entry["origin"].get("profile"), {
+            (row.session_key, (row.origin or {}).get("profile")) for row in rows}
+
+    chat, foreign, named = reserve("chat", "main"), reserve("foreign", "main", "beta"), reserve("named", "beta", "beta")
+    _reset(store_a, epoch, chat, "seg-2", store_a.bindings.receipt(chat))
+    store_a.sessions.create(NewSession(session_id=SessionId("tg"), source="telegram", session_key="agent:main:telegram:dm:42", chat_id="42"))
+    untouched = stored(foreign), stored(named)
+    assert_refusal(lambda: store_a.bindings.move_local_routes(epoch=epoch + 1, old_name="default", new_name="work"), "stale_epoch")
+    for old_name, new_name, namespace, profile in (("default", "work", "work", "work"), ("work", "default", "main", None)):
+        assert store_a.bindings.move_local_routes(epoch=epoch, old_name=old_name, new_name=new_name) == 1
+        assert store_a.bindings.move_local_routes(epoch=epoch, old_name=old_name, new_name=new_name) == 0
+        key = f"agent:{namespace}:local:dm:{chat}"
+        assert stored(chat) == (key, key, profile, {(key, profile)})
+        routes = store_a.routing.load_routing_entries()
+        assert json.loads(routes[key])["session_id"] == "seg-2"
+        assert sum(str(chat) in route for route in routes) == 1
+        assert store_a.bindings.validate_lineage(store_a.bindings.receipt(chat)) == "seg-2"
+        assert (stored(foreign), stored(named)) == untouched
+        assert store_a.sessions.get(SessionId("tg")).session_key == "agent:main:telegram:dm:42"
+
+
+def test_move_local_routes_takes_the_chats_automation_rows_along(backend, scope_a):
+    # CONTRACT: ``move_local_routes``: the conversation's admissions under its old automation principal take the new one, their descriptor's route and digest with it, so an exact retry under the new key replays; a row under any other principal stays.
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    sid = local_session_id("default", PRINCIPAL, "chat")
+    old, new = f"agent:main:local:dm:{sid}", f"agent:work:local:dm:{sid}"
+    store_a.bindings.reserve(epoch=epoch, binding=make_binding(sid, route=old, request_id="chat"), owner=None)
+
+    def admit(key: str, request_id: str):
+        return store_a.admissions.admit(epoch=epoch, principal_id="automation:" + key, session_id=sid, request_id=request_id,
+                                        payload={"text": "x", "local_automation_v1": {"route": key, "owner": sid}})
+
+    own, foreign = admit(old, "own")[0], admit(f"agent:beta:local:dm:{sid}", "foreign")[0]
+    assert store_a.bindings.move_local_routes(epoch=epoch, old_name="default", new_name="work") == 1
+    replay, created = admit(new, "own")
+    assert (replay.admission_id, replay.payload["local_automation_v1"]["route"], created) == (own.admission_id, new, False)
+    kept = store_a.admissions.get(admission_id=foreign.admission_id)
+    assert (kept.principal_id, kept.payload) == (foreign.principal_id, foreign.payload)
+
+
+def test_move_local_routes_takes_the_reset_count_along(backend, scope_a):
+    # CONTRACT: ``move_local_routes``: the conversation generation of the old key goes on under the new one and is gone from the old.
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    chat = SessionId(local_session_id("default", PRINCIPAL, "chat"))
+    keys = {name: f"agent:{namespace}:local:dm:{chat}" for name, namespace in (("default", "main"), ("work", "work"))}
+    store_a.bindings.reserve(epoch=epoch, binding=make_binding(chat, route=keys["default"], request_id="chat"), owner=None)
+    source = store_a.sessions.get(chat).source
+
+    def counts():
+        return {name: store_a.messages.latest_conversation_boundary(ConversationPeer(key, source)) for name, key in keys.items()}
+
+    parent = str(chat)
+    for count, (here, there) in enumerate((("default", "work"), ("work", "default"), ("default", "work")), start=1):
+        _reset(store_a, epoch, parent, f"seg-{count}", store_a.bindings.receipt(chat))
+        parent = f"seg-{count}"
+        assert counts() == {here: count, there: None}
+        assert store_a.bindings.move_local_routes(epoch=epoch, old_name=here, new_name=there) == 1
+        assert counts() == {here: None, there: count}
+
+
+def test_yolo_choice_is_recorded_and_an_unrecorded_one_moves_as_off(backend, scope_a):
+    # CONTRACT: ``record_yolo`` stores the choice in the receipt, beside its entry, and None removes it; no receipt, no write; a stale epoch is refused. ``move_local_routes`` keeps a recorded choice and records OFF where there is none.
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    chats = {}
+    for name, choice in (("on", True), ("off", False), ("none", None)):
+        chats[name] = sid = SessionId(local_session_id("default", PRINCIPAL, name))
+        store_a.bindings.reserve(epoch=epoch, binding=make_binding(sid, route=f"agent:main:local:dm:{sid}", request_id=name), owner=None)
+        store_a.bindings.record_yolo(epoch=epoch, session_id=sid, enabled=True)
+        store_a.bindings.record_yolo(epoch=epoch, session_id=sid, enabled=choice)
+
+    def recorded(namespace: str):
+        assert all(store_a.bindings.receipt(sid).route == f"agent:{namespace}:local:dm:{sid}" for sid in chats.values())
+        return {name: store_a.bindings.receipt(sid).yolo for name, sid in chats.items()}
+
+    assert recorded("main") == {"on": True, "off": False, "none": None}
+    store_a.bindings.record_yolo(epoch=epoch, session_id=SessionId("nobody"), enabled=True)
+    assert_refusal(lambda: store_a.bindings.record_yolo(epoch=epoch + 1, session_id=chats["off"], enabled=True), "stale_epoch")
+    assert store_a.bindings.move_local_routes(epoch=epoch, old_name="default", new_name="work") == 3
+    assert recorded("work") == {"on": True, "off": False, "none": False}
+    routes = store_a.routing.load_routing_entries()
+    assert {name: json.loads(routes[f"agent:work:local:dm:{sid}"])["yolo_toggle"] for name, sid in chats.items()} == recorded("work")
 
 
 def test_adopt_untracked_compression_appends_the_steps_once(backend, scope_a):

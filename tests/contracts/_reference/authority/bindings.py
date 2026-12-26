@@ -99,7 +99,8 @@ def _to_binding(stored: Any) -> SessionBinding:
         return SessionBinding(
             profile_id=receipt["profile_id"], principal_id=receipt["principal_id"], request_id=receipt["request_id"],
             session_id=SessionId(receipt["session_id"]), route=receipt["route"], entry=receipt["entry"], policy=receipt["policy"],
-            lineage=tuple(SessionId(sid) for sid in lineage), legacy_session_id=receipt.get("legacy_session_id"))
+            lineage=tuple(SessionId(sid) for sid in lineage), legacy_session_id=receipt.get("legacy_session_id"),
+            yolo=receipt.get("yolo"))
     except (TypeError, ValueError, KeyError) as exc:
         raise AuthorityRefusal("storage_unavailable") from exc
 
@@ -111,6 +112,8 @@ def _receipt_of(binding: SessionBinding) -> dict[str, Any]:
         "session_id": binding.session_id, "route": binding.route, "entry": dict(binding.entry), "policy": dict(binding.policy)}
     if binding.legacy_session_id is not None:
         receipt["legacy_session_id"] = binding.legacy_session_id
+    if binding.yolo is not None:
+        receipt["yolo"] = binding.yolo
     if binding.lineage != (binding.session_id,):
         receipt["lineage"] = list(binding.lineage)
     return json.loads(json.dumps(receipt))

@@ -158,7 +158,7 @@ class NewSessionBinding:
 
 @dataclass(frozen=True, slots=True)
 class SessionBinding:
-    """One stored creation receipt, detached from the store. ``lineage`` is the stored chain, ``(session_id,)`` when the receipt carries none; ``current_target`` is the stored ``entry['session_id']``. Compression and resets advance both, so a re-read may show a later target."""
+    """One stored creation receipt, detached from the store. ``lineage`` is the stored chain, ``(session_id,)`` when the receipt carries none; ``current_target`` is the stored ``entry['session_id']``. Compression and resets advance both, so a re-read may show a later target. ``yolo`` is the choice ``record_yolo`` stored, None without one; the one in ``entry`` is a copy that may be older."""
 
     profile_id: str
     principal_id: str
@@ -169,6 +169,7 @@ class SessionBinding:
     policy: Mapping[str, JsonValue]
     lineage: tuple[SessionId, ...]
     legacy_session_id: Optional[str] = None
+    yolo: Optional[bool] = None
 
     @property
     def current_target(self) -> SessionId:
@@ -283,6 +284,14 @@ class SessionBindingRepository(Protocol):
 
     def release_handed_off_receipts(self, *, epoch: int, lanes: frozenset[str]) -> dict[str, tuple[str, str]]:
         """One write: epoch, then every receipt whose current target row now carries another route and a source in ``lanes`` is handed off: its earlier segments take the lane's identity, the conversation's title follows its head, and the receipt and its legacy binding are deleted. Returns owner to (row, source) for the receipts handed off."""
+        ...
+
+    def move_local_routes(self, *, epoch: int, old_name: str, new_name: str) -> int:
+        """One write: epoch, then every local receipt whose route and rows sit in ``old_name``'s key namespace (``profile_namespace``) moves to ``new_name``'s: the receipt, every session row on the route and the route's entry (replacing one already under the new key) take the new key, and each stored origin names ``new_name``, or no profile when that is ``default``. The conversation's admissions under the old key's automation principal (their descriptor's route and digest too) and its async delegations take the new key. A receipt that records no ``/yolo`` choice records OFF: one made earlier may be known only to the gateway the chat leaves. A receipt that names another route than its rows, or an origin of a third profile, is left as it is, and so is every key that is not a local one; a conversation with a stored value that cannot be written back is logged and left whole. Returns the conversations moved."""
+        ...
+
+    def record_yolo(self, *, epoch: int, session_id: SessionId, enabled: bool | None) -> None:
+        """One write: epoch, then the ``/yolo`` choice in the receipt's own ``yolo`` (``None`` removes it). Without a receipt nothing is written."""
         ...
 
     def target_has_history(self, session_id: str) -> bool:

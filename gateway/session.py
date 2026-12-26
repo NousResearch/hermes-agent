@@ -1370,7 +1370,14 @@ class SessionStore(
             if entry.yolo is enabled:
                 return False
             entry.yolo = enabled
-        return self._update_entry(session_key, _apply)
+        from gateway.session_local_recovery import record_local_yolo
+        with self._state.key_write_lock(session_key):  # two choices at once must not end differently in the two places
+            try:
+                # Also when the entry has this choice already: the write that went with it may have failed.
+                record_local_yolo(self, session_key, enabled)
+            finally:
+                changed = self._update_entry(session_key, _apply)
+        return changed
 
     def get_model_override(self, session_key: str) -> Optional[dict[str, str]]:
         """Return the persisted /model override for *session_key*, if any."""

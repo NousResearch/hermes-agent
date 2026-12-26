@@ -9,6 +9,8 @@ prefixes are imported from it where each function uses them; the hand-off bodies
 """
 
 import json
+import logging
+import sqlite3
 import time
 
 from persistence.authority.bindings import SessionBinding
@@ -21,6 +23,8 @@ from session_rules.local_create import refused_retry_detail, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
+
+logger = logging.getLogger("hermes_state")
 
 
 def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
@@ -129,6 +133,90 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
     return holder._execute_write(write)
 
 
+def move_local_routes(holder, *, epoch, old_name, new_name):
+    """Move the local chats keyed under *old_name*'s namespace to *new_name*'s: the receipt, every row on
+    its route, the route's own entry and the chat's background results, in one write. A chat whose receipt
+    disagrees with its rows, or names another route or another profile stays as it is, for the restore to
+    judge; so does one whose stored values cannot be written back."""
+    from persistence.housekeeping.profile_identity import profile_namespace
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..gateway._local_lineage import _receipt
+    from ._admission_store import move_local_automation
+    old, new = profile_namespace(old_name), profile_namespace(new_name)
+
+    def reoriginate(origin):
+        """*origin* as a gateway keying under *new_name* writes it: the default namespace names no profile."""
+        return {**{k: v for k, v in origin.items() if k != 'profile'},
+                **({} if new_name == 'default' else {'profile': new_name})}
+
+    def move(conn, route, owner, receipt, entry, origin):
+        target = new + route[len(old):]
+        entry.update(session_key=target, origin=reoriginate(origin))
+        choice = receipt.setdefault('yolo', False)  # none recorded: only the gateway it leaves may know one, so ask
+        entry.update(yolo=choice, yolo_toggle=choice)
+        receipt['route'] = target
+        conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(receipt), POLICY_PREFIX + str(owner)))
+        for sid, stored in conn.execute('SELECT id,origin_json FROM sessions WHERE session_key=?', (route,)).fetchall():
+            row_origin = _receipt(stored)
+            conn.execute('UPDATE sessions SET session_key=?,origin_json=? WHERE id=?',
+                         (target, stored if row_origin is None else _json(reoriginate(row_origin)), sid))
+        conn.execute("DELETE FROM gateway_routing WHERE scope='' AND session_key=?", (target,))
+        conn.execute("UPDATE gateway_routing SET session_key=?,entry_json=? WHERE scope='' AND session_key=?",
+                     (target, _json(entry), route))
+        move_local_automation(conn, str(owner), route, target)
+        # The number a reset advances goes along, never back: it keeps two conversations' prompt caches apart.
+        conn.execute('INSERT INTO conversation_generations(source,session_key,generation) '
+                     'SELECT source,?,generation FROM conversation_generations WHERE session_key=? '
+                     'ON CONFLICT(source,session_key) DO UPDATE SET generation=max(generation,excluded.generation)',
+                     (target, route))
+        conn.execute('DELETE FROM conversation_generations WHERE session_key=?', (route,))
+        for delegation, event in conn.execute(
+                'SELECT delegation_id,event_json FROM async_delegations WHERE origin_session=?', (route,)).fetchall():
+            told = _receipt(event)
+            conn.execute('UPDATE async_delegations SET origin_session=?,event_json=? WHERE delegation_id=?',
+                         (target, event if told is None or told.get('session_key') != route
+                          else json.dumps({**told, 'session_key': target}), delegation))
+
+    def write(conn):
+        _epoch(conn, epoch)
+        moved = 0
+        # ';' follows ':', so the range is exactly the keys that start with the local prefix (an index range).
+        for route, owner in conn.execute(
+                'SELECT DISTINCT session_key,chat_id FROM sessions WHERE session_key >= ? AND session_key < ?',
+                (old + 'local:', old + 'local;')).fetchall():
+            saved = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + str(owner),)).fetchone()
+            receipt = (_receipt(saved[0]) if saved else None) or {}
+            entry = receipt.get('entry')
+            if not isinstance(entry, dict) or receipt.get('route') != route or entry.get('session_key') != route:
+                continue
+            origin = entry.get('origin')
+            if not isinstance(origin, dict) or origin.get('profile') not in (None, '', old_name, new_name):
+                continue
+            conn.execute('SAVEPOINT move_local_chat')
+            try:
+                move(conn, route, owner, receipt, entry, origin)
+                moved += 1
+            except (TypeError, ValueError, sqlite3.IntegrityError):
+                conn.execute('ROLLBACK TO move_local_chat')
+                logger.warning('Local session %s keeps its earlier route: a stored value cannot be rewritten', owner,
+                               exc_info=True)
+            conn.execute('RELEASE move_local_chat')
+        return moved
+    return holder._execute_write(write)
+
+
+def record_yolo(holder, *, epoch, session_id, enabled):
+    """Keep a chat's ``/yolo`` choice in its receipt, beside the entry: a compression replaces that one with
+    the route's, which can be older."""
+    from ..conversation._store.local import POLICY_PREFIX
+
+    def write(conn):
+        _epoch(conn, epoch)
+        conn.execute('UPDATE state_meta SET value=json_patch(value,?) WHERE key=?',
+                     (json.dumps({'yolo': enabled}), POLICY_PREFIX + session_id))
+    holder._execute_write(write)
+
+
 def local_receipt(holder, session_id):
     from ..conversation._store.local import POLICY_PREFIX
     with holder._read_ctx() as conn:
@@ -153,7 +241,7 @@ def binding_record(receipt):
             profile_id=receipt['profile_id'], principal_id=receipt['principal_id'], request_id=receipt['request_id'],
             session_id=SessionId(receipt['session_id']), route=receipt['route'], entry=receipt['entry'],
             policy=receipt['policy'], lineage=tuple(SessionId(sid) for sid in lineage),
-            legacy_session_id=receipt.get('legacy_session_id'))
+            legacy_session_id=receipt.get('legacy_session_id'), yolo=receipt.get('yolo'))
     except (AttributeError, TypeError, KeyError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
 
@@ -165,6 +253,8 @@ def receipt_of(binding):
                'entry': dict(binding.entry), 'policy': dict(binding.policy)}
     if binding.legacy_session_id is not None:
         receipt['legacy_session_id'] = binding.legacy_session_id
+    if binding.yolo is not None:
+        receipt['yolo'] = binding.yolo
     if binding.lineage != (binding.session_id,):
         receipt['lineage'] = list(binding.lineage)
     return json.loads(json.dumps(receipt))

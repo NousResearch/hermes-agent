@@ -96,6 +96,8 @@ def _stored_receipt(authority, sid):
                'policy': binding.policy, 'lineage': list(binding.lineage)}
     if binding.legacy_session_id is not None:
         receipt['legacy_session_id'] = binding.legacy_session_id
+    if binding.yolo is not None:
+        receipt['yolo'] = binding.yolo
     return receipt
 
 
@@ -269,13 +271,19 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         source = adapter.kept_source(source)
         with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is not None and current.session_id != target:
-                if not stray:
+                # An earlier segment of this very conversation: another gateway of this profile moved the
+                # chat on (``/new``, a compression) while this one was not serving it. The receipt leads.
+                if not stray and current.session_id not in receipt.get('lineage', [sid]):
                     raise AuthorityRefusal('admission_conflict')
                 current = None
-            # The receipt is the creation copy; a persisted entry for the same target keeps the
+            # The receipt's entry is the creation copy; a persisted entry for the same target keeps the
             # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
             # cold restore). An untoggled entry stays None and keeps following the launch policy.
-            if current is not None:
+            # A choice recorded in the receipt itself comes first: another gateway may have served
+            # the chat since this one stored its entry.
+            if 'yolo' in receipt:
+                entry.yolo = receipt['yolo']
+            elif current is not None:
                 entry.yolo = current.yolo
             entry.origin = source
             _publish_local_route_locked(store, entry)
@@ -536,6 +544,14 @@ def reopen_local_session(authority, ref):
         store.sessions.reopen(target)
 
 
+def record_local_yolo(store, route, enabled):
+    """Put a local chat's new ``/yolo`` choice in its receipt too: the chat may go on in another gateway."""
+    entry, handle = store.lookup_by_session_key(route), store._persistence_for_key(route)
+    epoch = getattr(store, '_local_authority_epochs', {}).get(handle and handle.scope.hermes_home_key)
+    if epoch is not None and entry and entry.origin and entry.origin.platform == Platform.LOCAL:
+        handle.bindings.record_yolo(epoch=epoch, session_id=entry.origin.chat_id, enabled=enabled)
+
+
 def reset_local_session(store, old_entry, session_id, now, display_name):
     entry = SessionEntry(old_entry.session_key, session_id, now, now,
         origin=old_entry.origin, platform=old_entry.platform, chat_type=old_entry.chat_type,
@@ -592,6 +608,38 @@ async def release_handed_off_receipts(store, *, epoch):
     for owner, (target, source) in handed.items():
         logging.getLogger(__name__).info(
             'Local session %s was handed off to %s (row %s); released its local receipt', owner, source, target)
+
+
+async def adopt_local_routes(authority):
+    """Before the owner restores anything: bring this profile's local chats under the key it serves them by.
+
+    A named profile's own gateway keys its chats ``agent:main:...``, a multiplexing one
+    ``agent:<profile>:...``, and the two serve the same store in turn. A chat left under the other key
+    was refused on every open (``route mismatch``, ``stored identity mismatch``). Only these two keys of
+    this one profile are exchanged, and only for local chats: a messaging key is its adapter's. The
+    default profile has one key in both modes, so nothing is read or written for it. A store that fails
+    the write leaves the chats refused until the next start; the profile is served without them."""
+    from gateway.session_authorities import served_profile_name
+    name = served_profile_name(authority.profile_id)
+    if name == 'default':
+        return
+    current = authority.runner.session_store._resolve_profile_for_key(local_source(authority, '', '')) or 'default'
+    if current not in ('default', name):
+        return
+    if current != 'default':
+        from approval.yolo import forget_gateway_yolo
+        from persistence.housekeeping.profile_identity import profile_namespace
+        forget_gateway_yolo(profile_namespace(current) + 'local:')
+    from persistence import STORE_FAILURES
+    try:
+        moved = await authority_persistence(authority).aio.bindings.move_local_routes(
+            epoch=authority.epoch, old_name=name if current == 'default' else 'default', new_name=current)
+    except STORE_FAILURES as exc:
+        logging.getLogger(__name__).error('Profile %s: its earlier local sessions were not moved: %s', name, exc)
+        return
+    if moved:
+        logging.getLogger(__name__).info('Profile %s: moved %d local session(s) to the key this gateway serves them by',
+                                         name, moved)
 
 
 def local_receipt_ids(authority):

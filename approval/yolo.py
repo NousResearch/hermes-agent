@@ -4,8 +4,8 @@ The bypass itself is ``approval.gate``'s in-memory per-key set, so every process
 Each surface persists it where its session identity lives: CLI, TUI and Desktop on the session row
 (``model_config.yolo_mode``), the messaging gateway on the routing entry, whose key outlives compression
 rotations; sessions the gateway owns for CLI/TUI/Desktop clients (``config.set key=yolo``) and their managed
-workers use that same routing entry. The surface hands its writer in as ``persist(enabled)``; everything else
-is decided here, so the CLI ``/yolo``, the TUI Shift+Tab, the Desktop zap and a Telegram ``/yolo`` behave the same.
+workers use that same routing entry, copied into the session's receipt. The surface hands its writer in as
+``persist(enabled)``; everything else is decided here, so the CLI ``/yolo``, the TUI Shift+Tab, the Desktop zap and a Telegram ``/yolo`` behave the same.
 """
 
 import logging
@@ -89,6 +89,14 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
             return  # after restoration, the live toggle remains authoritative in this process
         approval._launch_yolo_applied.add(session_key)
         (approval._session_yolo.add if persisted else approval._session_yolo.discard)(session_key)
+
+
+def forget_gateway_yolo(prefix: str) -> None:
+    """Drop what this process holds for the routes under *prefix*: another gateway served them since, so the
+    next restore takes the stored value."""
+    with approval._lock:
+        for held in (approval._session_yolo, approval._launch_yolo_applied):
+            held.difference_update([key for key in held if key.startswith(prefix)])
 
 
 def transfer_session_yolo(old_key: str, new_key: str) -> None:

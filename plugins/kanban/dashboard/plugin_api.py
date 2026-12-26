@@ -1325,6 +1325,55 @@ def unsubscribe_home(task_id: str, platform: str, board: Optional[str] = Query(N
         return {"ok": True, "task_id": task_id, "home_channel": home}
 
 
+_NOTIFY_SUBS_CAP = 50
+
+
+def _home_channel_keys() -> tuple[set[tuple[str, str, str]], bool]:
+    """Configured-home keys ``(platform, chat_id, thread_id)`` for ``matches_home``
+    comparisons, plus whether the gateway config was readable at all — ``False``
+    marks every ``matches_home`` unknown (``None``) and the answer ``info_partial``
+    instead of silently reporting every sub as not-home (``_configured_home_channels``
+    degrades its whole list to ``[]``)."""
+    try:
+        from gateway.config import load_gateway_config
+        gw_cfg = load_gateway_config()
+    except Exception:  # health: allow BLE001 -- degradation boundary: an unreadable gateway config must mark info_partial, never 500 the route
+        return set(), False
+    return {(p.value, str(pc.home_channel.chat_id), str(pc.home_channel.thread_id or ""))
+            for p, pc in gw_cfg.platforms.items() if pc and pc.home_channel}, True
+
+
+@router.get("/tasks/{task_id}/notify-subs")
+def list_task_notify_subs(task_id: str, board: Optional[str] = Query(None)):
+    """Every notification subscription for *task_id* — platform, delivery mode,
+    owner, chat type and home match, with destination ids redacted — the read-only
+    verification companion to the home-subscribe trio.
+
+    Visibility is admin-wide: every notifier profile's rows on the resolved board,
+    behind the same dashboard auth gate as the trio (the ``notifier_profiles``
+    filter in ``list_notify_subs`` stays unused here, so this expands no access).
+    Bounded at ``_NOTIFY_SUBS_CAP`` rows in deterministic order; ``count`` is the
+    rows returned and ``truncated`` marks overflow. 404 names a missing task
+    (distinguishable from a route-absent 404); ``count: 0`` + empty list when the
+    task has no subs; malformed legacy ``created_at`` passes through as stored
+    text and sorts first; unreadable gateway config marks ``matches_home``
+    unknown and the whole answer ``info_partial``.
+    """
+    with _board_conn(board) as (board, conn):
+        _require_task(conn, task_id)
+        subs = kbn.list_notify_subs(conn, task_id)
+    home_keys, homes_ok = _home_channel_keys()
+    subs.sort(key=lambda s: (str(s.get("platform") or ""), kbn._safe_sub_epoch(s.get("created_at")),
+                             str(s.get("chat_id") or ""), str(s.get("thread_id") or "")))
+    rows = [kbn.redacted_notify_sub(s, home_keys, homes_ok) for s in subs[:_NOTIFY_SUBS_CAP]]
+    return {
+        "task_id": task_id, "board": board, "count": len(rows),
+        "truncated": len(subs) > _NOTIFY_SUBS_CAP,
+        "info_partial": not homes_ok or any(r["partial"] for r in rows),
+        "subscriptions": rows,
+    }
+
+
 # --- Stats / assignees / worker log / dispatch / model options ---------------
 
 @router.get("/stats")

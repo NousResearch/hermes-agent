@@ -201,6 +201,52 @@ def list_notify_subs(
     return out
 
 
+#: Metadata keys native writers/readers actually record on a subscription
+#: (thread anchors, platform scope/ownership stamps, chat-type evidence).
+#: Anything else on a legacy row is reported as a bounded count, never as an
+#: arbitrary key on the wire.
+KNOWN_NOTIFY_METADATA_KEYS = frozenset({
+    "chat_type", "thread_id", "parent_chat_id", "guild_id", "slack_team_id",
+    "team_id", "scope_id", "hermes_profile", "direct_messages_topic_id",
+    "telegram_dm_topic_reply_fallback", "telegram_reply_to_message_id",
+})
+
+
+def _safe_sub_epoch(value: Any) -> int:
+    """Sort-safe epoch for a subscription row: a malformed legacy ``created_at``
+    sorts as 0, never raises."""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+
+
+def redacted_notify_sub(sub: dict, home_keys: set, homes_ok: bool) -> dict:
+    """One ``kanban_notify_subs`` row reduced to dashboard verification metadata:
+    no chat/thread/user ids or metadata VALUES cross the wire (allowlisted keys
+    plus a bounded count of the rest); missing ownership/type metadata reports
+    ``partial`` rather than a fabricated ``"dm"``/default; ``matches_home`` is
+    unknown (``None``) when the gateway config was unreadable (``homes_ok``
+    False) rather than a fabricated not-home."""
+    profile = sub.get("notifier_profile") or None
+    chat_type = sub.get("chat_type") or None
+    metadata = sub.get("delivery_metadata") or {}
+    return {
+        "platform": str(sub.get("platform") or ""),
+        "delivery_mode": sub.get("delivery_mode") or None,
+        "chat_type": chat_type,
+        "notifier_profile": profile,
+        "matches_home": ((str(sub.get("platform") or ""), str(sub.get("chat_id") or ""),
+                          str(sub.get("thread_id") or "")) in home_keys) if homes_ok else None,
+        "has_thread": bool(sub.get("thread_id")),
+        "has_user_id": bool(sub.get("user_id") or sub.get("user_id_alt")),
+        "metadata_keys": sorted(str(k) for k in metadata if str(k) in KNOWN_NOTIFY_METADATA_KEYS),
+        "metadata_other_count": sum(1 for k in metadata if str(k) not in KNOWN_NOTIFY_METADATA_KEYS),
+        "created_at": sub.get("created_at"),
+        "partial": not (profile and chat_type),
+    }
+
+
 def count_notify_subs(
     db_path: Optional[Path] = None,
     *,

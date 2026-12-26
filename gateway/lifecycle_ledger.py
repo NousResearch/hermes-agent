@@ -489,10 +489,11 @@ def run_deferred_integrity_check(
     thread cannot be pinned forever.
 
     Appends ``{"tag": "gateway.state_db_integrity", "deferred": true, "state_db_integrity":
-    <verdict>, "prior_pid": ...}`` and logs the existing ERROR text on a bad verdict. When the only damage is in
-    search indexes, the same thread then rebuilds them (:func:`_rebuild_damaged_search_index`).  NEVER
-    raises -- a forensic scan must not disturb a running gateway (the alerting path is the
-    bounded per-poll readiness probe ``gateway/readiness.py::_probe_state_db``).
+    <verdict>, "prior_pid": ...}``.  Logs a WARNING on timeout and an ERROR on failure.
+    When only search indexes are damaged, the same thread rebuilds them
+    (:func:`_rebuild_damaged_search_index`).  NEVER raises -- a forensic scan must not
+    disturb a running gateway (the alerting path is the bounded per-poll readiness probe
+    ``gateway/readiness.py::_probe_state_db``).
 
     Only a WAL store is scanned: in rollback-journal mode (``database.journal_mode: delete``,
     or a silent WAL fallback) the scan's SHARED lock would block every live commit for its
@@ -515,7 +516,13 @@ def run_deferred_integrity_check(
             )
         else:
             verdict = check_state_db_integrity(home=home, deadline_s=deadline_s)
-        if verdict not in ("ok", "absent") and not verdict.startswith("skipped:"):
+        if verdict.startswith("check-incomplete:"):
+            logger.warning(
+                "state.db integrity check incomplete after an unclean gateway exit (%s). "
+                "Database integrity remains unknown.",
+                verdict,
+            )
+        elif verdict not in ("ok", "absent") and not verdict.startswith("skipped:"):
             logger.error(
                 "state.db FAILED integrity check after an unclean gateway exit: %s — sessions may read as "
                 "missing until it is repaired. Run `hermes doctor`.",

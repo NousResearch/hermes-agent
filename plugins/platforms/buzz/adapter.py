@@ -495,6 +495,84 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
     return reply_id or root_id or last_e
 
 
+# Hermes's own status notices, which the gateway sends as ``non_conversational`` (gateway/run.py). The Buzz CLI
+# can't carry that flag on the wire, so a receiver recognizes the texts, as Discord does for older gateways
+# (_DISCORD_NONCONVERSATIONAL_HISTORY_MESSAGE_PATTERNS).
+# The ``display.review.summary_callback`` label in each bundled locale (locales/*.yaml);
+# tests/gateway/test_buzz_agent_notices.py renders the template in every supported language against them.
+_REVIEW_SUMMARY_LABELS = (
+    "Self-improvement review", "Selfverbetering-hersiening", "مراجعة التحسين الذاتي", "Selbstverbesserungs-Review",
+    "Revisión de automejora", "Revue d'auto-amélioration", "Athbhreithniú féinfheabhsúcháin",
+    "Önfejlesztési áttekintés", "Revisione di auto-miglioramento", "自己改善レビュー", "자기 개선 리뷰",
+    "Revisão de autoaperfeiçoamento", "Ревью самосовершенствования", "Kendini geliştirme incelemesi",
+    "Перевірка самовдосконалення", "自我改進檢閱", "自我改进回顾",
+)
+# Background-process receipts (``gateway.background.task_finished`` / ``task_failed`` / ``still_running``)
+# in each bundled locale, one locale per row; the same test renders them in every supported language.
+_BACKGROUND_TASK_LABELS = (
+    '✅ Background task finished', '❌ Background task failed', '⏳ Background task still running',
+    '✅ Agtergrondtaak voltooi', '❌ Agtergrondtaak het misluk', '⏳ Agtergrondtaak loop nog',
+    '✅ انتهت المهمة في الخلفية', '❌ فشلت المهمة في الخلفية', '⏳ المهمة في الخلفية لا تزال قيد التشغيل',
+    '✅ Hintergrund-Aufgabe abgeschlossen', '❌ Hintergrund-Aufgabe fehlgeschlagen', '⏳ Hintergrund-Aufgabe läuft noch',
+    '✅ Tarea en segundo plano terminada', '❌ La tarea en segundo plano falló', '⏳ La tarea en segundo plano sigue en ejecución',
+    "✅ Tâche d'arrière-plan terminée", "❌ Échec de la tâche d'arrière-plan", "⏳ Tâche d'arrière-plan toujours en cours",
+    '✅ Tasc cúlra críochnaithe', '❌ Theip ar an tasc cúlra', '⏳ Tasc cúlra fós ag rith',
+    '✅ A háttérfeladat befejeződött', '❌ A háttérfeladat sikertelen', '⏳ A háttérfeladat még fut',
+    '✅ Attività in background terminata', '❌ Attività in background non riuscita', '⏳ Attività in background ancora in esecuzione',
+    '✅ バックグラウンドタスクが終了しました', '❌ バックグラウンドタスクが失敗しました', '⏳ バックグラウンドタスクはまだ実行中です',
+    '✅ 백그라운드 작업이 끝났어요', '❌ 백그라운드 작업이 실패했어요', '⏳ 백그라운드 작업이 아직 실행 중이에요',
+    '✅ Tarefa em segundo plano finalizada', '❌ Tarefa em segundo plano falhou', '⏳ Tarefa em segundo plano ainda em execução',
+    '✅ Фоновая задача завершена', '❌ Фоновая задача завершилась с ошибкой', '⏳ Фоновая задача ещё выполняется',
+    '✅ Arka plan görevi tamamlandı', '❌ Arka plan görevi başarısız oldu', '⏳ Arka plan görevi hâlâ çalışıyor',
+    '✅ Фонове завдання завершено', '❌ Фонове завдання завершилося з помилкою', '⏳ Фонове завдання ще виконується',
+    '✅ 后台任务已完成', '❌ 后台任务失败', '⏳ 后台任务仍在运行',
+    '✅ 背景任務已完成', '❌ 背景任務失敗', '⏳ 背景任務仍在執行',
+)
+_HERMES_NOTICE_PATTERNS = (
+    # The background-review summary (locale key ``display.review.summary_callback``, "💾 Self-improvement
+    # review: …") in every bundled locale, and Discord's legacy skill line. Never a bare 💾 prefix: an
+    # agent may open an ordinary message with the icon ("💾 Database migration failed; …").
+    re.compile(
+        r"^\s*💾\s*(?:" + "|".join(re.escape(label) for label in _REVIEW_SUMMARY_LABELS) + r")\s*[:：]\s*\S",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*💾\s+Skill\s+['\"].+?['\"]\s+(?:created|updated|improved|patched)\.?\s*$", re.IGNORECASE),
+    # A receipt is the label alone, or the label then " — `command`", "(duration)" or a new line, never
+    # an ordinary sentence that happens to open with the same words.
+    re.compile(
+        r"^\s*(?:" + "|".join(re.escape(label) for label in _BACKGROUND_TASK_LABELS) + r")(?:\s+—\s+`|\s*\(|\s*\n|\s*$)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^\s*⚠️?\s*Model fallback:", re.IGNORECASE),
+    re.compile(r"^\s*✅\s*Primary model restored:", re.IGNORECASE),
+    re.compile(r"^\s*⚠️?\s*The model returned only a silence marker\b", re.IGNORECASE),
+    re.compile(r"^\s*⏳\s+Working\s+—\s+\d+\s+min(?:\s|$)", re.IGNORECASE),
+    re.compile(r"^\s*\[Background process\s+\S+\s+(?:finished with exit code|is still running~)[\s\S]*\]\s*$",
+               re.IGNORECASE),
+    re.compile(r"^\s*(?:✅|❌)\s+Hermes update\s+(?:finished|failed|timed out)", re.IGNORECASE),
+    re.compile(r"^\s*♻️?\s+Gateway\s+(?:restarted successfully|online\b)", re.IGNORECASE),
+)
+
+
+def _has_owner_attestation(event: dict) -> bool:
+    """True when the event carries a NIP-OA ``auth`` owner-attestation tag: an agent posting for its owner."""
+    tags = event.get("tags")
+    return isinstance(tags, list) and any(
+        isinstance(tag, (list, tuple)) and len(tag) > 1 and tag[0] == "auth" for tag in tags)
+
+
+def _is_hermes_notice_text(content: str) -> bool:
+    return any(pattern.match(content) for pattern in _HERMES_NOTICE_PATTERNS)
+
+
+def _listed_bot_user(platform_config, pubkey: str) -> bool:
+    """``pubkey`` is in this platform's ``bot_users`` list (config ``extra``; a list or comma-separated string)."""
+    listed = (getattr(platform_config, "extra", None) or {}).get("bot_users")
+    if isinstance(listed, str):
+        listed = listed.split(",")
+    return bool(pubkey) and isinstance(listed, (list, tuple, set)) and pubkey in {str(v).strip() for v in listed}
+
+
 def _p_tagged(event: dict, pubkey: str) -> bool:
     """True when the event carries a ``p`` tag equal to *pubkey* (case-insensitive)."""
     tags = event.get("tags")
@@ -538,6 +616,9 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         _rm_cfg = _setting_or("BUZZ_REQUIRE_MENTION", extra, "require_mention", True)
         self.require_mention = str(_rm_cfg).strip().lower() not in ("false", "0", "no", "off")
         self._reply_to_mode: str = _reply_to_mode(config, extra)
+        # Another agent's status notice (💾 review, model fallback, ...) starts no turn; people still see it.
+        _notices_cfg = _setting_or("BUZZ_IGNORE_AGENT_NOTICES", extra, "ignore_agent_notices", True)
+        self._ignore_agent_notices = str(_notices_cfg).strip().lower() not in ("false", "0", "no", "off")
         # Inbound transport: "auto" (WebSocket with poll fallback), "websocket" (required), "poll".
         _transport_raw = _scoped_platform_setting("BUZZ_TRANSPORT", extra, "transport")
         _transport = (_transport_raw or str(extra.get("transport", "auto") or "auto")).strip().lower()
@@ -1461,6 +1542,10 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         # See #75826.
         if pubkey == self._self_pubkey:
             return
+        # Before admission, so a busy session never merges a notice into its live turn either.
+        if self._is_agent_notice(pubkey, event, content):
+            logger.debug("Buzz: ignoring another agent's status notice %s", event_id[:8])
+            return
         # Reclassify a leaked DM before gating so its first un-mentioned message both latches and dispatches.
         self._maybe_latch_dm(channel_id, state, event)
         is_dm = state["chat_type"] == "dm"
@@ -1553,6 +1638,13 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if self._display_name:
             patterns.append(rf"(?<![\w@])@{re.escape(self._display_name.lower())}" + r"(?=$|[\s,;.!?:)\]}])")
         return any(re.search(p, lowered) for p in patterns)
+
+    def _is_agent_notice(self, pubkey: str, event: dict, content: str) -> bool:
+        """Another agent's Hermes status notice: owner-attested (NIP-OA ``auth``) or a ``bot_users`` entry,
+        and the text of a notice the gateway sends as ``non_conversational``. A person's post never matches."""
+        if not self._ignore_agent_notices or not _is_hermes_notice_text(content):
+            return False
+        return _has_owner_attestation(event) or _listed_bot_user(getattr(self, "config", None), pubkey)
 
     def _is_addressed(self, event: dict) -> bool:
         """True when a group event carries an explicit text or p-tag address."""
@@ -1819,6 +1911,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("channels", "BUZZ_CHANNELS", "csv"), ("allowed_users", "BUZZ_ALLOWED_USERS", "csv"),
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),
+    ("ignore_agent_notices", "BUZZ_IGNORE_AGENT_NOTICES", "lower"),
     ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
 )
 

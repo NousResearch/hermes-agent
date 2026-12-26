@@ -376,6 +376,41 @@ class TestSSHProbeOnly:
         assert len(control_exit_calls) == 1
 
 
+def test_second_cleanup_leaves_a_master_another_env_holds(monkeypatch, _mock_ssh_runtime):
+    """An env torn down explicitly is cleaned again by its finalizer. That second cleanup() holds no
+    ref, so it must not close the master under another env's in-flight commands (rc 255)."""
+    # A target no other test dials: the per-user control dir is shared with parallel test files.
+    target = {"host": "second-cleanup.example.com", "user": "alice"}
+    done = ssh_env.SSHEnvironment(**target)
+    busy = ssh_env.SSHEnvironment(**target)
+    assert done.control_socket == busy.control_socket
+    control_exits = []
+
+    def _fake_run(cmd, **kwargs):
+        # Envs other tests dropped may be finalized meanwhile: count only this master's closes.
+        if "-O" in cmd and f"ControlPath={busy.control_socket}" in cmd:
+            control_exits.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(ssh_env.subprocess, "run", _fake_run)
+    busy.control_socket.touch()
+
+    done.cleanup()
+    done.cleanup()
+    assert control_exits == []
+    assert busy.control_socket.exists()
+
+    busy.cleanup()
+    assert len(control_exits) == 1
+    assert not busy.control_socket.exists()
+
+    # With no holder left, a second cleanup() still closes a master a late poller reopened.
+    busy.control_socket.touch()
+    busy.cleanup()
+    assert len(control_exits) == 2
+    assert not busy.control_socket.exists()
+
+
 def _setup_ssh_env(monkeypatch, persistent: bool):
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_SSH_HOST", _SSH_HOST)

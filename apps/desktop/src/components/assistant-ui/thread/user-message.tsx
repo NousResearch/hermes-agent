@@ -375,16 +375,29 @@ function useTapToEditGuard() {
   const startRef = useRef<{ hadSelection: boolean; x: number; y: number } | null>(null)
   const armedRef = useRef(false)
 
-  const onPointerDown = (event: { clientX: number; clientY: number }) => {
+  const onPointerDown = (event: { button?: number; clientX: number; clientY: number }) => {
+    // A new press invalidates any arm left by a previous press that never
+    // produced a click (right-click, long-press). Otherwise the next
+    // drag-select would read as a tap and discard its selection.
+    armedRef.current = false
+
+    // Only the primary button can be a tap-to-edit; right/middle presses
+    // (context menu, reaction picker) never arm.
+    if (event.button !== undefined && event.button !== 0) {
+      startRef.current = null
+
+      return
+    }
+
     startRef.current = { hadSelection: hasTextSelection(), x: event.clientX, y: event.clientY }
   }
 
-  const onPointerUp = (event: { clientX: number; clientY: number }) => {
+  const onPointerUp = (event: { button?: number; clientX: number; clientY: number }) => {
     const start = startRef.current
 
     startRef.current = null
 
-    if (start && !start.hadSelection && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 10) {
+    if (start && event.button !== 2 && !start.hadSelection && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 10) {
       armedRef.current = true
     }
   }

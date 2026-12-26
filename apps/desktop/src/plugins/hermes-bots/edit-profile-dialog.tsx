@@ -286,7 +286,10 @@ export function EditProfileDialog({ bot, open, onClose }: EditProfileDialogProps
             </div>
           )}
         </div>
-        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
+        <DialogFooter
+          className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4"
+          data-divider="true"
+        >
           <Button disabled={busy} onClick={onClose} variant="ghost">
             {t.common.cancel}
           </Button>

@@ -3117,7 +3117,11 @@ describe('resumeSession warm switch away from a streaming session (#89696)', () 
 
   it('paints a proven warm target at entry, never the outgoing live turn', async () => {
     const { harness } = await mountWithStreamingForegroundAndWarmTarget()
-    const transcriptProvenance = createPersistedDisplayTranscriptProvenance({ lineageRootId: null, scope: 'default', storedSessionId: 'stored-B' })
+    const transcriptProvenance = createPersistedDisplayTranscriptProvenance({
+      lineageRootId: null,
+      scope: 'default',
+      storedSessionId: 'stored-B'
+    })
     act(() => {
       harness.cache.updateSessionState('rt-B', state => ({ ...state, transcriptProvenance }), 'stored-B')
     })
@@ -3136,7 +3140,10 @@ describe('resumeSession warm switch away from a streaming session (#89696)', () 
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
 
-    await act(async () => { gatewayReady.resolve(); await pending })
+    await act(async () => {
+      gatewayReady.resolve()
+      await pending
+    })
     unlisten()
     expect($activeSessionId.get()).toBe('rt-B')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
@@ -4054,7 +4061,11 @@ describe('resumeSession warm-cache mapping integrity', () => {
         expect($messages.get()).toEqual(cachedMessages)
         gatewayReady.resolve()
         await waitFor(() =>
-          expect(getLatestSessionMessages).toHaveBeenCalledWith('stored-first-paint', { connectionId: 'remote-linux', profile: 'work' }, { handoff: 'consume' })
+          expect(getLatestSessionMessages).toHaveBeenCalledWith(
+            'stored-first-paint',
+            { connectionId: 'remote-linux', profile: 'work' },
+            { handoff: 'consume' }
+          )
         )
         const provisional = $messages.get()
         expect(provisional).toEqual(cachedMessages)
@@ -4195,8 +4206,8 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const ambientRequest = vi.fn(async () => ({}) as never)
 
     let resume:
-      null | ((storedSessionId: string, replaceRoute?: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>) =
-      null
+      | null
+      | ((storedSessionId: string, replaceRoute?: boolean, ownerRoute?: SessionProfileRoute) => Promise<unknown>) = null
 
     render(
       <ResumeHarness

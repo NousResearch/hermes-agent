@@ -26,14 +26,16 @@ vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
   const rooms = vi.fn((): GroupRegistry.GatewayGroupRoom[] => [])
 
   return {
-    ...await original<typeof GroupRegistry>(),
+    ...(await original<typeof GroupRegistry>()),
     useGatewayGroupRoomRead: () => ({ rooms: rooms(), unreadProfiles: coverage.unread }),
     useGatewayGroupRooms: rooms
   }
 })
 vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn() }))
 
-const dialog = vi.hoisted(() => ({ props: null as null | { onClose: () => void; onCreated: (key: string, origin: 'key') => void } }))
+const dialog = vi.hoisted(() => ({
+  props: null as null | { onClose: () => void; onCreated: (key: string, origin: 'key') => void }
+}))
 
 vi.mock('@/plugins/hermes-bots/create-dialog', () => ({
   CreateGroupChatDialog: (props: NonNullable<typeof dialog.props>) => {
@@ -48,21 +50,43 @@ vi.mock('@/plugins/hermes-bots/i18n', async original => {
   return { ...module, useBots: () => module.BOTS_LOCALES.en }
 })
 
-afterEach(() => { cleanup(); $botMeta.set({}); $lastRoster.set([]); $groupChats.set({}); $seenGroupRooms.set([]); vi.clearAllMocks() })
+afterEach(() => {
+  cleanup()
+  $botMeta.set({})
+  $lastRoster.set([])
+  $groupChats.set({})
+  $seenGroupRooms.set([])
+  vi.clearAllMocks()
+})
 
 it('opens same-named rooms using their exact gateway authority and retains desktop rooms', () => {
   const rooms = ['alpha', 'beta'].map(connectionId => ({
     binding: { connectionId, profile: 'default', roomId: 'room', roomName: 'Team' },
-    key: `canonical:${connectionId}:default:room`, name: 'Team', members: [], updatedAt: 0,
+    key: `canonical:${connectionId}:default:room`,
+    name: 'Team',
+    members: [],
+    updatedAt: 0,
     room: { room_id: 'room', name: 'Team', members: [] }
   }))
 
   vi.mocked(useGatewayGroupRooms).mockReturnValue(rooms)
-  $groupChats.set({ 'Across gateways': { log: [], watermarks: {}, roomId: 'desktop-room', engine: 'desktop', members: [
-    { name: 'one', connectionId: 'alpha', sourceScoped: true },
-    { name: 'two', connectionId: 'beta', sourceScoped: true }
-  ] } })
-  render(<RootTooltipProvider><GroupChats /></RootTooltipProvider>)
+  $groupChats.set({
+    'Across gateways': {
+      log: [],
+      watermarks: {},
+      roomId: 'desktop-room',
+      engine: 'desktop',
+      members: [
+        { name: 'one', connectionId: 'alpha', sourceScoped: true },
+        { name: 'two', connectionId: 'beta', sourceScoped: true }
+      ]
+    }
+  })
+  render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
   const groups = screen.getAllByRole('button', { name: 'Team' })
   fireEvent.click(groups[1])
   expect(openGroupChat).toHaveBeenLastCalledWith('canonical:beta:default:room', 'key')
@@ -75,17 +99,33 @@ it('opens same-named rooms using their exact gateway authority and retains deskt
 
 it('counts members from the published roster', () => {
   $lastRoster.set(['one', 'two'].map(name => ({ name, connectionId: 'local' })))
-  $groupChats.set({ Pair: { log: [], watermarks: {}, roomId: 'pair', engine: 'desktop', members: [
-    { name: 'one', connectionId: 'local', sourceScoped: true },
-    { name: 'two', connectionId: 'local', sourceScoped: true }
-  ] } })
-  render(<RootTooltipProvider><GroupChats /></RootTooltipProvider>)
+  $groupChats.set({
+    Pair: {
+      log: [],
+      watermarks: {},
+      roomId: 'pair',
+      engine: 'desktop',
+      members: [
+        { name: 'one', connectionId: 'local', sourceScoped: true },
+        { name: 'two', connectionId: 'local', sourceScoped: true }
+      ]
+    }
+  })
+  render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
   expect(screen.getByRole('button', { name: /Pair/ }).textContent).toContain('2')
 })
 
 it('leaves no section behind while there is nothing to list (HADESK-132)', () => {
   vi.mocked(useGatewayGroupRooms).mockReturnValue([])
-  render(<RootTooltipProvider><GroupChats /></RootTooltipProvider>)
+  render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
   expect(screen.queryByText('Group chats')).toBeNull()
   expect(screen.queryByRole('button', { name: 'New group chat' })).toBeNull()
 })
@@ -93,7 +133,11 @@ it('leaves no section behind while there is nothing to list (HADESK-132)', () =>
 const nextFrame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
 
 it('a dismissed group dialog hands focus back to its "+"; a created group chat keeps it', async () => {
-  render(<RootTooltipProvider><PortalNewGroupChatAction /></RootTooltipProvider>)
+  render(
+    <RootTooltipProvider>
+      <PortalNewGroupChatAction />
+    </RootTooltipProvider>
+  )
   const plus = screen.getByRole('button', { name: 'New group chat' })
 
   fireEvent.click(plus)
@@ -119,12 +163,21 @@ it('a dismissed group dialog hands focus back to its "+"; a created group chat k
 describe('rooms seen under an agent that was active earlier', () => {
   const roomOf = (profile: string, roomId: string, name: string) => ({
     binding: { connectionId: 'local', profile, roomId, roomName: name },
-    key: `canonical:local:${profile}:${roomId}`, name, members: [], updatedAt: 0,
+    key: `canonical:local:${profile}:${roomId}`,
+    name,
+    members: [],
+    updatedAt: 0,
     room: { room_id: roomId, name, members: [] }
   })
 
   function Names() {
-    return <p>{useGroupChatMatches('').rooms.map(room => `${room.name}@${room.binding.profile}`).join(', ') || 'none'}</p>
+    return (
+      <p>
+        {useGroupChatMatches('')
+          .rooms.map(room => `${room.name}@${room.binding.profile}`)
+          .join(', ') || 'none'}
+      </p>
+    )
   }
 
   const listed = () => screen.getByRole('paragraph').textContent
@@ -223,14 +276,20 @@ describe('rooms seen under an agent that was active earlier', () => {
 
   it('leave with an agent that is no longer in the roster', () => {
     $connection.set({ connectionId: 'local' } as never)
-    $lastRoster.set([{ connectionId: 'local', name: 'default' }, { connectionId: 'local', name: 'ops' }] as never)
+    $lastRoster.set([
+      { connectionId: 'local', name: 'default' },
+      { connectionId: 'local', name: 'ops' }
+    ] as never)
     const view = show('default', [roomOf('default', 'r1', 'Launch crew')])
     show('ops', [], view)
     expect(listed()).toBe('Launch crew@default')
 
     // An agent of the same name on another machine is not this room's agent.
     act(() =>
-      $lastRoster.set([{ connectionId: 'local', name: 'ops' }, { connectionId: 'elsewhere', name: 'default' }] as never)
+      $lastRoster.set([
+        { connectionId: 'local', name: 'ops' },
+        { connectionId: 'elsewhere', name: 'default' }
+      ] as never)
     )
     expect(listed()).toBe('none')
   })

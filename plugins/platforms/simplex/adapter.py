@@ -44,9 +44,12 @@ logger = logging.getLogger(__name__)
 MAX_MESSAGE_LENGTH = 8000  # SimpleX has no hard limit; chunk for sanity
 WS_RETRY_DELAY_INITIAL = 2.0
 WS_RETRY_DELAY_MAX = 60.0
+_SEND_REPLY_TIMEOUT = 10.0
 HEALTH_CHECK_INTERVAL = 30.0
 HEALTH_CHECK_STALE_THRESHOLD = 300.0
 _CORR_PREFIX = "hermes-"  # marks requests we sent so our own echoes can be ignored
+_ERROR_WALK_KEYS = ("errorType", "storeError", "agentError", "smpErr", "brokerErr")
+_ERROR_TYPE_RE = re.compile(r"^[A-Za-z]{1,40}$")
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 _AUDIO_EXTS = {".mp3", ".wav", ".ogg", ".m4a", ".aac", ".opus"}
 _VOICE_TAG_EXTS = {".ogg", ".mp3", ".wav", ".m4a", ".opus"}  # MEDIA: tags sent as voice notes
@@ -882,32 +885,108 @@ def _env_enablement() -> Optional[dict]:
 
 
 
+def _first_item_id(resp: Any) -> Optional[str]:
+    if not isinstance(resp, dict):
+        return None
+    items = resp.get("chatItems")
+    if isinstance(items, list):
+        for entry in items:
+            item_id = _as_dict(_as_dict(_as_dict(entry).get("chatItem")).get("meta")).get("itemId")
+            if item_id is not None:
+                return str(item_id)
+    item_id = _as_dict(_as_dict(resp.get("chatItem")).get("meta")).get("itemId")
+    return str(item_id) if item_id is not None else None
+
+
+def _error_summary(obj: Any) -> str:
+    """Extract only safe ASCII error ``type`` tokens (never free text or contact names)."""
+    parts: list[str] = []
+
+    def _walk(node: Any, depth: int = 0) -> None:
+        if depth > 5 or not isinstance(node, dict):
+            return
+        t = node.get("type")
+        if isinstance(t, str) and _ERROR_TYPE_RE.fullmatch(t) and t not in parts:
+            parts.append(t)
+        for key in _ERROR_WALK_KEYS:
+            child = node.get(key)
+            if isinstance(child, dict):
+                _walk(child, depth + 1)
+
+    root = _as_dict(obj)
+    target = _as_dict(root.get("chatError")) if isinstance(root.get("chatError"), dict) else root
+    _walk(target)
+    return ":".join(parts) if parts else "error"
+
+
 async def _standalone_send(
     pconfig, chat_id: str, message: str, *,
     thread_id: Optional[str] = None, media_files: Optional[list[str]] = None, force_document: bool = False,
 ) -> dict[str, Any]:
     """Ephemeral WebSocket send for ``gateway/outbound/send`` when the gateway runner is not in
-    this process (``hermes cron``). ``thread_id``/``force_document`` are signature parity only;
-    ``media_files`` is accepted but only the text body is delivered — SimpleX file transfers need
-    the daemon's filesystem-backed flow, which an ephemeral connection cannot drive safely."""
+    this process (``hermes cron``). Awaits the matching ``corrId`` reply and reports delivery
+    state per ``gateway.platforms._shared.DeliveryOutcome`` instead of sleeping blindly.
+
+    ``thread_id``/``force_document`` are signature parity only; ``media_files`` is accepted but
+    only the text body is delivered. Note: while an ephemeral socket is open it still reads from
+    ``simplex-chat``'s shared ``outputQ``; closing as soon as the reply arrives shrinks that window
+    without eliminating it.
+    """
     try:
         import websockets as _wsclient
     except ImportError:
-        return send_error("websockets not installed. Run: pip install websockets")
+        return send_error("websockets not installed. Run: pip install websockets", nothing_sent=True)
     extra = getattr(pconfig, "extra", {}) or {}
     ws_url = _get_scoped_secret("SIMPLEX_WS_URL") or extra.get("ws_url", "ws://127.0.0.1:5225")
     if not ws_url:
-        return send_error("SimpleX standalone send: SIMPLEX_WS_URL is required")
+        return send_error("SimpleX standalone send: SIMPLEX_WS_URL is required", nothing_sent=True)
+    corr_id = f"{_CORR_PREFIX}snd-{int(time.time() * 1000)}"
+    payload = {
+        "corrId": corr_id,
+        "cmd": _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": message}}]),
+    }
+    sent = False
     try:
-        payload = {
-            "corrId": f"{_CORR_PREFIX}snd-{int(time.time() * 1000)}",
-            "cmd": _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": message}}])}
         async with _wsclient.connect(ws_url, open_timeout=10, close_timeout=5) as ws:
+            sent = True
             await ws.send(json.dumps(payload))
-            await asyncio.sleep(0.5)  # let the daemon process the command before closing
-        return {"success": True, "platform": "simplex", "chat_id": chat_id}
+            deadline = asyncio.get_running_loop().time() + _SEND_REPLY_TIMEOUT
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    return {**send_error("SimpleX send timed out awaiting daemon reply"), "delivery": "uncertain"}
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+                except TimeoutError:
+                    return {**send_error("SimpleX send timed out awaiting daemon reply"), "delivery": "uncertain"}
+                try:
+                    evt = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(evt, dict) or evt.get("corrId") != corr_id:
+                    continue
+                if isinstance(evt.get("resp"), dict):
+                    resp = evt["resp"]
+                elif isinstance(evt.get("type"), str):
+                    resp = evt
+                else:
+                    return {**send_error("SimpleX send returned unexpected reply"), "delivery": "uncertain"}
+                if resp.get("type") == "chatCmdError":
+                    return {
+                        **send_error(f"SimpleX send rejected: {_error_summary(resp)}"),
+                        "delivery": "none",
+                        "permanent": True,
+                    }
+                item_id = _first_item_id(resp)
+                out: dict[str, Any] = {"success": True, "platform": "simplex", "chat_id": chat_id}
+                if item_id is not None:
+                    out["message_id"] = item_id
+                return out
     except Exception as e:
-        return send_error(f"SimpleX send failed: {describe_proxy_error(e, env_proxy_for_redaction(ws_url)) or e}")  # websockets reads *_PROXY
+        desc = describe_proxy_error(e, env_proxy_for_redaction(ws_url)) or e  # websockets reads *_PROXY
+        if not sent:
+            return send_error(f"SimpleX send failed: {desc}", nothing_sent=True)
+        return {**send_error(f"SimpleX send failed while or after writing: {desc}"), "delivery": "uncertain"}
 
 
 _SETUP_PROMPTS = (

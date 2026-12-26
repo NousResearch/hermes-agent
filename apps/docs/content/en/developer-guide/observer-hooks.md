@@ -313,6 +313,11 @@ Subagent hooks describe delegated child-agent work:
 | `subagent_start` | A delegated child agent is created. |
 | `subagent_stop` | A delegated child agent returns or fails. |
 
+Both hooks carry `child_profile` (`str | None`). It is the registered name of
+the profile the child was routed to, such as `"coder"` or `"default"`, and
+stays the same through delivery. It is `None` when the child uses the parent's
+profile or the name is unknown. This field never contains a profile path.
+
 `subagent_start` fields include `parent_session_id`, `parent_turn_id`,
 `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`,
 and `child_goal`.

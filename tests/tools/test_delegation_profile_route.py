@@ -141,19 +141,105 @@ def _set_config(home, **sections):
     (home / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
 
 
-def _build(route, parent):
+def _build(route, parent, index=0):
     from agent.subagents.spawn import _build_child_agent, _route_overrides
     seen = {}
 
     def construct(**kwargs):
         seen.update(kwargs)
-        return MagicMock(session_id="child-1")
+        return MagicMock(session_id=f"child-{index + 1}")
 
     with patch("run_agent.AIAgent", side_effect=construct):
-        child = _build_child_agent(task_index=0, goal="work as coder", context=None, toolsets=None,
+        child = _build_child_agent(task_index=index, goal="work as coder", context=None, toolsets=None,
                                    model=route.creds["model"], max_iterations=5, task_count=1,
                                    parent_agent=parent, **_route_overrides(route))
     return child, seen
+
+
+@pytest.fixture
+def subagent_hooks(monkeypatch):
+    from hermes_cli import plugins
+
+    manager = plugins.PluginManager()
+    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
+    starts, stops, legacy = [], [], []
+    manager._hooks["subagent_start"] = [lambda **kw: starts.append(kw)]
+    manager._hooks["subagent_stop"] = [lambda **kw: stops.append(kw), lambda child_status: legacy.append(child_status)]
+    return starts, stops, legacy
+
+
+def test_child_profile_follows_the_route_across_out_of_order_delivery(two_profiles, subagent_hooks):
+    from agent.subagents.results import _fire_subagent_stop_hooks
+    from agent.subagents.routes import _route_to_task_route
+    from hermes_sdk.hooks import subagent
+
+    starts, stops, legacy = subagent_hooks
+    parent = _parent()
+    parent.session_id, parent._current_turn_id, parent._subagent_id = "parent", "turn", None
+    routed, _ = _build(_route_to_task_route({"profile": " CoDer ", "label": "display only"}, parent, {}), parent)
+    local, _ = _build(_route_to_task_route({"profile": "default"}, parent, {}), parent, index=1)
+    _fire_subagent_stop_hooks([{"task_index": 1, "status": "completed"}, {"task_index": 0, "status": "error"}],
+                              {0: routed, 1: local}, parent)
+    identities = [("child-1", "coder"), ("child-2", None)]
+    assert [(kw["child_session_id"], kw["child_profile"]) for kw in starts] == identities
+    assert [(kw["child_session_id"], kw["child_profile"]) for kw in stops] == identities[::-1]
+    assert legacy == ["completed", "error"]
+    assert subagent.started.snapshot(starts[0]).child_profile == "coder"
+    assert subagent.stopped.snapshot(stops[1]).child_profile == "coder"
+    assert subagent.stopped.snapshot({"tool_call_history": [], "duration_ms": 0}).child_profile is None
+
+
+@pytest.mark.platforms("posix")
+def test_child_profile_preserves_the_registered_symlink_name(two_profiles, subagent_hooks):
+    from agent.subagents.routes import _route_to_task_route
+
+    launch, coder = two_profiles
+    private = coder.rename(launch.parent / "private-directory")
+    coder.symlink_to(private, target_is_directory=True)
+    coder.with_name("alias").symlink_to(private, target_is_directory=True)
+    parent = _parent()
+    starts, _, _ = subagent_hooks
+    _build(_route_to_task_route({"profile": "coder"}, parent, {}), parent)
+    assert starts[0]["child_profile"] == "coder"
+
+
+def test_unknown_home_never_exposes_a_directory_name(two_profiles, subagent_hooks):
+    from agent.subagents.routes import _route_to_task_route
+
+    launch, coder = two_profiles
+    parent = _parent()
+    starts, _, _ = subagent_hooks
+    route = _route_to_task_route({"profile": "coder"}, parent, {})
+    private = launch.parent / "foreign" / "profiles" / "private-directory"
+    private.parent.mkdir(parents=True)
+    route.profile_home = coder.rename(private)
+    _build(route, parent)
+    assert starts[0]["child_profile"] is None
+
+
+@pytest.mark.parametrize("route,expected", [({}, None), ({"profile": "coder"}, None), ({"profile": "default"}, "default")])
+def test_child_profile_is_relative_to_the_active_parent(two_profiles, subagent_hooks, route, expected):
+    from agent.subagents.routes import _route_to_task_route, delegated_profile_scope
+
+    launch, coder = two_profiles
+    starts, _, _ = subagent_hooks
+    parent = _parent()
+    parent.persistence.scope.profile_dir = launch  # a multiplexed gateway can share its store
+    with delegated_profile_scope(coder):
+        _build(_route_to_task_route(route, parent, {}), parent)
+    assert starts[0]["child_profile"] == expected
+
+
+def test_child_profile_uses_the_parent_store_when_the_turn_scope_is_lost(two_profiles, subagent_hooks):
+    from agent.subagents.routes import _route_to_task_route
+
+    _, coder = two_profiles
+    starts, _, _ = subagent_hooks
+    parent = _parent()
+    parent.persistence.scope.profile_dir = coder
+    for profile in ("coder", "default"):
+        _build(_route_to_task_route({"profile": profile}, parent, {}), parent)
+    assert [kw["child_profile"] for kw in starts] == [None, "default"]
 
 
 def test_profile_whose_default_is_an_alias_takes_the_alias_route(two_profiles):

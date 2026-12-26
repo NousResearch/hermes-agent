@@ -53,6 +53,32 @@ Blunt instruments: `web.cache_ttl_minutes: 1` (min) or
 2. `hermes skills config` — check platform enablement
 3. Load explicitly: `hermes -s name` (or the skill's own `/<name>` slash command)
 
+### Repeated `skill_view` calls in long sessions
+
+When a busy session keeps reloading a skill, distinguish the **index** (names and
+descriptions in the prompt) from **tool results** (the entry point and individual
+files). Shortening a listing does not shrink a large `SKILL.md` returned on each
+full read.
+
+1. Pick one task across a compression boundary. Match calls to their results by
+   tool call ID. Count a call copied into a continuation only once. Group by
+   skill and `file_path` (default `SKILL.md`). Count full responses separately
+   from failures and short `dedup: true` replies. Different tasks can each need
+   their own first read.
+2. Check what the next request could actually see. A full read after pruning or
+   a native checkpoint can be necessary even when the local transcript still
+   shows the original. If an unchanged reply points to missing instructions,
+   record the boundary and file involved. Never rely on a summary as the full
+   procedure.
+3. For a skill you maintain, keep triggers, required safeguards and the common
+   path in `SKILL.md`. Move optional procedures to named files in `references/`
+   and say when each applies. Load a needed file directly with
+   `skill_view(name="example", file_path="references/recovery.md")`.
+4. Replay the same task, including a continuation. Check the outcome and required
+   safeguards, then compare the total returned text **including** linked files.
+   Smaller entry points help only if the task can skip some material. Report
+   character counts separately from measured token usage and latency.
+
 ### Gateway issues
 Check logs first: `read_file` the last page of `~/.hermes/logs/gateway.log` (offset from `total_lines`), or `search_files` it for `[Ff]ailed to send|[Ee]rror` (matches come back oldest first, 50 at a time: for the newest, repeat with `offset` 50, 100, … until a call returns fewer than 50).
 

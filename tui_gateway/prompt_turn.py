@@ -47,6 +47,64 @@ def _rebuild_for_user_device(sid: str, session: dict) -> None:
         new.reasoning_config = running["reasoning_config"]
 
 
+def _sync_client_surface_toolsets(sid: str, session: dict) -> None:
+    """Rebuild the agent ONCE when this turn's client surface can answer toolsets the session's
+    source did not build.
+
+    A TUI-created session keeps its stored source (``local``/``cli``) when the desktop app
+    continues it; ``_load_enabled_toolsets`` reads that source, so the desktop turn never gets
+    the client-surface toolsets (``desktop_ui``, ``catalog``).  ``session["client_surface"]``
+    names the interface answering THIS turn: when it is the desktop and the built agent has no
+    desktop tool, rebuild the agent for the same session.  The rebuilt agent is kept for later
+    turns (``agent_surface``), so the cost is one switch turn, not every turn.
+    """
+    surface = session.get("client_surface")
+    from gateway.session_surface import DESKTOP_CLIENT_SURFACES
+    if surface not in DESKTOP_CLIENT_SURFACES or session.get("agent_surface") == "desktop":
+        return
+    agent = session.get("agent")
+    if agent is None:
+        return
+    if "desktop_preview" in (getattr(agent, "valid_tool_names", None) or ()):
+        session["agent_surface"] = "desktop"
+        return
+    try:
+        # The rebuild builds the agent from the stored model settings; a /model --once pick is not
+        # persisted (the turn-end restore puts the running model back), so carry the runtime the old
+        # agent was serving onto the new one, as _rebuild_for_user_device does.
+        running = {**_snapshot_agent_model_runtime(agent), "primary_runtime": None}  # ty: ignore[unresolved-reference]
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+            sid, session, session_id=session["session_key"],
+            platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
+        if new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+            _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+        elif new is not None:
+            new.reasoning_config = running["reasoning_config"]
+        session["agent_surface"] = "desktop"
+    except Exception:  # health: allow BLE001 -- a rebuild failure must not drop the turn; the old agent serves it and the traceback is logged
+        from tui_gateway.server import logger
+        logger.exception("Client-surface toolset sync failed for %s", sid)
+
+
+def _stage_reply_surface(agent: Any, session: dict) -> None:
+    """Project this turn's client surface onto ``agent._reply_surface``.
+
+    The canonical gateway does this from the committed admission surface
+    (``gateway.session_surface.arm_surface_turn``); the legacy handler path never set the
+    attribute, so ``agent.surface_switch`` staged no note when a session was continued on
+    another interface (desktop-sourced session answered in the TUI kept the stored
+    ``Platform: desktop`` prompt with no correction, #174473).  Mirrors the canonical mapping:
+    hud/voice-live supply their own per-turn note, and an unreported surface is the launch one.
+    """
+    from persistence.authority.vocabulary import REPLY_SURFACES
+    launch = str(getattr(agent, "platform", "") or "")
+    if launch not in REPLY_SURFACES:
+        agent._reply_surface = None
+        return
+    surface = str(session.get("client_surface") or "")
+    agent._reply_surface = "" if surface in ("hud", "voice-live") else surface or launch
+
+
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:
     """Return the text Bot Mode may render or relay after a completed turn.
 
@@ -781,6 +839,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
         _sync_agent_compression_with_config(sid, session)
     _sync_agent_fallback_with_config(sid, session)  # chain added after the chat opened reaches this turn
     _sync_bot_capabilities(sid, session)  # Bot Chat: adopt Settings->Capabilities edits
+    _sync_client_surface_toolsets(sid, session)  # desktop turn on a TUI-sourced session: add desktop_ui once
     user_device_sidecar.sync_agent(sid, session, lambda: _rebuild_for_user_device(sid, session))
     _adopt_out_of_band_turns(session)
     st.agent = agent = session["agent"]
@@ -843,6 +902,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     agent._voice_reasoning_only_pending = isinstance(spoken, str)
     agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
+    _stage_reply_surface(agent, session)  # cross-interface turn: stage the surface-switch note
     hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)

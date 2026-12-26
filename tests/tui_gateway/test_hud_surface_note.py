@@ -99,6 +99,22 @@ class TestTurnRouting:
 
         assert server._hud_surface_note(session) == ""
 
+    def test_desktop_sourced_session_on_a_tui_turn_names_its_desktop_tools_inert(self):
+        """A session created in the Desktop app keeps its desktop tools on a TUI turn."""
+        session = _session(client_surface="tui", source="desktop")
+        session["agent"] = types.SimpleNamespace(
+            valid_tool_names={"terminal", "desktop_preview", "focus_pane"})
+
+        note = server._hud_surface_note(session)
+
+        assert "desktop_preview, focus_pane" in note
+        assert "do not work in this terminal interface" in note
+
+    def test_a_tui_session_without_desktop_tools_gets_no_inert_note(self):
+        session = _session(client_surface="tui", source="tui", tools={"terminal", "read_file"})
+
+        assert server._hud_surface_note(session) == ""
+
 
 class TestPrepending:
     """Notes ride the model input; the persisted prompt stays what was typed."""

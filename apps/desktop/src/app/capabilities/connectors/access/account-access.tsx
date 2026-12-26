@@ -15,14 +15,14 @@ export function AccessNotice({ access }: { access: AgentAccess }) {
   const copy = t.connectors.access
   const applying = access.notices.filter(notice => notice.kind === 'applying')
   const failed = access.notices.filter(notice => notice.kind === 'failed')
-  const customFailure = failed.find(notice => notice.message)?.message
+  const wait = failed.find(notice => notice.wait)?.wait
   if (!access.notices.length && !access.failed) {
     return null
   }
   return (
     <div className="flex flex-wrap items-center gap-3 text-(length:--portal-type-ui-size)" role="alert">
       {access.failed ? copy.loadFailed : null}
-      {failed.length > 0 ? (customFailure ?? t.connectors.grantCard.failed) : null}
+      {failed.length > 0 ? (wait ? copy.tooMany(wait) : t.connectors.grantCard.failed) : null}
       {applying.length > 0 ? copy.applying : null}
       {access.failed || applying.length > 0 ? (
         <button

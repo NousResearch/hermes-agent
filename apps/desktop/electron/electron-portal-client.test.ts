@@ -138,7 +138,7 @@ describe('ElectronPortalClient', () => {
     const rateErr = await portal({ error: limited }).grants.approve(approval).catch(e => e)
     expect(rateErr).toBeInstanceOf(PortalRateLimitError)
     expect(rateErr.retryAfterSeconds).toBe(17)
-    expect(rateErr.message).toContain('17 seconds')
+    expect(rateErr.message).toBe('Too many tries. Try again in 17s.')
     expect(rateErr.message).not.toContain('sid.secret@example.com')
   })
 
@@ -165,7 +165,7 @@ describe('ElectronPortalClient', () => {
 
     expect(await answering(404)).toEqual({ kind: 'off' })
     // The Portal could not tell whether limits are on. Saved as 'off', the controls would be hidden.
-    await expect(answering(503)).rejects.toThrow('could not be reached')
+    await expect(answering(503)).rejects.toThrow("Can't reach Nous Portal")
   })
 
   it('reports the answer that stands when someone else answered first', async () => {

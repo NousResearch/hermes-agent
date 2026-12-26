@@ -156,7 +156,7 @@ export function ConnectedAppsPage({ owner, view }: { owner: AgentRouteOwner; vie
           {confirmingOff ? (
             <>
               <p className="min-w-0 flex-1 text-(length:--portal-type-meta-size) text-(--portal-text-secondary)">
-                {copy.switchOffConfirm(agent.machine)}
+                {copy.switchOffConfirm(agent.machine, agent.group === 'cloud')}
               </p>
               <div className="flex items-center gap-2">
                 <Button disabled={access.revoking} onClick={() => setConfirmingOff(false)} size="xs" type="button" variant="text">

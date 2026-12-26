@@ -56,7 +56,9 @@ export interface ConnectorCardTranslations {
     full: string
     turnedOff: string
     switchOff: string
-    switchOffConfirm: (name: string) => string
+    /** `cloud`: nobody can sign that agent in again from here. */
+    switchOffConfirm: (name: string, cloud: boolean) => string
+    tooMany: (seconds: string) => string
     watch: string
     write: string
     delete: string

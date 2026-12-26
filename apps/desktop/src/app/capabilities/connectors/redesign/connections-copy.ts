@@ -292,10 +292,10 @@ export const en: ConnectionsCopy = {
     title: name => `Disconnect ${name}?`
   },
   errors: {
-    connectBody: 'Check that you finished signing in, then try again.',
+    connectBody: 'Finish signing in, then try again.',
     connectTitle: name => `Could not connect ${name}`,
     dismiss: 'Dismiss',
-    loadBody: 'Your apps could not be checked. Anything loaded before is still here.',
+    loadBody: 'Showing what was loaded before.',
     loadTitle: 'Connections could not load',
     tryAgain: 'Try again'
   },
@@ -334,7 +334,7 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle: 'Connect once. Use with any agent.',
     title: 'Connections'
   },
   provider: {
@@ -363,11 +363,11 @@ export const en: ConnectionsCopy = {
   sheet: {
     account: 'Account',
     accounts: 'Accounts',
-    addAnAccount: '+ Add an account',
-    addAnotherAccount: '+ Add another account',
-    availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
+    addAnAccount: '+ Add account',
+    addAnotherAccount: '+ Add account',
+    availableLocalSubtitle: 'The server stays installed.',
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
+    availableSubtitle: 'Other agents keep access.',
     availableToAgents: 'Available to this agent',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -382,10 +382,9 @@ export const en: ConnectionsCopy = {
       write: 'Create and edit'
     },
     finishSignIn: 'Finish signing in',
-    finishSignInBody: app => `Approve access on the ${app} page in your browser, then come back here.`,
+    finishSignInBody: app => `Approve access on the ${app} page, then come back.`,
     notConnected: 'Not connected',
-    permissionsTooltip: app =>
-      `${app} decides whether each tool is Read, Write, or Destructive. You choose which ones are on.`,
+    permissionsTooltip: app => `${app} sets each tool’s type. You choose which are on.`,
     previewAll: count => `Preview all ${count}`,
     removeAccountBody: app => `Agents can no longer use this ${app} account. Other accounts stay connected.`,
     removeAccountTitle: alias => `Remove “${alias}”?`,
@@ -455,7 +454,7 @@ export const en: ConnectionsCopy = {
     areaChipLabel: 'Area',
     emptyBody: 'This app has not shared any tools.',
     emptyTitle: 'No tools yet',
-    errorBody: 'The tool list could not be read. Try again.',
+    errorBody: 'Try again.',
     errorTitle: 'Tools could not load',
     filter: 'Filters',
     findArea: 'Find an area',
@@ -466,7 +465,7 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Changes apply to every agent that uses ${app}.`,
+      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Applies to every agent using ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,

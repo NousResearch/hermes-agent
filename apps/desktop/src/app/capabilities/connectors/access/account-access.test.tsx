@@ -109,7 +109,7 @@ it('changes followers together, removes just one profile and lets it follow agai
       permissions: { ...read, read: false }
     })
   )
-  click(/same access as Hermes for all apps/i)
+  click('Match Hermes for all apps')
   await waitFor(() => expect(bridge.followDefault).toHaveBeenCalledWith('home', 'helper'))
   expect(
     metrics.mock.calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, params]) => params)
@@ -128,15 +128,26 @@ it('retries exactly the saved Watch change when it is still applying', async () 
   await screen.findByText('This device')
   click(/^Hermes Read/)
   click('Watch')
-  await screen.findByText(/not in effect/)
+  await screen.findByText('Not live yet.')
   click('Try again')
   const edit = { agentId: 'home', profile: 'default', accountId: account.id, permissions: { ...read, watch: true } }
   await waitFor(() => expect(bridge.set.mock.calls).toEqual([[edit], [edit]]))
 })
 
+it('says how long to wait after too many changes, without the words IPC wraps around it', async () => {
+  const bridge = mount()
+  bridge.set.mockRejectedValueOnce(
+    new Error("Error invoking remote method 'hermes:portal': Error: Too many tries. Try again in 45s.")
+  )
+  await screen.findByText('This device')
+  click(/^Hermes Read/)
+  click('Watch')
+  expect((await screen.findByRole('alert')).textContent).toBe('Too many tries. Try again in 45s.')
+})
+
 it('lets the person pick a level and Watch before adding a cloud agent, and returns focus', async () => {
   const bridge = mount()
-  const trigger = await screen.findByRole('button', { name: /Let another agent/ })
+  const trigger = await screen.findByRole('button', { name: '+ Add agent' })
   fireEvent.click(trigger)
   const dialog = await screen.findByRole('dialog')
   fireEvent.keyDown(dialog, { key: 'Escape' })

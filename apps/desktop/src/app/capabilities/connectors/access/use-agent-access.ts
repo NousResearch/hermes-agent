@@ -9,7 +9,7 @@ import { $profilesByConnection } from '@/store/profile'
 
 import type { PortalAccessRead, PortalAgentAccessBridge } from '../../../../../electron/portal-agent-access-types'
 import { AGENT_ACCESS_QUERY_KEY as savedKey } from '../data/keys'
-import { listConnectors } from '../data/rpc'
+import { listConnectors, secondsToWait } from '../data/rpc'
 
 import { recordSaved } from './access-metrics'
 import { type Agent, changeAccess, covers, type Edit, inForce, listAgents, type Overview } from './model'
@@ -24,7 +24,8 @@ const nothing: Overview['accounts'] = []
 interface Notice {
   edit?: Edit
   kind: 'applying' | 'failed'
-  message?: string
+  /** Seconds to wait, when the Portal refused for too many requests. */
+  wait?: string
 }
 
 interface Edits {
@@ -35,12 +36,6 @@ const noEdits: Edits = { pending: [], notices: [] }
 
 const applyPending = (saved: PortalAccessRead | undefined, { pending }: Edits) =>
   saved?.kind === 'access' ? pending.reduce(changeAccess, saved) : null
-
-const rateLimitMessage = (error: unknown): string | undefined => {
-  const text = error instanceof Error ? error.message : ''
-
-  return /Try again in \d+ seconds/.test(text) ? text : undefined
-}
 
 const openNotices = (saved: PortalAccessRead | undefined, { pending, notices }: Edits) =>
   notices.filter(({ edit, kind }) =>
@@ -117,10 +112,10 @@ function useSaveAccess(client: QueryClient, bridge: PortalAgentAccessBridge | un
       }
       // Only a change that was saved replaces an earlier one that is not in force yet.
       const rest = error ? notices : notices.filter(notice => !notice.edit || !covers(edit, notice.edit))
-      const message = error ? rateLimitMessage(error) : undefined
+      const wait = error ? secondsToWait(error) : undefined
       client.setQueryData<Edits>(editsKey, {
         pending: pending.slice(1),
-        notices: kind ? [...rest, { kind, edit, ...(message ? { message } : {}) }] : rest
+        notices: kind ? [...rest, { kind, edit, wait }] : rest
       })
       if (pending.length === 1) {
         void client.invalidateQueries({ queryKey: savedKey })
@@ -152,10 +147,10 @@ function useRevokeAgent(client: QueryClient, bridge: PortalAgentAccessBridge | u
         return
       }
       const { pending, notices } = edits()
-      const message = rateLimitMessage(error)
+      const wait = secondsToWait(error)
       client.setQueryData<Edits>(editsKey, {
         pending,
-        notices: [...notices.filter(({ kind }) => kind === 'applying'), { kind: 'failed', ...(message ? { message } : {}) }]
+        notices: [...notices.filter(({ kind }) => kind === 'applying'), { kind: 'failed', wait }]
       })
     }
   })

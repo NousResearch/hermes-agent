@@ -534,6 +534,6 @@ describe('ConnectionToolsPage immediate saving', () => {
   it('counts the tools that are on and says the change reaches every agent', () => {
     renderTools()
 
-    expect(screen.getByText('3 of 4 tools on. Changes apply to every agent that uses Gmail.')).toBeTruthy()
+    expect(screen.getByText('3 of 4 tools on. Applies to every agent using Gmail.')).toBeTruthy()
   })
 })

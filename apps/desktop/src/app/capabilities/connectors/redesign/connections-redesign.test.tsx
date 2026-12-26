@@ -365,7 +365,7 @@ describe('ConnectionsView directory', () => {
     })
     await openSlack()
 
-    expect(screen.getByText('This app is turned off for this agent.')).toBeTruthy()
+    expect(screen.getByText('Off for this agent.')).toBeTruthy()
     expect(screen.queryByRole('switch', { name: 'Available to this agent' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Turn back on' }))
     expect(onToggleForMe).toHaveBeenCalledWith(expect.objectContaining({ slug: 'slack' }), true)
@@ -1101,7 +1101,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
     expect(screen.getByText('The authorization window expired')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Add another account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ Add account' })).toBeNull()
   })
 
   it('shows a failed Add another account above the accounts an already-connected app keeps', () => {
@@ -1120,7 +1120,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
     expect(screen.getByText('Shop domain is required')).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add account/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
@@ -1159,7 +1159,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
     expect(screen.getByText('Original')).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add account/ })).toBeTruthy()
   })
 
   it.each(['expired', 'failed'] as const)(

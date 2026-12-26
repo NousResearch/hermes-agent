@@ -97,7 +97,7 @@ it('opens the agent apps link, adds a second account, and switches off the agent
   const app = within(await screen.findByRole('group', { name: 'Gmail' }, { timeout: 1500 }))
   expect(app.getByText('Work')).toBeTruthy()
   expect(app.queryByText('Personal')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: /Let it use another app/ }))
+  fireEvent.click(screen.getByRole('button', { name: '+ Add app' }))
   fireEvent.click(screen.getByRole('button', { name: /Personal/ }))
   fireEvent.click(screen.getByRole('button', { name: 'Give access' }))
   await waitFor(() =>
@@ -114,7 +114,7 @@ it('opens the agent apps link, adds a second account, and switches off the agent
   ).toEqual([{ area: 'desktop.agents.grants.opened:agent:read' }, { area: 'desktop.agents.grants.given:agent:read' }])
 
   fireEvent.click(screen.getByRole('button', { name: 'Switch off' }))
-  expect(screen.getByText(/Switch off Laptop\?/)).toBeTruthy()
+  expect(screen.getByText('Switch off Laptop? Signs it out and removes all app access.')).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Switch off' }))
   await waitFor(() => expect(bridge.revokeAgent).toHaveBeenCalledWith('home'))
 })

@@ -52,8 +52,7 @@ export class PortalRateLimitError extends Error {
   readonly statusCode = 429
 
   constructor(retryAfter: number) {
-    super(`Too many requests to Nous Portal. Try again in ${retryAfter} seconds.`)
-    this.name = 'PortalRateLimitError'
+    super(`Too many tries. Try again in ${retryAfter}s.`)
     this.retryAfterSeconds = retryAfter
   }
 }
@@ -65,9 +64,9 @@ const GRANT_STATUSES: readonly PortalGrantStatus[] = ['approved', 'denied', 'exp
 const OWNED_AGENTS_TTL_MS = 60_000
 
 const BAD_GRANT = 'Nous Portal sent an access request this app cannot read.'
-const GRANT_UNREACHABLE = 'Nous Portal could not be reached for this access request.'
+const GRANT_UNREACHABLE = "Can't reach Nous Portal. Try again."
 const BAD_ACCESS = 'Invalid agent access data for Nous Portal.'
-const ACCESS_UNREACHABLE = 'Nous Portal could not be reached for agent access.'
+const ACCESS_UNREACHABLE = "Can't reach Nous Portal. Try again."
 
 export function failPortal(message: string): never {
   throw new Error(message)

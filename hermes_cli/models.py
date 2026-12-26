@@ -2074,21 +2074,10 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
 
 
 def _resolve_anthropic_pool_catalog_credentials() -> tuple[str, str]:
-    """Read-only API-key pool credential for model discovery (``resolve_anthropic_token()`` ignores
-    ``api_key`` pool entries — its runtime contract is OAuth-oriented)."""
-    try:
-        from agent.credential_pool import AUTH_TYPE_API_KEY
-        from hermes_cli.auth import read_credential_pool
+    """Read-only API-key pool credential for model discovery (moved to models_credential_pool)."""
+    from hermes_cli.models_credential_pool import anthropic_pool_catalog_credentials
 
-        for entry in read_credential_pool("anthropic"):
-            if not isinstance(entry, dict) or entry.get("auth_type") != AUTH_TYPE_API_KEY:
-                continue
-            token = str(entry.get("access_token") or "").strip()
-            if token:
-                return token, str(entry.get("base_url") or entry.get("inference_base_url") or "").strip()
-    except Exception:
-        pass
-    return "", ""
+    return anthropic_pool_catalog_credentials()
 
 
 def _fetch_anthropic_models(
@@ -2482,9 +2471,14 @@ def deepinfra_base_url(section: Optional[dict] = None) -> str:
 def _fetch_ai_gateway_models(timeout: float = 5.0) -> Optional[list[str]]:
     """Fetch available language models with tool-use from AI Gateway."""
     api_key = _provider_env("AI_GATEWAY_API_KEY")
+    base_url = _provider_env("AI_GATEWAY_BASE_URL")
+    if not api_key:
+        from hermes_cli.models_credential_pool import pool_api_key_for_catalog
+
+        api_key, pool_base_url = pool_api_key_for_catalog("ai-gateway")
+        base_url = base_url or pool_base_url
     if not api_key:
         return None
-    base_url = _provider_env("AI_GATEWAY_BASE_URL")
     if not base_url:
         from hermes_constants import AI_GATEWAY_BASE_URL
         base_url = AI_GATEWAY_BASE_URL

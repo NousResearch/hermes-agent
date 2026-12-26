@@ -158,6 +158,77 @@ def test_fetch_ai_gateway_models_falls_back_on_error():
     assert result == list(VERCEL_AI_GATEWAY_MODELS)
 
 
+def test_fetch_ai_gateway_models_uses_credential_pool_when_env_key_unset(monkeypatch):
+    """A key stored in the credential pool (e.g. a restricted Token Pass key) still drives the
+    picker catalog; without this the env-only read fell back to the 15-model static snapshot."""
+    from hermes_cli import auth
+
+    monkeypatch.delenv("AI_GATEWAY_API_KEY", raising=False)
+    monkeypatch.delenv("AI_GATEWAY_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        auth, "read_credential_pool",
+        lambda provider_id=None: [{"auth_type": "api_key", "access_token": "vck-pool-key",
+                                   "base_url": "https://pool.example.test/v1"}]
+        if provider_id == "ai-gateway" else [])
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen({"data": []})) as opener:
+        assert models_module._fetch_ai_gateway_models() == []
+    req = opener.call_args.args[0]
+    assert req.get_header("Authorization") == "Bearer vck-pool-key"
+    assert req.full_url == "https://pool.example.test/v1/models"
+
+
+def test_fetch_ai_gateway_models_env_key_wins_over_credential_pool(monkeypatch):
+    from hermes_cli import auth
+
+    monkeypatch.setenv("AI_GATEWAY_API_KEY", "gw-env")
+    monkeypatch.delenv("AI_GATEWAY_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        auth, "read_credential_pool",
+        lambda provider_id=None: [{"auth_type": "api_key", "access_token": "pool-token"}])
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen({"data": []})) as opener:
+        assert models_module._fetch_ai_gateway_models() == []
+    req = opener.call_args.args[0]
+    assert req.get_header("Authorization") == "Bearer gw-env"
+    assert req.full_url == "https://ai-gateway.vercel.sh/v1/models"
+
+
+def test_fetch_ai_gateway_models_no_key_skips_the_catalog_request(monkeypatch):
+    """Neither an env key nor a pool entry: no request, static list (unchanged behaviour)."""
+    from hermes_cli import auth
+
+    monkeypatch.delenv("AI_GATEWAY_API_KEY", raising=False)
+    monkeypatch.setattr(auth, "read_credential_pool", lambda provider_id=None: [])
+    with patch("hermes_cli.models._urlopen_model_catalog_request") as opener:
+        assert models_module._fetch_ai_gateway_models() is None
+    assert opener.call_count == 0
+
+
+def test_fetch_ai_gateway_models_skips_non_api_key_pool_rows(monkeypatch):
+    """An OAuth-typed pool row's token is not a Bearer API key: skip it (and use the next
+    api_key row when there is one)."""
+    from hermes_cli import auth
+
+    monkeypatch.delenv("AI_GATEWAY_API_KEY", raising=False)
+    monkeypatch.delenv("AI_GATEWAY_BASE_URL", raising=False)
+    monkeypatch.setattr(
+        auth, "read_credential_pool",
+        lambda provider_id=None: [
+            {"auth_type": "oauth", "access_token": "oauth-token"},
+            {"auth_type": "api_key", "access_token": "vck-pool-key",
+             "base_url": "https://pool.example.test/v1"},
+        ])
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen({"data": []})) as opener:
+        assert models_module._fetch_ai_gateway_models() == []
+    assert opener.call_args.args[0].get_header("Authorization") == "Bearer vck-pool-key"
+
+    monkeypatch.setattr(
+        auth, "read_credential_pool",
+        lambda provider_id=None: [{"auth_type": "oauth", "access_token": "oauth-token"}])
+    with patch("hermes_cli.models._urlopen_model_catalog_request") as opener:
+        assert models_module._fetch_ai_gateway_models() is None
+    assert opener.call_count == 0
+
+
 def test_fetch_ai_gateway_models_routes_bearer_through_catalog_opener(monkeypatch):
     """The keyed catalog GET carries the AI Gateway bearer, so it must go through the
     redirect-safe catalog opener rather than bare urlopen (which forwards headers cross-origin)."""

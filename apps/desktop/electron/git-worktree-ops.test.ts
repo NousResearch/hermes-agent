@@ -170,6 +170,54 @@ test('listBranches: empty on a non-repo path', async () => {
   }
 })
 
+async function setupExcludeTest(dir: string): Promise<string> {
+  await ensureGitRepo('git', dir)
+  // A contributor's global ignores may already cover .worktrees/.
+  const empty = path.join(dir, '.git', 'empty-ignore')
+  fs.writeFileSync(empty, '')
+  execFileSync('git', ['config', '--local', 'core.excludesFile', empty], { cwd: dir })
+  const exclude = path.join(dir, '.git', 'info', 'exclude')
+  fs.mkdirSync(path.dirname(exclude), { recursive: true })
+
+  return exclude
+}
+
+test('addWorktree: only Desktop worktrees are excluded from the main checkout', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-exclude-'))
+  const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()
+
+  try {
+    const exclude = await setupExcludeTest(dir)
+    fs.writeFileSync(exclude, '/local.log')
+    fs.writeFileSync(path.join(dir, 'local.log'), 'keep ignored')
+
+    await addWorktree(dir, { name: 'demo' }, 'git')
+    assert.equal(git('status', '--porcelain'), '')
+
+    git('branch', 'cool/feature')
+    await addWorktree(dir, { existingBranch: 'cool/feature' }, 'git')
+    assert.equal(git('status', '--porcelain'), '')
+
+    fs.writeFileSync(path.join(dir, '.worktrees', 'notes'), 'keep visible')
+    assert.equal(git('status', '--porcelain', '-uall'), '?? .worktrees/notes')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: respects an existing ignore rule', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ignored-'))
+
+  try {
+    const exclude = await setupExcludeTest(dir)
+    fs.writeFileSync(exclude, '/.worktrees/\n')
+    await addWorktree(dir, { name: 'demo' }, 'git')
+    assert.equal(fs.readFileSync(exclude, 'utf8'), '/.worktrees/\n')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('addWorktree: existingBranch checks the branch out without a new branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-convert-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()

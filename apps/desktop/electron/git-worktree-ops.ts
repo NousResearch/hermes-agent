@@ -286,6 +286,31 @@ async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref
   }
 }
 
+async function worktreeAdded(gitBin, root, dir, branch) {
+  // Only hide the checkout we created. Other files under .worktrees may belong to the user.
+  const relative = `.worktrees/${path.basename(dir)}`
+
+  if (!(await gitOk(gitBin, ['check-ignore', '-q', '--', relative], root))) {
+    try {
+      const gitPath = await runGit(gitBin, ['rev-parse', '--git-path', 'info/exclude'], root)
+      const exclude = path.resolve(root, gitPath.trim())
+      const info = path.dirname(exclude)
+
+      fs.mkdirSync(info, { recursive: true })
+      const existing = fs.lstatSync(exclude, { throwIfNoEntry: false })
+
+      if (fs.lstatSync(info).isDirectory() && (!existing || existing.isFile())) {
+        // A hand-edited exclude file may lack a final newline.
+        fs.appendFileSync(exclude, `\n/${relative}/\n`)
+      }
+    } catch {
+      // The checkout already exists even if the local exclude file is read-only.
+    }
+  }
+
+  return { path: dir, branch, repoRoot: root }
+}
+
 async function addExistingBranchWorktree(gitBin, root, name, space) {
   const requested = sanitizeBranch(name)
 
@@ -350,12 +375,12 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
       }
     }
 
-    return { path: dir, branch, repoRoot: root }
+    return worktreeAdded(gitBin, root, dir, branch)
   }
 
   await runGit(gitBin, ['worktree', 'add', dir, branch], root)
 
-  return { path: dir, branch, repoRoot: root }
+  return worktreeAdded(gitBin, root, dir, branch)
 }
 
 async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB) {
@@ -426,7 +451,7 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
     }
   }
 
-  return { path: dir, branch, repoRoot: root }
+  return worktreeAdded(gitBin, root, dir, branch)
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {

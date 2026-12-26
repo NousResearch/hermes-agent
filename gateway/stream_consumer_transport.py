@@ -43,12 +43,27 @@ class StreamTransportMixin:
                 pass
         return await self.adapter.edit_message(**kwargs)
 
+    def _frame_kwargs(self, *, finalize: Optional[bool] = None) -> dict[str, Any]:
+        """Native-frame routing kwargs: forward thread routing metadata when adapter accepts it."""
+        kwargs: dict[str, Any] = dict(
+            chat_id=self.chat_id, reply_to=self._initial_reply_to_id, turn_id=self._turn_id)
+        if finalize is not None:
+            kwargs["finalize"] = finalize
+        if self.metadata:
+            try:
+                params = inspect.signature(self.adapter.send_stream_frame).parameters
+                if "metadata" in params or any(
+                    param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()):
+                    kwargs["metadata"] = self.metadata
+            except (TypeError, ValueError):
+                pass
+        return kwargs
+
     async def _try_seed_frame(self, fail_log: str, *, exc_info: bool = False) -> bool:
         """Open a native stream with an empty seed frame (typing indicator before any token) as a
         bool; a raise logs ``fail_log`` at DEBUG (error formatted in, or the traceback when
         ``exc_info``) and reads as False."""
-        seed = self.adapter.send_stream_frame(
-            "", chat_id=self.chat_id, reply_to=self._initial_reply_to_id, turn_id=self._turn_id)
+        seed = self.adapter.send_stream_frame("", **self._frame_kwargs())
         return await self._try_frame(seed, fail_log, exc_info=exc_info)
 
     @staticmethod
@@ -66,8 +81,7 @@ class StreamTransportMixin:
     async def _send_frame(self, text: str, *, finalize: bool):
         """One native-stream frame; every frame carries the same chat/reply/turn routing."""
         return await self.adapter.send_stream_frame(
-            text, finalize=finalize, chat_id=self.chat_id, reply_to=self._initial_reply_to_id,
-            turn_id=self._turn_id)
+            text, **self._frame_kwargs(finalize=finalize))
 
     def _close_native_state(self) -> None:
         """Mark the native stream closed (next content re-seeds or falls back)."""

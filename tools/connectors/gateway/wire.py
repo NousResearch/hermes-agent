@@ -7,19 +7,39 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
 
-from tools.connectors.gateway._generated_search_wire import (
+from tools.connectors.gateway.generated_wire import (
     ConnectorConnectionStatus,
     ConnectorSearchQuery,
     ConnectorSearchRequest,
-    ConnectorSearchResponse,
-    ConnectorSearchResult,
+    ConnectorSearchResponse as _GeneratedConnectorSearchResponse,
+    ConnectorSearchResult as _GeneratedConnectorSearchResult,
     ConnectorToolSchema,
+    GatewaySkillFileResponse,
+    GatewaySkillGuideResponse,
+    GatewaySkillLinkedFiles,
+    GatewaySkillNotFoundResponse,
     SearchSourceStatus,
     SearchToolSchema,
-    _Wire,
 )
+
+
+class _Wire(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+
+class ConnectorSearchResult(_GeneratedConnectorSearchResult):
+    @field_validator("use_case")
+    @classmethod
+    def _reject_null_use_case(cls, value: Optional[str]) -> str:
+        if value is None:
+            raise ValueError("useCase must be a string when present")
+        return value
+
+
+class ConnectorSearchResponse(_GeneratedConnectorSearchResponse):
+    results: list[ConnectorSearchResult] = Field(default_factory=list)
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"

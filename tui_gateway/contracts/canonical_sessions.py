@@ -131,6 +131,9 @@ class CanonicalPendingPrompt(Result):
     choices: list[str]
     command: str | None = None
     description: str | None = None
+    # A consent question that is not a shell command (MCP elicitation, card fill) carries its own
+    # card title; absent means the title of its ``approval_kind``.
+    title: str | None = None
     # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
     approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
     # A job Hermes suggested: typing a message instead of answering dismisses the card. Absent = required.

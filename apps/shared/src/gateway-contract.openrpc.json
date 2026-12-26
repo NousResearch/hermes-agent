@@ -10872,6 +10872,18 @@
             "default": null,
             "title": "Description"
           },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
           "approval_kind": {
             "anyOf": [
               {

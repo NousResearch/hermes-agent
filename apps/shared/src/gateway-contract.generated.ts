@@ -3425,6 +3425,7 @@ export interface PendingApproval {
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null
+  file_diff?: ApprovalFileDiff | null
   rule_proposal?: RuleProposal | null
   [key: string]: unknown
 }
@@ -3454,6 +3455,12 @@ export interface ApprovalBoundaryNetwork {
   policy: 'unrestricted' | 'on' | 'off' | 'unknown'
   source: 'verified' | 'configured' | 'unknown'
   [key: string]: unknown
+}
+/** A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a unified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out. */
+export interface ApprovalFileDiff {
+  path: string
+  diff: string
+  partial?: boolean
 }
 /** The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``): this profile's ``command_allowlist`` entries for these detector keys. Present only when saving one is safe, so a client offers "save a rule for next time" on an expired card only then. */
 export interface RuleProposal {
@@ -5875,6 +5882,7 @@ export interface CanonicalPendingPrompt {
   restored?: boolean | null
   why?: string | null
   effect?: Record<string, unknown> | null
+  file_diff?: ApprovalFileDiff | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -6413,6 +6421,7 @@ export interface ApprovalRequestParams {
   why?: string | null
   rule_proposal?: RuleProposal | null
   effect?: ApprovalEffect | null
+  file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'

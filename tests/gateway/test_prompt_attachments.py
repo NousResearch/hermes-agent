@@ -245,8 +245,9 @@ async def test_the_loop_runs_while_a_submitted_attachment_is_captured(tmp_path, 
 
 
 @pytest.mark.asyncio
-async def test_a_submit_cancelled_during_its_capture_still_commits_and_leaks_no_lease(tmp_path, monkeypatch):
-    """As when the capture held the loop: the cancellation lands after it, and the shielded write commits."""
+async def test_a_submit_cancelled_during_its_capture_commits_with_its_file(tmp_path, monkeypatch):
+    """The shielded write commits, and its file stays held until then: an older turn's cleanup that names
+    the same bytes, landing just before the commit, must not delete it."""
     import asyncio
 
     import gateway.session_ingress_media as media
@@ -254,30 +255,61 @@ async def test_a_submit_cancelled_during_its_capture_still_commits_and_leaks_no_
     from tests.waiting import async_wait_until
     monkeypatch.setattr(media, '_leases', media.Counter())
     authority, task, release = await _submitting(tmp_path, monkeypatch)
+    store, admissions = authority.persistence, type(authority.persistence.admissions)
+    admit, released = admissions.admit, []
+
+    def cleanup_then_admit(self, **kwargs):
+        released.append(media.release_unheld_media(store, kwargs['payload']['attachments_v1']['media']))
+        return admit(self, **kwargs)
+    monkeypatch.setattr(admissions, 'admit', cleanup_then_admit)
     task.cancel()
-    await asyncio.sleep(0)
-    assert not task.done() and authority.sessions['s'].mutation_lock.locked()  # later input keeps its place
     release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     await async_wait_until(lambda: not mutation_tasks(authority), timeout=5, what='the shielded admission')
-    (row,) = authority.persistence.admissions.list(session_id='s')
-    assert os.path.exists(row.payload['attachments_v1']['media'][0]['path'])
+    (row,) = store.admissions.list(session_id='s')
+    assert os.path.exists(row.payload['attachments_v1']['media'][0]['path']) and released == [0]
     assert not media._leases
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('stopped', [False, True])
-async def test_a_stop_during_the_capture_outranks_the_input(tmp_path, monkeypatch, stopped):
-    authority, task, release = await _submitting(tmp_path, monkeypatch, resumes_hold=True)
-    seen, admissions = [], type(authority.persistence.admissions)
-    admit = admissions.admit
-    monkeypatch.setattr(admissions, 'admit',
-                        lambda self, **kwargs: seen.append(kwargs['resumes_hold']) or admit(self, **kwargs))
-    authority.sessions['s'].hold_stops += stopped
+async def test_a_chat_message_sent_during_the_capture_stays_behind_the_attachment(tmp_path, monkeypatch):
+    """The chat app's own message takes the route's lock, not the viewer's, so only the write order keeps it."""
+    import asyncio
+
+    from gateway.session_runtime_workers import tracked_write
+    authority, task, release = await _submitting(tmp_path, monkeypatch)
+    later = asyncio.create_task(tracked_write(authority, lambda: authority._admit_native_write(
+        principal_id='messaging:c', session_id='s', request_id='later',
+        payload={'text': 'later', 'native_text_v1': {'event': {}}}), ordered=True))
+    await asyncio.wait({later}, timeout=0.2)
     release.set()
-    await task
-    assert seen == [not stopped]
+    await asyncio.gather(task, later)
+    assert [row.request_id for row in authority.persistence.admissions.list(session_id='s')] == ['r', 'later']
+
+
+@pytest.mark.asyncio
+async def test_the_capture_and_its_admission_are_one_piece_of_tracked_work(tmp_path, monkeypatch):
+    """Profile retirement closes the store once no tracked write is pending: never between the two."""
+    import asyncio
+    import threading
+
+    from gateway.session_runtime_workers import mutation_tasks
+    authority, task, release = await _submitting(tmp_path, monkeypatch)
+    committed, admissions, idle = threading.Event(), type(authority.persistence.admissions), []
+    admit = admissions.admit
+
+    def admitting(self, **kwargs):
+        result = admit(self, **kwargs)
+        committed.set()
+        return result
+    monkeypatch.setattr(admissions, 'admit', admitting)
+    release.set()
+    while not task.done():
+        pending = mutation_tasks(authority)
+        idle.append(not pending and not committed.is_set())
+        await asyncio.sleep(0)
+    assert (await task).status == 'queued' and not any(idle)
 
 
 def test_a_fresh_batch_is_read_once_and_syncs_shared_parents_once(monkeypatch):

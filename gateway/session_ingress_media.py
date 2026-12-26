@@ -236,30 +236,6 @@ def admit_attachments(attachments, *, admitted=None):
     return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
 
 
-async def admit_attachments_off_loop(authority, attachments, *, admitted=None):
-    """``admit_attachments`` in a worker: its copy, hash and fsyncs held up every session the loop serves.
-
-    A caller cancelled meanwhile sees the cancellation at its next await, as when this ran on the loop:
-    the thread cannot be stopped, the paths it publishes must land in the caller's open
-    ``capture_lease``, and input that reached the authority still commits (``tracked_write``)."""
-    import asyncio
-    if attachments is None:
-        return {}
-    from gateway.session_runtime_workers import track_mutation
-    work = track_mutation(authority, asyncio.to_thread(admit_attachments, attachments, admitted=admitted))
-    task, cancelled = asyncio.current_task(), None
-    assert task is not None  # a coroutine always runs in one
-    while not work.done():
-        try:
-            await asyncio.wait({work})
-        except asyncio.CancelledError as exc:
-            cancelled = exc
-            task.uncancel()
-    if cancelled is not None:
-        task.cancel(*cancelled.args)
-    return work.result()
-
-
 def ingress_fingerprint(payload, raw=None):
     """SHA-256 of a delivery as received: its prepared payload and the provider payload the hook also
     sees (``raw_message``: a webhook's parsed, route-script-transformed body; None on relay, whose

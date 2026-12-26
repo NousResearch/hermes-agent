@@ -965,21 +965,35 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
         # Same verdict as `hermes plugins list` / the TUI hub: name+key aliases for the lists, bundled
         # backends/platforms/providers and the live memory provider count as enabled without a list
         # entry (#73131, #82898).
+        is_entrypoint = source == "entrypoint"
         runtime_status = _plugin_status(
-            name, enabled_set, disabled_set, key=key, source=source, dir_path=dir_str, active=active, keys=keys)
+            name, enabled_set, disabled_set, key=key, source=source,
+            dir_path=None if is_entrypoint else dir_str, active=active, keys=keys)
         if runtime_status == "not enabled":
             runtime_status = "inactive"
 
-        dir_path = Path(dir_str)
         dm = dash_by_name.get(name)
-        try:
-            dir_path.resolve().relative_to(plugins_root_resolved)
-            under_user_tree = True
-        except ValueError:
-            under_user_tree = False
-        can_remove_update = source in {"user", "git"} and under_user_tree and dir_path.is_dir()
+        if is_entrypoint:
+            # Entry-point plugins carry ``module:attr`` rather than an on-disk directory;
+            # passing that identifier to Path/manifest probes raises WinError 123 on Windows (#170767).
+            can_remove_update = False
+            provides_tools = []
+            has_dashboard_manifest = dm is not None
+            can_update_git = False
+            removed_reason = removed_annotation(name, None, removed_entries)
+        else:
+            dir_path = Path(dir_str)
+            try:
+                dir_path.resolve().relative_to(plugins_root_resolved)
+                under_user_tree = True
+            except ValueError:
+                under_user_tree = False
+            can_remove_update = source in {"user", "git"} and under_user_tree and dir_path.is_dir()
 
-        provides_tools = _read_plugin_manifest_at(dir_path).get("provides_tools") or []
+            provides_tools = _read_plugin_manifest_at(dir_path).get("provides_tools") or []
+            has_dashboard_manifest = dm is not None or (dir_path / "dashboard" / "manifest.json").exists()
+            can_update_git = can_remove_update and (dir_path / ".git").exists()
+            removed_reason = removed_annotation(name, dir_str, removed_entries)
         auth_required, auth_command = _plugin_auth_hint(name, provides_tools) if provides_tools else (False, "")
 
         rows.append({
@@ -988,15 +1002,15 @@ def _merged_plugins_hub(force_refresh: bool = False) -> dict[str, Any]:
             "description": description or "",
             "source": source,
             "runtime_status": runtime_status,
-            "has_dashboard_manifest": dm is not None or (dir_path / "dashboard" / "manifest.json").exists(),
+            "has_dashboard_manifest": has_dashboard_manifest,
             "dashboard_manifest": _strip_dashboard_manifest(dm) if dm else None,
             "path": dir_str,
             "can_remove": can_remove_update,
-            "can_update_git": can_remove_update and (dir_path / ".git").exists(),
+            "can_update_git": can_update_git,
             "auth_required": auth_required,
             "auth_command": auth_command,
             "user_hidden": name in hidden_plugins,
-            "removed_reason": removed_annotation(name, dir_str, removed_entries),
+            "removed_reason": removed_reason,
         })
 
     agent_names = {r["name"] for r in rows}

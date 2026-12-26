@@ -35,8 +35,9 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
 def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=None) -> str:
     """``_plugin_status`` for one ``_discover_all_plugins`` row."""
     name, _version, _description, source, dir_path, key = entry
-    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
-                                keys=keys)
+    return _pc()._plugin_status(
+        name, enabled, disabled, key, source=source,
+        dir_path=None if source == "entrypoint" else dir_path, active=active, keys=keys)
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]",
@@ -113,8 +114,9 @@ def _list(args: Any | None) -> None:
             status = "invalid manifest"
             manifest_errors.append((name, error))
         pin = _pc()._pin_annotation(name, pins) if source in {"user", "git"} else None
-        rows.append((name, status, str(version), description, catalog.catalog_annotation(directory) or pin or source,
-                     catalog.removed_annotation(name, directory, removed_entries)))
+        catalog_dir = None if source == "entrypoint" else directory
+        rows.append((name, status, str(version), description, catalog.catalog_annotation(catalog_dir) or pin or source,
+                     catalog.removed_annotation(name, catalog_dir, removed_entries)))
 
     if getattr(args, "json", False) or getattr(args, "plain", False):
         for name, error in manifest_errors:  # stderr, so stdout stays machine-readable
@@ -181,6 +183,8 @@ def cmd_show(name: str) -> None:
         _pc()._fail(console, _pc()._unknown_plugin_message(name, entries=entries))
 
     pname, version, description, source, dir_path, key = match
+    if source == "entrypoint":
+        dir_path = None  # ``module:attr``, not a directory: probing it is WinError 123 on Windows (#170767)
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}
     emits = manifest.get("emits") or []
     listens = manifest.get("listens") or []

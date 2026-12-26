@@ -14,7 +14,7 @@ from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
 from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
     OLD_QUOTE_LABEL,
     _typed_user_text,

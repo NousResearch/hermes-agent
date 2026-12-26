@@ -9,7 +9,7 @@ One owner for everything between "these turns must be folded" and "here is the s
 4. LLM dispatch: ``SummaryDispatchMixin`` (route pinning, cancellation rollback) and
    ``SummaryGenerationMixin`` (prompt assembly, the aux call, static fallback, failure handling).
 
-Row-ordering marks (``is_before_summary`` and friends) live in ``context_compressor_handoff`` and
+Row-ordering marks (``is_before_summary`` and friends) live in ``assembly`` and
 ``_last_index_with_role`` in ``context_compressor_budget``: both modules sit below this one, so
 importing them here keeps the dependency graph acyclic.
 """
@@ -44,7 +44,7 @@ from agent.compaction.context_compressor_budget import (
     _redact_compaction_text,
     _tc_get,
 )
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
     BEFORE_SUMMARY_LABEL,
     OLD_QUOTE_LABEL,

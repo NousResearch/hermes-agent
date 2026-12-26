@@ -17,7 +17,7 @@ from agent.compaction.context_compressor_budget import (
     _pending_tool_round,
     resolve_model_threshold,
 )
-from agent.compaction.context_compressor_handoff import _fresh_compaction_message_copy
+from agent.compaction.assembly import _fresh_compaction_message_copy
 from agent.compaction.summary import (
     _TIMEOUT_COOLDOWN_LADDER,
     _is_summary_refusal,

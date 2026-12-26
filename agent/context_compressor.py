@@ -65,7 +65,7 @@ from agent.compaction.context_compressor_budget import (
     _redact_compaction_text, _request_text_as_typed, _restated_request_text,
     _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
 )
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.assembly import (
     OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
     HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
     _template_visible_role, is_before_summary, mark_rows_before_summary,
@@ -144,7 +144,10 @@ from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CON
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
-from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
+from session_rules.turns import (
+    MODEL_ONLY_DISPLAY_METADATA_KEY, _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker,
+    split_user_originated_turn, user_originated_turn_view,
+)
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
     HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST,

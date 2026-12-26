@@ -120,7 +120,8 @@ MOVES: dict[str, str] = {
     # import these lazily from code they had already loaded (required_names.py pins the callers).
     "agent.compression_automation": "agent.compaction.compression_automation",
     "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
-    "agent.context_compressor_handoff_drive": "agent.compaction.context_compressor_handoff_drive",
+    "agent.replay_cleanup": "agent.compaction.assembly",
+    "agent.context_compressor_handoff_drive": "agent.compaction.assembly",
     "agent.relay_compaction": "agent.compaction.compaction_events",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
     "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
@@ -143,12 +144,13 @@ MOVES: dict[str, str] = {
     "agent.conversation_compression_image_shrink": "agent.compaction.media",
     # Collapsed into agent.compaction.media; a canary process that outlived an update imports it lazily.
     "agent.compaction.conversation_compression_image_shrink": "agent.compaction.media",
+    # Collapsed into agent.compaction.assembly; a canary process that outlived an update imports it lazily.
+    "agent.compaction.context_compressor_handoff_drive": "agent.compaction.assembly",
     "agent.context_compressor_summary": "agent.compaction.summary",
     "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
     "agent.context_compressor_window": "agent.compaction.context_compressor_window",
     "agent.context_compressor_prune": "agent.compaction.stubs",
     "agent.prepared_compaction": "agent.compaction.prepared_compaction",
-    "agent.replay_cleanup": "agent.compaction.replay_cleanup",
     "agent.turn_context_compaction": "agent.compaction.turn_context_compaction",
     "agent.turn_preflight": "agent.compaction.turn_preflight",
     "agent.turn_preflight_gate": "agent.compaction.turn_preflight_gate",

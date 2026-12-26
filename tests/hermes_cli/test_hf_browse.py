@@ -6,9 +6,13 @@ contracts run against the real FastAPI app with the HF client stubbed."""
 
 from __future__ import annotations
 
+import io
+import struct
+
 import pytest
 from fastapi.testclient import TestClient
 
+from hermes_cli.local_runtime import hf_browse
 from hermes_cli.local_runtime.estimator import HardwareBudget
 from hermes_cli.local_runtime.hf_browse import (
     HFFileGroup,
@@ -78,6 +82,54 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
                    for g in groups for p in g.paths)
     # Largest first.
     assert groups[0].total_bytes >= groups[-1].total_bytes
+
+
+@pytest.mark.parametrize("files, offered", [
+    # A model with its drafts, which publishers name with the token first, last or mid-name.
+    ({"Glimmer-30B-Q4_K_M.gguf": "muse-glimmer", "dflash/dflash-Glimmer-30B-BF16.gguf": "dflash",
+      "Glimmer-30B-DFlash2-Q4_K_M.gguf": "dflash", "Glimmer-30B-dflash.Q8_0.gguf": "gemma4-dflash-draft"},
+     {"Glimmer-30B-Q4_K_M.gguf"}),
+    # A full model named after DFlash.
+    ({"DFlash-Qwen3.5-27B.IQ4_XS.gguf": "qwen35", "DFlash-Qwen3.5-27B.Q8_0.gguf": "qwen35"},
+     {"DFlash-Qwen3.5-27B.IQ4_XS.gguf", "DFlash-Qwen3.5-27B.Q8_0.gguf"}),
+    # Both in one repo.
+    ({"gemma4-31b-win12g-dflash.gguf": "gemma4", "gemma4-31b-dflash-nvfp4.gguf": "dflash"},
+     {"gemma4-31b-win12g-dflash.gguf"}),
+])
+def test_a_dflash_name_is_a_draft_only_when_its_header_says_so(monkeypatch, files, offered):
+    """A DFlash draft only speeds up the model it is loaded beside; offered as a build, its few GB
+    read as a small quant that fits any GPU. Full models carry the token too."""
+    monkeypatch.setattr(hf_browse, "_get_json", lambda url: [{"path": p, "size": GIB} for p in files])
+    monkeypatch.setattr(hf_browse, "_remote_architecture", lambda repo, path: files[path])
+    assert {p for g in repo_files("any/repo") for p in g.paths} == offered
+
+
+def test_a_dflash_file_whose_header_cannot_be_read_stays_listed(monkeypatch):
+    def gated(repo, path):
+        raise OSError("401")
+
+    monkeypatch.setattr(hf_browse, "_get_json", lambda url: [{"path": "A-DFlash-Q8_0.gguf", "size": GIB}])
+    monkeypatch.setattr(hf_browse, "_remote_architecture", gated)
+    assert [g.paths for g in repo_files("any/repo")] == [("A-DFlash-Q8_0.gguf",)]
+
+
+@pytest.mark.parametrize("body, architecture", [
+    (b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", 20) + b"general.architecture"
+     + struct.pack("<IQ", 8, 6) + b"dflash" + b"\0" * 32, "dflash"),
+    (b"<html>not a model</html>", ""),
+])
+def test_remote_architecture_reads_only_the_start_of_the_file(monkeypatch, body, architecture):
+    seen = []
+
+    def urlopen(req, timeout):
+        seen.append((req.full_url, req.get_header("Range")))
+        return io.BytesIO(body)
+
+    monkeypatch.setattr(hf_browse.urllib.request, "urlopen", urlopen)
+    hf_browse._remote_architecture.cache_clear()
+    assert hf_browse._remote_architecture("org/repo", "sub/a b.gguf") == architecture
+    assert seen == [("https://huggingface.co/org/repo/resolve/main/sub/a%20b.gguf", "bytes=0-4095")]
+    hf_browse._remote_architecture.cache_clear()
 
 
 def test_rough_fit_bands():

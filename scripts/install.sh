@@ -1173,9 +1173,20 @@ append_shell_path() {
     if [ -f "$rc" ] && grep -E "$pattern" "$rc" >/dev/null 2>&1; then
         return 0
     fi
-    mkdir -p "$(dirname "$rc")"
-    printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc" || fail "cannot update PATH in $rc" filesystem_error
+    # A generated rc (Home Manager links it into a read-only store) must not end the install.
+    if ! { mkdir -p "$(dirname "$rc")" && printf '\n# Hermes Agent command\n%s\n' "$line" >> "$rc"; } 2>/dev/null; then
+        log_warn "could not write $rc; to use hermes in new terminals, add this line to your shell config: $line"
+        return 0
+    fi
     log_success "added ~/.local/bin to PATH in $rc"
+}
+
+fish_config_path() {
+    # fish reads config.fish under $XDG_CONFIG_HOME when set; the XDG spec ignores a relative value.
+    case "${XDG_CONFIG_HOME:-}" in
+        /*) printf '%s' "$XDG_CONFIG_HOME/fish/config.fish" ;;
+        *) printf '%s' "$HOME/.config/fish/config.fish" ;;
+    esac
 }
 
 wire_shell_path() {
@@ -1185,11 +1196,12 @@ wire_shell_path() {
     local login_shell="${SHELL:-/bin/bash}"
     case "${login_shell##*/}" in
         zsh)
-            append_shell_path "$HOME/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
-            append_shell_path "$HOME/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            # zsh reads its startup files from $ZDOTDIR when set (XDG setups), never ~/.zshrc then.
+            append_shell_path "${ZDOTDIR:-$HOME}/.zshrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
+            append_shell_path "${ZDOTDIR:-$HOME}/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
             ;;
         fish)
-            append_shell_path "$HOME/.config/fish/config.fish" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
+            append_shell_path "$(fish_config_path)" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
             ;;
         *)
             append_shell_path "$HOME/.bashrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
@@ -1318,14 +1330,22 @@ print_path_reload_hint() {
     # parent's PATH. The inherited PATH is the parent's, so it says whether
     # the user can run `hermes` right away.
     case ":$PATH:" in *":$HOME/.local/bin:"*|*":$HOME/.local/bin/:"*) return 0 ;; esac
-    local rc
+    local rc file=""
     local login_shell="${SHELL:-}"
     case "${login_shell##*/}" in
-        zsh) rc="source ~/.zshrc" ;;
-        fish) rc="source ~/.config/fish/config.fish" ;;
-        bash|"") rc="source ~/.bashrc" ;;
-        *) rc=". ~/.profile" ;;
+        zsh) file="${ZDOTDIR:-$HOME}/.zshrc"; rc="source ~/.zshrc"; [ -z "${ZDOTDIR:-}" ] || printf -v rc 'source %q' "$ZDOTDIR/.zshrc" ;;
+        fish)
+            file="$(fish_config_path)"
+            rc="source ~/.config/fish/config.fish"
+            [ -z "${XDG_CONFIG_HOME:-}" ] || printf -v rc 'source %q' "$(fish_config_path)"
+            ;;
+        bash|"") file="$HOME/.bashrc"; rc="source ~/.bashrc" ;;
+        *) file="$HOME/.profile"; rc=". ~/.profile" ;;
     esac
+    if ! grep -q '\.local/bin' "$file" 2>/dev/null; then
+        log "To use hermes, add ~/.local/bin to your PATH, then open a new terminal"
+        return 0
+    fi
     log "Reload your shell to use hermes: open a new terminal, or run: $rc"
 }
 

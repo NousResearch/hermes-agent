@@ -180,7 +180,9 @@ def _strip_source_only_shell_path_lines(
     matches = _source_path_matcher(source_root, hermes_home, deleting)
     updated: list[str] = []
     configs = [*find_shell_configs()]
-    fish_cfg = Path.home() / ".config" / "fish" / "config.fish"
+    xdg_config = os.environ.get("XDG_CONFIG_HOME", "").strip()  # install.sh writes fish's line there
+    config_home = Path(xdg_config) if os.path.isabs(xdg_config) else Path.home() / ".config"
+    fish_cfg = config_home / "fish" / "config.fish"
     if fish_cfg.is_file() and fish_cfg not in configs:
         configs.append(fish_cfg)
 

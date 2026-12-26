@@ -1,0 +1,20 @@
+name: beeper-bot-platform
+repo: https://github.com/junmo-kim/hermes-beeper-bot
+sha: c8ee593567220f8f5fbbb89501c86aedd830db5b
+subdir: beeper_bot
+title: Beeper Bot
+description: "Run Hermes as its own dedicated bot account on the networks Beeper bridges (tested with one bridge so far), with separate rules for each room: when to answer, who may talk to it, which toolsets it may use, and whether to stay silent. Disclosure: replies, reactions and read receipts are sent from the bot account, only in rooms you register or an owner enrolls, through the Beeper Desktop API at the URL you configure with BEEPER_BOT_BEEPER_TOKEN; owner commands or the opt-in owner-presence check can make the bot leave a room; message collection is off by default and, when you turn it on for a room, stores that room's messages in owner-only files under your Hermes home with bounded retention; optional alerts and reports, which can contain room messages, go to one Telegram DM through api.telegram.org; incoming attachments are downloaded to Hermes' media cache; a room without an explicit toolset list uses the platform's default toolsets; no telemetry."
+maintainer: junmo-kim
+tier: community
+category: platform
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/junmo-kim/hermes-beeper-bot#readme
+version: "0.1.0"
+capabilities:
+  provides_tools:
+    - beeper_bot_current_members
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BEEPER_BOT_BEEPER_URL
+    - BEEPER_BOT_BEEPER_TOKEN

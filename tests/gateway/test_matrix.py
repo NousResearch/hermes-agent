@@ -221,7 +221,7 @@ def _make_fake_mautrix():
 
     class Database:
         @classmethod
-        def create(cls, url, upgrade_table=None):
+        def create(cls, url, upgrade_table=None, db_args=None):
             db = MagicMock()
             db.start = AsyncMock()
             db.stop = AsyncMock()

@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         find_last_user_idx,
         is_real_user_turn,
         real_user_indices_desc,
+        sanitize_tool_pairs,
         walk_tail_budget,
     )
     from agent.compaction.guard import (
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
         compute_threshold,
         stated_window,
     )
-    from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message
+    from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message, is_summary_carrier
 
 _LAZY: dict[str, tuple[str, str]] = {
     "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
@@ -61,8 +62,10 @@ _LAZY: dict[str, tuple[str, str]] = {
     "find_last_user_idx": ("agent.compaction.cut_plan", "find_last_user_idx"),
     "is_real_user_message": ("agent.compaction.row_kinds", "is_real_user_message"),
     "is_real_user_turn": ("agent.compaction.cut_plan", "is_real_user_turn"),
+    "is_summary_carrier": ("agent.compaction.row_kinds", "is_summary_carrier"),
     "is_tripped": ("agent.compaction.guard", "is_tripped"),
     "real_user_indices_desc": ("agent.compaction.cut_plan", "real_user_indices_desc"),
+    "sanitize_tool_pairs": ("agent.compaction.cut_plan", "sanitize_tool_pairs"),
     "stated_window": ("agent.compaction.policy", "stated_window"),
     "trigger_class": ("agent.compaction.guard", "trigger_class"),
     "walk_tail_budget": ("agent.compaction.cut_plan", "walk_tail_budget"),

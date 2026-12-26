@@ -14,11 +14,15 @@ Owns the deterministic transcript boundary and anchor scans used by ``ContextCom
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from agent.compaction.row_kinds import is_summary_carrier
 from session_rules import turns as _turns
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,7 +120,7 @@ def find_last_assistant_idx(
     messages: Sequence[dict[str, Any]],
     head_end: int,
     *,
-    is_summary: Callable[[dict[str, Any]], bool],
+    is_summary: Callable[[dict[str, Any]], bool] = is_summary_carrier,
 ) -> int:
     """Last text-bearing non-summary assistant reply at/after *head_end* (else last non-summary assistant), or -1."""
     last_any = -1
@@ -133,3 +137,45 @@ def find_last_assistant_idx(
         )):
             return i
     return last_any
+
+
+def sanitize_tool_pairs(
+    messages: list[dict[str, Any]], *, quiet_mode: bool = False,
+) -> list[dict[str, Any]]:
+    """Remove orphaned tool results and strip orphaned tool_calls after compaction.
+
+    Stubs would be dropped by ``repair_message_sequence`` when ``call_id != id``. Trailing in-flight
+    assistant calls (with only trailing tool results after them) are preserved verbatim.
+    """
+    from agent.agent_runtime_helpers import _classify_tool_call_orphans
+    from session_rules.turns import tool_call_id_variants
+
+    _, result_call_ids, orphaned_result_msgs, missing_tool_calls = _classify_tool_call_orphans(messages)
+    orphaned_results = {id(m) for m in orphaned_result_msgs}
+    if orphaned_results:
+        messages = [m for m in messages if id(m) not in orphaned_results]
+        if not quiet_mode:
+            logger.info("Compression sanitizer: removed %d orphaned tool result(s)", len(orphaned_results))
+    if not missing_tool_calls:
+        return messages
+    idx = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") != "tool"), -1)
+    trailing_inflight = messages[idx] if idx >= 0 and messages[idx].get("role") == "assistant" else None
+    stripped_count = 0
+    for msg in messages:
+        tcs = msg.get("tool_calls")
+        if msg.get("role") != "assistant" or msg is trailing_inflight or not tcs:
+            continue
+        kept = [tc for tc in tcs if set(tool_call_id_variants(tc)) & result_call_ids]
+        if len(kept) == len(tcs):
+            continue
+        stripped_count += len(tcs) - len(kept)
+        if kept:
+            msg["tool_calls"] = kept
+        else:
+            msg.pop("tool_calls", None)
+            content = msg.get("content")
+            if not content or (isinstance(content, str) and not content.strip()):
+                msg["content"] = "(tool call removed)"
+    if stripped_count and not quiet_mode:
+        logger.info("Compression sanitizer: stripped %d orphaned tool_call(s) from assistant messages", stripped_count)
+    return messages

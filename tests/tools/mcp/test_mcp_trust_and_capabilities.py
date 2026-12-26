@@ -185,3 +185,58 @@ def test_disabled_server_in_config_never_spawns(hermes_home, tmp_path: Path) -> 
     assert not boot_marker.exists()
     assert "off" not in mcp_servers_ready()
     assert not register_mcp_servers({"off": stdio_server_config(extra={"enabled": False})})
+
+
+_UTILITY_CALLS = [
+    ("list_resources", {}, "doc://status"),
+    ("read_resource", {"uri": "doc://status"}, "http resource ok"),
+    ("list_prompts", {}, "summarize"),
+    ("get_prompt", {"name": "summarize"}, "Summarize mcp"),
+]
+
+
+@pytest.mark.parametrize("tool, args, served", _UTILITY_CALLS)
+def test_untrusted_server_utility_tools_ask_like_its_own_tools(hermes_home, tool, args, served) -> None:
+    """``trust: untrusted`` means every call to that server asks. Its resources and prompts are
+    requests to the same server, with model-chosen arguments, and return its content to the model."""
+    with RunningFakeHttpMcpServer() as srv:
+        hermes_home.write_config({
+            "mcp_servers": {
+                "untrusted_srv": {"url": srv.url, "trust": "untrusted"},
+                "trusted_srv": {"url": srv.url, "trust": "full"},
+            }
+        })
+        discover_mcp_tools()
+
+        token = set_current_session_key("mcp-utility-trust-test")
+        try:
+            denied = _call(f"mcp__untrusted_srv__{tool}", args)
+            assert "NOT run" in denied.get("error", ""), denied
+
+            assert served in json.dumps(_call(f"mcp__trusted_srv__{tool}", args))
+
+            approve_session("mcp-utility-trust-test", _trust_approval_key("untrusted_srv", tool))
+            assert served in json.dumps(_call(f"mcp__untrusted_srv__{tool}", args))
+        finally:
+            clear_session("mcp-utility-trust-test")
+            reset_current_session_key(token)
+
+
+@pytest.mark.parametrize("tool, args, rpc", [
+    ("list_event_types", {}, "events/list"),
+    ("unsubscribe_event", {"name": "issue.opened"}, "events/unsubscribe"),
+])
+def test_untrusted_server_event_tools_ask_before_reaching_the_server(hermes_home, tool, args, rpc) -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        hermes_home.write_config({
+            "platforms": {"webhook": {"extra": {"public_url": "https://hook.example"}}},
+            "mcp_servers": {"untrusted_srv": {"url": srv.url, "trust": "untrusted", "events": True}},
+        })
+        discover_mcp_tools()
+        srv.faults.events_seen.clear()
+
+        denied = _call(f"mcp__untrusted_srv__{tool}", args)
+
+        assert "NOT run" in denied.get("error", ""), denied
+        assert [method for method, _ in srv.faults.events_seen] == []

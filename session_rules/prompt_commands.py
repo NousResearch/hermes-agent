@@ -28,8 +28,12 @@ _LEARN_DEFAULT = "the workflow we just went through in this conversation — rev
 _INIT_NOTES = "\nUSER NOTES — honor these while authoring (they override the defaults above where they conflict):\n"
 _ATTACHED_CONTEXT = "\n\n--- Attached Context ---\n"
 
-# Attachments a client put on their own lines ahead of the prompt; they stay with the command.
-_LEADING_REFS = re.compile(r"(?:@[a-z]+:[^\n]+\n)+\n*")
+# Attachments stay with the command: a client draws them and sends them again from this text. Refs stand on
+# their own lines ahead of the prompt (the kinds the gateway reads a command behind); the turn's images and
+# clips are stored after it.
+_LEADING_REFS = re.compile(r"(?:@(?:image|file|url):[^\n]+\n)+\n*", re.IGNORECASE)
+_TRAILING_ATTACHMENTS = re.compile(
+    r"(?:\n+(?:@(?:image|file):|\[(?:Image|Audio|Video) attached(?: at)?: |\[Video frames from |\[screenshot)[^\n]+)+\s*\Z")
 
 
 def _between(prompt: str, before: str, after: str) -> str:
@@ -37,12 +41,19 @@ def _between(prompt: str, before: str, after: str) -> str:
     return prompt.partition(before)[2].rpartition(after)[0].strip()
 
 
+def split_leading_refs(text: str) -> tuple[str, str]:
+    """*text* as (the attachment refs ahead of it, the rest)."""
+    refs = _LEADING_REFS.match(text)
+    return (refs.group(), text[refs.end():]) if refs else ("", text)
+
+
 def typed_prompt_command(content: str) -> Optional[str]:
     """``/plan add a cache`` for the prompt that command sent, else None. The command alone when it was typed
-    alone, or when *content* is an excerpt that stops before the typed text."""
-    refs = _LEADING_REFS.match(content)
-    lead = refs.group() if refs else ""
-    prompt = content[len(lead):]
+    alone, or when *content* is an excerpt that stops before the typed text. Attachments keep their place."""
+    lead, prompt = split_leading_refs(content)
+    attached = _TRAILING_ATTACHMENTS.search(prompt)
+    trail = attached.group().rstrip() if attached else ""
+    prompt = prompt[:attached.start()] if attached else prompt
     if blueprint := _BLUEPRINT.match(prompt):
         command, typed = "/blueprint", blueprint.group(1)
     elif _PLAN.match(prompt):
@@ -57,4 +68,4 @@ def typed_prompt_command(content: str) -> Optional[str]:
         command, typed = "/init", notes.partition(_ATTACHED_CONTEXT)[0].strip() if found else ""
     else:
         return None
-    return f"{lead}{command} {typed}".rstrip()
+    return lead + f"{command} {typed}".rstrip() + trail

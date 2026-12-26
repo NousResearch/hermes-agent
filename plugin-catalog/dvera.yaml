@@ -1,0 +1,20 @@
+name: dvera
+title: DVERA
+repo: https://github.com/SuresoftTechnologies/dvera-plugin
+sha: 4ff3bb1b05f10bd01e982c5f3502293c88b43213
+version: "0.1.6"
+description: "Agent Skills that set up Suresoft CT projects for C/C++ source trees and generate, run and analyse unit and integration tests with statement, branch and MC/DC coverage for functional-safety embedded software (ISO 26262, DO-178C). Portable Agent Plugins v1 package (plugin.json + skills/), skills only, no plugin code, no MCP server bundled. Requires a licensed Suresoft CT 2026.06+ installation on the same machine. Disclosure — skills are instructions only, but they tell the agent to run local commands (each through Hermes' terminal approval): the ct_tool.py CLI and helper Python scripts shipped inside the CT installation, the project's own C/C++ compiler to read its default macros, and short python -c JSON helpers. They read the user's source tree and the CT installation directory, and write session state (state.json, compiler_info.json, temporary JSON payloads) under the CT workspace and the system temp directory. CT may keep a local helper process running between calls; it exits on its own when idle. AI test generation (ct-test-loop, ct-req-to-test) makes CT send the target function's source code, related declarations, approved test specs, generated tests, compiler messages and coverage results to the AI service the user configured in CT (LiteLLM, OpenAI, Azure OpenAI, Anthropic or Google), which may be on another machine or a third-party cloud; the skills say so and ask before the first use. No telemetry, no stored credentials."
+maintainer: Suresoft Technologies
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/SuresoftTechnologies/dvera-plugin#readme
+readme: true
+platforms: []
+known_issues:
+  - "Needs a licensed Suresoft CT 2026.06+ installation; without CT the skills stop at their environment check."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

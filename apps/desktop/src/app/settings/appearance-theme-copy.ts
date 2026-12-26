@@ -13,7 +13,7 @@ export interface AppearanceThemeCopy {
   sidebarViews: Record<PortalSidebarStyle, Row>
 }
 
-const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
+const COPY: { en: AppearanceThemeCopy } & Partial<Record<BundledLocale, AppearanceThemeCopy>> = {
   en: {
     colorMode: ['Color mode', 'Use light or dark colors, or follow your system setting.'],
     accent: ['Accent', 'Set the color for highlights and selected controls.'],

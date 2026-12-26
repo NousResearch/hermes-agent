@@ -876,7 +876,7 @@ const copy = {
     needsSetupSummary: (name: string, more: number) =>
       more ? `${name} و${more} أخرى تحتاج إلى إعداد` : `${name} يحتاج إلى إعداد`,
   }
-} satisfies Record<BundledLocale, AgentOverviewCopy>
+} satisfies { en: AgentOverviewCopy } & Partial<Record<BundledLocale, AgentOverviewCopy>>
 
 export const agentOverviewCopy = redesignCopy('agentOverview', copy)
 

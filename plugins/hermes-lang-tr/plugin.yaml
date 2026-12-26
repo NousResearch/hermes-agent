@@ -1,0 +1,23 @@
+name: hermes-language-packs
+label: Hermes Language Packs
+version: "0.1.5"
+manifest_version: 2
+requires_hermes: ">=0.23.6"
+description: "Translations for Hermes messages, the terminal UI, Desktop and dashboard in 16 languages. Missing strings fall back to English."
+provides_locales:
+  - de
+  - fr
+  - es
+  - it
+  - pt
+  - ru
+  - uk
+  - tr
+  - hu
+  - ga
+  - af
+  - ar
+  - ja
+  - ko
+  - zh
+  - zh-hant

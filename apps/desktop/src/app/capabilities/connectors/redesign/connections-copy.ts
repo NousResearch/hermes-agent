@@ -481,7 +481,7 @@ export const en: ConnectionsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, ConnectionsCopy> = {
+const COPY: { en: ConnectionsCopy } & Partial<Record<BundledLocale, ConnectionsCopy>> = {
   ar,
   de,
   en,

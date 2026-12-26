@@ -465,7 +465,7 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: DesignSystemCopy } & Partial<Record<BundledLocale, DesignSystemCopy>> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar, tr }
 
 export const designSystemCopy = redesignCopy('designSystem', COPY)
 

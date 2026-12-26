@@ -576,6 +576,15 @@ export class GatewayClient extends EventEmitter {
       return
     }
 
+    // A profile-bound socket cannot be rebound after its runtime retires. Let the
+    // gateway refusal settle this request, then use the ordinary reconnect path
+    // to obtain a fresh profile ticket (and runtime contract) for the successor.
+    // This is specific to the TUI; other clients retain their existing policy.
+    if (this.options.replySurface === 'tui' && frame.error?.code === 4001 &&
+        (frame.error.data as { reason?: unknown } | undefined)?.reason === 'runtime_retired') {
+      this.ws?.close()
+    }
+
     if (frame.method === 'event') {
       this.mirrorEventToSidecar(text)
     }

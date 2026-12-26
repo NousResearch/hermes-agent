@@ -16,10 +16,12 @@ const { FakeWebSocket } = vi.hoisted(() => {
     readyState = FakeWebSocket.CONNECTING
     sent: string[] = []
     readonly url: string
+    readonly protocols: string | string[] | undefined
     private listeners = new Map<string, ListenerEntry[]>()
 
-    constructor(url: string) {
+    constructor(url: string, protocols?: string | string[]) {
       this.url = url
+      this.protocols = protocols
       FakeWebSocket.instances.push(this)
     }
 
@@ -348,6 +350,81 @@ describe('GatewayClient websocket attach mode', () => {
       expect(gw.clarifyBatch).toBe(false)
       await describe(second)
       expect(gw.clarifyBatch).toBe(false)
+    } finally { gw.kill(); vi.useRealTimers() }
+  })
+
+  it('gets a fresh profile ticket when a command reports runtime_retired', async () => {
+    vi.useFakeTimers()
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const connect = vi.fn(async () => ({
+      url: 'ws://gateway.test/api/ws', protocols: [`ticket-${connect.mock.calls.length}`],
+      instance_id: 'owner', profile_id: 'fixture'
+    }))
+    const gw = new GatewayClient(connect)
+    const frames = (socket: InstanceType<typeof FakeWebSocket>) =>
+      socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
+
+    try {
+      gw.start(); gw.drain()
+      await vi.advanceTimersByTimeAsync(0)
+      const first = FakeWebSocket.instances[0]!
+      expect(first.protocols).toEqual(['ticket-1'])
+      first.open()
+      await vi.advanceTimersByTimeAsync(0)
+      const describe = frames(first).find(frame => frame.method === 'runtime.describe')!
+      first.message(JSON.stringify({ jsonrpc: '2.0', id: describe.id, result: {
+        session_create: { sources: ['tui'], parameters: ['source', 'request_id'] } } }))
+      await vi.advanceTimersByTimeAsync(0)
+
+      const request = gw.request('session.list', {})
+      await vi.advanceTimersByTimeAsync(0)
+      const list = frames(first).find(frame => frame.method === 'session.list')!
+      first.message(JSON.stringify({ jsonrpc: '2.0', id: list.id, error: {
+        code: 4001, message: 'runtime_retired', data: { reason: 'runtime_retired' }
+      } }))
+      await expect(request).rejects.toMatchObject({ code: 4001, data: { reason: 'runtime_retired' } })
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_BASE_MS)
+      expect(connect.mock.calls).toHaveLength(2)
+      expect(FakeWebSocket.instances).toHaveLength(2)
+      const successor = FakeWebSocket.instances[1]!
+      expect(successor.protocols).toEqual(['ticket-2'])
+      successor.open()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(frames(successor).some(frame => frame.method === 'runtime.describe')).toBe(true)
+    } finally { gw.kill(); vi.useRealTimers() }
+  })
+
+  it('does not redial for other 4001 refusals', async () => {
+    vi.useFakeTimers()
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const connect = vi.fn(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
+    const gw = new GatewayClient(connect)
+
+    try {
+      gw.start(); gw.drain()
+      await vi.advanceTimersByTimeAsync(0)
+      const socket = FakeWebSocket.instances[0]!
+      socket.open()
+      await vi.advanceTimersByTimeAsync(0)
+      const describe = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
+        .find(frame => frame.method === 'runtime.describe')!
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: describe.id, result: {
+        session_create: { sources: ['tui'], parameters: ['source', 'request_id'] } } }))
+      await vi.advanceTimersByTimeAsync(0)
+      const request = gw.request('session.list', {})
+      await vi.advanceTimersByTimeAsync(0)
+      const list = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
+        .find(frame => frame.method === 'session.list')!
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: list.id, error: {
+        code: 4001, message: 'session not found', data: { reason: 'session_not_found' }
+      } }))
+      await expect(request).rejects.toMatchObject({ code: 4001, data: { reason: 'session_not_found' } })
+      await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS)
+      expect(connect).toHaveBeenCalledTimes(1)
+      expect(FakeWebSocket.instances).toHaveLength(1)
     } finally { gw.kill(); vi.useRealTimers() }
   })
 

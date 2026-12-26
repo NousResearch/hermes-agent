@@ -1,0 +1,17 @@
+name: dronebundle-airspace
+title: DroneBundle Airspace
+repo: https://github.com/DroneBundle/dronebundle-airspace-mcp
+sha: "cd3b38e3f3fcabcecb00958935fdfba8f6862cb2"
+version: "1.0.1"
+description: "Can I fly my drone here? Free airspace check for the US, UK, Europe, Japan, Australia and more. One read-only tool, check_airspace: give it a place, an address or coordinates and it answers with the verdict, the altitude limit, the zones at the spot, nearby airports and a map link. Disclosure: Hermes connects only to api.dronebundle.com and sends the place and time you ask about. No account, no API key, no cost. No code runs locally: no scripts, hooks or background processes. The tool is served by the remote server and can change without a new pin. A planning aid: pilots still check NOTAMs and their national authority before flying."
+maintainer: DroneBundle
+tier: community
+category: tools
+docs_url: https://dronebundle.com/docs/api-reference/airspace/airspace-mcp-server
+requires_hermes: ">=0.21.6"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

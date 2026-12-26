@@ -390,6 +390,12 @@
   outline: none;
 }
 
+/* The image preview takes the page's free height instead of leaving it blank under a fixed frame. The
+   markdown preview keeps its own 60vh stage, so only the image variant opts in. */
+.library-preview:has(> .library-preview-stage) {
+  flex: 1 1 auto;
+}
+
 .library-preview-head {
   display: flex;
   align-items: center;
@@ -432,8 +438,13 @@
   position: relative;
   display: grid;
   min-height: 18rem;
-  height: 26rem;
-  max-height: 60vh;
+  flex: 1 1 auto;
+  /* Bounded tracks, never auto ones: an auto track sizes to the photo's natural pixels, which leaves
+     the `max-height: 100%` on the <img> with an indefinite containing block. The photo then painted at
+     full natural height inside this frame and had to be scrolled to be seen at all. A `1fr` track is
+     definite, so the fit resolves and a tall screenshot shows whole. */
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   overflow: auto;
   place-items: center;
   padding: 0.75rem;
@@ -446,6 +457,10 @@
   display: grid;
   width: 100%;
   height: 100%;
+  /* The same bounded tracks as the stage: the photo inside this button is another grid item, and its
+     percentage max-height needs a definite box of its own. */
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   cursor: zoom-in;
 }
@@ -644,6 +659,10 @@
   min-height: 0;
   flex: 1;
   grid-template-columns: auto minmax(0, 1fr) auto;
+  /* A bounded row for the same reason: as an auto row it sized to the photo's natural pixels, so the
+     photo painted past the fixed window and its bottom half was unreachable — the overlay never
+     scrolls. */
+  grid-template-rows: minmax(0, 1fr);
   align-items: center;
   gap: 1rem;
   padding-block: 1.5rem;

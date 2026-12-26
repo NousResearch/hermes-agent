@@ -772,6 +772,7 @@
     "hermes_cli/managed_scope.py PYTEST_CURRENT_TEST": 1,
     "hermes_cli/models_reasoning_caps.py PYTEST_CURRENT_TEST": 1,
     "hermes_cli/plugin_dev.py unittest.mock import": 1,
+    "hermes_constants.py PYTEST_CURRENT_TEST": 1,
     "persistence/sqlite/_state/guard.py PYTEST_CURRENT_TEST": 1
   },
   "typeerror_retry": {

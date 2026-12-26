@@ -1115,7 +1115,9 @@ def socket_safe_tmpdir() -> str:
 # ``hermes_cli.config.reload_env``, ``agent.secret_sources.registry.apply_all`` (reported as
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
-LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
+# Only the test runner should select managed_scope's test mode, never profile settings.
+LAUNCH_ONLY_ENV_KEYS = frozenset({"PYTEST_CURRENT_TEST", "HERMES_MANAGED_DIR", "HERMES_HOME",
+                                  "GATEWAY_STATUS_REPORT_URL",
                                   "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 
 

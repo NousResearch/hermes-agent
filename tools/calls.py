@@ -489,7 +489,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,
-                                      ids: CallIds) -> Any:
+                                      ids: CallIds, available_tools: Optional[list[str]] = None) -> Any:
     """transform_tool_result: plugins may replace the final result string.
 
     Runs after post_tool_call and before the result enters context. Fail-open;
@@ -501,7 +501,8 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
             status, error_type, error_message = _tool_result_observer_fields(function_name, result)
             hook_results = invoke_hook("transform_tool_result", tool_name=function_name, args=function_args,
                                        result=result, **ids.hook_kwargs(), duration_ms=duration_ms,
-                                       status=status, error_type=error_type, error_message=error_message)
+                                       available_tools=available_tools, status=status,
+                                       error_type=error_type, error_message=error_message)
             return next((r for r in hook_results if isinstance(r, str)), result)
     except Exception as _hook_err:
         logger.debug("transform_tool_result hook error: %s", _hook_err)
@@ -646,7 +647,8 @@ def handle_function_call(
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
                          error_message=policy_blocks[0])
         _emit(result, duration_ms=duration_ms)
-        return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
+        return _apply_transform_tool_result_hook(
+            function_name, function_args, result, duration_ms, ids, available_tools=enabled_tools)
 
     except Exception as e:
         from storage_user_copy import error_type_name

@@ -304,6 +304,12 @@ terminal:
   process_wait_auto_notify: false
 ```
 
+Text sent to a background process with `process_manage` (`write`, `submit`, `close`) is
+checked the way a `terminal` command is whenever it finishes a line, before the line end is
+written. Ordinary input (`y`, `print('hello')`) is written as before. What the check reads and
+what it does not:
+[Text sent to a background process](../security.md#process-stdin).
+
 Completed background commands retain their exit status and captured output in the
 active agent. Resume the conversation that launched the command (or its
 compressed continuation), then use the original `session_id` with

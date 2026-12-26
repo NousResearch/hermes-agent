@@ -45,6 +45,7 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -1793,7 +1794,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return None
 
     def _stdin_op(self, session_id: str, pty_op, pipe_op, ok: dict) -> dict:
-        """``pty_op(pty)`` under PTY mode, else ``pipe_op(stdin)`` on the Popen pipe; *ok* on success."""
+        """``pty_op(pty)`` under PTY mode, else ``pipe_op(stdin)`` on the Popen pipe; the op's own result (a refusal), else *ok*."""
         from tools.process_registry_stdin import already_exited_error, stdin_unavailable_error
         session = self.get(session_id)
         if session is None:
@@ -1802,17 +1803,17 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return {"status": "already_exited", "error": already_exited_error(session)}
         try:
             if session._pty:
-                pty_op(session._pty)
+                refused = pty_op(session._pty)
             elif not session.process or not session.process.stdin:
                 return {"status": "error", "error": stdin_unavailable_error(session)}
             else:
-                pipe_op(session.process.stdin)
-            return ok
+                refused = pipe_op(session.process.stdin)
+            return refused or ok
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
     def write_stdin(self, session_id: str, data: str) -> dict:
-        """Send raw data to a running process's stdin (no newline appended)."""
+        """Send raw data to a running process's stdin (no newline appended), once the lines it finishes pass the command check."""
 
         def via_pty(pty):
             if _IS_WINDOWS:  # pywinpty expects str; ptyprocess (POSIX) expects bytes
@@ -1823,7 +1824,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         def via_pipe(stdin):
             stdin.write(data)
             stdin.flush()
-        return self._stdin_op(session_id, via_pty, via_pipe, {"status": "ok", "bytes_written": len(data)})
+        return self._stdin_op(session_id, checked(via_pty, data), checked(via_pipe, data, cr_is_enter=False), {"status": "ok", "bytes_written": len(data)})
 
     def submit_stdin(self, session_id: str, data: str = "") -> dict:
         """Send data + Enter. On a PTY Enter is the CR a keyboard sends: raw-mode TUIs (prompt_toolkit,
@@ -1852,11 +1853,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     "from the status stack."}
 
     def close_stdin(self, session_id: str) -> dict:
-        """Close a running process's stdin / send EOF without killing the process."""
+        """Close a running process's stdin / send EOF without killing the process; a line left unfinished is checked first."""
         session = self.get(session_id)
         msg = "EOF sent" if session is not None and session._pty else "stdin closed"
-        return self._stdin_op(
-            session_id, send_pty_eof, lambda stdin: stdin.close(), {"status": "ok", "message": msg})
+        return self._stdin_op(session_id, checked(send_pty_eof), checked(lambda stdin: stdin.close(), cr_is_enter=False), {"status": "ok", "message": msg})
 
     def count_running(self) -> int:
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""

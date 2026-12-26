@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import io
 import logging
+import zipfile
 from types import SimpleNamespace
 
 import httpx
@@ -32,6 +34,7 @@ from tools.mcp.handlers import _render_call_tool_result
 from tools.mcp.schema import (
     _convert_mcp_schema,
     _normalize_mcp_input_schema,
+    _render_mcp_resource_block,
     _scan_mcp_description,
     _truncate_mcp_text_result,
     format_mcp_reconcile_notice,
@@ -104,6 +107,32 @@ def test_content_blocks_rendering_and_truncation_golden() -> None:
     assert "embedded body" in rendered
     assert "https://example.com/doc" in rendered
     assert "truncated" in _truncate_mcp_text_result("a" * 500, max_chars=80).lower()
+
+
+def test_octet_stream_resource_without_extension_is_saved_with_its_real_type(tmp_path, monkeypatch) -> None:
+    """A download served as application/octet-stream keeps the type its bytes show, so read_file can open
+    it; text stays bare (readable) and anything unknown or broken is ``.bin`` without failing the result."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    def ooxml(part: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("[Content_Types].xml", "<Types/>")
+            archive.writestr(part, "<x/>")
+        return buf.getvalue()
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    cases = [(b"%PDF-1.4\n%\xe2\xe3", "/download?id=7", "download.pdf"), (png, "", "resource.png"),
+             (ooxml("word/document.xml"), "/d1", "d1.docx"), (ooxml("xl/workbook.xml"), "/d2", "d2.xlsx"),
+             (ooxml("ppt/presentation.xml"), "/d3", "d3.pptx"), (ooxml("other.txt"), "/zip", "zip.bin"),
+             (b"PK\x03\x04\x00\xff truncated", "/broken", "broken.bin"), (b"\x00\x01opaque", "/blob", "blob.bin"),
+             (b"id,name\n1,caf\xc3\xa9\n", "/export", "export"), (png, "/keep.dat", "keep.dat")]
+    for data, path, name in cases:
+        block = SimpleNamespace(type="resource", resource=SimpleNamespace(
+            uri=f"mcp://srv{path}" if path else "", text=None, blob=base64.b64encode(data).decode(),
+            mimeType="application/octet-stream"))
+        out = _render_mcp_resource_block(block, "srv")
+        assert out.split("saved to ", 1)[1].split(" (", 1)[0].endswith("_" + name), (path, out)
 
 
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:

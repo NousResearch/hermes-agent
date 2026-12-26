@@ -36,6 +36,7 @@ export const WORK_STATUS_SUCCESS_CLASS = 'text-ds-success'
  * (meta, diff counts); `trailing` reserves a right-side slot for a live timer.
  */
 export function ScaffoldRow({
+  action,
   caretDurationMs,
   caretEase,
   children,
@@ -45,6 +46,7 @@ export function ScaffoldRow({
   toggleRef,
   trailing
 }: {
+  action?: ReactNode
   caretDurationMs?: number
   caretEase?: string
   children: ReactNode
@@ -56,6 +58,7 @@ export function ScaffoldRow({
 }) {
   return (
     <DisclosureRow
+      action={action}
       caretDurationMs={caretDurationMs}
       caretEase={caretEase}
       instantMotion={instantMotion}

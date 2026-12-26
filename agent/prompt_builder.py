@@ -591,7 +591,7 @@ PLATFORM_HINTS = {
         "emit a MEDIA:/absolute/path line on its own, since that client renders it as a downloadable card."
     ),
     "tui": (
-        # Same file-delivery reality as the CLI: raw tui/ prints the tag; an attached app/dashboard viewer renders it.
+        # Same file-delivery reality as the CLI: raw tui/ prints the tag; the Hermes app chat renders it as a card.
         "You are in the Hermes terminal UI (TUI). Files: a raw terminal has no attachment channel and MEDIA:/path "
         "tags print as literal text — state the file's absolute path or URL in plain text; when this session is "
         "viewed in the Hermes app chat (desktop, web or mobile), ALSO emit a MEDIA:/absolute/path line on its own, since "

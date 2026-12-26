@@ -1058,11 +1058,41 @@ class GatewayInboundMixin(
 
     # /queue and /steer on the idle path: no agent is running, so strip the prefix and send the
     # payload as a regular user turn; an empty payload with no attachment surfaces the usage hint.
+    # Manual /compress is the exception: it holds no running-turn claim, so the session reads
+    # idle while it rotates the transcript — stripping here would start a turn on the
+    # pre-rotation history. Queue the payload behind the compression instead (#174994),
+    # mirroring the busy-path demotion; with no delivery adapter there is nowhere to queue,
+    # so the payload-as-turn fallthrough below stands.
     async def _hm_cmd_queue(self, event, source, _quick_key):
+        if await compression_active_for_decision(self, _quick_key) is not False:
+            queued = self._hm_queue_payload_behind_compression(event, "gateway.queue.usage", _quick_key)
+            if queued is not None:
+                return queued
         return self._hm_send_payload_as_turn(event, t("gateway.queue.usage"))
 
     async def _hm_cmd_steer(self, event, source, _quick_key):
+        if await compression_active_for_decision(self, _quick_key) is not False:
+            queued = self._hm_queue_payload_behind_compression(event, "gateway.steer.usage_idle", _quick_key)
+            if queued is not None:
+                return queued
         return self._hm_send_payload_as_turn(event, t("gateway.steer.usage_idle"))
+
+    def _hm_queue_payload_behind_compression(self, event, usage_key: str, _quick_key: str):
+        """Queue a /queue|/steer payload behind an in-flight compression → handled tuple for
+        the idle dispatcher, or None when no delivery adapter can hold the pending event."""
+        payload = event.get_command_args().strip()
+        if not payload and not event.media_urls:  # bare media caption queues as in the turn path
+            return True, t(usage_key)
+        try:
+            adapter = self._delivery_adapter_for(event.source)
+        except Exception:
+            adapter = None
+        if adapter is None:
+            return None
+        with suppress(Exception):
+            event.text = payload
+        self._queue_or_replace_pending_event(_quick_key, event)
+        return True, t("gateway.queue.queued")
 
     @staticmethod
     def _hm_send_payload_as_turn(event, usage: str) -> tuple[bool, Optional[str]]:

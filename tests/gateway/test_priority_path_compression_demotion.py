@@ -144,3 +144,46 @@ async def test_priority_path_does_not_interrupt_when_compression_in_flight():
     assert queued is not None and queued.text == "still there?"
 
 
+@pytest.mark.asyncio
+async def test_queue_command_during_manual_compression_queues_payload():
+    """Manual /compress holds no running-turn claim, so the idle /queue path must not
+    strip the prefix and start a turn against the pre-rotation transcript (#174994):
+    the payload queues behind the compression, like the busy-path demotion."""
+    runner, _agent, sk = _make_runner(compression_in_flight=True)
+
+    handled, _reply = await runner._hm_cmd_queue(
+        _make_event("/queue later please"), _make_source(), sk
+    )
+
+    assert handled is True
+    queued = runner.adapters[Platform.TELEGRAM]._pending_messages.get(sk)
+    assert queued is not None and queued.text == "later please"
+
+
+@pytest.mark.asyncio
+async def test_steer_command_during_manual_compression_queues_payload():
+    runner, _agent, sk = _make_runner(compression_in_flight=True)
+
+    handled, _reply = await runner._hm_cmd_steer(
+        _make_event("/steer later please"), _make_source(), sk
+    )
+
+    assert handled is True
+    queued = runner.adapters[Platform.TELEGRAM]._pending_messages.get(sk)
+    assert queued is not None and queued.text == "later please"
+
+
+@pytest.mark.asyncio
+async def test_queue_command_without_compression_strips_to_turn():
+    """Control: with no compression in flight the idle path keeps its current
+    behavior — strip the prefix and fall through to a normal turn."""
+    runner, _agent, sk = _make_runner(compression_in_flight=False)
+    event = _make_event("/queue later please")
+
+    handled, reply = await runner._hm_cmd_queue(event, _make_source(), sk)
+
+    assert (handled, reply) == (False, None)
+    assert event.text == "later please"
+    assert runner.adapters[Platform.TELEGRAM]._pending_messages.get(sk) is None
+
+

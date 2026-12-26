@@ -73,20 +73,26 @@ async def _build_profile_authority(runner, name, home, *, register):
             if not register:  # the launch slot is never removed: the boot fails with the build's own error
                 registry.remove(home)
             elif isinstance(exc, IncompatibleSavedState):
-                _report_unreadable_saved_state(name, home, exc)
+                _warn_unreadable_saved_state(name, home, exc)
             raise
         authority.store_reference = reference
     registry.replace(home, authority)
     return authority
 
 
-def _report_unreadable_saved_state(name, home, exc):
-    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back,
-    in the log and to the client that asked for this start."""
-    way_back = saved_state_way_back(exc.verdict.blocking_features)
-    logger.warning("Profile '%s' (%s) not started: %s. %s", name, home, exc.verdict.reason, way_back)
-    record_start_refusal(home, exc.reason, f"this version of Hermes cannot use {home / 'state.db'}: "
-                                           f"{exc.verdict.reason}. {way_back}")
+def _warn_unreadable_saved_state(name, home, exc):
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
+    logger.warning("Profile '%s' (%s) not started: %s. %s",
+                   name, home, exc.verdict.reason, saved_state_way_back(exc.verdict.blocking_features))
+
+
+def _record_refused_boot(homes, exc):
+    """Leave the launch store's refusal in every home this boot held: a client of any of them saw that profile's
+    gateway starting, and asks there why it went."""
+    detail = (f"this version of Hermes cannot use {homes[0][1] / 'state.db'}: {exc.verdict.reason}. "
+              f"{saved_state_way_back(exc.verdict.blocking_features)}")
+    for _name, home in homes:
+        record_start_refusal(home, exc.reason, detail)
 
 
 def open_profile_store(runner, home):
@@ -224,8 +230,10 @@ async def initialize_gateway_runtime(runner):
         try:
             await _build_profile_authority(runner, name, home, register=index == 0)
         except Exception as exc:
-            if index == 0:
-                raise  # the launch profile's store is the process's own; nothing to park it behind
+            if index == 0:  # the launch profile's store is the process's own; nothing to park it behind
+                if isinstance(exc, IncompatibleSavedState):
+                    _record_refused_boot(homes, exc)
+                raise
             _park_reserved_profile(runner, name, home, exc)
     descriptor['authority_epoch'] = registry.launch.epoch
     descriptor['served_profiles'] = registry.served_profiles()

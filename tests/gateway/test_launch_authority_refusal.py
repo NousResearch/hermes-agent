@@ -21,7 +21,7 @@ from session_rules.state_compat import FEATURE_MARKER_PREFIX, WRITER_KEY, Incomp
 _UNKNOWN_MARKER = (FEATURE_MARKER_PREFIX + "pending_wait", "{}")
 
 
-async def _refused_launch_build(tmp_path, monkeypatch, meta=_UNKNOWN_MARKER, *, launch=True):
+async def _refused_launch_build(tmp_path, monkeypatch, meta=_UNKNOWN_MARKER):
     from persistence_assembly import open_persistence, profile_scope
     home = (tmp_path / "home").resolve()
     home.mkdir()
@@ -29,12 +29,11 @@ async def _refused_launch_build(tmp_path, monkeypatch, meta=_UNKNOWN_MARKER, *, 
     persistence = open_persistence(profile_scope(home=home), eager=True)
     with sqlite3.connect(home / "state.db") as conn:
         conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES(?, ?)", meta)
-    launch_home = home if launch else tmp_path / "launch"
-    runner = SimpleNamespace(persistence=persistence, session_authorities=SessionAuthorities(launch_home),
+    runner = SimpleNamespace(persistence=persistence, session_authorities=SessionAuthorities(home),
                              session_runtime_descriptor={"instance_id": "owner"})
     try:
         with pytest.raises(IncompatibleSavedState) as exc:
-            await run_runtime._build_profile_authority(runner, "default", home, register=launch)
+            await run_runtime._build_profile_authority(runner, "default", home, register=True)
     finally:
         persistence.close()
     return exc.value, home
@@ -74,23 +73,49 @@ async def test_a_launch_boot_refused_over_an_unreadable_stamp_points_only_at_the
     assert "release that wrote" not in warnings[0]
 
 
+async def _boot_with_refused(refused, tmp_path, monkeypatch, meta=_UNKNOWN_MARKER):
+    """Boot a gateway holding its launch profile and ``work``; the store of the one at index *refused* is unreadable."""
+    from gateway.runtime_ownership import process_ownership
+    from persistence_assembly import close_stores_under, open_persistence, profile_scope
+    from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+    root, named = _reserve_homes(tmp_path, monkeypatch, names=("work",))
+    homes = [home for _name, home in named]
+    open_persistence(profile_scope(home=homes[refused]), eager=True).close()
+    with sqlite3.connect(homes[refused] / "state.db") as conn:
+        conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES(?, ?)", meta)
+    process_ownership.reserve(homes)
+    try:
+        runner = _runner(root, named)
+        try:
+            await run_runtime.initialize_gateway_runtime(runner)
+        except IncompatibleSavedState:
+            return runner, homes, True
+        return runner, homes, False
+    finally:
+        for home in homes:
+            close_stores_under(home / "state.db")
+            process_ownership.release(home)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("meta,named,release_helps", [(_UNKNOWN_MARKER, "pending_wait", True),
                                                       ((WRITER_KEY, "{torn"), WRITER_KEY, False)])
-async def test_the_refused_launch_boot_leaves_its_reason_for_the_client_that_asked(
-        tmp_path, monkeypatch, meta, named, release_helps):
+async def test_a_refused_boot_leaves_its_reason_in_every_home_it_held(tmp_path, monkeypatch, meta, named, release_helps):
+    """A client of any of them saw that profile's gateway starting, and asks there."""
     asked_at = time.time()
-    _refusal, home = await _refused_launch_build(tmp_path, monkeypatch, meta=meta)
-    left = start_refusal_since(home, asked_at)
+    _runner, homes, boot_refused = await _boot_with_refused(0, tmp_path, monkeypatch, meta=meta)
+    assert boot_refused
+    left = start_refusal_since(homes[0], asked_at)
+    assert left == start_refusal_since(homes[1], asked_at)
     assert left.reason_code == "incompatible_saved_state"
-    assert named in left.detail and ROLLBACK_DOCS_URL in left.detail and str(home / "state.db") in left.detail
+    assert named in left.detail and ROLLBACK_DOCS_URL in left.detail and str(homes[0] / "state.db") in left.detail
     assert ("release that wrote" in left.detail) is release_helps
     assert "\n" not in left.detail  # Desktop shows the first line only
-    assert start_refusal_since(home, time.time() + 1) is None  # a later start is not explained by it
+    assert start_refusal_since(homes[0], time.time() + 1) is None  # a later start is not explained by it
 
 
 @pytest.mark.asyncio
-async def test_a_served_profile_that_is_refused_leaves_no_refused_start(tmp_path, monkeypatch):
-    """Its host parks it and keeps starting: a client of that profile waits for the host's answer."""
-    _refusal, home = await _refused_launch_build(tmp_path, monkeypatch, launch=False)
-    assert start_refusal_since(home, 0.0) is None
+async def test_a_served_profile_that_is_refused_is_parked_not_a_refused_start(tmp_path, monkeypatch):
+    runner, homes, boot_refused = await _boot_with_refused(1, tmp_path, monkeypatch)
+    assert not boot_refused and run_runtime.profile_parked(runner, "work")
+    assert [start_refusal_since(home, 0.0) for home in homes] == [None, None]

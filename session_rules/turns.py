@@ -47,7 +47,11 @@ def sanitize_context(text: str) -> str:
     return text
 
 
-_NON_TEXT_PART_TYPES = {"image", "image_url", "input_image", "audio", "input_audio"}
+_IMAGE_PART_TYPES = frozenset({"image", "image_url", "input_image"})
+_VIDEO_PART_TYPES = frozenset({"video", "video_url", "input_video"})
+_AUDIO_PART_TYPES = frozenset({"audio", "audio_url", "input_audio"})
+_DOCUMENT_PART_TYPES = frozenset({"document", "document_url", "file", "input_file"})
+_NON_TEXT_PART_TYPES = _ALL_MEDIA_PART_TYPES = _IMAGE_PART_TYPES | _VIDEO_PART_TYPES | _AUDIO_PART_TYPES | _DOCUMENT_PART_TYPES
 _TEXT_KEYS = ("text", "content", "input_text", "output_text", "summary_text")
 
 
@@ -87,13 +91,14 @@ def flatten_message_text(content: Any, *, sep: str = "\n") -> str:
 
 
 def is_content_blank(content: Any) -> bool:
-    """True when decoded message content is None, whitespace-only, or has no visible text parts."""
+    """True when decoded message content is None, whitespace-only, or has no visible text or media parts."""
     if content is None:
         return True
     if isinstance(content, str):
         return not content.strip()
     if isinstance(content, list):
-        return not "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text").strip()
+        has_media = any(isinstance(p, dict) and p.get("type") in _ALL_MEDIA_PART_TYPES for p in content)
+        return not has_media and not "".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text").strip()
     return False
 
 
@@ -1392,40 +1397,34 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
     "_dropped_toolcall_nudge",  # internal retry instruction; must not replay as user context
 )
 
-_IMAGE_PART_TYPES = {"image", "image_url", "input_image"}
-
-
 def _is_ephemeral_scaffolding(msg: Any) -> bool:
     """True when ``msg`` is internal recovery scaffolding that must never reach the durable transcript."""
     return isinstance(msg, dict) and any(msg.get(flag) for flag in _EPHEMERAL_SCAFFOLDING_FLAGS)
 
 
+def _media_marker(part: dict) -> str:
+    if (ptype := part.get("type")) not in _DOCUMENT_PART_TYPES:
+        return "[video]" if ptype in _VIDEO_PART_TYPES else _image_marker(part)
+    fname = part["file"].get("filename") if isinstance(part.get("file"), dict) else ""
+    name = str(part.get("filename") or part.get("title") or fname or "").strip()
+    return f"[document: {name}]" if name else "[document]"
 def _durable_content(content: Any) -> Any:
-    """Text-only DB projection: multimodal envelopes → summary; part lists keep text, images → ``[screenshot]``,
-    audio → an omission marker (the clip is not stored, and a resumed model must not answer as if it heard it)."""
+    """Text-only DB projection: multimodal envelopes → summary; part lists keep text and media markers."""
     if _is_multimodal_tool_result(content):
         return _multimodal_text_summary(content)
     if not isinstance(content, list):
         return content
-    txt = [
-        render(p) for p in content
-        if isinstance(p, dict) and (render := _DURABLE_PART_TEXT.get(str(p.get("type")))) is not None
-    ]
+    txt = [render(p) for p in content if isinstance(p, dict) and (render := _DURABLE_PART_TEXT.get(str(p.get("type")))) is not None]
     return "\n".join(txt) if txt else None
-
-
 def _image_marker(part: dict) -> str:
-    """``[screenshot]`` at the image's position; a caller-chosen ``detail`` rides along so a replay
-    (``agent.image_replay``) rebuilds the part the live turn sent."""
+    """``[screenshot]`` at the image's position; a caller-chosen ``detail`` rides along for replay."""
     url = part.get("image_url")
     detail = part.get("detail") or (url.get("detail") if isinstance(url, dict) else None)
     return f"[screenshot detail={detail}]" if detail in ("low", "high", "auto") else "[screenshot]"
-
-
 _DURABLE_PART_TEXT: dict[str, Callable[[dict], str]] = {
-    "text": lambda part: str(part.get("text", "")),
-    **dict.fromkeys(_IMAGE_PART_TYPES, _image_marker),
-    **dict.fromkeys(("audio", "input_audio"), lambda _part: "[audio omitted: not kept in saved history]"),
+    "text": lambda part: str(part.get("text", "")), **dict.fromkeys(_IMAGE_PART_TYPES, _image_marker),
+    **dict.fromkeys(_VIDEO_PART_TYPES | _DOCUMENT_PART_TYPES, _media_marker),
+    **dict.fromkeys(_AUDIO_PART_TYPES | {"audio", "input_audio"}, lambda _part: "[audio omitted: not kept in saved history]"),
 }
 
 

@@ -48,6 +48,7 @@ VIDEO_EXTENSIONS = frozenset({".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mpeg", "
 _AMBIGUOUS_EXTENSIONS = frozenset({".webm", ".mp4", ".ogg", ".3gp", ".mkv"})
 
 _VALID_MODES = frozenset({"auto", "native", "text"})
+_MODE_ALIASES = {"auxiliary": "text"}
 # Wires whose converters carry ``input_audio``; Anthropic/Bedrock/app-server have no audio part.
 _AUDIO_API_MODES = frozenset({"", "chat_completions", "codex_responses"})
 
@@ -91,6 +92,7 @@ class _Probe:
 
 def _coerce_mode(raw: Any) -> str:
     mode = raw.strip().lower() if isinstance(raw, str) else ""
+    mode = _MODE_ALIASES.get(mode, mode)
     return mode if mode in _VALID_MODES else "auto"
 
 

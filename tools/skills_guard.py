@@ -540,8 +540,11 @@ THREAT_PATTERNS = [
      "anthropic_key_leaked", "critical", "credential_exposure", "possible Anthropic API key in skill content"),
     # AWS access key IDs are all-caps by spec. Scoped case-sensitive — the table compiles with
     # IGNORECASE, and a case-folded AKIA+16 inside a base64-encoded asset is a byte collision,
-    # not a key (#132155); one such false critical hard-blocks the whole plugin install.
-    (r'(?-i:AKIA[0-9A-Z]{16})', "aws_access_key_leaked", "critical", "credential_exposure", "AWS access key ID in skill content"),
+    # not a key (#132155); one such false critical hard-blocks the whole plugin install. A key
+    # id also stands alone: an all-caps AKIA+16 with a base64 character before it or an
+    # alphanumeric after it is part of a longer run (#172574, base64-encoded WASM).
+    (r'(?-i:(?<![A-Za-z0-9+/])AKIA[0-9A-Z]{16}(?![A-Za-z0-9]))',
+     "aws_access_key_leaked", "critical", "credential_exposure", "AWS access key ID in skill content"),
     (r'(?-i:glpat-[A-Za-z0-9_\-]{20,})',
      "gitlab_token_leaked", "critical", "credential_exposure", "GitLab personal access token in skill content"),
     # ── Additional prompt injection: jailbreak patterns ──

@@ -349,7 +349,18 @@ def _(rid, params: dict) -> dict:
     agent = session.get("agent") if session else None
     if params.get("session_id") and agent is None:
         from hermes_cli.inventory import session_picker_context
-        ctx = session_picker_context(None, session_requested=True, fallback_model=_resolve_model())
+        from types import SimpleNamespace
+        policy = None
+        if session is not None:
+            kwargs = _deferred_build_agent_kwargs(session, session_db=None)
+            override = kwargs.get("model_override") or {}
+            if override:
+                policy = SimpleNamespace(
+                    model=override.get("model"),
+                    provider=kwargs.get("provider_override") or override.get("provider"),
+                    base_url=override.get("base_url"),
+                )
+        ctx = session_picker_context(None, policy=policy, session_requested=True, fallback_model=_resolve_model())
     else:
         ctx = _model_picker_context(agent)
     return _ok(rid, build_model_options_payload(

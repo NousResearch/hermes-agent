@@ -28,11 +28,28 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         "--deliver-chat-id", default="", help="Target chat ID for cross-platform delivery")
     wh_sub.add_argument("--secret", default="", help="HMAC secret (auto-generated if omitted)")
     wh_sub.add_argument(
-        "--signature", choices=("generic", "github", "gitlab", "linear"), default=None,
+        "--signature", choices=("generic", "github", "gitlab", "linear", "hmac-sha256"), default=None,
         help="Signature scheme this route accepts; every other header family is rejected. generic "
         "(default for new routes) = X-Webhook-Signature-V2 + X-Webhook-Timestamp or Standard Webhooks/Svix; "
         "github = X-Hub-Signature-256; gitlab = X-Gitlab-Token or a GitLab signing token; "
-        "linear = Linear-Signature. Kept on update when omitted.")
+        "linear = Linear-Signature; hmac-sha256 = custom body HMAC-SHA256 header pinned with "
+        "--signature-header. Kept on update when omitted.")
+    wh_sub.add_argument(
+        "--signature-header", dest="signature_header", default=None, metavar="HEADER",
+        help="With --signature hmac-sha256: exact HTTP header carrying the HMAC-SHA256 signature "
+        "(e.g. Plain-Request-Signature, X-Shopify-Hmac-Sha256, Sentry-Hook-Signature).")
+    wh_sub.add_argument(
+        "--signature-encoding", dest="signature_encoding", choices=("hex", "base64"), default=None,
+        help="With --signature hmac-sha256: signature digest encoding (default: hex).")
+    wh_sub.add_argument(
+        "--signature-prefix", dest="signature_prefix", default=None, metavar="PREFIX",
+        help="With --signature hmac-sha256: required literal prefix before the digest (e.g. 'sha256=').")
+    wh_sub.add_argument(
+        "--event-type-header", dest="event_type_header", default=None, metavar="HEADER",
+        help="Optional HTTP header carrying the event type for --events matching (e.g. X-Shopify-Topic).")
+    wh_sub.add_argument(
+        "--event-type-path", dest="event_type_path", default=None, metavar="PATH",
+        help="Optional dot-notation JSON path carrying the event type (e.g. eventType, event.type).")
     wh_sub.add_argument(
         "--route-profile", dest="route_profile", default=None, metavar="PROFILE",
         help="Bind the route to a multiplexed profile: only POSTs to /p/PROFILE/webhooks/<name> "

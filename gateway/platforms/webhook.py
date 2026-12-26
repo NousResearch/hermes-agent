@@ -81,8 +81,15 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "hmac-sha256": frozenset({"hmac-sha256"}),
 }
-_UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
+# Unpinned legacy routes only accept built-in provider families — never arbitrary custom HMAC headers.
+_UNPINNED_SIGNATURE_FAMILIES = frozenset({"v2", "standard", "github", "gitlab", "linear"})
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_EVENT_TYPE_PATH_RE = re.compile(r"^[A-Za-z0-9_.]+$")
+_HMAC_ENCODINGS = frozenset({"hex", "base64"})
+# Legacy body-only V1 header stays permanently banned even under custom HMAC pins.
+_DISALLOWED_CUSTOM_HMAC_HEADERS = frozenset({"x-webhook-signature"})
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
 _REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 # Credentials `gh` reads; a routed profile's github_comment must use its own, never the process env's.
@@ -114,6 +121,7 @@ _SIGNED_DELIVERY_IDS = {
     "github": lambda headers, body: _signed_content_id(body),
     "linear": lambda headers, body: _signed_content_id(body),
     "gitlab": lambda headers, body: _signed_content_id(body),
+    "hmac-sha256": lambda headers, body: _signed_content_id(body),
 }
 
 
@@ -127,7 +135,7 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
 # Families whose identity in this build is a ``sha256:`` digest, never the raw header an earlier build
 # keyed them by: the ones a pre-upgrade lookup serves. Standard Webhooks / Svix kept their signed message
 # id as the key; only a row an overriding id header keyed differs, and it is not looked up.
-_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab"})
+_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab", "hmac-sha256"})
 
 
 def _pre_upgrade_delivery_id(family: Optional[str], headers) -> Optional[str]:
@@ -204,13 +212,85 @@ def _timestamp_fresh(raw: str, stale_msg: str, *args) -> bool:
     return True
 
 
+def _base64_hmac(secret: str, data: bytes) -> str:
+    return base64.b64encode(hmac.new(secret.encode(), data, hashlib.sha256).digest()).decode()
+
+
+def _custom_hmac_config_error(name: str, route: dict) -> Optional[str]:
+    """Validate required/optional fields for a ``signature: 'hmac-sha256'`` route."""
+    header = route.get("signature_header")
+    if not isinstance(header, str) or not _HEADER_NAME_RE.fullmatch(header.strip()):
+        return (f"[webhook] Route '{name}' uses signature 'hmac-sha256' and requires a valid "
+                f"'signature_header' (HTTP header name using letters, digits, and hyphens).")
+    if header.strip().lower() in _DISALLOWED_CUSTOM_HMAC_HEADERS:
+        return (f"[webhook] Route '{name}' cannot pin signature_header to '{header.strip()}': "
+                f"legacy body-only V1 header is disallowed.")
+    encoding = route.get("signature_encoding", "hex")
+    if not isinstance(encoding, str) or encoding not in _HMAC_ENCODINGS:
+        return (f"[webhook] Route '{name}' has signature_encoding {encoding!r}; "
+                f"expected one of {', '.join(sorted(_HMAC_ENCODINGS))}.")
+    prefix = route.get("signature_prefix", "")
+    if prefix is not None and (not isinstance(prefix, str) or "\r" in prefix or "\n" in prefix):
+        return f"[webhook] Route '{name}' has invalid signature_prefix {prefix!r}; expected a single-line string."
+    return None
+
+
+def _event_type_config_error(name: str, route: dict) -> Optional[str]:
+    """Validate optional per-route ``event_type_header`` / ``event_type_path`` extractors."""
+    ev_header = route.get("event_type_header")
+    if ev_header is not None and ev_header != "":
+        if not isinstance(ev_header, str) or not _HEADER_NAME_RE.fullmatch(ev_header.strip()):
+            return f"[webhook] Route '{name}' has invalid event_type_header {ev_header!r}."
+    ev_path = route.get("event_type_path")
+    if ev_path is not None and ev_path != "":
+        if not isinstance(ev_path, str) or not _EVENT_TYPE_PATH_RE.fullmatch(ev_path.strip()):
+            return f"[webhook] Route '{name}' has invalid event_type_path {ev_path!r}."
+    return None
+
+
+def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> str:
+    """Resolve the webhook event type using explicit per-route extractors first, then common defaults."""
+    cfg = route_config if isinstance(route_config, dict) else {}
+    ev_header = (cfg.get("event_type_header") or "").strip() if isinstance(
+        cfg.get("event_type_header"), str) else ""
+    if ev_header:
+        val = headers.get(ev_header, "") or headers.get(ev_header.lower(), "") or headers.get(ev_header.upper(), "")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    ev_path = (cfg.get("event_type_path") or "").strip() if isinstance(
+        cfg.get("event_type_path"), str) else ""
+    if ev_path and isinstance(payload, dict):
+        cur: Any = payload
+        for part in ev_path.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                cur = None
+                break
+            cur = cur[part]
+        if isinstance(cur, str) and cur.strip():
+            return cur.strip()
+    payload_type = ""
+    if isinstance(payload, dict):
+        for key in ("event_type", "type", "eventType"):
+            raw = payload.get(key)
+            if isinstance(raw, str) and raw.strip():
+                payload_type = raw.strip()
+                break
+    return (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
+            or payload_type or "unknown")
+
+
 def _signature_pin_error(name: str, route: dict) -> Optional[str]:
     """Error text when the route's ``signature`` pin is set but not a known scheme (a typo must not unpin)."""
     pin = route.get("signature")
-    if pin is None or (isinstance(pin, str) and pin in _SIGNATURE_SCHEMES):
-        return None
-    return (f"[webhook] Route '{name}' has signature {pin!r}; expected one of "
-            f"{', '.join(sorted(_SIGNATURE_SCHEMES))} (or omit it to accept every supported scheme).")
+    if pin is None:
+        return _event_type_config_error(name, route)
+    if not (isinstance(pin, str) and pin in _SIGNATURE_SCHEMES):
+        return (f"[webhook] Route '{name}' has signature {pin!r}; expected one of "
+                f"{', '.join(sorted(_SIGNATURE_SCHEMES))} (or omit it to accept every supported scheme).")
+    if pin == "hmac-sha256":
+        if custom_err := _custom_hmac_config_error(name, route):
+            return custom_err
+    return _event_type_config_error(name, route)
 
 
 def _json_error(message: str, status: int) -> web.Response:
@@ -679,7 +759,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return b"", None, _json_error("Webhook route has an invalid signature pin", 403)
         if secret == _INSECURE_NO_AUTH:
             return raw_body, None, None
-        family = self._validate_signature(request, raw_body, secret, route_config.get("signature"))
+        family = self._validate_signature(
+            request, raw_body, secret, route_config.get("signature"), route_config=route_config)
         if family is None:
             logger.warning("[webhook] Invalid signature for route %s", route_name)
             # Same 404 as an unknown route, so a bad signature cannot enumerate configured route names.
@@ -831,8 +912,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
-        event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+        event_type = _extract_event_type(headers, payload, route_config)
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1029,15 +1109,39 @@ class WebhookAdapter(BasePlatformAdapter):
     # --- Signature validation ---
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
-                            scheme: Optional[str] = None) -> Optional[str]:
-        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
+                            scheme: Optional[str] = None, *,
+                            route_config: Optional[dict] = None) -> Optional[str]:
+        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2,
+        or a pinned custom HMAC-SHA256 header).
 
-        ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
-        family that authenticated the request (it picks the delivery identity), or None."""
+        ``scheme`` is the route's ``signature`` pin; ``None`` accepts every built-in family. Returns
+        the family that authenticated the request (it picks the delivery identity), or None."""
         headers = request.headers
+        route_name = request.match_info.get("route_name", "")
 
         def _header(name: str) -> str:
             return headers.get(name, "") or headers.get(name.lower(), "") or headers.get(name.upper(), "")
+
+        # Pinned custom HMAC-SHA256: only the single declared header/prefix/encoding is accepted.
+        # Built-in header families are never consulted on this pin (#84265).
+        if scheme == "hmac-sha256":
+            if not isinstance(route_config, dict) or _custom_hmac_config_error(route_name, route_config):
+                logger.warning("[webhook] Route '%s' has invalid hmac-sha256 configuration", route_name)
+                return None
+            header_name = route_config["signature_header"].strip()
+            raw_sig = _header(header_name).strip()
+            if not raw_sig:
+                logger.debug("[webhook] Route '%s' missing pinned signature header '%s'", route_name, header_name)
+                return None
+            prefix = route_config.get("signature_prefix") or ""
+            if prefix:
+                if not raw_sig[:len(prefix)].lower() == prefix.lower():
+                    return None
+                raw_sig = raw_sig[len(prefix):].strip()
+            encoding = route_config.get("signature_encoding", "hex")
+            if encoding == "base64":
+                return "hmac-sha256" if secrets_match(raw_sig, _base64_hmac(secret, body)) else None
+            return "hmac-sha256" if secrets_match(raw_sig.lower(), _hex_hmac(secret, body).lower()) else None
 
         # Svix / AgentMail: signed content is "{id}.{timestamp}.{raw_body}". Standard Webhooks
         # (webhook-*; GitLab signing tokens) is the same scheme under other header names, but GitLab
@@ -1053,7 +1157,6 @@ class WebhookAdapter(BasePlatformAdapter):
                    "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
                    "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
         family = next((name for name, value in present.items() if value), None)
-        route_name = request.match_info.get("route_name", "")
         if family is None:
             logger.debug("[webhook] Secret configured but no signature header found")
             return None

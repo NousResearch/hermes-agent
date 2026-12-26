@@ -5238,6 +5238,8 @@ def resolve_provider_client(
 def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str, Any]] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects auxiliary.<task> overrides."""
     provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None)
+    provider, model, base_url, api_key, api_mode = _inherit_main_route_if_matched(
+        task or None, main_runtime, (provider, model, base_url, api_key, api_mode))
     return resolve_provider_client(
         provider, model=model, explicit_base_url=base_url, explicit_api_key=api_key,
         api_mode=api_mode, main_runtime=main_runtime,
@@ -5987,6 +5989,104 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
 from agent.auxiliary_task_config import _get_auxiliary_task_config
+
+
+# inherit_main_route_when: (rule list key, main-runtime field) pairs.
+_INHERIT_MAIN_ROUTE_RULE_FIELDS = (
+    ("main_models", "model"),
+    ("main_providers", "provider"),
+    ("main_base_urls", "base_url"),
+)
+
+
+def _inherit_main_route_if_matched(
+    task: Any,
+    main_runtime: Optional[dict[str, Any]],
+    resolved: tuple,
+) -> tuple:
+    """Swap a config-pinned auxiliary route for the session's own main route when it matches.
+
+    Opt-in per-task rule ``auxiliary.<task>.inherit_main_route_when``. Its lists
+    ``main_models`` / ``main_providers`` / ``main_base_urls`` (a bare string is
+    accepted as a one-item list) name main-runtime values that, when matched,
+    carry the auxiliary call on the conversation's own model/endpoint/key
+    instead of the configured pin — e.g. relay-lane sessions summarise on the
+    relay model rather than a globally pinned compression endpoint. No rule,
+    no match, or no main runtime → the pin stands, so default behaviour is
+    unchanged for every task and lane that does not opt in.
+
+    Matching is exact after strip + lowercase; base URLs additionally ignore a
+    trailing slash. Guards: an authoritative one-shot fallback task (#113322
+    semantics — those name a complete route explicitly) is never rewritten;
+    callers passing explicit route args (pinned stall-fallback retries, MoA
+    slot forwards) keep their own priority upstream and never reach the swap.
+
+    Key policy: the endpoint follows main, so main's auth situation normally
+    does too — the pin's ``api_key`` is never carried onto a *different*
+    endpoint (cross-vendor leak). Same-origin exception: when main carries no
+    key but the inherited endpoint equals the pin's, the pin's key still
+    describes that endpoint, so it is kept rather than dropping working auth.
+    Malformed rules are ignored with a debug log, never raised.
+    """
+    if not task or getattr(task, "route_authoritative", False):
+        return resolved
+    runtime = _normalize_main_runtime(main_runtime)
+    if not runtime:
+        return resolved
+    try:
+        rule = _get_auxiliary_task_config(str(task)).get("inherit_main_route_when")
+    except Exception:  # health: allow BLE001 -- a broken rule must not break the aux call
+        logger.debug("inherit_main_route_when: config lookup failed for %r", task, exc_info=True)
+        return resolved
+    if not isinstance(rule, dict) or not rule:
+        return resolved
+    matched_field = None
+    for rule_key, runtime_key in _INHERIT_MAIN_ROUTE_RULE_FIELDS:
+        values = rule.get(rule_key)
+        if isinstance(values, str):
+            values = (values,)
+        if not isinstance(values, (list, tuple)):
+            continue
+        target = runtime.get(runtime_key)
+        if not isinstance(target, str) or not target.strip():
+            continue
+        if runtime_key == "base_url":
+            target = target.strip().lower().rstrip("/")
+            candidates = (str(v).strip().lower().rstrip("/") for v in values if isinstance(v, str))
+        else:
+            target = target.strip().lower()
+            candidates = (str(v).strip().lower() for v in values if isinstance(v, str))
+        if any(target == c for c in candidates):
+            matched_field = runtime_key
+            break
+    if not matched_field:
+        return resolved
+    provider, model, base_url, api_key, api_mode = resolved
+    rt_provider = runtime.get("provider")
+    rt_model = runtime.get("model")
+    rt_base_url = runtime.get("base_url")
+    rt_api_key = runtime.get("api_key")
+    rt_api_mode = runtime.get("api_mode")
+    rt_base = rt_base_url.strip() if isinstance(rt_base_url, str) else ""
+    same_origin_as_pin = bool(rt_base) and isinstance(base_url, str) and base_url.strip().rstrip("/") == rt_base.rstrip("/")
+    if rt_api_key is not None:
+        inherited_key: Any = rt_api_key
+    elif same_origin_as_pin:
+        inherited_key = api_key
+    else:
+        inherited_key = None
+    inherited = (
+        rt_provider if isinstance(rt_provider, str) and rt_provider else provider,
+        rt_model if isinstance(rt_model, str) and rt_model else model,
+        rt_base if rt_base else None,
+        inherited_key,
+        rt_api_mode if isinstance(rt_api_mode, str) and rt_api_mode else api_mode,
+    )
+    logger.info(
+        "Auxiliary %s: inherit_main_route_when matched on %s — riding the session main route (%s @ %s)",
+        task, matched_field, inherited[1] or "?", inherited[2] or "registry/default",
+    )
+    return inherited
 
 
 class CompressionFastLane(NamedTuple):
@@ -7196,6 +7296,22 @@ def _prepare_aux_request(
     back to the resolved base_url when the client exposes none."""
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         task, provider, model, base_url, api_key)
+    if not (provider or model or base_url or api_key):
+        # Config route is in play: an opt-in per-task inherit_main_route_when rule
+        # may swap it for the session's own main route. Explicit route args (pinned
+        # stall-fallback retries, MoA slot forwards, one-shot fallbacks) keep their
+        # own priority and skip the swap.
+        (
+            resolved_provider, resolved_model, resolved_base_url,
+            resolved_api_key, resolved_api_mode,
+        ) = _inherit_main_route_if_matched(
+            task,
+            main_runtime,
+            (
+                resolved_provider, resolved_model, resolved_base_url,
+                resolved_api_key, resolved_api_mode,
+            ),
+        )
     if api_mode:
         resolved_api_mode = api_mode
     effective_extra_body = _get_task_extra_body(task)

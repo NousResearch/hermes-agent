@@ -14,6 +14,7 @@ from typing import Any, Optional
 from gateway.platforms.base import SendResult, utf16_len
 from plugins.platforms.telegram.telegram_chunking import (
     separate_chunk_indicator_from_fence, split_raw_carrying_emphasis)
+from plugins.platforms.telegram.telegram_markdown import to_markdown_v2
 from plugins.platforms.telegram.telegram_split import quotable_text, _strip_mdv2
 
 # The adapter's logger: overflow lines keep the name operators and tests filter on.
@@ -28,9 +29,13 @@ async def edit_overflow_split(
     the consumer keeps editing the newest message. ``success=False`` only if the first-chunk edit fails."""
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text
 
+    def formatted_len(chunk: str) -> int:
+        # Also measured with the marker still on the fence's line, so the cut points stay where they were.
+        return max(utf16_len(to_markdown_v2(chunk)), utf16_len(adapter.format_message(chunk)))
+
     raw_chunks, chunks = split_raw_carrying_emphasis(
         content, adapter.MAX_MESSAGE_LENGTH, adapter.truncate_message, utf16_len,
-        formatted_len=(lambda chunk: utf16_len(adapter.format_message(chunk))) if finalize else None)
+        formatted_len=formatted_len if finalize else None)
     if len(chunks) <= 1:
         chunks = [content]  # defensive: a single chunk just edits normally
     first_chunk = chunks[0]

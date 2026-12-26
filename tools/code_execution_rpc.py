@@ -23,6 +23,11 @@ from tools.registry import tool_error
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
+# One request line on the socket transport. The token sits inside the line, so the line is buffered
+# before its sender is known: it may not grow without limit. Far above any real call; a write_file
+# body is the large case.
+MAX_RPC_REQUEST_BYTES = 64 * 1024 * 1024
+
 # Terminal parameters that must not be used from ephemeral sandbox scripts.
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
@@ -91,11 +96,15 @@ def _remote_write(env, remote_path: str, content: str, *, atomic: bool = False,
     return env.execute(cmd, cwd="/", timeout=timeout, stdin_data=encoded)
 
 
-def _rpc_token_ok(request: dict, rpc_token: str) -> bool:
+def _rpc_token_ok(request: object, rpc_token: str) -> bool:
     """Constant-time token check; an empty server token fails closed. Compared as bytes:
-    compare_digest raises TypeError on a non-ASCII str, and the token is script-supplied JSON."""
-    return bool(rpc_token) and secrets.compare_digest(
-        str(request.get("token") or "").encode(), rpc_token.encode()
+    compare_digest raises TypeError on a non-ASCII str, and the token is script-supplied JSON.
+    Never raises: the request is whatever JSON the sender wrote, so one that is not an object, or
+    whose token is not text, is refused without being printed (``str()`` of deep nesting raises),
+    and a token no UTF-8 text encodes (a lone surrogate) is compared in escaped form."""
+    token = request.get("token") if isinstance(request, dict) else None
+    return bool(rpc_token) and isinstance(token, str) and secrets.compare_digest(
+        token.encode("utf-8", "backslashreplace"), rpc_token.encode()
     )
 
 
@@ -103,6 +112,7 @@ class RpcLog(list):
     """Dispatch receipts only. Keep the first over-budget refusal separately per cell."""
 
     limit_error: dict[str, str] | None = None
+    in_flight: str | None = None  # dispatched, not yet answered: its effects may already exist
 
 
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
@@ -125,6 +135,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         for param in _TERMINAL_BLOCKED_PARAMS:
             tool_args.pop(param, None)
     # Silence handler status prints so they don't leak into the CLI spinner.
+    if isinstance(tool_call_log, RpcLog):
+        tool_call_log.in_flight = tool_name
     try:
         with thread_scoped_silence():
             result = dispatch(tool_name, tool_args)
@@ -138,6 +150,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     if error:
         entry["error"] = error
     tool_call_log.append(entry)
+    if isinstance(tool_call_log, RpcLog):
+        tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
     return result
 
 
@@ -161,6 +175,16 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
     if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error:
         return errors[:4] + [tool_call_log.limit_error]
     return errors[:5]
+
+
+def in_flight_fields(tool_call_log: list) -> dict[str, str]:
+    """Name the call a killed cell left unanswered; ``tool_calls_made`` counts answered calls only."""
+    tool = getattr(tool_call_log, "in_flight", None)
+    if not tool:
+        return {}
+    return {"tool_in_flight": tool, "tool_in_flight_note": (
+        f"A {tool} call had not returned when this cell ended. It may have taken effect and may still be "
+        "running; check its effects before repeating it.")}
 
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
@@ -202,7 +226,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 call_start = time.monotonic()
                 try:
                     request = json.loads(line.decode())
-                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                except (ValueError, RecursionError) as exc:  # also a number too long to convert, nesting too deep
                     resp = tool_error(f"Invalid RPC request: {exc}")
                 else:
                     resp = _handle_rpc_request(
@@ -210,7 +234,15 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
-                conn.sendall((resp + "\n").encode())
+                # Tool results may contain surrogateescaped filesystem text.
+                # JSON can represent lone surrogates as ``\\uXXXX`` escapes;
+                # escaping them at the byte boundary keeps this persistent
+                # RPC server alive without discarding the returned value.
+                conn.sendall((resp + "\n").encode("utf-8", errors="backslashreplace"))
+            if len(buf) > MAX_RPC_REQUEST_BYTES:
+                # What is left has no newline yet: answer and hang up instead of buffering on.
+                conn.sendall((tool_error("RPC request too large") + "\n").encode())
+                break
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:
@@ -249,7 +281,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 read_result = env.execute(f"cat {quoted_req_file}", cwd="/", timeout=10)
                 try:
                     request = json.loads(read_result.get("output", ""))
-                except (json.JSONDecodeError, ValueError):
+                except (ValueError, RecursionError):
                     logger.debug("Malformed RPC request in %s", req_file)
                     env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue
@@ -272,6 +304,10 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.
+                # Lone surrogates (surrogateescaped text) become JSON \\uXXXX
+                # escapes; a strict encode would leave the request in place and
+                # replay the tool call every poll cycle.
+                tool_result = tool_result.encode("utf-8", "backslashreplace").decode("utf-8")
                 _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
                               atomic=True, timeout=60)
                 env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)

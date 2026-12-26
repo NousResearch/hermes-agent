@@ -413,6 +413,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     # session; a refused commit only releases a one-off engine.
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
+        if applied and operation == 'compress' and result['target_session_id'] == result['previous_target_session_id']:
+            # Before the projection lets a queued turn run. A rotation's child stores no prompt and builds its own.
+            from agent.prompt_refresh import request_refresh_after_compaction
+            await asyncio.to_thread(request_refresh_after_compaction, store, result['target_session_id'])
         if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
             # First, with no await since the commit: no result may find the archived chat still viewed. An
             # exact retry parks nobody, since the user may have reopened the chat meanwhile.
@@ -445,6 +449,11 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     current = authority_persistence(authority).sessions.get(ref.session_id)
     owns_projection = current is not None and (
         current.runtime_generation == result.get('execution_generation', params.get('expected_generation')))
+    if operation == 'compress' and applied and owns_projection:
+        # No agent turn ran this compaction: the chat's prompt-cache miss ledger follows it here.
+        from agent.prompt_cache_lifecycle.miss import follow_published_compaction
+        follow_published_compaction(authority.profile_id, (result.get('previous_target_session_id'), ref.session_id),
+                                    result.get('target_session_id'))
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression
@@ -475,6 +484,11 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if live is not None:
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            from gateway.session_ancillary import physical_target
+            target = physical_target(authority, ref)
+            _reset_read_dedup_caches(target, session_id=target)
         if applied:
             live.event_stream.publish(ref.session_id, result, event_type='session.updated')
             from gateway.session_local_mcp import announce_tools_changed

@@ -35,7 +35,11 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped')
+                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
+                 'prompt_cache_miss_v1')
+# The chat's content-free prompt-cache miss ledger (``agent.prompt_cache_lifecycle.miss.CARRY_FIELD``): sent
+# only when the owner's request asked for it; a JSON object the owner parses strictly or drops.
+CACHE_MISS_FIELD = 'prompt_cache_miss_v1'
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -64,7 +68,10 @@ def _structured(key, value):
 def result_frame(result):
     """Worker side: the receipt fields of ``run_conversation``'s result, scalars only, text bounded."""
     frame = {k: (v[:4096] if isinstance(v, str) and k not in _WHOLE_TEXT else v) for k, v in result.items()
-             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and (v is None or type(v) in (bool, int, float, str))}
+             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and k != CACHE_MISS_FIELD
+             and (v is None or type(v) in (bool, int, float, str))}
+    if isinstance(result.get(CACHE_MISS_FIELD), dict):
+        frame[CACHE_MISS_FIELD] = result[CACHE_MISS_FIELD]
     for key, fields in STRUCTURED_FIELDS.items():
         if isinstance(block := result.get(key), dict):
             frame[key] = {k: v[:4096] if isinstance(v, str) else v for k, v in block.items()
@@ -78,8 +85,9 @@ def accept_result(result):
     if (not isinstance(result, dict) or set(result) - set(RESULT_FIELDS) or not isinstance(result.get('final_response'), str)
             or not isinstance(result.get('pending_steer', ''), (str, type(None)))
             or any(result.get(key) is not None and not _structured(key, result[key]) for key in STRUCTURED_FIELDS)
+            or not isinstance(result.get(CACHE_MISS_FIELD, {}), dict)
             or any(not _scalar(value) for key, value in result.items()
-                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS)):
+                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS and key != CACHE_MISS_FIELD)):
         raise ValueError('invalid_worker_result')
     if result.get('silence_turn_id') is not None and (not isinstance(result['silence_turn_id'], str) or not result['silence_turn_id']):
         raise ValueError('invalid_worker_result')
@@ -180,7 +188,8 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
-                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs',
+                                   'optional'})
 
 
 def activity_interval(wedge_timeout):
@@ -371,7 +380,9 @@ class WorkerControls:
     def approval(self, data):
         from approval.gate import observe_gateway_settle
         prompt_id = data['request_id']
-        self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
+        from approval.schedule_card import is_optional_card
+        frame = {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}
+        self.channel.send('approval', data={**frame, **({'optional': True} if is_optional_card(data) else {})})
 
         def settled(_reason):
             self.channel.send('prompt_settled', prompt_id=prompt_id)
@@ -554,6 +565,11 @@ def execute(frame, channel, controls_in=None):
     turn_done = threading.Event()  # ends forward_activity
     try:
         with policy_scope(policy, home=frame['home']):
+            # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
+            from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
+            carried_miss = json.loads(frame['policy'].get('request_json') or '{}').get(CACHE_MISS_FIELD)
+            if isinstance(carried_miss, dict):
+                restore_state(scope['session_id'], carried_miss)
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
@@ -574,6 +590,10 @@ def execute(frame, channel, controls_in=None):
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             controls.agent = agent
+            if isinstance(carried_miss, dict):
+                # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
+                from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline
+                adopt_worker_baseline(agent)
             interval = activity_frame_interval(frame)
             if interval is not None:
                 from agent.memory_provider import spawn_context_thread
@@ -602,6 +622,8 @@ def execute(frame, channel, controls_in=None):
             from approval.preapproved import export as export_preapproved_skipped
             if (skipped_report := export_preapproved_skipped(route)) is not None:
                 result['preapproved_skipped'] = skipped_report
+            if isinstance(carried_miss, dict) and (miss_state := export_cache_miss(agent)) is not None:
+                result[CACHE_MISS_FIELD] = miss_state
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])

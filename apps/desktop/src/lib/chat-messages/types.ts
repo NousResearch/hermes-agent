@@ -80,8 +80,8 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
-  asyncResultKind?: 'log' | 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph), a delegation (`delegation`), or a log (`log`). */
+  asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
@@ -129,6 +129,10 @@ export type ChatMessage = {
   attachmentRefs?: string[]
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
+  /** Durable backend `messages.message_uid`: the turn identity a live `message.start`
+   *  carries as `turn_id`. A stored card and its replayed start share it even when the
+   *  row id keeps the renderer signature different. */
+  messageUid?: string
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
   /** Every send a batched prompt row holds (`display_metadata.submission_ids`, `submissionId` among
@@ -211,6 +215,15 @@ export type GatewayEventPayload = {
   /** message.start of an automation admission: its async-result card's kind
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
+  display_text?: string
+  /** message.start of a visible human turn: public prompt fields for peer viewers. */
+  user_text?: string
+  user_attachment_refs?: string[]
+  user_submission_id?: string
+  user_prompt_deferred?: boolean
+  /** message.start of a compiled queue batch: the deferred prompt joins several
+   *  sends into one stored row, so any live bubble covers only part of it. */
+  user_prompt_batch?: boolean
   cwd?: string
   branch?: string
   terminal_backend?: string

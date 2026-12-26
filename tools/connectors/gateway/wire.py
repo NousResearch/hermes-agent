@@ -134,14 +134,21 @@ class SearchToolSchema(ConnectorToolSchema):
 
 class ConnectorSearchResult(_Wire):
     index: int
-    use_case: str = Field(default="", alias="useCase")
-    tools: list[str] = Field(default_factory=list)
+    use_case: Optional[str] = Field(default=None, alias="useCase")  # None: not echoed, which is not a blank echo.
+    tools: Optional[list[str]] = None  # None: the reply named no list, which is not an empty one.
     related_tools: list[str] = Field(default_factory=list, alias="relatedTools")
     connectors: list[str] = Field(default_factory=list)
     guidance: Optional[str] = None
     plan_steps: Optional[list[str]] = Field(default=None, alias="planSteps")
     pitfalls: Optional[list[str]] = None
     error: Optional[str] = None
+
+    @field_validator("use_case")
+    @classmethod
+    def _reject_null_echo(cls, value: Optional[str]) -> str:
+        if value is None:
+            raise ValueError("useCase must be a string when present")
+        return value
 
 
 class ConnectorConnectionStatus(_Wire):

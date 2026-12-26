@@ -80,6 +80,24 @@ def test_cost_estimator_failure_books_the_call_with_unknown_cost(tmp_path, monke
     assert (kwargs["estimated_cost_usd"], kwargs["cost_status"]) == (None, "unknown")
 
 
+def test_a_config_backend_outage_during_pricing_is_an_unknown_cost(monkeypatch):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: past ``except Exception`` it would end the process."""
+    from agent import turn_usage
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def fail(exc):
+        def estimate(*_a, **_k):
+            raise exc
+        monkeypatch.setattr(turn_usage, "estimate_usage_cost", estimate)
+
+    fail(ConfigBackendUnavailable("config plane down"))
+    cost = turn_usage.usage_cost_or_unknown("m", _usage(0, 0, 1))
+    assert (cost.amount_usd, cost.status) == (None, "unknown")
+    fail(SystemExit(3))  # any other exit is a real one
+    with pytest.raises(SystemExit):
+        turn_usage.usage_cost_or_unknown("m", _usage(0, 0, 1))
+
+
 def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, monkeypatch, caplog):
     """With a writer's handle beside the store, the per-call delta goes to the handle's usage queue and
     carries every keyword the store's queue receives."""
@@ -114,6 +132,26 @@ def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, 
     assert sid == store_sid == "t"
     assert delta == UsageDelta(tokens=tokens, route=route, prompt_cache_clock=delta.prompt_cache_clock, **kwargs)
     assert delta.tokens.cache_write_tokens == 28_604
+
+
+def test_a_reply_without_usage_settles_the_cache_miss_reading_as_unreported(tmp_path, monkeypatch, caplog):
+    """A provider omitting ``usage`` still answered the request: the miss reading turns ``unreported``
+    instead of keeping the previous reply's verdict, and no token accounting runs."""
+    from agent.prompt_cache_lifecycle.miss import miss_payload, observe_request
+    a = _agent(tmp_path, monkeypatch)
+    request = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    try:
+        observe_request(a, request)
+        _line(a, caplog, SimpleNamespace(usage=_usage(0, 9_000, 9_100), id=None, model="m"))
+        observe_request(a, request)
+        from agent import turn_usage
+        turn_usage.record_response_usage(a, SimpleNamespace(usage=None, id=None, model="m"), messages=[],
+                                         api_call_count=2, api_duration=0.1, compression_attempts=0,
+                                         max_compression_attempts=3)
+        state = miss_payload(a)
+    finally:
+        a.close()
+    assert (state["observed"], state["requests"], state["surprises"]) == ("unreported", 2, 0)
 
 
 def test_forensics_parser_reads_the_new_fields(tmp_path):

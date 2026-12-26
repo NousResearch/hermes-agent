@@ -55,7 +55,7 @@ from hermes_cli.web_models import (
     ManagedFileUpload,
 )
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
-from utils import atomic_write_bytes, atomic_write_text
+from utils import atomic_write_bytes
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
 # credential_locations existed.
@@ -1373,6 +1373,7 @@ async def fs_read_text(
         return {
             "binary": _fs_looks_binary(data[:4096]),
             "byteSize": size,
+            "exactWrites": True,
             "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
             "mimeType": _fs_mime_type(type_path),
             "path": target,
@@ -1396,6 +1397,7 @@ async def fs_read_text(
     return {
         "binary": _fs_looks_binary(data[:4096]),
         "byteSize": st.st_size,
+        "exactWrites": True,  # write-text honours "exact"; Desktop falls back to LF when this is missing
         "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
         "mimeType": _fs_mime_type(type_path),
         "path": str(target),
@@ -1513,8 +1515,10 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
     with _io_errors("File is not writable", "Could not write file"):
-        atomic_write_text(target, text, preserve_mode=True)
-    return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
+        # A Desktop that does not send "exact" dropped the file's CRs: end lines as text mode does on this host.
+        data = (text if payload.exact else text.replace("\n", os.linesep)).encode("utf-8")
+        atomic_write_bytes(target, data, preserve_owner=True)
+    return {"ok": True, "path": str(target), "byteSize": len(data)}
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:

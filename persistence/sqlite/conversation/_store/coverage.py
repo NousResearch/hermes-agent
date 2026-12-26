@@ -13,6 +13,7 @@ from persistence.sqlite.conversation._store.messages import (
 )
 from persistence.sqlite.conversation._store.messages_sql import _parse_tool_calls
 from persistence.sqlite.conversation._store.rules import DB_ROW_SNAPSHOT
+from persistence.sqlite.conversation._store.reasoning import row_as_written
 
 
 def _text_of(content: Any) -> str:
@@ -290,11 +291,13 @@ def _same_version(holder: StoreHolder, row, held: dict[str, Any]) -> bool:
     """Check both directions: an absent sidecar must not erase one written in the meantime."""
     from persistence.sqlite.conversation._store.transcript_repair import REPLAY_SIDECARS
     serialized = _serialized_message_row(holder, row["session_id"], held, float(row["timestamp"] or 0))
+    # A legacy row holds an equal reasoning pair in both columns; this build writes it once (#125273).
+    written = row_as_written(row)
     return (message_uid_or_none(held) == row[MESSAGE_UID]
             and (row["tool_name"] or None) == (held.get("tool_name") or None)
             and (row["display_kind"] or None) == (held.get("display_kind") or None)
             and _decode_display_metadata(serialized["display_metadata"]) == _decode_display_metadata(row["display_metadata"])
-            and all(serialized[col] == row[col] for col in ("api_content", *REPLAY_SIDECARS)))
+            and all(serialized[col] == written[col] for col in ("api_content", *REPLAY_SIDECARS)))
 
 
 def _carried_tail_slots(carried: dict[int, int], compacted_count: int, tail_count: int) -> int:

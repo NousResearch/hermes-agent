@@ -97,7 +97,8 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
     def register():
         shown.update(live.controls.register(session_id, route, generation, data, timeout_s=timeout_s,
                                             created_at=created_at, deadline_at=deadline_at))
-        control_opened(authority, session_id, live.controls, data['request_id'])
+        control_opened(authority, session_id, live.controls, data['request_id'],
+                       description=data.get('scanner_description'))
 
     authority.with_running_generation(session_id, generation, register)
     prompt_id = data['request_id']

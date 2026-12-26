@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from agent.i18n import t
 from hermes_cli.cli_approval_kinds import (JOBS_PAGE, approval_card, batch_checklist, batch_full_text, jobs_page,
                                            typing_past_suggestion)
-from hermes_cli.cli_tui_wrap import _num_prefix, _wrap_rows
+from hermes_cli.cli_tui_wrap import _context_rows, _num_prefix, _wrap_rows
 
 
 @dataclass(frozen=True)
@@ -77,12 +77,15 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
 
     # Remaining rows go to the description (minus the blank separator in full mode), capped at 10.
     mandatory_no_desc = chrome_rows + len(cmd_wrapped) + len(choice_wrapped)
-    available_for_desc = max(0, min(available - mandatory_no_desc - (0 if compact else 1), 10))
+    left = available - mandatory_no_desc - (0 if compact else 1)
+    available_for_desc = max(0, min(left, 10))
     desc_wrapped = wrap(description, inner_text_width) if description else []
     if available_for_desc < 1 or not desc_wrapped:
         desc_wrapped = []
     elif len(desc_wrapped) > available_for_desc:
         desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [t("cli.tui.approval_description_truncated")]
+    # The unverified model context (``state["context"]``): its own section in the rows the description leaves.
+    desc_wrapped += _context_rows(wrap, state.get("context"), inner_text_width, left, desc_wrapped)
     return ApprovalPanelLayout(title, box_width, cmd_wrapped, choice_wrapped, desc_wrapped, compact, body_cut)
 
 

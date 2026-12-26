@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderCommandsCatalog } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { HermesGateway } from '@/hermes'
 import { I18nProvider, resolveTranslations, useI18n } from '@/i18n'
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { BUNDLED_LOCALES } from '@/i18n/catalog'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import type { Locale } from '@/i18n/types'
 import {
@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe('desktop slash description localization', () => {
   it('uses the active catalog across aliases and help while preserving unknown descriptions and usage syntax', () => {
-    for (const locale of Object.keys(TRANSLATIONS) as Locale[]) {
+    for (const locale of BUNDLED_LOCALES) {
       const copy = resolveTranslations(locale)
 
       setRuntimeI18nLocale(locale as Locale)

@@ -175,7 +175,7 @@ def _mark_rows(row_mark: str) -> str:
             if row_mark else "")
 
 
-def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, str]:
+def _split_tool_diagnostics(output: str, *, row_mark: str = "", null_paths: bool = False) -> tuple[str, str]:
     """Separate rg/grep diagnostic lines from real match output → ``(diagnostics, payload)``.
     ``_exec`` merges stderr into stdout; classifying by SHAPE lets the exit-2 guard
     tell a pure failure (no payload) from a partial one (one unreadable file, others
@@ -188,6 +188,9 @@ def _split_tool_diagnostics(output: str, *, row_mark: str = "") -> tuple[str, st
             continue
         if row_mark:
             (payload.append(line[len(row_mark):]) if line.startswith(row_mark) else diagnostics.append(line))
+        # A NUL-framed rg match row (``--null``) is payload whatever its file name holds.
+        elif null_paths and _NULL_MATCH_LINE_RE.match(line):
+            payload.append(line)
         # Prefix check first: a match path can contain "-<digit>" (".../pytest-686/...").
         elif line.lstrip().startswith(("rg: ", "grep: ", "find: ")):
             diagnostics.append(line)
@@ -453,6 +456,8 @@ def _maybe_warn_line_oriented_newline_pattern(result: SearchResult, pattern: str
 # Match lines are "file:lineno:content". Windows paths carry a drive letter
 # ("C:\path"), so a naive split(":") breaks — the regex handles both.
 _MATCH_LINE_RE = re.compile(r'^([A-Za-z]:)?(.*?):(\d+):(.*)$')
+# rg ``--null`` rows end the path at NUL, so a name holding ":<digits>:" (an ISO time) stays whole.
+_NULL_MATCH_LINE_RE = re.compile(r'^([^\0]+)\0(\d+):(.*)$')
 
 # Output-mode → engine flag (identical for rg and grep).
 _OUTPUT_MODE_FLAGS = {"files_only": "-l", "count": "-c"}
@@ -487,14 +492,14 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
 
 
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
-                         context: int, warning: Optional[str] = None) -> SearchResult:
+                         context: int, warning: Optional[str] = None, *, null_paths: bool = False) -> SearchResult:
     """Parse rg/grep ``| head`` output into a SearchResult (shared by both engines).
     Exit codes: 0=matches, 1=none, 2=error — but both tools return 2 on PARTIAL
     errors (one unreadable file), so an error is surfaced only when exit==2 AND no
     usable payload remains. ``warning`` is attached to files_only/content results."""
     stdout, limit_reason = _search_stdout_and_limit(result)
     diagnostics, payload = _split_tool_diagnostics(
-        stdout, row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "")
+        stdout, row_mark=_FILE_ROW_MARK if output_mode == "files_only" else "", null_paths=null_paths)
     if result.exit_code in _SHELL_EXEC_FAILURE_CODES:
         # The shell could not run the engine at all (126 not executable, 127 not found).
         return SearchResult(error=f"Search failed: {result.stdout.strip() or 'Search error'}",
@@ -551,6 +556,11 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     matches = []
     for line in lines:
         if line == "--":
+            continue
+        m = _NULL_MATCH_LINE_RE.match(line) if null_paths else None
+        if m:
+            matches.append(SearchMatch(path=m.group(1), line_number=int(m.group(2)),
+                                       content=m.group(3)[:_PREVIEW_CHARS]))
             continue
         m = _MATCH_LINE_RE.match(line)
         if m:
@@ -1444,7 +1454,7 @@ class Searcher:
 
     def _run_search_pipeline(self, cmd_parts: list[str], output_mode: str, limit: int,
                              offset: int, context: int, warning: Optional[str] = None,
-                             line_cap: bool = False) -> SearchResult:
+                             line_cap: bool = False, *, null_paths: bool = False) -> SearchResult:
         """Run ``cmd_parts | head -n <fetch_limit>`` under pipefail and parse. Extra
         rows report the true total (context mode also emits "--" separators, so
         grab 200 more). pipefail keeps the engine's exit 2 alive across ``| head``
@@ -1462,7 +1472,8 @@ class Searcher:
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
-        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning,
+                                    null_paths=null_paths)
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,
@@ -1483,8 +1494,11 @@ class Searcher:
         multiline = _pattern_has_regex_newline(pattern)
         if multiline:
             cmd_parts.append("--multiline")
+        null_paths = context <= 0 and output_mode == "content"
         if context > 0:
             cmd_parts.extend(["-C", str(context)])
+        elif null_paths:
+            cmd_parts.append("--null")  # path ends at NUL: file names may hold ":<digits>:"
         cmd_parts.extend(self._rg_exclusion_globs(path))
         if file_glob:
             cmd_parts.extend(["--glob", self.shell.quote(file_glob)])
@@ -1498,7 +1512,8 @@ class Searcher:
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
         ) if multiline else None
-        result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
+        result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note,
+                                           null_paths=null_paths)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
         return result

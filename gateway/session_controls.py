@@ -700,8 +700,11 @@ class AuthorityConnection:
 
     async def _create(self, params, title):
         from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
-        from gateway.session_local_recovery import restore_local_session
+        from gateway.session_local_adoption import adopt_before_restore
+        from gateway.session_local_recovery import (_CatchUpPending, prepare_local_session, publish_local_session,
+                                                    restore_local_session)
         from gateway.session_local_title import resolve_settled_title, title_new_session
+        from persistence.authority.bindings import local_session_id
         from gateway.session_policy import BYPASS_FIELDS
         from gateway.session_runtime_workers import tracked_write
         store = authority_persistence(self.authority)
@@ -730,16 +733,26 @@ class AuthorityConnection:
             if 'skills' in params:
                 # Skill files are read off the owner loop, once per NEW session (a retried
                 # request_id resumes the frozen policy and never re-renders).
-                from persistence.authority.bindings import local_session_id
                 from gateway.session_policy import render_launch_skills
                 params.setdefault('request_id', uuid.uuid4().hex)
                 sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            # Staging reads the profile's config and the store: off the owner loop, as the commit below
+            # already is (N50). A read served from the writer mutex then parks a worker, not the loop.
+            # The retry path hands back its prepared receipt (`publish=False`) for this loop to publish.
+            try:
+                ref = await asyncio.to_thread(
+                    stage_local_session, self.authority, self.actor, params, skills_prompt=skills_prompt,
+                    client_local=self.native_owner,
+                    desktop_local=getattr(self.transport, 'desktop_local', False), publish=False)
+            except _CatchUpPending:
+                # A retry whose receipt has a compression catch-up due: committing it is a write, so a
+                # tracked worker runs it and the receipt is read again; only the publication stays here.
+                sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
+                await adopt_before_restore(self.authority, sid)
+                ref = await asyncio.to_thread(prepare_local_session, self.authority, sid, catch_up=False)
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)
@@ -753,6 +766,8 @@ class AuthorityConnection:
                 await tracked_write(self.authority, partial(
                     commit_local_session, store, epoch=self.authority.epoch, receipt=receipt))
                 ref = restore_local_session(self.authority, receipt['session_id'])
+            elif isinstance(ref, tuple):  # the exact retry: a worker read it, this loop publishes it
+                ref = publish_local_session(self.authority, ref[0]['session_id'], ref)
             # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
             if params.get('accept_hooks') is True:
                 from gateway.session_policy import accept_launch_hooks, restore_policy

@@ -20,8 +20,15 @@ def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | Non
     if profile_dir is None or not named_profile_delete_incomplete(profile_dir):
         return None
     return (f"Deletion of profile '{canon}' did not finish: {profile_dir} still holds its files. "
-            f"Finish it with `hermes profile delete {canon}`, or keep it with "
-            f"`hermes profile rename {canon} <new-name>`.")
+            f"Keep it with `hermes profile rename {canon} <new-name>`, or finish deleting it with "
+            f"`hermes profile delete {canon}`.")
+
+
+def unfinished_deletes() -> list[tuple[str, Path]]:
+    """``(name, dir)`` per profile whose delete did not finish: hidden from ``list_profiles`` (it
+    is tombstoned), but its files are still there, so no profile listing may hide it."""
+    from hermes_cli.profiles import _iter_named_profile_dirs
+    return [(d.name, d) for d in _iter_named_profile_dirs(incomplete_only=True)]
 
 
 def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:

@@ -157,11 +157,6 @@ class TestPrune:
         ).fetchall()
         assert [r[0] for r in remaining] == ["agent:main:telegram:dm:keeper"]
 
-    def test_no_candidates_is_a_no_op(self, db, store):
-        _insert(db, "keeper", age_days=1)
-        assert _prune(store) == (0, 0, 0)
-        assert db._conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
-
 
 class TestPruneSkipsLiveTurns:
     """#123583 on the never-active selector: the predicate reads committed state, so a

@@ -109,10 +109,15 @@ def test_skin_persists_and_repaints_every_attached_tui_of_the_profile(tmp_path):
 
 @pytest.mark.platforms("linux")
 def test_fast_is_session_scoped_validated_and_read_back(tmp_path):
-    with owner(tmp_path) as (home, peer, desc):
+    # The one turn below builds the session's agent; its request dies at once on a refused proxy,
+    # never leaving the host.
+    no_egress = {'HTTPS_PROXY': 'http://127.0.0.1:9', 'https_proxy': 'http://127.0.0.1:9',
+                 'NO_PROXY': '127.0.0.1,localhost', 'no_proxy': '127.0.0.1,localhost'}
+    fail_fast = {'agent': {'api_max_retries': 1, 'auto_recovery_cycles': 0, 'offline_wait_minutes': 0}}
+    with owner(tmp_path, fail_fast, env_extra=no_egress) as (home, peer, desc):
         async def probe():
             async with websocket(home, desc) as ws:
-                # A route that bills Priority Processing (never called: no turn runs).
+                # A route that bills Priority Processing.
                 sid = (await rpc(ws, 'session.create', request_id='fast', source='tui', toolsets=[],
                                  model='gpt-5.4', provider='openai',
                                  base_url='https://api.openai.com/v1'))['result']['session_id']
@@ -135,6 +140,11 @@ def test_fast_is_session_scoped_validated_and_read_back(tmp_path):
                 # Session-scoped like main: config.yaml is untouched.
                 assert (home / 'config.yaml').read_bytes() == before
                 assert not admissions(home) and not peer.requests
+                # After a turn the session's cached agent answers for its route: still OpenAI, still fast.
+                await rpc(ws, 'prompt.submit', session_id=sid, input_id='turn', text='hi')
+                await settled(home)
+                result = await rpc(ws, 'config.set', key='fast', value='fast', session_id=sid)
+                assert result.get('result') == {'key': 'fast', 'value': 'fast'}, result
         asyncio.run(probe())
 
 

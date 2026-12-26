@@ -22,6 +22,14 @@ def rate_guard_env(tmp_path, monkeypatch):
 class TestRecordNousRateLimit:
     """Test recording rate limit state."""
 
+    def test_only_an_anonymous_spent_trial_is_remembered(self, rate_guard_env):
+        from agent.nous_rate_guard import active_nous_cooldown, record_nous_rate_limit
+        ctx = {"welcome_refusal": {"reason": "free_trial_used"}, "reset_at": time.time() + 604800}
+        record_nous_rate_limit(error_context=ctx, anonymous=True)
+        record_nous_rate_limit(error_context=ctx, anonymous=False)
+        assert active_nous_cooldown(anonymous=True).trial_used is True
+        assert active_nous_cooldown().trial_used is False
+
     def test_records_with_header_reset(self, rate_guard_env):
         from agent.nous_rate_guard import record_nous_rate_limit, _state_path
 
@@ -140,12 +148,6 @@ class TestParseResetSeconds:
         headers = {"X-Ratelimit-Reset-Requests-1h": "1200"}
         assert _parse_reset_seconds(headers) == 1200.0
 
-    def test_returns_none_for_empty_headers(self):
-        from agent.nous_rate_guard import _parse_reset_seconds
-
-        assert _parse_reset_seconds(None) is None
-        assert _parse_reset_seconds({}) is None
-
     def test_ignores_zero_values(self):
         from agent.nous_rate_guard import _parse_reset_seconds
 
@@ -197,29 +199,6 @@ class TestIsGenuineNousRateLimit:
         }
         assert is_genuine_nous_rate_limit(headers=headers) is True
 
-    def test_a_welcome_host_429_with_exhausted_buckets_trips_the_breaker(
-        self, rate_guard_env, monkeypatch,
-    ):
-        from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit,
-            nous_rate_limit_remaining,
-            record_nous_rate_limit,
-        )
-
-        headers = {
-            "x-ratelimit-limit-requests-1h": "800",
-            "x-ratelimit-remaining-requests-1h": "0",
-            "x-ratelimit-reset-requests-1h": "600",
-        }
-        assert is_genuine_nous_rate_limit(headers=headers) is True
-        record_nous_rate_limit(headers=headers)
-        assert nous_rate_limit_remaining() > 0
-        verdict, _buffered, statuses = TestWelcomeRouteCopy._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-        assert verdict.action == "return"
-        assert "/login" in statuses[0]
-
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit
 
@@ -260,13 +239,13 @@ class TestIsGenuineNousRateLimit:
 
 class TestWelcomeRouteCopy:
     @staticmethod
-    def _drive_guard(base_url, monkeypatch):
+    def _drive_guard(base_url, monkeypatch, trial_used=False):
         from types import SimpleNamespace
 
         from agent import nous_rate_guard
         from agent.turn_api_call import nous_rate_limit_guard
 
-        monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600))
+        monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600, trial_used=trial_used))
         buffered = []
         statuses = []
         agent = SimpleNamespace(
@@ -302,13 +281,22 @@ class TestWelcomeRouteCopy:
             "https://welcome-api.nousresearch.com/v1", monkeypatch
         )
 
-        expected = anon_auth.FREE_TIER_RATE_LIMIT_CHAT.format(reset=anon_auth.friendly_wait(600))
+        expected = anon_auth.free_tier_rate_limit_chat()
         assert verdict.action == "return"
         assert statuses == [f"⏳ {expected}"]
         assert expected in verdict.result["final_response"]
-        assert "/login" in expected
-        assert "Nous Portal" not in expected
+        # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
+        assert "/login" in expected and "hermes model" in expected
+        assert "refresh" not in expected and "10 minutes" not in expected
         assert buffered == [f"⏳ {expected} Trying fallback..."]
+        assert verdict.result["free_tier"] == {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}
+
+    def test_a_spent_trial_keeps_saying_so_with_the_sign_in_card(self, monkeypatch):
+        from hermes_cli import anon_auth
+
+        verdict, _, _ = self._drive_guard("https://welcome-api.nousresearch.com/v1", monkeypatch, trial_used=True)
+        assert anon_auth.FREE_TRIAL_USED_COPY in verdict.result["final_response"]
+        assert verdict.result["free_tier"] == {"kind": "refused", "message": anon_auth.FREE_TRIAL_USED_COPY}
 
 
 

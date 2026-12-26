@@ -35,10 +35,8 @@ def detached_flags(args, mode: str, home=None) -> list[str]:
     if mode == "restore":
         return [*profile_args(home), "gateway", "migrate", "--backends", "--restore", "--yes", "--detached-run"]
     flags = [*profile_args(home), "gateway", "migrate", "--backends", "--apply", "--yes", "--detached-run"]
-    if getattr(args, "address", None):
-        flags += ["--address", args.address]
-    flags += [f for f, on in (("--keep-webapp-address", getattr(args, "keep_webapp_address", False)),
-                              ("--force-interrupt", getattr(args, "force_interrupt", False))) if on]
+    if getattr(args, "force_interrupt", False):
+        flags.append("--force-interrupt")
     if getattr(args, "expect", None):
         flags += ["--expect", args.expect]  # checked again by the background run, under the run lock
     return flags

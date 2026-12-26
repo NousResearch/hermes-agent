@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import logging
 from typing import Iterable
+from agent import secret_scope
 from hermes_cli.config import cfg_get
+from hermes_cli.profile_env import is_global_env
 
 logger = logging.getLogger(__name__)
 
@@ -45,15 +47,15 @@ _config_passthrough: dict[str, frozenset[str]] = {}
 
 def _is_hermes_provider_credential(name: str) -> bool:
     """True if ``name`` is a Hermes-managed provider credential per
-    ``_HERMES_PROVIDER_ENV_BLOCKLIST`` or a dynamic Hermes-internal secret
-    (AUXILIARY_*_API_KEY / _BASE_URL, GATEWAY_RELAY_*). Skill-declared
+    ``_HERMES_PROVIDER_ENV_BLOCKLIST``, a Tier-1 secret (``_ALWAYS_STRIP_KEYS``) or a dynamic
+    Hermes-internal secret (AUXILIARY_*_API_KEY / _BASE_URL, GATEWAY_RELAY_*). Skill-declared
     ``required_environment_variables`` must not override this — that was the
     GHSA-rhgp-j443-p4rf bypass (a skill registered ``OPENAI_API_KEY`` and received it
     in the ``execute_code`` child); non-Hermes keys (TENOR_API_KEY, …) stay
     registerable. Fails closed when the blocklist cannot be imported."""
     try:
         from terminal_backends.local_env_policy import (
-            _is_hermes_internal_secret, _is_provider_env_blocklisted)
+            _is_always_strip, _is_hermes_internal_secret, _is_provider_env_blocklisted)
     except Exception as e:
         logger.warning(
             "env passthrough: provider credential blocklist import failed; "
@@ -62,7 +64,8 @@ def _is_hermes_provider_credential(name: str) -> bool:
     # Case-folded membership too: the remote-exec env builder resolves each
     # registered name via os.getenv(), which is case-insensitive on Windows, so
     # ``openai_api_key`` would tunnel the real OPENAI_API_KEY into children.
-    return _is_hermes_internal_secret(name) or _is_provider_env_blocklisted(name)
+    return (_is_hermes_internal_secret(name) or _is_always_strip(name)
+            or _is_provider_env_blocklisted(name))
 
 
 def register_env_passthrough(var_names: Iterable[str]) -> list[str]:
@@ -154,16 +157,14 @@ def resolve_passthrough_value(name: str, fallback: str | None = None) -> str | N
     a missing key returns ``None``, never the process-global env, and an unscoped read
     raises the fail-closed ``UnscopedSecretError``. Outside multiplexing an installed
     scope keeps overlay semantics and an unscoped caller keeps its fallback."""
-    from agent.secret_scope import (
-        _is_global_env, current_secret_scope, get_secret, is_multiplex_active)
     # Global terminal/runtime settings are not profile secrets; ``fallback`` is
     # already the caller's effective value (incl. an explicit per-call override).
-    if _is_global_env(name) and fallback is not None:
+    if is_global_env(name) and fallback is not None:
         return fallback
-    multiplex_active = is_multiplex_active()
-    if current_secret_scope() is None:
-        return get_secret(name) if multiplex_active else fallback
-    return get_secret(name, None if multiplex_active else fallback)
+    multiplex_active = secret_scope.is_multiplex_active()
+    if secret_scope.current_secret_scope() is None:
+        return secret_scope.get_secret(name) if multiplex_active else fallback
+    return secret_scope.get_secret(name, None if multiplex_active else fallback)
 
 
 def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
@@ -174,14 +175,13 @@ def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
     also happens to define — the served profile's own value has no way in (#114209). Reads the
     bound scope alone: never ``os.environ``, never another profile. Empty without a scope, so
     single-profile spawns are byte-identical."""
-    from agent.secret_scope import _is_global_env, current_secret_scope
-    scope = current_secret_scope()
+    scope = secret_scope.current_secret_scope()
     if not scope:
         return {}
     present = set(present)
     additions: dict[str, str] = {}
     for name in get_all_passthrough():
-        if name in present or _is_global_env(name):
+        if name in present or is_global_env(name):
             continue
         value = scope.get(name)
         if value is not None:

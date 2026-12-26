@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from agent.prepared_compaction import _Miss
+from agent.compaction.prepared_compaction import _Miss
 from gateway.runtime_footer import FooteredReply
 from gateway.session_events import SessionEvents
 from hermes_cli.active_sessions import ActiveSessionRefusal

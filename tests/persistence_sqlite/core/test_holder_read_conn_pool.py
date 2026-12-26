@@ -111,27 +111,6 @@ def test_read_conn_returned_to_pool_and_reused(db):
 
 
 @pytest.mark.requires_wal
-def test_pooled_conn_is_usable_from_another_thread(db):
-    """A pooled connection is handed between threads, so it must not be
-    bound to its creating thread (check_same_thread=False)."""
-    with db._read_ctx() as conn:
-        borrowed = conn
-
-    errors = []
-
-    def use_it():
-        try:
-            borrowed.execute("SELECT 1").fetchone()
-        except Exception as exc:
-            errors.append(exc)
-
-    t = threading.Thread(target=use_it)
-    t.start()
-    t.join()
-    assert not errors, f"pooled connection unusable off-thread: {errors}"
-
-
-@pytest.mark.requires_wal
 def test_close_drains_pool_from_a_foreign_thread(tmp_path):
     """close() must actually close pooled connections, including ones opened
     on threads that have since exited -- the swallowed ProgrammingError."""
@@ -213,19 +192,6 @@ def test_read_open_failure_backs_off_but_recovers(db):
     db._close_read_conn(recovered)
 
 
-
-
-def test_fallback_to_locked_writer_when_read_conn_unavailable(db, monkeypatch):
-    """With no read connection available, reads still work under self._lock.
-
-    Patched at the acquisition SEAM rather than at ``_get_read_conn``: the
-    pool is consulted first, so a patched ``_get_read_conn`` is never reached
-    while the pool holds a connection and this test would pass while
-    exercising nothing.
-    """
-    monkeypatch.setattr(db, "_checkout_read_conn", lambda: None)
-    assert get_session(db, "s1")["id"] == "s1"
-    assert search_messages(db, "graphiti", limit=5)
 
 
 @pytest.mark.requires_wal

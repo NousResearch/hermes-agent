@@ -10,7 +10,8 @@ the fire token is still verified here by the active provider before anything is 
 Admission mirrors the api_server ``POST /api/cron/fire`` route (kept for self-hosted callers that
 reach it directly): reserve drain-visible work, startup gate, verify, ESTOP, durable claim, then run
 detached. The provider is the scheduler bootstrap actually started (``runner._cron_provider``): on a
-multi-profile host that is the built-in ticker, which admits no external fire. Delivery uses the
+multi-profile host that is the built-in ticker, which already runs the job, so the fire is answered
+``gone`` (200: final for the caller, which redelivers anything else). Delivery uses the
 target profile's own adapters, as the built-in ticker's does.
 Answer: ``{"status": <http status>, "body": {...}}``, which the dashboard passes through to the caller.
 
@@ -129,12 +130,19 @@ def _delivery_adapters(runner: Any, profile: Optional[str]) -> Any:
 
 
 def _admit(runner: Any, loop: Any, params: dict, profile: Optional[str], received_at: float) -> dict:
-    from cron.scheduler_provider import provider_claim_fire_kwargs, provider_supports_split_fire
+    from cron.scheduler_provider import InProcessCronScheduler, provider_claim_fire_kwargs, provider_supports_split_fire
     job_id, token = params.get("job_id"), params.get("token")
+    from gateway.run_sessions_only import SESSIONS_ONLY_FIRE_ERROR, runner_sessions_only
+    if runner_sessions_only(runner):  # scheduled fires belong to the full gateway; manual Run now stays
+        logger.info("cron fire for %s refused: this gateway serves sessions only", job_id)
+        return _answer(409, error=SESSIONS_ONLY_FIRE_ERROR, job_id=job_id)
     with _ADMISSIONS.reserve() as handoff:
         provider = _wait_for_scheduler(runner, received_at)
         if provider is None:
             return _answer(503, error="gateway unreachable; retry", job_id=job_id)
+        if isinstance(provider, InProcessCronScheduler):
+            logger.info("cron fire for %s answered gone: scheduler %s takes no external fires", job_id, provider.name)
+            return _answer(200, status="gone", job_id=job_id)
         try:
             claims = provider.verify_fire(token) if isinstance(token, str) and token else None
         except Exception:

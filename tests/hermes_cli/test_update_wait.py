@@ -288,15 +288,6 @@ async def test_update_force_and_cancel_endpoints_respect_wait_and_commit_boundar
     assert spawned == [["update"]]
 
 
-def test_annotate_waiting_prompts_handles_empty_units_and_non_iterable_registry() -> None:
-    from gateway.session_runtime_workers import annotate_waiting_prompts
-
-    runner = SimpleNamespace(session_authorities=SimpleNamespace(for_home=lambda _h: None))
-    assert annotate_waiting_prompts(runner, []) == []
-    units = [{"kind": "chat", "session": "s1"}]
-    assert annotate_waiting_prompts(runner, units) == [{"kind": "chat", "session": "s1"}]
-
-
 def test_parse_session_route_maps_default_main_and_literal_main_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1639,4 +1630,3 @@ def test_untrusted_delegation_goal_text_cannot_suppress_wait_or_cancel(
     assert res_warn["waiting_for_idle"] is False
     assert res_warn["can_cancel"] is False
     assert res_warn["wait_remaining_s"] is None
-

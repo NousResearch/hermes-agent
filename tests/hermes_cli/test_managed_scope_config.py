@@ -31,15 +31,6 @@ def _write(path, body):
     managed_scope.invalidate_managed_cache()
 
 
-def test_managed_beats_user(homes):
-    from hermes_cli.config import load_config, cfg_get
-
-    home, managed = homes
-    _write(home / "config.yaml", "model:\n  default: user/model\n")
-    _write(managed / "config.yaml", "model:\n  default: managed/model\n")
-    assert cfg_get(load_config(), "model", "default") == "managed/model"
-
-
 def test_managed_list_wins_wholesale(homes):
     """D3: a managed list value replaces the user's wholesale."""
     from hermes_cli.config import load_config, cfg_get

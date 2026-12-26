@@ -14,6 +14,7 @@ class Agent(StatusOutputMixin):
     suppress_status_output = False
     _mute_post_response = False
     _executing_tools = False
+    _interrupt_requested = False
     model = "fixture"
     tools = []
     max_iterations = 1
@@ -44,15 +45,14 @@ def policy(request, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("local", [False, True])
 def test_outer_loop_diagnostic_preserves_verdict_and_trace(policy, local, capsys, caplog):
-    from agent.turn_loop_errors import handle_outer_loop_error
-    import agent.conversation_loop as loop
+    from agent import turn_loop_errors
     agent = Agent()
-    # Traceback classification executes normally using a real frame filename.
-    with patch.object(loop, "_LOCAL_PROCESSING_MODULES", {"test_recovery_diagnostic_producers"} if local else set()):
+    # Traceback classification executes normally using a real frame module name.
+    with patch.object(turn_loop_errors, "_LOCAL_PROCESSING_MODULES", {__name__} if local else set()):
         try:
             raise RuntimeError("raw engine diagnostic detail")
         except RuntimeError as exc:
-            verdict = handle_outer_loop_error(agent, e=exc, _outer_error_count=0,
+            verdict = turn_loop_errors.handle_outer_loop_error(agent, e=exc, _outer_error_count=0,
                 api_call_count=1, messages=[], conversation_history=[],
                 _turn_exit_reason=None, failed=False, final_response="")
     output = capsys.readouterr().out + "\n".join(agent.printed)
@@ -93,12 +93,12 @@ def test_retry_buffer_classification_survives_terminal_flush(policy, shape, monk
         api_call_count=1, max_compression_attempts=3)
     retry = TurnRetryState()
     monkeypatch.setattr("agent.conversation_compression.conversation_history_after_compression", lambda a, m, h: h)
-    monkeypatch.setattr("agent.turn_overflow.time.sleep", lambda _: None)
+    monkeypatch.setattr("agent.turn_interrupt_exit.interruptible_backoff_sleep", lambda *a, **k: None)
     if shape == "payload_bytes":
         _recover_payload_too_large(st, retry)
         assert retry.restart_with_compressed_messages
     else:
-        _, shrank, _ = st.compress_scored_by_tokens(2000)
+        _, shrank, _ = st.compress_scored_by_tokens(2000, retry)
         assert shrank
     assert agent._retry_status_buffer
     assert all(isinstance(text, DiagnosticText) for _, text in agent._retry_status_buffer)

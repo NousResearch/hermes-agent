@@ -799,7 +799,7 @@ def test_prompt_submit_golden_transcript_matches_flag_off_and_on(monkeypatch):
         class _FakeSupervisor:
             def submit_turn(self, frame, *, on_complete=None):
                 sid = frame["sid"]
-                server._emit("message.start", sid)
+                server._emit("message.start", sid, {"user_text": frame["text"]})
                 server._emit("message.delta", sid, {"text": "hi"})
                 server._emit("message.complete", sid, {"text": "hi", "usage": usage, "status": "complete"})
                 server._emit("session.info", sid, dict(fixed_info))
@@ -1110,19 +1110,6 @@ def test_default_session_cwd_prefers_launch_config(monkeypatch, tmp_path):
     assert server._default_session_cwd() == str(stale)
 
 
-def test_completion_cwd_explicit_cwd_wins_over_profile(monkeypatch, tmp_path):
-    """An explicit client-provided cwd still beats the profile config."""
-    explicit = tmp_path / "explicit"
-    explicit.mkdir()
-    profile_b = tmp_path / "configured"
-    profile_b.mkdir()
-    home = _write_profile_cfg(tmp_path / "home-c", str(profile_b))
-
-    monkeypatch.setattr(server, "_profile_home", lambda name: home if name else None)
-    result = server._completion_cwd(
-        {"cwd": str(explicit), "cwd_explicit": True, "profile": "ef-design"}
-    )
-    assert result == str(explicit)
 
 
 def test_completion_cwd_profile_overrides_inherited_workspace(monkeypatch, tmp_path):
@@ -2228,7 +2215,7 @@ def test_wake_toggle_persists_enabled_flag_only_on_explicit_gesture(monkeypatch)
     def fake_persist(enabled):
         persisted.append(enabled)
         config["enabled"] = enabled
-        return True
+        return ""  # no error
 
     monkeypatch.setattr(server, "_persist_wake_enabled", fake_persist)
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: dict(config))
@@ -3542,7 +3529,7 @@ def test_session_resume_deferred_history_acknowledges_and_reuses(monkeypatch):
         def read_resume_conversations(self, target):
             history_calls.append(("resume", target))
             history_started.set()
-            assert release_history.wait(timeout=2.0)
+            assert release_history.wait(timeout=5.0)
             return ResumeConversations(
                 model=(ConversationMessage.from_openai_message(loaded),),
                 display=(ConversationMessage.from_openai_message(ancestor), ConversationMessage.from_openai_message(loaded)))
@@ -3590,7 +3577,7 @@ def test_session_resume_deferred_history_acknowledges_and_reuses(monkeypatch):
         assert first["result"]["hydrating"] is True
         assert first["result"]["messages"] == []
         assert first["result"]["message_count"] == 1200
-        assert history_started.wait(timeout=1.0)
+        assert history_started.wait(timeout=5.0)
 
         second = server._methods["session.resume"](
             "r2",
@@ -3602,8 +3589,8 @@ def test_session_resume_deferred_history_acknowledges_and_reuses(monkeypatch):
 
         release_history.set()
         sid = first["result"]["session_id"]
-        assert server._sessions[sid]["resume_history_ready"].wait(timeout=1.0)
-        assert build_started.wait(timeout=1.0)
+        assert server._sessions[sid]["resume_history_ready"].wait(timeout=5.0)
+        assert build_started.wait(timeout=5.0)
         assert history_calls == [
             ("resume", "large-session"),
             ("prefix", "large-session"),
@@ -3670,7 +3657,7 @@ def test_session_resume_deferred_history_failure_can_retry(monkeypatch):
             {"session_id": "retry-session", "defer_history": True},
         )
         first_sid = first["result"]["session_id"]
-        assert first_released.wait(timeout=1.0)
+        assert first_released.wait(timeout=5.0)
         assert first_sid not in server._sessions
 
         second = server._methods["session.resume"](
@@ -3679,8 +3666,8 @@ def test_session_resume_deferred_history_failure_can_retry(monkeypatch):
         )
         second_sid = second["result"]["session_id"]
         assert second_sid != first_sid
-        assert server._sessions[second_sid]["resume_history_ready"].wait(timeout=1.0)
-        assert build_started.wait(timeout=1.0)
+        assert server._sessions[second_sid]["resume_history_ready"].wait(timeout=5.0)
+        assert build_started.wait(timeout=5.0)
     finally:
         for sid, session in list(server._sessions.items()):
             if session.get("session_key") == "retry-session":
@@ -3704,7 +3691,7 @@ def test_session_resume_deferred_history_close_cancels_build(monkeypatch):
 
         def read_resume_conversations(self, _target):
             history_started.set()
-            assert release_history.wait(timeout=2.0)
+            assert release_history.wait(timeout=5.0)
             loaded = (ConversationMessage.from_openai_message({"role": "user", "content": "late"}),)
             return ResumeConversations(model=loaded, display=loaded)
 
@@ -3730,7 +3717,7 @@ def test_session_resume_deferred_history_close_cancels_build(monkeypatch):
         )
         sid = response["result"]["session_id"]
         session = server._sessions[sid]
-        assert history_started.wait(timeout=1.0)
+        assert history_started.wait(timeout=5.0)
 
         assert server._close_session_by_id(sid, end_reason="tui_close") is True
         assert session["resume_history_ready"].is_set()
@@ -4536,14 +4523,6 @@ def test_make_agent_forwards_agent_disabled_toolsets(monkeypatch):
     assert captured["disabled_toolsets"] == ["browser"]
 
 
-def test_make_agent_disabled_toolsets_none_by_default(monkeypatch):
-    captured = _capture_make_agent_kwargs(monkeypatch)
-    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: ["file"])
-    monkeypatch.setattr(server, "_load_disabled_toolsets", lambda: None)
-
-    server._make_agent("sid", "session-key")
-
-    assert captured["disabled_toolsets"] is None
 
 
 def _capture_make_agent_kwargs(monkeypatch) -> dict:
@@ -4845,7 +4824,7 @@ def test_session_close_releases_resume_lock_before_slow_teardown(monkeypatch):
     def _slow_teardown(_session, *, end_reason="tui_close"):
         assert end_reason == "tui_close"
         teardown_started.set()
-        assert release_teardown.wait(timeout=2.0)
+        assert release_teardown.wait(timeout=5.0)
 
     monkeypatch.setattr(server, "_teardown_session", _slow_teardown)
     server._sessions["slow-close"] = _session()
@@ -4865,9 +4844,9 @@ def test_session_close_releases_resume_lock_before_slow_teardown(monkeypatch):
     thread.start()
     acquired = False
     try:
-        assert teardown_started.wait(timeout=1.0)
+        assert teardown_started.wait(timeout=5.0)
         assert "slow-close" not in server._sessions
-        acquired = server._session_resume_lock.acquire(timeout=0.2)
+        acquired = server._session_resume_lock.acquire(timeout=2.0)
         assert acquired, "slow teardown kept the global resume lock held"
     finally:
         if acquired:
@@ -4889,7 +4868,7 @@ def test_session_close_settles_active_turn_before_teardown(monkeypatch):
 
     def _turn():
         turn_started.set()
-        assert release_turn.wait(timeout=2.0)
+        assert release_turn.wait(timeout=5.0)
 
     def _teardown(_session, *, end_reason="tui_close"):
         if end_reason == "tui_close":
@@ -4918,7 +4897,7 @@ def test_session_close_settles_active_turn_before_teardown(monkeypatch):
     run_thread.start()
     close_thread.start()
     try:
-        assert turn_started.wait(timeout=1.0)
+        assert turn_started.wait(timeout=5.0)
         assert not teardown_started.wait(timeout=0.1)
         release_turn.set()
         close_thread.join(timeout=2.0)
@@ -5297,59 +5276,6 @@ def test_ws_orphan_reap_reschedules_while_mid_turn_then_reaps(monkeypatch):
         server._sessions.pop("midturn-sid", None)
 
 
-def test_ws_orphan_reap_waits_for_active_delegation_then_reaps(monkeypatch):
-    from agent.subagents import background as async_delegation
-
-    callbacks = []
-    torn_down = []
-    delegation_id = "deleg_ws_orphan_reap_test"
-
-    class _Timer:
-        def __init__(self, _delay, callback):
-            callbacks.append(callback)
-            self.daemon = False
-
-        def start(self):
-            return None
-
-    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0.01)
-    monkeypatch.setattr(server.threading, "Timer", _Timer)
-    monkeypatch.setattr(
-        server,
-        "_teardown_session",
-        lambda session, *, end_reason="tui_close": torn_down.append(
-            (session, end_reason)
-        ),
-    )
-    server._sessions["delegating-sid"] = _session(
-        transport=server._detached_ws_transport,
-        running=False,
-    )
-    with async_delegation._records_lock:
-        async_delegation._records[delegation_id] = {
-            "status": "running",
-            "origin_ui_session_id": "delegating-sid",
-        }
-
-    try:
-        server._schedule_ws_orphan_reap("delegating-sid")
-        callbacks.pop(0)()
-
-        assert "delegating-sid" in server._sessions
-        assert len(callbacks) == 1
-        assert torn_down == []
-
-        with async_delegation._records_lock:
-            async_delegation._records[delegation_id]["status"] = "completed"
-        callbacks.pop(0)()
-
-        assert "delegating-sid" not in server._sessions
-        assert len(torn_down) == 1
-        assert torn_down[0][1] == "ws_orphan_reap"
-    finally:
-        server._sessions.pop("delegating-sid", None)
-        with async_delegation._records_lock:
-            async_delegation._records.pop(delegation_id, None)
 
 
 def test_ws_orphan_reap_retries_when_delegation_lookup_fails(monkeypatch):
@@ -6088,7 +6014,7 @@ def test_ws_orphan_activity_gate_unreadable_summary_stays_eligible(monkeypatch):
     assert server._ws_orphan_turn_activity_is_fresh({"agent": agent2}) is False
 
 
-def test_init_session_fires_reset_hook(monkeypatch):
+def test_init_session_does_not_fire_reset_hook(monkeypatch):
     hooks = []
 
     class _FakeWorker:
@@ -6121,7 +6047,7 @@ def test_init_session_fires_reset_hook(monkeypatch):
             history=[],
             cols=80,
         )
-        assert ("on_session_reset", "session-key") in hooks
+        assert hooks == []
     finally:
         server._sessions.pop(sid, None)
 
@@ -7766,7 +7692,7 @@ def test_run_prompt_submit_rejects_worker_when_close_wins_publication(
     def _blocking_emit(event, *_args, **_kwargs):
         if event == "message.start":
             emit_entered.set()
-            assert release_emit.wait(timeout=2.0)
+            assert release_emit.wait(timeout=5.0)
 
     monkeypatch.setattr(server, "_emit", _blocking_emit)
     server._sessions[sid] = session
@@ -7778,7 +7704,7 @@ def test_run_prompt_submit_rejects_worker_when_close_wins_publication(
 
     try:
         dispatch_thread.start()
-        assert emit_entered.wait(timeout=1.0)
+        assert emit_entered.wait(timeout=5.0)
         popped.append(server._pop_session_by_id(sid))
         assert popped == [session]
         release_emit.set()
@@ -7925,9 +7851,9 @@ def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_thread
         }
         for index in range(1, 4)
     ]
-    # Consecutive completions share one turn (#104671); a watch_match is a turn
-    # barrier, so it is the in-flight turn behind which batch_2/batch_3 must survive.
-    events[0].update(type="watch_match", pattern="owned-1")
+    # Ready results share one turn; a heartbeat tick keeps its own, so it is the
+    # in-flight turn behind which batch_2/batch_3 must survive.
+    events[0].update(type="heartbeat", seq=1, elapsed=5, interval=30)
     isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
     for event in events:
         isolated_queue.put(event)

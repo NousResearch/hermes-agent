@@ -50,12 +50,14 @@ test('first-run setup gate prompts once for concurrent waits', async () => {
 
 test('continueLocal keeps the setup choice visible until bootstrap owns the overlay', async () => {
   let hidden = 0
-  const gate = createFirstRunSetupGate({ hideChoice: () => hidden++, stuckAfterMs: 0 })
+  let chosen = 0
+  const gate = createFirstRunSetupGate({ hideChoice: () => hidden++, onChosen: () => chosen++, stuckAfterMs: 0 })
   const pending = gate.wait(bootstrapBackend)
 
   gate.continueLocal()
 
   assert.equal(await pending, 'continue-local')
+  assert.equal(chosen, 1)
   assert.equal(hidden, 0)
   assert.equal(gate.isLocalBootstrapConfirmed(), true)
 })
@@ -77,7 +79,7 @@ test('retry reset preserves the local install confirmation', async () => {
 })
 
 test('retry reset explicitly settles an active waiter without allowing local bootstrap', async () => {
-  const gate = createFirstRunSetupGate({ stuckAfterMs: 0 })
+  const gate = createFirstRunSetupGate({ onChosen: () => assert.fail('reset is not a choice'), stuckAfterMs: 0 })
   const pending = gate.wait(bootstrapBackend)
 
   gate.resetForRetry()
@@ -112,7 +114,9 @@ test('a previously ready local gateway only allows setup again for explicit repa
 
   gate.continueLocal()
   await initialSetup
+  assert.equal(gate.wasLocalGatewayReady(), false)
   gate.markLocalGatewayReady()
+  assert.equal(gate.wasLocalGatewayReady(), true)
 
   await assert.rejects(gate.wait(bootstrapBackend), /Retry the gateway connection/)
   // Installer entries outside the primary boot (secondary profiles, gateway restarts) ask the same question.

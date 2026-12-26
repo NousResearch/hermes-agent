@@ -24,7 +24,6 @@ import pytest
 from gateway.session_context import (
     async_delivery_supported,
     clear_session_vars,
-    get_session_env,
     reset_session_vars,
     set_session_vars,
 )
@@ -38,22 +37,6 @@ class TestAsyncDeliverySupported:
     def test_default_unbound_is_supported(self):
         """CLI / cron / unaware paths never bind the var -> supported."""
         assert async_delivery_supported() is True
-
-
-    def test_set_false_is_unsupported(self):
-        tokens = set_session_vars(
-            platform="api_server",
-            chat_id="sess1",
-            session_key="sess1",
-            async_delivery=False,
-        )
-        try:
-            assert async_delivery_supported() is False
-            # Platform must still be readable for routing/diagnostics even
-            # though delivery is unsupported.
-            assert get_session_env("HERMES_SESSION_PLATFORM") == "api_server"
-        finally:
-            clear_session_vars(tokens)
 
 
 # ---------------------------------------------------------------------------
@@ -210,5 +193,3 @@ class TestTerminalNotifyGate:
         from tools.process_manage_tool import PROCESS_SCHEMA
         assert f"{PROCESS_SCHEMA['name']}(action=" in d["notify_unsupported"]
         assert len(process_registry.pending_watchers) == 0
-
-

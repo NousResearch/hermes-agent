@@ -144,13 +144,19 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
     setSigningIn(true)
 
     try {
-      await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      const result = await window.hermesDesktop.oauthLogoutConnectionConfig(url)
       // The signed-out account's chats must not paint on the next launch.
       clearAllSidebarSnapshots()
 
       if (current()) {
-        setOAuthConnected(false)
-        notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        setOAuthConnected(result.connected)
+        if (result.connected && !result.replaced) {
+          notify({ kind: 'warning', message: g.signOutFailed })
+        } else if (result.remoteConfirmed === false) {
+          notify({ kind: 'warning', title: g.signedOutTitle, message: g.signOutUnconfirmed })
+        } else if (!result.replaced) {
+          notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        }
       }
     } catch (err) {
       if (current()) {

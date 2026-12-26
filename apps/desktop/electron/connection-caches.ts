@@ -49,4 +49,17 @@ export function evictConnectionCaches(connectionId: string): void {
   for (const cache of CONNECTION_SCOPED_CACHES) {
     cache.delete(id)
   }
+
+  for (const listener of evictionListeners) {
+    listener(id)
+  }
+}
+
+const evictionListeners = new Set<(connectionId: string) => void>()
+
+/** State kept outside this module that is also about "the machine at <id>" (a user's per-agent settings). */
+export function onConnectionEvicted(listener: (connectionId: string) => void): () => void {
+  evictionListeners.add(listener)
+
+  return () => evictionListeners.delete(listener)
 }

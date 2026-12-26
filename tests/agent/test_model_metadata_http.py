@@ -67,6 +67,60 @@ def test_redirect_credentials_and_proxy_routing_are_preserved(servers, monkeypat
     assert seen[-1][0] == "http://probe.invalid/models"
 
 
+def test_redirect_to_trailing_dot_host_drops_custom_credentials(servers, monkeypatch):
+    """``127.0.0.1.`` misses NO_PROXY, so that hop goes to the proxy: only a same-host hop keeps keys."""
+    seen = []
+    port = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, {key.lower(): value for key, value in self.headers.items()}))
+            hops = {"/same": "/dotted", "/dotted": f"http://127.0.0.1.:{port[0]}/models"}
+            if self.path in hops:
+                self.send_response(302)
+                self.send_header("Location", hops[self.path])
+                self.end_headers()
+                return
+            body = b'{"data":[]}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    origin_url = servers(Handler)
+    port.append(origin_url.rsplit(":", 1)[1])
+    monkeypatch.setenv("HTTP_PROXY", servers(Handler))
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    headers = {"x-api-key": "tok-TEST", "X-Custom-Auth": "tok-TEST", "Accept": "application/json"}
+    assert model_metadata_http.get(origin_url + "/same", headers=headers).status_code == 200
+
+    assert [path for path, _ in seen] == ["/same", "/dotted", f"http://127.0.0.1.:{port[0]}/models"]
+    assert seen[1][1]["x-api-key"] == "tok-TEST", "a same-origin hop keeps the caller's headers"
+    proxied = seen[2][1]
+    assert "x-api-key" not in proxied and "x-custom-auth" not in proxied
+    assert proxied["accept"] == "application/json"
+
+
+def test_unicode_host_keeps_credentials_on_its_first_request(monkeypatch):
+    import httpx
+
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.raw_host, request.headers.get("x-api-key")))
+        return httpx.Response(200, json={"data": []})
+
+    original_client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kwargs: original_client(**kwargs, transport=httpx.MockTransport(handler))
+    )
+    assert model_metadata_http.get("https://bücher.example/v1/models", headers={"x-api-key": "tok-TEST"}).status_code == 200
+    assert seen == [(b"xn--bcher-kva.example", "tok-TEST")]
+
+
 @pytest.mark.parametrize("status", [401, 403, 404])
 def test_metadata_auth_failure_closes_without_reading_body(servers, monkeypatch, status):
     requests = []

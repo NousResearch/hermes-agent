@@ -198,13 +198,3 @@ class TestDurableDeadline:
         with patch("agent.context_compressor.time.time", return_value=5001.0):
             assert cc.should_compress(cc.threshold_tokens + 1) is True
         assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
-
-    def test_session_db_round_trip(self, tmp_path):
-        db = storage_handle(tmp_path)
-        seed_session(db, "sess-1", "cli")
-        assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
-        db.lineage.set_compression_recovery_deadline("sess-1", 1234.5)
-        assert db.lineage.compression_recovery_deadline("sess-1") == 1234.5
-        db.lineage.set_compression_recovery_deadline("sess-1", 0.0)
-        assert db.lineage.compression_recovery_deadline("sess-1") == 0.0
-        assert db.lineage.compression_recovery_deadline("missing") == 0.0

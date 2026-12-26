@@ -92,11 +92,42 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Rouvrir la page de vérification',
   copy: 'Copier',
   defaultModel: 'Modèle par défaut',
+  defaultReadyDesc: 'Vous pouvez modifier votre modèle par défaut maintenant ou à tout moment depuis le compositeur.',
+  defaultUnchangedDesc: "Votre modèle par défaut n'a pas été modifié. Les nouveaux modèles sont prêts dans le sélecteur.",
   freeTier: 'Gratuit',
   pro: 'Pro',
   free: 'Gratuit',
   price: (input, output) => `${input} entrant / ${output} sortant par Mtok`,
   change: 'Modifier',
   startChatting: 'Commencer',
-  docs: provider => `Documentation ${provider}`
+  docs: provider => `Documentation ${provider}`,
+  cliSignIn: {
+    intro: "Votre navigateur ouvre la page de connexion. Validez-la, Hermes s'occupe du reste.",
+    runYourself: 'Vous préférez le terminal ? Lancez la commande vous-même',
+    starting: 'Ouverture de la page de connexion…',
+    opened:
+      'La page de connexion est ouverte dans votre navigateur. Validez-la et la suite se fait toute seule. Si la page affiche plutôt un code, collez-le ci-dessous.',
+    startButton: 'Ouvrir la page de connexion',
+    rowSubtitle: 'Connexion dans votre navigateur',
+    codeLabel: 'Code de la page de connexion',
+    codePlaceholder: 'Collez le code',
+    reopen: 'Rouvrir la page de connexion',
+    waiting: 'En attente de la fin dans le navigateur…',
+    accountAddedTitle: 'Compte ajouté',
+    signedInAgainTitle: 'Connecté',
+    accountAdded: provider =>
+      `Un autre compte ${provider} a été ajouté. Hermes passe au suivant quand un compte atteint la limite de son forfait.`,
+    signedInAgain: provider => `Compte ${provider} reconnecté.`,
+    accountsTitle: 'Comptes',
+    accountsIntro: 'Hermes utilise un compte à la fois et passe au suivant quand il atteint la limite de son forfait.',
+    addAccount: provider => `Ajouter un autre compte ${provider}`,
+    stateActive: "En cours d'utilisation",
+    stateReady: 'Prêt',
+    stateSignedOut: 'Déconnecté',
+    stateRateLimited: time => `Limite du forfait atteinte · de retour à ${time}`,
+    signInAgain: 'Se reconnecter',
+    remove: label => `Retirer ${label}`,
+    removeDetail:
+      "Hermes n'utilise plus ce compte et oublie sa connexion sur cet ordinateur. Le compte lui-même n'est pas modifié."
+  }
 }

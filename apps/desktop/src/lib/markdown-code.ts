@@ -154,7 +154,7 @@ export function codiconForFilename(path: string | undefined): string {
 }
 
 // Last path segment's extension (or the bare lowercased name for `Dockerfile`,
-// `Makefile`, …). Shared by the icon and Shiki-language resolvers.
+// `Makefile`, …). Shared by the icon and highlighter-language resolvers.
 function filenameExtToken(path: string | undefined): string {
   const base = normalize((path || '').replace(/\\/g, '/').split('/').pop())
   const dot = base.lastIndexOf('.')
@@ -162,7 +162,7 @@ function filenameExtToken(path: string | undefined): string {
   return dot > 0 ? base.slice(dot + 1) : base
 }
 
-// File extension → Shiki bundled-language id, for syntax-highlighting diffs in
+// File extension → highlighter language id, for syntax-highlighting diffs in
 // the editing tool's own language. Unknown extensions return '' so callers fall
 // back to the plain color-only diff renderer.
 const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
@@ -170,6 +170,7 @@ const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
   bash: 'bash',
   c: 'c',
   cc: 'cpp',
+  cfg: 'ini',
   cjs: 'javascript',
   clj: 'clojure',
   cpp: 'cpp',
@@ -239,6 +240,12 @@ const SHIKI_LANGUAGE_BY_EXTENSION: Record<string, string> = {
 
 export function shikiLanguageForFilename(path: string | undefined): string {
   return SHIKI_LANGUAGE_BY_EXTENSION[filenameExtToken(path)] || ''
+}
+
+/** Prose files (`.txt`, Markdown, anything without a grammar) soft-wrap in the
+ *  file preview and its editor; code keeps its line shape and scrolls sideways. */
+export function wrapsLongLines(language: string): boolean {
+  return ['', 'markdown', 'mdx', 'text'].includes(language)
 }
 
 function proseLineCount(body: string): number {

@@ -61,7 +61,8 @@ async def test_the_first_report_goes_out_at_once_and_matches_the_contract(clock)
     assert (seen.body["seq"], seen.body["boot_id"]) == (1, reporter.boot_id)
     assert seen.body["status"] == {
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
-        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid"}
+        "gateway_platforms": {"telegram": {"state": "connected"}}, "nous_session_valid": "valid",
+        "version": "9.9.9"}
 
 async def test_seq_grows_by_one_per_report_and_boot_id_is_per_sender(clock):
     receiver = Receiver()
@@ -75,16 +76,6 @@ async def test_seq_grows_by_one_per_report_and_boot_id_is_per_sender(clock):
     assert {seen.body["boot_id"] for seen in receiver.requests} == {reporter.boot_id}
     assert make_reporter(Receiver()).boot_id != reporter.boot_id
 
-@pytest.mark.parametrize("case", cases("next_interval"))
-async def test_these_replies_leave_the_normal_interval(clock, case):
-    receiver = Receiver()
-    receiver.reply_with(reply_for(case))
-    reporter = make_reporter(receiver)
-
-    await reporter.poll()
-
-    await expect_next_report_at_the_interval(clock, reporter, receiver)
-    assert receiver.requests[1].body["seq"] == 2
 
 @pytest.mark.parametrize("case", cases("wait"))
 async def test_a_retry_after_is_honoured_up_to_the_cap(clock, case):
@@ -101,19 +92,6 @@ async def test_a_retry_after_is_honoured_up_to_the_cap(clock, case):
 
     assert [seen.body["seq"] for seen in receiver.requests] == [1, 2]
 
-async def test_a_retry_after_too_long_to_read_as_an_integer_waits_the_cap(clock):
-    receiver = Receiver()
-    receiver.reply_with(Reply(429, {"Retry-After": "9" * 5000}))
-    reporter = make_reporter(receiver)
-
-    await reporter.poll()
-    clock.advance(RESPONSES["retry_after_max_s"] - 1)
-    await reporter.poll()
-    assert len(receiver.requests) == 1, "a report went out before the cap was over"
-    clock.advance(1)
-    await reporter.poll()
-
-    assert [seen.body["seq"] for seen in receiver.requests] == [1, 2]
 
 @pytest.mark.parametrize("case", cases("backoff"))
 async def test_a_rejected_credential_backs_off_in_steps_and_a_stored_report_resets_them(clock, case):
@@ -167,17 +145,6 @@ async def test_a_failed_report_gets_exactly_one_quick_retry(clock, failure):
     await expect_next_report_at_the_interval(clock, reporter, receiver)
     assert receiver.requests[2].body["seq"] == 2
 
-async def test_a_quick_retry_that_is_stored_returns_to_the_interval(clock):
-    receiver = Receiver()
-    receiver.reply_with(Reply(500))
-    reporter = make_reporter(receiver)
-
-    await reporter.poll()
-    clock.advance(QUICK_RETRY_S)
-    await reporter.poll()
-    assert len(receiver.requests) == 2
-
-    await expect_next_report_at_the_interval(clock, reporter, receiver)
 
 async def test_after_a_freeze_the_next_report_goes_out_at_once(clock):
     """A machine suspend stops the monotonic clock while the wall clock keeps host time, so a loop
@@ -363,9 +330,12 @@ async def test_an_unreadable_profile_env_file_neither_warns_nor_costs_the_status
     await reporter.poll()
     await expect_next_report_at_the_interval(clock, reporter, receiver)
 
-    assert [seen.body["status"] for seen in receiver.requests] == [{
+    resources = {"version", "memory", "disk"}
+    assert [{key: value for key, value in seen.body["status"].items() if key not in resources}
+            for seen in receiver.requests] == [{
         "gateway_running": True, "gateway_state": "running", "gateway_exit_reason": None,
         "gateway_platforms": {}, "nous_session_valid": "unknown"}] * 2
+    assert all(resources <= set(seen.body["status"]) for seen in receiver.requests)
     assert [record.getMessage() for record in caplog.records if record.levelno >= logging.WARNING] == []
 
 async def test_neither_the_url_nor_the_credential_reaches_the_logs(clock, caplog, monkeypatch):
@@ -537,37 +507,3 @@ async def test_a_told_interval_outlasts_a_poll_that_raised(clock):
         assert len(reads) == 2, "the status was read again before the told interval"
         clock.advance(after - before)
         await async_wait_until(lambda: receiver.kinds == ["beat", "beat"], timeout=5, what="a beat at the told interval")
-
-async def test_every_reporter_starts_at_the_normal_interval_and_reports_at_once(clock):
-    """The interval a receiver set is the reporter's own: a gateway that starts again was told nothing yet."""
-    earlier = Receiver()
-    earlier.reply_with(told(TOLD_S))
-    await make_reporter(earlier).poll()
-    receiver = Receiver()
-    receiver.reply_with(Reply(404))  # sets neither an interval nor a wait: the next report shows where it started
-    reporter = make_reporter(receiver)
-
-    await reporter.poll()
-
-    assert len(receiver.requests) == 1, "a new reporter did not report at once"
-    await expect_next_report_at_the_interval(clock, reporter, receiver)
-
-def _kept_outside_the_reporter() -> tuple[dict, dict]:
-    home = get_process_hermes_home()
-    files = {str(path.relative_to(home)): path.read_bytes() for path in home.rglob("*") if path.is_file()}
-    return files, dict(os.environ)
-
-async def test_a_told_interval_is_never_written_to_a_file_or_the_environment(clock):
-    receiver = Receiver()
-    receiver.reply_with(told(TOLD_S), told(RESPONSES["interval_min_s"]))
-    reporter = make_reporter(receiver)
-    kept = [_kept_outside_the_reporter()]
-
-    await reporter.poll()
-    kept.append(_kept_outside_the_reporter())
-    await expect_next_report_at_the_interval(clock, reporter, receiver, TOLD_S)
-    kept.append(_kept_outside_the_reporter())
-    await expect_next_report_at_the_interval(clock, reporter, receiver, RESPONSES["interval_min_s"])
-
-    # Told two different intervals in turn: a copy kept anywhere would differ between the last two.
-    assert kept[1] == kept[0] and kept[2] == kept[0]

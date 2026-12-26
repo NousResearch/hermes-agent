@@ -95,6 +95,22 @@ def _pre_isolation_store(store) -> None:
     rooms.disband_room(placement="profile", room_id="gone", expected_gateway_id="gw", expected_epoch=1, now=NOW - 60)
 
 
+def test_legacy_import_with_hash_in_home(tmp_path):
+    home = tmp_path / "team#1"
+    home.mkdir()
+    scope = ProfileScope(profile_dir=home, name="default")
+    backend = SQLiteBackend({scope.hermes_home_key: home / "state.db"})
+    try:
+        store = backend.open(scope)
+        _pre_isolation_store(store)
+        room = store.hosted_rooms.room_state(placement="shared", room_id="old")
+        assert room is not None and room["latest_seq"] == 1
+        assert not (tmp_path / "team").exists()
+    finally:
+        backend.close()
+        _registry.close_all()
+
+
 def test_the_import_runs_once_so_a_purge_is_never_undone(scopes, root):
     stores = {scope.hermes_home_key: scope.profile_dir / "state.db" for scope in scopes.values()}
     first = SQLiteBackend(stores)

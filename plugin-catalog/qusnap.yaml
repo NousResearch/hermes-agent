@@ -1,0 +1,18 @@
+name: qusnap
+repo: https://github.com/qusnap/qusnap-mcp
+sha: 8229fc2967d2d0e4d88772239c1d80557e630883
+subdir: hermes
+version: "0.1.0"
+title: qusnap
+description: "Browse qusnap photography packages, base prices, and indicative service days for real estate in Poland. Disclosure — This plugin is made by QUSNAP Sp. z o.o. and covers only its own paid photography service in Poland. Once enabled, Hermes connects to https://mcp.qusnap.pl/mcp and sends the chosen package and, for date estimates, the city plus any district or month. No account or key is needed. The service logs technical details of each request, such as tool name, result and timing, and Cloudflare handles the connection and may process your IP address. The tools only read prices and dates; booking and payment happen on qusnap's website. The tools are served by qusnap and can change without a plugin update. No local code."
+maintainer: qusnap
+tier: community
+category: tools
+requires_hermes: ">=1.0.8"
+docs_url: https://qusnap.pl/ai/dokumentacja/
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
+from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
     AnchoredView,
@@ -228,14 +229,30 @@ class MessageReadsMixin(MessageBase):
                                             include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation))
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         scope = self._backend.scope
         pairs = self._pairs(scope, resume_lineage(self._backend, scope, str(session_id)))
         # The model projection is the tip's working context: active rows, without the gateway's session_meta bookkeeping row.
         model = [row for sid, row in pairs if sid == str(session_id) and row.visibility is RowVisibility.ACTIVE and row.message.role != "session_meta"]
-        display = [row for _sid, row in dedupe_display(pairs)]
+        deduped = dedupe_display(pairs)
+        display = [row for _sid, row in deduped]
+        prefix: Optional[tuple[ConversationMessage, ...]] = None
+        if with_ancestor_prefix:
+            ancestor_ids = {row.id for sid, row in deduped if sid != str(session_id)}
+            if ancestor_ids:
+                dicts = conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)
+                prefix = _messages([{k: v for k, v in m.items() if k != "_row_id"} for m in dicts if m.get("_row_id") in ancestor_ids])
+            else:
+                prefix = ()
         return ResumeConversations(
             model=_messages(conversation_dicts(model, include_lineage=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)),
-            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)))
+            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)),
+            ancestor_prefix=prefix)
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         scope = self._backend.scope
@@ -252,22 +269,29 @@ class MessageReadsMixin(MessageBase):
                     raise ResumeTooLarge(count, max_messages, scope="in its tip segment" if tip_only else "across its lineage")
         return count
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        ids = [MessageId(r.id) for r in transcript.recall_rows()] if transcript else []
+        return next((i for i in ids if i > anchor), ids[-1] if ids else None)
+
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         scope = self._backend.scope
         window = max(window, 0)
         transcript = self._transcript(scope, session_id)
-        rows = transcript.rows if transcript else []
-        if transcript is None or transcript.find(int(anchor)) is None:
+        rows = (transcript.recall_rows() if exclude_rewound else transcript.rows) if transcript else []
+        if not any(r.id == int(anchor) for r in rows):
             return AnchoredWindow(window=(), before=0, after=0)
         before_rows = [r for r in rows if r.id <= int(anchor)][-(window + 1):]
         after_rows = [r for r in rows if r.id > int(anchor)][:window]
         return AnchoredWindow(window=tuple(r.as_record() for r in (*before_rows, *after_rows)), before=len(before_rows) - 1, after=len(after_rows))
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         scope = self._backend.scope
         bookend = max(bookend, 0)
-        primitive = self.read_around(session_id, anchor, window=window)
+        primitive = self.read_around(session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         if not primitive.window:
             return AnchoredView(window=(), before=0, after=0, bookend_start=(), bookend_end=())
         kept = primitive.window if keep_roles is None else tuple(m for m in primitive.window if int(m.id) == int(anchor) or m.role in keep_roles)
@@ -275,7 +299,7 @@ class MessageReadsMixin(MessageBase):
         end: tuple[MessageRecord, ...] = ()
         if bookend > 0:
             transcript = self._transcript(scope, session_id)
-            rows = transcript.rows if transcript else []
+            rows = (transcript.recall_rows() if exclude_rewound else transcript.rows) if transcript else []
             eligible = [r for r in rows if (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
             first_id, last_id = int(primitive.window[0].id), int(primitive.window[-1].id)
             start = tuple(r.as_record() for r in [r for r in eligible if r.id < first_id][:bookend])
@@ -325,6 +349,23 @@ class MessageReadsMixin(MessageBase):
             entries=tuple(TimelineEntry(row_id=MessageId(row.id), preview=preview, timestamp=row.epoch) for _slot, row, preview in page),
             limit=limit, after_row_id=after_row_id, returned=len(page), total=len(prompts), has_more=has_more,
             next_cursor=page[-1][0] if has_more else None)
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        messages: dict[Any, list[_StoredRow]] = {}
+        for row in transcript.rows if transcript else ():
+            messages.setdefault(row.message.message_uid or row.id, []).append(row)
+        after = next((copies[0].id for copies in messages.values() if any(row.id == int(message_id) for row in copies)), None)
+        found = []
+        for first, *_, row in ([*copies, copies[-1]] for copies in messages.values()):
+            if after is None or first.id <= after or row.message.role != "user" or row.visibility is RowVisibility.REWOUND:
+                continue
+            m = row.message
+            words = (steer_display_text({"content": m.content, "api_content": m.api_content}) if m.display_kind == STEER_DISPLAY_KIND
+                     else policy.prompt_text(m.content, m.display_kind, m.compressed_summary))
+            if words:
+                found.append(replace(row.as_record(), content=describe_skill_invocation(words, separator=" ") or words))
+        return tuple(found[:limit])
 
     def read_prompt_page(
         self,
@@ -463,19 +504,19 @@ class MessageReadsMixin(MessageBase):
         record = self._ns(scope)["cooldowns"].get(str(session_id))
         return CooldownSnapshot(present=True, until=None if record is None else record.until, error=None if record is None else record.error)
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
         scope = self._backend.scope
-        rows = sorted((row for transcript in self._ns(scope)["transcripts"].values() for row in transcript.rows
-                       if row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda row: row.id)
-        payloads = [json.dumps(list(row.message.tool_calls)) for row in rows]
+        rows = sorted(((session_id, row) for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
+                       if row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda pair: pair[1].id)
+        payloads = [(session_id, json.dumps(list(row.message.tool_calls))) for session_id, row in rows]
         # The store's ``tool_calls LIKE '%terminal%'``: ASCII-case-insensitive, over the whole stored payload.
-        return iter([payload for payload in payloads if "terminal" in payload.lower()])
+        return iter([(session_id, payload) for session_id, payload in payloads if "terminal" in payload.lower()])
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         scope = self._backend.scope
         # Only text content: the store keeps structured content behind a NUL sentinel, where its LIKE stops.
-        hits = [(row.message.tool_call_id, row.message.content)
-                for transcript in self._ns(scope)["transcripts"].values() for row in transcript.rows
+        hits = [(session_id, row.message.tool_call_id, row.message.tool_name, row.message.content)
+                for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
                 if row.message.role == "tool" and row.message.tool_call_id is not None and row.epoch >= since_ts
                 and isinstance(row.message.content, str)
                 and ("blocked" in row.message.content.lower() or "approval" in row.message.content.lower())]

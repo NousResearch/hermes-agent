@@ -43,7 +43,7 @@ inputs:
       pyproject.toml
       uv.lock
   node-package-manager:
-    description: Whose downloads the node cache holds; pnpm (the workspace) or npm (website/ and the other standalone npm projects).
+    description: Whose downloads the node cache holds; pnpm (the workspace) or npm (apps/docs/ and the other standalone npm projects).
     default: pnpm
   node-cache-dependency-path:
     description: Files that invalidate the node download cache; supports multiline globs.
@@ -268,6 +268,8 @@ runs:
         (inputs.extras != '' || inputs.test-environment == 'true') &&
         steps.dependencies-warm.outcome != 'success'
       uses: ./.github/actions/setup-windows-build-deps
+      with:
+        save-cache: ${{ inputs.save-python-cache }}
 
     - name: Install the requested Python dependencies through PM
       id: dependencies

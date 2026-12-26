@@ -64,7 +64,7 @@ def vault_values(scope: str) -> tuple[str, ...]:
 
 def redact_registered_vault_values(text: str) -> str:
     """Exact-substring scrub of every vault secret value registered for the current profile."""
-    if not isinstance(text, str) or not text:
+    if not _VAULT_REDACTION_VALUES or not isinstance(text, str) or not text:
         return text
     for value in vault_values(vault_scope()):
         if value in text:

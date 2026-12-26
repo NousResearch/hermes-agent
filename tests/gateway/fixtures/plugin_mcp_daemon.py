@@ -16,7 +16,7 @@ from tools.mcp.runtime import _ensure_mcp_loop
 
 
 class _Session:
-    async def call_tool(self, name, arguments=None):
+    async def call_tool(self, name, arguments=None, **_sdk_kwargs):
         text = json.dumps({'tool': name, 'arguments': arguments, 'registry_pid': os.getpid()})
         return SimpleNamespace(is_error=False, content=[SimpleNamespace(type='text', text=text)],
                                structured_content=None, meta=None)

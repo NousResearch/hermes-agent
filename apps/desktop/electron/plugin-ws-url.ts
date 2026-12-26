@@ -1,5 +1,5 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
-import { pluginWsPath } from '../../shared/src/plugin-ws-path'
+import { pluginSocketPathFor, pluginWsPath } from '../../shared/src/plugin-ws-path'
 
 import type { mintLocalGatewayTicket } from './local-gateway';
 import { type GatewayEndpoint, localGatewayDial } from './local-gateway'
@@ -48,8 +48,8 @@ export function createPluginWsUrlHandler(deps: {
   prepare: (origin: string, path: string, ticket: string, webContentsId: number) => string
 }) {
   return async (request: PluginWsUrlRequest, webContentsId: number): Promise<PluginWsUrlReply> => {
-    const path = pluginWsPath(request?.pluginId, request?.path)
     const { connectionId, profile } = request
+    const path = pluginSocketPathFor(pluginWsPath(request?.pluginId, request?.path), profile)
     const ensure = () => (connectionId ? deps.ensureRegistryBackend(connectionId, profile) : deps.ensureBackend(profile))
 
     if (!(await ensure()).gatewayEndpoint) {

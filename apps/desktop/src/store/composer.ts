@@ -4,6 +4,7 @@ import { atom } from 'nanostores'
 import type { HermesStagedUpload } from '@/global'
 import { deriveDraftTitle } from '@/lib/draft-title'
 import { triggerHaptic } from '@/lib/haptics'
+import { forgetSentImageSource } from '@/lib/sent-image-sources'
 import { persistString, storedString } from '@/lib/storage'
 
 import {
@@ -25,6 +26,7 @@ import { recordDislike, recordFriction } from './desktop-metrics'
 /** Release blob: chip previews created for OS image drops (see #63682). */
 export function revokeAttachmentPreviewUrl(url?: string | null) {
   if (url?.startsWith('blob:')) {
+    forgetSentImageSource(url)
     try {
       URL.revokeObjectURL(url)
     } catch {
@@ -76,7 +78,7 @@ export interface ComposerAttachment {
    * which is content/path-derived, this survives draft cloning but changes
    * when the user removes and re-adds the same attachment. */
   occurrenceId?: string
-  kind: 'file' | 'folder' | 'image' | 'terminal' | 'url'
+  kind: 'audio' | 'file' | 'folder' | 'image' | 'terminal' | 'url' | 'video'
   label: string
   detail?: string
   refText?: string
@@ -250,6 +252,13 @@ export function createComposerAttachmentScope($attachments = atom<ComposerAttach
 
 /** The main chat's scope — the module-level atom, so every existing
  *  `$composerAttachments` reader/writer IS this scope. */
+// The main attachment store survives draft switches. Invalidate pending
+// clipboard reads on both mount and cleanup, including A → B → A.
+export let mainDraftGeneration = 0
+export function advanceMainDraftGeneration() {
+  mainDraftGeneration++
+}
+
 export const mainComposerScope = createComposerAttachmentScope($composerAttachments)
 
 // Per-thread draft stash for the decoupled composer. Session lifecycle never

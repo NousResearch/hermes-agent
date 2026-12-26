@@ -72,7 +72,7 @@ METADATA_FIELDS: Mapping[str, type] = {"title": str, "archived": bool, "hidden":
 COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when the session was compressed"
 
 # The values of ``hermes_constants.VALID_REASONING_EFFORTS``.
-_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 _COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
 # Operations whose mutation requires ``expected_generation``.
 _GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress"})
@@ -218,9 +218,12 @@ class Compress(_Command):
 
 @dataclass(frozen=True, slots=True)
 class Delete(_Command):
-    """``delete``: retire the session and every row of its conversation."""
+    """``delete``: retire the session and every row of its conversation. ``keep_pinned``: refuse ``session_pinned``, in the
+    delete's own transaction, when any row the delete would remove is pinned (a bulk clean-up's consent covers unpinned chats only)."""
 
+    keep_pinned: bool | None = None
     operation: ClassVar[str] = "delete"
+    _keys: ClassVar[tuple[str, ...]] = ("keep_pinned",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,8 +259,13 @@ class Rename(_Command):
     """``rename``: the user's title, written on the live tip of the addressed row's compression chain (the receipt's ``title`` is the tip's). A committed write advances the revision of every row of that lineage and of a row the uniqueness rule freed the name from; a title that sanitizes to empty clears every row of the lineage under the same title rules, so the hidden canonical Bot Chat refuses. ``sidebar``'s ``title`` writes the same way."""
 
     title: str
+    #: The chat of a Desktop voice call the live voice answered itself (its spoken lines are client display rows,
+    #: never messages): the title is written at ``derived`` authority (a later turn's auto-title may replace it; a
+    #: name another chat holds takes the next ``#N``) and the row is marked ``_voice_chat`` in ``model_config``,
+    #: which the listing's message floor admits with no message.
+    voice_chat: bool | None = None
     operation: ClassVar[str] = "rename"
-    _keys: ClassVar[tuple[str, ...]] = ("title",)
+    _keys: ClassVar[tuple[str, ...]] = ("title", "voice_chat")
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,8 +398,10 @@ def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand 
 
 
 def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if operation in {"delete", "reset"} and not payload:
-        return Delete() if operation == "delete" else Reset()
+    if operation == "reset" and not payload:
+        return Reset()
+    if operation == "delete" and not set(payload) - {"keep_pinned"} and type(payload.get("keep_pinned", False)) is bool:
+        return Delete(payload.get("keep_pinned"))
     if operation == "import" and set(payload) == {"sessions"} and isinstance(payload["sessions"], list):
         return Import(tuple(payload["sessions"]))
     target = payload.get("target_message_id")
@@ -405,16 +415,24 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
     allowed_sidebar = METADATA_FIELDS.keys() | {"project_membership"}
     if operation == "sidebar":
         valid = bool(payload) and not set(payload) - allowed_sidebar
+    elif operation == "rename" and "voice_chat" in payload:
+        # A voice chat is listed with no messages, so it needs a name to be listed by.
+        valid = (
+            set(payload) == {"title", "voice_chat"}
+            and payload["voice_chat"] is True
+            and isinstance(payload["title"], str)
+            and payload["title"].strip() != ""
+        )
     else:
         valid = operation in required and set(payload) == required[operation]
     if not valid:
         raise AuthorityRefusal("invalid_params")
     membership = parse_project_membership(payload["project_membership"]) if "project_membership" in payload else None
-    scalars = {key: value for key, value in payload.items() if key != "project_membership"}
+    scalars = {key: value for key, value in payload.items() if key not in {"project_membership", "voice_chat"}}
     if any(type(value) is not METADATA_FIELDS[key] for key, value in scalars.items()):
         raise AuthorityRefusal("invalid_params")
     if operation == "rename":
-        return Rename(scalars["title"])
+        return Rename(scalars["title"], payload.get("voice_chat"))
     if operation == "archive":
         return Archive(scalars["archived"])
     return Sidebar(**scalars, project_membership=membership)
@@ -595,7 +613,7 @@ class SessionRuntimeRepository(Protocol):
     # Writes
 
     def begin_epoch(self, *, instance_id: str) -> int:
-        """Advance the store's authority epoch (1 on first acquisition), record ``instance_id`` as holder, return it. The bump is a takeover and an owner captures the epoch once at boot, so the caller must own the profile: while another process holds the profile's gateway ownership the bump raises ``AuthorityRefusal('ownership_conflict', field='runtime_epoch')`` and the epoch is unchanged; a reservation this process holds is granted. A store with no profile directory (the reference backend) has no owner to fence out and never refuses."""
+        """Advance the store's authority epoch (1 on first acquisition), record ``instance_id`` as holder, return it. The bump is a takeover and an owner captures the epoch once at boot, so the caller must own the profile: while another process holds the profile's gateway ownership the bump raises ``AuthorityRefusal('ownership_conflict', field='runtime_epoch')`` and the epoch is unchanged; a reservation this process holds is granted. A store with no profile directory (the reference backend) has no owner to fence out and never refuses on ownership. Saved state this build cannot read refuses ``IncompatibleSavedState`` (reason ``incompatible_saved_state``) before the bump, with the epoch and the store unchanged: a feature marker naming a feature outside ``session_rules.state_compat.STATE_FEATURES`` on every backend, and on SQLite (which checks inside the takeover's own transaction and stamps the writer) an unreadable writer stamp."""
         ...
 
     def prepare_mutation(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None) -> LocalSnapshot | MutationOutcome:
@@ -605,7 +623,7 @@ class SessionRuntimeRepository(Protocol):
     def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None, history: HistoryWrite | None = None, prepared: PreparedMutation | None = None, media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
         """Commit one closed mutation and its retry receipt.
 
-        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
+        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. A ``Delete`` with ``keep_pinned`` refuses ``session_pinned`` when any row of its target walk is pinned, after the walk and before the idle check. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
         """
         ...
 

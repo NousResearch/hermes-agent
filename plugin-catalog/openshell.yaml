@@ -1,17 +1,24 @@
 name: openshell
 repo: https://github.com/NousResearch/hermes-nvidia
-sha: ffce66711098645350274d277f333adc47346fea
+sha: 4deb6313c86bdffb53c8e4334a0a21ffb311713d
 subdir: openshell
 description: "Run a Hermes profile in an NVIDIA OpenShell sandbox. You get OS-enforced control over the files and
   websites the agent can reach, and your API keys and sign-ins stay masked: the sandbox only holds placeholders.
-  Turn it on per profile from the Desktop or with `hermes -p <profile> sandbox on`."
+  Turn it on per profile from the Desktop or with `hermes -p <profile> sandbox on`. Disclosure — it downloads and
+  runs NVIDIA OpenShell, pinned by checksum (on Windows also Microsoft's wxc-exec and busybox-w32, on Linux two
+  container images and Python wheels); on Linux it builds a local image on a pinned Debian base with Debian
+  packages that are not pinned; each sandboxed profile runs its own launcher as a login service, and the shared
+  OpenShell gateway runs as a login service until the last sandbox is off; while the profile is sandboxed, its
+  launcher keeps host-only copies of its .env and sign-in files and gives OpenShell the real keys and current
+  sign-in tokens on the host; the proxy adds each credential only to requests to its provider's addresses;
+  OpenShell's telemetry is off."
 title: NVIDIA OpenShell Sandbox
 maintainer: NousResearch
 tier: verified
 category: tools
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/NousResearch/hermes-nvidia/tree/main/openshell
-version: "0.1.0"
+version: "0.1.2"
 platforms: [windows, linux]
 known_issues:
   - "Beta: limits and open problems are listed in docs/known-issues.md of the plugin."

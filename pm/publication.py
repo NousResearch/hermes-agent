@@ -6,10 +6,14 @@ while the install lock is held. The stdlib boot journal owns crash recovery.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
+import os
+import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 from pm.environments import dependency_home_root, install_state_dir, runtime_facts_path
@@ -48,8 +52,8 @@ class SelectionChanged(ValueError):
     caller re-reads the selection and proposes again (nothing was published)."""
 
 
-# config.yaml bytes -> their projection: every publication snapshots every home's selection twice, so a pass of
-# one or two requests per home re-parsed each unchanged config.yaml O(homes) times.
+# Each publication snapshots every home's selection repeatedly. Cache projections by bytes
+# to avoid re-parsing each unchanged config.yaml O(homes) times in a pass over profiles.
 _PROJECTIONS: dict[bytes, bytes] = {}
 _PROJECTIONS_MAX = 4096
 
@@ -126,6 +130,119 @@ def _admitted(source: Path, *, new: bool) -> bool:
     return not core_requirement_error(declaration)
 
 
+def _durable_create_bytes(path: Path, data: bytes) -> bool:
+    """Create ``path`` with ``data`` only if absent (never replacing or following a symlink); return whether created."""
+    from utils.atomic_rename import publish_file_exclusive
+
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".publish-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        created = publish_file_exclusive(temporary, str(path))
+        if created and os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return created
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+ConfigEdit = tuple[Path, bytes | None, bytes]  # path, previous bytes, proposed bytes
+
+
+def _link_depth(edit: ConfigEdit) -> int:
+    """Replace links before their targets, including chains through another profile."""
+    path = edit[0]
+    seen = set()
+    while path.is_symlink():
+        path = path.parent.resolve() / path.name
+        if path in seen:
+            raise SelectionChanged("config symlink cycle while preparing publication; retry")
+        seen.add(path)
+        path = path.parent / path.readlink()
+    return len(seen)
+
+
+def _refresh_edits(previews: list[ConfigEdit], render: Callable[[Path, bytes | None], bytes]) -> list[ConfigEdit]:
+    """Validate the actual render inputs under lock, not just the earlier all-home scan."""
+    # A directory alias names the same entry. A config symlink is a distinct entry:
+    # publication replaces it with that home's own selection, not the target's.
+    edits: dict[Path, ConfigEdit] = {}
+    for path, previous, proposed in previews:
+        target = path.parent.resolve() / path.name
+        current = edits[target][1] if target in edits else read_bytes_or_none(path)
+        if selection_projection(current) != selection_projection(previous):
+            raise SelectionChanged("plugin configuration changed while preparing publication; retry")
+        if target in edits:
+            proposed = render(path.parent, edits[target][2])
+        elif current != previous:
+            proposed = render(path.parent, current)
+        edits[target] = (path, current, proposed)
+    # A target written first would invalidate the link's pre-write byte check.
+    return sorted(edits.values(), key=_link_depth, reverse=True)
+
+
+def _check_selection(configs: dict[Path, bytes | None]) -> None:
+    if selection_snapshot() != configs:
+        raise SelectionChanged("plugin configuration changed while preparing publication; retry")
+
+
+def publish_configs(project: Path, configs: dict[Path, bytes | None], previews: list[ConfigEdit],
+                    render: Callable[[Path, bytes | None], bytes]) -> None:
+    """Publish one selection or a batch of evictions. Lock only edited homes, after the build."""
+    # The tool-only build stage imports PM before hermes_cli is available.
+    from hermes_cli.runtime_state import config_write_locks
+    from hermes_constants import mkdir_under_hermes_home
+
+    _check_selection(configs)
+    for path, previous, _ in previews:
+        if previous is None:
+            if path.is_symlink():
+                raise ValueError(f"refusing fresh plugin publication through dangling symlink: {path}")
+            if not path.parent.exists():
+                mkdir_under_hermes_home(path.parent)
+    with config_write_locks(path for path, _, _ in previews):
+        edits = _refresh_edits(previews, render)
+        # An unedited profile can change the shared environment while we wait.
+        _check_selection(configs)
+        _write_configs(project, edits)
+
+
+def _write_configs(project: Path, edits: list[ConfigEdit]) -> None:
+    journal = install_state_dir(project) / "publication.json"
+    entries = [{"config": str(path),
+                "previous": base64.b64encode(previous).decode() if previous is not None else None,
+                "config_after": hashlib.sha256(proposed).hexdigest()}
+               for path, previous, proposed in edits]
+    row = entries[0] if len(entries) == 1 else {"configs": entries}
+    row["facts_before"] = file_digest(runtime_facts_path(project))
+    durable_write_bytes(journal, json.dumps(row).encode())
+    for index, (path, previous, proposed) in enumerate(edits):
+        # An external editor needn't take our lock, even while we write an earlier profile.
+        if previous is None:
+            if _durable_create_bytes(path, proposed):
+                continue
+        elif read_bytes_or_none(path) == previous:
+            durable_write_bytes(path, proposed)
+            continue
+        # Keep a recoverable journal if undo fails, but don't expose a partial eviction to
+        # another writer between releasing the locks and the installer's recovery pass.
+        if index:
+            from hermes_cli.runtime_state import restore_configs_locked
+
+            partial = {"configs": entries[:index], "facts_before": row["facts_before"]}
+            durable_write_bytes(journal, json.dumps(partial).encode())
+            restore_configs_locked([(p, before, hashlib.sha256(after).hexdigest())
+                                    for p, before, after in edits[:index]])
+        journal.unlink(missing_ok=True)
+        raise SelectionChanged("plugin configuration changed while publishing; retry")
+
+
 class PluginSelection:
     def __init__(self, selection: dict):
         self.configs = selection_snapshot()
@@ -149,9 +266,17 @@ class PluginSelection:
         from pm.plugin_eviction import settle_record
 
         yaml = roundtrip_yaml()
-        config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
-        if config is None:
-            config = {}
+        if previous is None:
+            created = self.selection.get("created_config")
+            if not isinstance(created, dict) or "_config_version" not in created:
+                raise SelectionChanged(
+                    "fresh config creation requires first-stamp adoption from the client; retry plugin selection",
+                )
+            config = copy.deepcopy(created)
+        else:
+            config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
+            if config is None:
+                config = {}
         if not isinstance(config, dict):
             raise ValueError(f"configuration must be a mapping: {self.path}")
         plugins = config.setdefault("plugins", {})
@@ -165,19 +290,8 @@ class PluginSelection:
         return output.getvalue().encode("utf-8")
 
     def publish(self, project: Path) -> None:
-        if selection_snapshot() != self.configs:
-            raise SelectionChanged("plugin configuration changed while preparing publication; retry")
-        current = read_bytes_or_none(self.path)  # config-reader: ok — pm publication: byte-level compare-and-swap rewrite of the local file
-        if current != self.previous:
-            # Only keys outside the selection moved meanwhile: keep them, and journal them as the
-            # bytes a crash restores.
-            self.previous, self.proposed = current, self._render(current)
-        row = {"config": str(self.path),
-               "previous": base64.b64encode(self.previous).decode() if self.previous is not None else None,
-               "facts_before": file_digest(runtime_facts_path(project)),
-               "config_after": hashlib.sha256(self.proposed).hexdigest()}
-        durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        durable_write_bytes(self.path, self.proposed)
+        publish_configs(project, self.configs, [(self.path, self.previous, self.proposed)],
+                        lambda _home, current: self._render(current))
 
 
 def _warn_acl_not_inherited(target: Path) -> None:
@@ -196,6 +310,7 @@ def _warn_acl_not_inherited(target: Path) -> None:
 
 class StagedPlugin:
     def __init__(self, plugin: dict):
+        from pm.plugins_state import is_active_model_provider_dir
         from pm.store import tree_digest
         from pm.workspace import enabled_plugin_dirs, member_sources
 
@@ -223,8 +338,9 @@ class StagedPlugin:
         self.target_digest = tree_digest(self.target) if self.target.exists() else None
         if self.target_digest != plugin["target_digest"]:
             raise ValueError("Plugin files changed while preparing the update; retry.")
-        sources = member_sources(enabled_plugin_dirs(installing=self.target))
-        self.active = self.target.resolve() in sources
+        # Judged on the post-update tree, like the update's consent gate (staged_plugin_active).
+        sources = member_sources(enabled_plugin_dirs(installing=self.target, staged=self.staged))
+        self.active = self.target.resolve() in sources or is_active_model_provider_dir(self.staged, self.target)
         self.members = {}
         if self.active:
             sources[self.target.resolve()] = self.staged
@@ -239,8 +355,6 @@ class StagedPlugin:
         from hermes_cli.auth import _file_lock
         from pm.store import tree_digest
 
-        if selection_snapshot() != self.configs:
-            raise SelectionChanged("Plugin enablement changed while preparing the update; retry.")
         if tree_digest(self.staged) != self.staged_digest:
             raise ValueError("Staged plugin files changed while preparing the update; retry.")
         lock = self.metadata.with_name(f"{self.metadata.name}.lock")
@@ -255,6 +369,8 @@ class StagedPlugin:
             current = tree_digest(self.target) if self.target.exists() else None
             if current != self.target_digest:
                 raise ValueError("Plugin files changed while preparing the update; retry.")
+            if selection_snapshot() != self.configs:
+                raise SelectionChanged("Plugin enablement changed while preparing the update; retry.")
             backup = self.target.parent / f".previous-{uuid.uuid4().hex}"
             row = {
                 "kind": "plugin", "target": str(self.target), "backup": str(backup), "metadata": str(self.metadata),

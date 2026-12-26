@@ -27,8 +27,8 @@
  *    No proven owner → no claim: no dot rather than a wrong one.
  * 3. PERSISTED UNREAD MARKERS — the cross-profile, cross-restart half. A
  *    marker with no loaded row is an unread session in a profile whose rows
- *    are not on screen. Markers are bucketed by BARE profile name (see
- *    session-unread.ts), so they are attributed to a (connection, profile)
+ *    are not on screen. Hidden Bot Chats carry their gateway. Legacy markers
+ *    carry just a profile name, so they are attributed to a (connection, profile)
  *    scope only when the gateway that owns that profile name is unambiguous —
  *    loaded rows' connections, the active gateway, and the fleet roster must
  *    all agree. Two gateways exposing the same profile name leave that bucket
@@ -49,7 +49,7 @@ import { $cronSessions, $messagingSessions, $sessions, sessionMatchesStoredId, s
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { $sessionDotStateById } from './session-dot-state'
 import { $sessionStates, runtimeSessionOwner } from './session-states'
-import { $unreadFinishedMarkers } from './session-unread'
+import { $unreadFinishedMarkers, splitUnreadMarkers } from './session-unread'
 
 /** The summary one profile square paints: its loudest state plus the counts
  *  behind it. Priority matches the session-level rank: a profile that needs
@@ -103,6 +103,33 @@ interface Tally {
   needsInput: number
   unread: number
   working: number
+}
+
+// A legacy bare marker has no gateway. Only paint it if every source
+// naming this profile agrees on one owner.
+function legacyMarkerScope(
+  profile: string,
+  rows: readonly SessionInfo[],
+  profiles: ReturnType<typeof $profiles.get>,
+  roster: ReturnType<typeof $fleetRoster.get>,
+  activeConnectionId: null | string
+) {
+  const connections = new Set<null | string>()
+  for (const row of rows) {
+    connections.add(row.connection_id?.trim() || null)
+  }
+
+  if (profiles.some(entry => normalizeProfileKey(entry.name) === profile)) {
+    connections.add(activeConnectionId && activeConnectionId !== LOCAL_CONNECTION_ID ? activeConnectionId : null)
+  }
+
+  for (const agent of roster?.agents ?? []) {
+    if (normalizeProfileKey(agent.profile) === profile) {
+      connections.add(agent.connectionId)
+    }
+  }
+
+  return connections.size === 1 ? profileDotScopeKey([...connections][0], profile) : null
 }
 
 let prev: Readonly<Record<string, ProfileDotSummary>> = {}
@@ -215,15 +242,18 @@ export const $profileDotStateByScope = computed(
 
     // Pass 3: persisted unread markers with no loaded row — the sessions of a
     // profile whose rows are not on screen (inactive profile, cold start).
-    // The marker bucket is a BARE profile name; attribute it to a gateway scope
-    // only when every source that names this profile agrees on which gateway
-    // that is.
+    // Infer a gateway only for bare ids, and only if all sources agree.
     const allRows: readonly SessionInfo[] = [...chatRows, ...cron]
 
     for (const [profile, ids] of Object.entries(markers)) {
+      const { bare, connections: owners } = splitUnreadMarkers(profile, ids)
+      for (const owner of owners) {
+        tallyFor(profileDotScopeKey(owner, profile)).unread++
+      }
+
       const rowsInProfile = allRows.filter(row => profileKeyOf(row) === profile)
 
-      const unmatched = ids.filter(
+      const unmatched = bare.filter(
         id => !rowsInProfile.some(row => sessionPinId(row) === id || sessionMatchesStoredId(row, id))
       )
 
@@ -231,29 +261,10 @@ export const $profileDotStateByScope = computed(
         continue
       }
 
-      const connections = new Set<null | string>()
-
-      for (const row of rowsInProfile) {
-        connections.add(row.connection_id?.trim() || null)
+      const scope = legacyMarkerScope(profile, rowsInProfile, profiles, roster, activeConnectionId)
+      if (scope) {
+        tallyFor(scope).unread += unmatched.length
       }
-
-      if (profiles.some(entry => normalizeProfileKey(entry.name) === profile)) {
-        connections.add(activeConnectionId && activeConnectionId !== LOCAL_CONNECTION_ID ? activeConnectionId : null)
-      }
-
-      for (const agent of roster?.agents ?? []) {
-        if (normalizeProfileKey(agent.profile) === profile) {
-          connections.add(agent.connectionId)
-        }
-      }
-
-      if (connections.size !== 1) {
-        continue
-      }
-
-      const [connectionId] = connections
-
-      tallyFor(profileDotScopeKey(connectionId, profile)).unread += unmatched.length
     }
 
     const next: Record<string, ProfileDotSummary> = {}

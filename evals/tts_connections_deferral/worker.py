@@ -196,7 +196,7 @@ def describe_stub(names, **kw):
                                            for n in names if n in known}})
 
 
-def connector_call_stub(name, arguments, tool_call_id=None, turn_id=None, task_id=None):
+def connector_call_stub(name, arguments, tool_call_id, turn_id=None, task_id=None, approved=None):
     from tools.connectors.gateway.errors import render_connection_required
     from tools.connectors.turn import CARD
     app = name.split("__")[1]
@@ -226,8 +226,11 @@ for name, handler in (("text_to_speech", tts_stub), ("manage_connections", conn_
         entry.dynamic_schema_overrides = None
 gateway_config.connectors_available = lambda: True
 # manage_connections runs inline in the agent loop (never through the registry handler).
-connectors_tool.manage_connections = connectors_pkg.manage_connections = conn_stub
-connectors_dispatch.dispatch_connector_call = connectors_pkg.dispatch_connector_call = connector_call_stub
+connectors_tool.manage_connections = connectors_pkg.manage_connections = conn_stub  # ty: ignore[invalid-assignment]
+# ty types a module's function attribute as that one function, so even a stub with the same signature
+# cannot be assigned to it; the stub goes into the module namespaces instead.
+for module in (connectors_dispatch, connectors_pkg):
+    vars(module)["dispatch_connector_call"] = connector_call_stub
 connectors_bridge.connector_search_hits = connectors_pkg.connector_search_hits = search_stub
 connectors_bridge.connector_describe = connectors_pkg.connector_describe = describe_stub
 
@@ -238,7 +241,7 @@ def _real_backend_reached(*a, **kw):
 
 
 # Backstop: if a caller ever bypasses the stub above, the real managed/MCP backends raise instead of acting.
-connectors_tool.run_managed_action = connectors_tool.run_mcp_operation = _real_backend_reached
+connectors_tool.run_managed_action = connectors_tool.run_mcp_operation = _real_backend_reached  # ty: ignore[invalid-assignment]
 if ARM in ARMS:  # every arm pins its sentence: the tree's own default may be either one
     want = NEW_LEAD if ARMS[ARM][1] else OLD_LEAD
     for schema in (connectors_tool.MANAGE_CONNECTIONS_SCHEMA, registry.get_entry("manage_connections").schema):

@@ -46,10 +46,16 @@
  * Pure + injectable so it is testable without booting Electron or git.
  */
 
+import type { ArtifactKind, InstallStamp } from './install-stamp'
+
 export interface BundleSkewStamp {
   commit: string | null
   /** write-build-stamp.mjs source tag — 'fallback' means the commit is fake. */
   source?: null | string
+  /** Artifact runtime shape — only checkout-backed ('bootstrap') builds share a git tree. */
+  payload?: ArtifactKind | null
+  /** Update steward — only 'self' builds are rebuilt/swapped from a local git checkout. */
+  updateMechanism?: InstallStamp['updateMechanism'] | null
 }
 
 export interface BundleSkewResult {
@@ -103,6 +109,33 @@ async function runtimeContentMatches(runGit: RunGit, stampCommit: string, option
 }
 
 /**
+ * True when this build is owned by a local git checkout whose commits can leave
+ * the compiled renderer behind.
+ *
+ * Bundled builds (`payload: 'bundled'`) ship their own runtime inside the
+ * artifact resources, light builds (`payload: 'light'`) carry no local runtime,
+ * and builds steered by another updater (`updateMechanism` other than `'self'`)
+ * are replaced as packaged artifacts rather than rebuilt from a coexisting
+ * `~/.hermes/hermes-agent` checkout (#166398). Legacy or minimal stamps that
+ * omit both fields keep checkout skew detection active.
+ */
+function isCheckoutManagedStamp(stamp: BundleSkewStamp | null): boolean {
+  if (!stamp) {
+    return false
+  }
+
+  if (stamp.payload && stamp.payload !== 'bootstrap') {
+    return false
+  }
+
+  if (stamp.updateMechanism && stamp.updateMechanism !== 'self') {
+    return false
+  }
+
+  return true
+}
+
+/**
  * About/version polls share one check per checkout, including failed checks.
  * `isUpdating` may answer asynchronously (the marker's owner liveness is an
  * async judgement); a sync answer keeps the check synchronous.
@@ -112,6 +145,10 @@ export function createBundleSkewChecker(
   runGit: RunGit,
   { isUpdating, now = Date.now }: { isUpdating: () => boolean | Promise<boolean>; now?: () => number }
 ): (repoRoot: string) => Promise<BundleSkewResult> {
+  if (!isCheckoutManagedStamp(stamp)) {
+    return () => Promise.resolve(NOT_STALE)
+  }
+
   const pending = new Map<string, Promise<BundleSkewResult>>()
   const cached = new Map<string, { result: BundleSkewResult; at: number }>()
 
@@ -170,7 +207,12 @@ export async function detectBundleSkew(
   runGit: RunGit,
   repoRoot: string
 ): Promise<BundleSkewResult> {
-  if (!stamp?.commit || stamp.source === 'fallback' || isFallbackCommit(stamp.commit)) {
+  if (
+    !isCheckoutManagedStamp(stamp) ||
+    !stamp?.commit ||
+    stamp.source === 'fallback' ||
+    isFallbackCommit(stamp.commit)
+  ) {
     return NOT_STALE
   }
 

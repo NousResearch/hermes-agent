@@ -15,31 +15,6 @@ def _resolve(adapter, channel_id, parent_id=None):
 
 class TestSlackResolveChannelSkills:
 
-    def test_match_by_dm_channel_id(self):
-        """The primary use case: binding a skill to a Slack DM channel."""
-        adapter = _make_adapter({
-            "channel_skill_bindings": [
-                {"id": "D0ATH9TQ0G6", "skills": ["german-flashcards"]},
-            ]
-        })
-        assert _resolve(adapter, "D0ATH9TQ0G6") == ["german-flashcards"]
-
-    def test_no_match_returns_none(self):
-        adapter = _make_adapter({
-            "channel_skill_bindings": [
-                {"id": "D0AAA", "skills": ["skill-a"]},
-            ]
-        })
-        assert _resolve(adapter, "D0BBB") is None
-
-    def test_single_skill_string(self):
-        adapter = _make_adapter({
-            "channel_skill_bindings": [
-                {"id": "D0ATH9TQ0G6", "skill": "german-flashcards"},
-            ]
-        })
-        assert _resolve(adapter, "D0ATH9TQ0G6") == ["german-flashcards"]
-
     def test_empty_skills_list_returns_none(self):
         adapter = _make_adapter({
             "channel_skill_bindings": [

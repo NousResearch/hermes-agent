@@ -1,9 +1,9 @@
 name: agentmemory
 title: AgentMemory
 repo: https://github.com/rohitg00/agentmemory
-sha: 28ffc538b81b265e2f649354ed9f88b0c12ae414
+sha: d82d75da76a93c84a9be7044c8b8a4b18aa5168a
 subdir: integrations/hermes
-version: "0.9.33"
+version: "0.9.36"
 description: >-
   Persistent memory provider with automatic recall, conversation capture, and native
   memory_save, memory_recall, and memory_search tools. Memory is scoped to the active
@@ -13,14 +13,14 @@ description: >-
   scoped session identifiers are sent to the configured AgentMemory URL (localhost:3111
   by default). Credentials come through Hermes's scoped secret API. Runs git rev-parse
   to resolve the project and stores non-secret URL configuration and memory ownership
-  records in the active Hermes home. Remote plaintext HTTP warns but is permitted unless
-  AGENTMEMORY_REQUIRE_HTTPS=1. No telemetry, self-updater, or background daemon is started
-  by the plugin.
+  records in the active Hermes home. Remote servers require HTTPS. HTTP is limited to
+  loopback, and redirects are refused. The plugin starts no background daemon and has
+  no telemetry or self-updater.
 maintainer: rohitg00
 tier: community
 category: memory
-docs_url: https://github.com/rohitg00/agentmemory/blob/28ffc538b81b265e2f649354ed9f88b0c12ae414/integrations/hermes/README.md
-image: https://raw.githubusercontent.com/rohitg00/agentmemory/28ffc538b81b265e2f649354ed9f88b0c12ae414/assets/banner.png
+docs_url: https://github.com/rohitg00/agentmemory/blob/d82d75da76a93c84a9be7044c8b8a4b18aa5168a/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/rohitg00/agentmemory/d82d75da76a93c84a9be7044c8b8a4b18aa5168a/assets/banner.png
 platforms:
   - linux
   - macos

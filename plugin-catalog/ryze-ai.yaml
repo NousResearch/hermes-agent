@@ -1,0 +1,19 @@
+name: ryze-ai
+repo: https://github.com/Ryze-AI-Adgent/ads-seo-cursor-plugin
+sha: ac6797db4cd30c3e461140350fc13a1f99dcee74
+subdir: hermes
+title: Ryze AI
+description: "Analyze and manage Google Ads, Meta Ads, GA4, Search Console, SEO and store data through Ryze AI's hosted MCP server. Portable Agent Plugins v1 package with five skills (get started, ads performance review, wasted spend audit, search performance review, safe account changes); remote streamable-http with OAuth 2.1 and dynamic client registration, so no Node.js or API keys. Disclosure — tool arguments and the data of the accounts you authorize go to Ryze AI's hosted server (connector.get-ryze.ai); its write tools create and edit real ad campaigns that spend your ad budget and can publish site content; the package marks the server untrusted, so Hermes asks before each tool call and refuses them in unattended runs. Needs a Ryze AI plan or trial."
+maintainer: Ryze-AI-Adgent
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/tree/ac6797db4cd30c3e461140350fc13a1f99dcee74/hermes#readme
+version: "1.0.0"
+image: https://raw.githubusercontent.com/Ryze-AI-Adgent/ads-seo-cursor-plugin/ac6797db4cd30c3e461140350fc13a1f99dcee74/logo.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

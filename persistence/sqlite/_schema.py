@@ -20,9 +20,10 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from hermes_startup_watchdog import report_startup_progress
+from persistence.core.errors import StoreContention
 from utils import safe_json_loads
 from persistence.sqlite._state.common import (
     TITLE_SOURCE_DERIVED as _TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM as _TITLE_SOURCE_LLM,
@@ -33,10 +34,10 @@ from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
-    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
+    DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY, READER_OPTIONAL_COLUMNS,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
-    SESSIONS_LIST_REVISION_SQL,
+    SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
     _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
     base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
 )
@@ -108,8 +109,8 @@ def _holder_cmdline(pid: int) -> str:
     argv = _read_proc_argv(pid)
     return " ".join(argv)[:120] if argv else "<cmdline unavailable>"
 
-# schema_read_probe_statements() cache (parses SCHEMA_SQL in an in-memory DB; once per process).
-_READ_PROBE_STATEMENTS: Optional[tuple] = None
+# The declared (table, columns) the read probes are built from (parses SCHEMA_SQL in an in-memory DB; once per process).
+_DECLARED_COLUMNS: Optional[tuple] = None
 
 # Trigram triggers need the trigram tokenizer (SQLite >= 3.34); without it _ensure_fts_schema
 # soft-fails that DDL and "all six present" is unsatisfiable, so a trigger's absence is
@@ -217,30 +218,30 @@ def _q(ident: str) -> str:
     return '"' + ident.replace('"', '""') + '"'
 
 
-def schema_read_probe_statements(home: Path) -> tuple:
+def schema_read_probe_statements(home: Path, optional: Optional[Mapping[str, frozenset[str]]] = None) -> tuple:
     """SELECT statements that fail iff a live store is behind SCHEMA_SQL. Read-only opens skip
     ``_reconcile_columns()`` (no DDL against another profile's live DB), so healing callers
     run these afterwards: a missing table/column raises at prepare time. Derived from
     SCHEMA_SQL (a hand-maintained list went stale within days). Columns are
     table-qualified: an unqualified double-quoted identifier that fails to resolve silently
-    degrades to a string literal (SQLite misfeature) and would pass on the stale store."""
-    global _READ_PROBE_STATEMENTS
-    if _READ_PROBE_STATEMENTS is None:
-        tables = _parse_schema_columns(SCHEMA_SQL, home)
-        _READ_PROBE_STATEMENTS = tuple(
-            "SELECT {} FROM {} LIMIT 0".format(", ".join(f"{_q(table)}.{_q(col)}" for col in cols), _q(table))
-            for table, cols in sorted(tables.items())
-        )
-    return _READ_PROBE_STATEMENTS
+    degrades to a string literal (SQLite misfeature) and would pass on the stale store.
+    ``optional`` columns are not probed."""
+    global _DECLARED_COLUMNS
+    if _DECLARED_COLUMNS is None:
+        _DECLARED_COLUMNS = tuple((table, tuple(cols)) for table, cols in sorted(_parse_schema_columns(SCHEMA_SQL, home).items()))
+    return tuple(
+        "SELECT {} FROM {} LIMIT 0".format(
+            ", ".join(f"{_q(table)}.{_q(col)}" for col in cols if col not in (optional or {}).get(table, ())), _q(table))
+        for table, cols in _DECLARED_COLUMNS)
 
 
 def declared_schema_drift(conn: sqlite3.Connection, home: Path) -> Optional[str]:
     """The read error naming a declared table or column ``conn``'s store lacks, or None. Any other read error
-    raises."""
+    raises. A missing ``READER_OPTIONAL_COLUMNS`` column is no drift: readers answer NULL for it."""
     from persistence.sqlite._state.repair import _schema_not_built
 
     try:
-        for statement in schema_read_probe_statements(home):
+        for statement in schema_read_probe_statements(home, READER_OPTIONAL_COLUMNS):
             conn.execute(statement).fetchone()
     except sqlite3.OperationalError as exc:
         if _schema_not_built(exc):
@@ -1059,20 +1060,11 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
 
 # ── _init_schema ───────────────────────────────────────────────────────
 
-def _init_schema(holder: StoreHolder):
+def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     """Create tables and FTS if missing, reconcile columns, run data migrations. Column
     additions are declarative via _reconcile_columns(), so reordered migrations can
     never skip a column; schema_version remains for data migrations only."""
-    # Startup-watchdog lease: on multi-GB files this is I/O-bound (near-zero CPU), which
-    # the watchdog's CPU fallback would misread as a parked deadlock.
-    # Declare a startup-watchdog progress lease before potentially long synchronous work: on multi-GB
-    # state.db files the reconciliation + version-gated data migrations below are legitimately slow and
-    # can be I/O-bound (near-zero CPU), which the watchdog's CPU fallback would misread as a parked
-    # deadlock (OOF-298 / PR #89750). Single lease is deliberate: this is the one pre-loop phase that
-    # can legitimately exceed the 300s default deadline (multi-GB DBs), and the lease is clamped to
-    # _MAX_LEASE_S=900. Honest worst case: a genuinely wedged DB init delays supervisor respawn by up to
-    # the lease duration. Per-chunk renewal would shrink that, but adds complexity to the migration
-    # loops for a rare failure mode.
+    # I/O-bound migrations need a single bounded startup lease (OOF-298 / PR #89750).
     report_startup_progress(600.0, phase="state_db_init_schema")
     from persistence.sqlite.conversation._store.legacy_refusal import (
         LEGACY_REFUSAL_REPAIR_DONE, advance_legacy_refusal_repair,
@@ -1102,6 +1094,7 @@ def _init_schema(holder: StoreHolder):
 
     # Indexes referencing reconciler-added columns must be created AFTER _reconcile_columns
     # (in SCHEMA_SQL the executescript would fail on legacy DBs).
+    create_state_meta_value_indexes(cursor)
     # Heal NULL ``active`` rows unconditionally on every startup. On real-world DBs the reconciler-added
     # ``active`` column can lack its NOT NULL DEFAULT 1 (older reconciler builds reconstructed the type
     # without the default — see #51646: PRAGMA shows (17,'active','INTEGER',0,None,0) in the wild), so
@@ -1133,8 +1126,10 @@ def _init_schema(holder: StoreHolder):
             cursor.execute("UPDATE messages SET active = 1 WHERE active IS NULL")
 
     fts5_available = _sqlite_supports_fts5(holder, cursor)
-    stale_row = cursor.execute("SELECT 1 FROM state_meta WHERE key = ? LIMIT 1", (FTS_STALE_KEY,)).fetchone()
-    holder._fts_stale = stale_row is not None
+    holder._fts_stale = _meta_row(cursor, FTS_STALE_KEY) is not None
+    if for_fts_repair and holder._fts_stale:
+        # A different writer detached the indexes since the repair opened this connection.
+        raise StoreContention("the store's own search index recovery is pending")
     if holder._fts_stale:
         # A prior process detached FTS after corruption; stay detached until a full rebuild.
         _drop_all_fts_triggers(holder, cursor)
@@ -1156,10 +1151,17 @@ def _init_schema(holder: StoreHolder):
              (LEGACY_REFUSAL_REPAIR_DONE, "1")],
         )
     else:
-        _run_data_migrations(holder, cursor, row[0], fts5_available)
+        _run_data_migrations(holder, cursor, row[0], fts5_available, for_fts_repair=for_fts_repair)
 
     _ensure_unique_title_index(holder, cursor)
-    if fts5_available:
+    if for_fts_repair:
+        # Only the admitted repair transaction may change FTS. A peer detaching
+        # triggers during migrations must not cause a synchronous startup rebuild.
+        if _meta_row(cursor, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        holder._fts_enabled = fts5_available
+        holder._trigram_available = fts5_available and _trigram_tokenizer_available(holder, cursor)
+    elif fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
     conn.commit()
@@ -1170,12 +1172,7 @@ def _init_schema(holder: StoreHolder):
 def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
     """Write ``fts_storage_version`` once the stored layout is exactly current and nothing is in flight.
 
-    The only open-time writer of the stamp, run after _init_fts so a fresh store is stamped on creation
-    and a realigned base index is stamped only when the trigram also matches. A definition this code does
-    not recognise (a newer release's) is never stamped down to this release's version. An interrupted
-    optimize (markers, trash, an empty external index against non-empty messages) keeps the stamp
-    unwritten so the resume offer stays alive. Reads before writing: a settled store never takes the write
-    lock here.
+    Skip unknown newer layouts and interrupted optimizations. Read first so a settled store takes no write lock.
     """
     if (
         holder._fts_stale
@@ -1207,7 +1204,8 @@ def _best_effort_backfill(version: int, *, stamps: bool, swallow: type[Exception
         logger.debug("v%d data migration skipped: %s", version, exc)
 
 
-def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool) -> None:
+def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_version: int, fts5_available: bool,
+                         *, for_fts_repair: bool = False) -> None:
     """Version-gated chain for DATA migrations only (row backfills); column additions never
     belong here. Advances schema_version at the end unless FTS5 is unavailable."""
     # Renew the lease: the chain can rewrite whole tables on large DBs.
@@ -1317,8 +1315,8 @@ def _run_data_migrations(holder: StoreHolder, cursor: sqlite3.Cursor, current_ve
     if current_version < 30 and fts5_available:
         # v29: cron sessions leave the trigram substring index (they stay in the word index);
         # v30: delegate-child transcripts too (FTS_TRIGRAM_EXCLUDED_SOURCES + _delegate_from).
-        # Rebuild once so rows indexed by older view/trigger definitions do not linger.
-        fts_migrations_complete = _migrate_trigram_cron_exclusion(holder, cursor)
+        # Repair installs the current view and claims its backfill atomically; never rebuild twice.
+        fts_migrations_complete = not for_fts_repair and _migrate_trigram_cron_exclusion(holder, cursor)
 
     # The FTS layout stamp is written by _stamp_settled_fts_layout after _init_fts, not here.
     # v23: FTS storage redesign (issues #22478, #43690, #55233). The v11 inline-mode FTS tables each
@@ -1751,15 +1749,17 @@ def _enter_fts_fail_open(
 # blocks for minutes, so the v23 migration renames the orphaned shadow tables
 # to fts_v22_trash_*; the worker empties them in chunks, then drops.
 _FTS_TRASH_PREFIX = "fts_v22_trash_"
+_TRASH_SHADOW = re.compile(r"(?:[0-9]+_)?messages_fts(?:_trigram|_cjk)?_(?:" + "|".join(_FTS5_SHADOW_SUFFIXES) + ")")
+
+
+def _fts_trash_tables(conn) -> list[str]:
+    """Only legacy shadows and timestamp-tagged repair shadows belong to teardown."""
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB ?", (_FTS_TRASH_PREFIX + "*",))
+    return [name for (name,) in rows if _TRASH_SHADOW.fullmatch(name[len(_FTS_TRASH_PREFIX):])]
 
 
 def _has_fts_trash(holder: StoreHolder, conn) -> bool:
-    """True when demoted v22 shadow tables are still awaiting teardown.
-    Caller must hold ``self._lock`` (or pass a migration-time cursor)."""
-    return bool(conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\' LIMIT 1",
-        (_FTS_TRASH_PREFIX.replace("_", "\\_") + "%",),
-    ).fetchone())
+    return bool(_fts_trash_tables(conn))
 
 
 _RETIRED_CJK_TRIGGERS = ("messages_fts_cjk_insert", "messages_fts_cjk_delete", "messages_fts_cjk_update")
@@ -1980,6 +1980,7 @@ def apply_declared_schema(cursor: sqlite3.Cursor, home: Path) -> None:
     _reconcile_columns(cursor, home)
     _execute_ddl_script_transactional(cursor, SCHEMA_SQL)
     _reconcile_columns(cursor, home)
+    create_state_meta_value_indexes(cursor)
 
 
 def reconcile_state_schema(conn: sqlite3.Connection, home: Path) -> None:

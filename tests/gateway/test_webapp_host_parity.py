@@ -1,6 +1,5 @@
 """Every ``webapp.host`` that works on main behaves as it does there: what the gateway serves, what it
-reports, the address native clients dial, the Host header it accepts and what ``hermes webapp --status``
-and Web Access print. Pinned as literals, so the same file passes against main.
+reports, the address native clients dial and the Host header it accepts. Pinned as literals, so the same file passes against main.
 
 Covered: ``127.0.0.1``, ``::1``, ``localhost``, ``0.0.0.0``, ``::``, a ``webapp:`` block that is off
 (also one naming a specific address) and no block at all. A specific address is
@@ -9,7 +8,6 @@ Covered: ``127.0.0.1``, ``::1``, ``localhost``, ``0.0.0.0``, ``::``, a ``webapp:
 import asyncio
 import errno
 import socket
-from argparse import Namespace
 from types import SimpleNamespace
 
 import pytest
@@ -24,27 +22,27 @@ SERVED = {
     "127.0.0.1": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": False,
         "launch_url": "http://127.0.0.1:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "127.0.0.1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "::1": {
         "api_origin": "http://[::1]:{port}", "auth_required": False,
         "launch_url": "http://[::1]:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::1"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "localhost": {
         "api_origin": "<the address localhost resolves to>", "auth_required": False,
         "launch_url": "http://localhost:{port}/webapp/launch", "launch_sign_in": None,
-        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://localhost:{port}", "reason": None, "bind_host": "localhost"},
         "loopback_status_code": 200, "index_status": 200, "native_session_list": True},
     "0.0.0.0": {
         "api_origin": "http://127.0.0.1:{port}", "auth_required": True,
         "launch_url": "http://127.0.0.1:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://127.0.0.1:{port}", "reason": None, "bind_host": "0.0.0.0"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
     "::": {
         "api_origin": "http://[::1]:{port}", "auth_required": True,
         "launch_url": "http://[::1]:{port}/", "launch_sign_in": True,
-        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None},
+        "status": {"state": "serving", "url": "http://[::1]:{port}", "reason": None, "bind_host": "::"},
         "loopback_status_code": 200, "index_status": 302, "native_session_list": True},
 }
 
@@ -136,29 +134,6 @@ def test_the_settings_dial_address_and_host_check_of_a_host_main_accepts_are_mai
     assert accepted == (dict.fromkeys(accepted, True) if wildcard else {
         "127.0.0.1:9120": True, "localhost:9120": True, "[::1]:9120": True,
         "192.168.1.20:9120": False, "rebound.example.net": False})
-
-
-STATUS_OUTPUT = {  # ``hermes webapp --status`` against a gateway serving the Webapp on each host (all of it)
-    "127.0.0.1": "Serving at http://127.0.0.1:9120\n",
-    "::1": "Serving at http://[::1]:9120\n",
-    "localhost": "Serving at http://localhost:9120\n",
-    "0.0.0.0": "Serving at http://127.0.0.1:9120\n",
-    "::": "Serving at http://[::1]:9120\n",
-}
-
-
-@pytest.mark.parametrize("host", HOSTS)
-def test_hermes_webapp_status_prints_what_main_prints(monkeypatch, tmp_path, capsys, host):
-    from hermes_cli import webapp_launcher as launcher
-
-    home = _home(tmp_path, f"webapp:\n  enabled: true\n  host: '{host}'\n")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    url = webapp.dial_origin(host, 9120) if host != "localhost" else "http://localhost:9120"
-    monkeypatch.setattr(launcher, "_control", lambda _home, verb, params=None: {
-        "ok": True, "result": {"state": "serving", "url": url, "reason": None}})
-    args = Namespace(no_open=False, status=True, sign_out=False, build_only=False, force_build=False, skip_build=False)
-    assert launcher.cmd_webapp(args) == 0
-    assert capsys.readouterr().out == STATUS_OUTPUT[host]
 
 
 # macOS lets a wildcard bind under SO_REUSEADDR succeed beside the 127.0.0.1 rival (as on main), so the

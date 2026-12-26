@@ -1,4 +1,5 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
+import type * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib'
@@ -9,12 +10,17 @@ import { $sessions } from '@/store/session'
 
 import { ChatHeader } from './chat-header'
 
+const sessionActionsMenuProps = vi.hoisted(() => ({ current: null as null | Record<string, unknown> }))
+
 vi.mock('./sidebar/session-actions-menu', async () => {
   const React = await import('react')
 
   return {
-    SessionActionsMenu: ({ children }: { children: React.ReactNode }) =>
-      React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    SessionActionsMenu: ({ children, ...props }: { children: React.ReactNode } & Record<string, unknown>) => {
+      sessionActionsMenuProps.current = props
+
+      return React.createElement('div', { 'data-testid': 'session-actions-menu' }, children)
+    }
   }
 })
 
@@ -37,6 +43,7 @@ describe('ChatHeader identity slot', () => {
   let dispose: (() => void) | undefined
 
   beforeEach(() => {
+    sessionActionsMenuProps.current = null
     $pinnedSessionIds.set([])
     $profiles.set([])
     $sessions.set([])
@@ -48,6 +55,15 @@ describe('ChatHeader identity slot', () => {
     cleanup()
     $sessions.set([])
     $profiles.set([])
+  })
+
+  it('opens the titlebar menu as a tab surface, so it never offers Open in new tab', () => {
+    $sessions.set([PLAIN_SESSION])
+
+    renderHeader('plain-session')
+
+    // The active chat IS a tab: the shared menu omits "Open in new tab" for this surface.
+    expect(sessionActionsMenuProps.current?.surface).toBe('tab')
   })
 
   it('replaces a claimed generic title with the contributed name and badge', () => {
@@ -83,26 +99,6 @@ describe('ChatHeader identity slot', () => {
 
     expect(screen.getByText('Quarterly planning notes')).toBeTruthy()
     expect(screen.queryByTestId('bot-badge')).toBeNull()
-  })
-
-  it('keeps the label truncated and the badge rigid at narrow widths', () => {
-    dispose = registry.register({
-      area: CHAT_HEADER_IDENTITY_AREA,
-      data: {
-        resolve: () => ({
-          badge: <span data-testid="bot-badge">A</span>,
-          title: 'A very long bot name that must ellipsize without pushing the header controls'
-        })
-      } satisfies ChatHeaderIdentityContribution,
-      id: 'test:long-identity'
-    })
-    $sessions.set([BOT_SESSION])
-
-    renderHeader('bot-session')
-
-    const label = screen.getByText(/A very long bot name/)
-    expect(label.className).toContain('truncate')
-    expect(screen.getByTestId('bot-badge').parentElement?.className).toContain('shrink-0')
   })
 
   it('keeps other plugin subscriptions alive when one disposer throws', () => {

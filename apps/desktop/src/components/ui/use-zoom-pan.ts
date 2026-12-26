@@ -31,11 +31,23 @@ export const FIT_MIN_SCALE = 0.05
 // rather than a pan. Lets consumers (e.g. an image lightbox) close on a clean
 // click while still panning after a real drag.
 const DRAG_THRESHOLD = 4
+// Horizontal two-finger travel (px) that counts as one swipe, and the quiet
+// time that ends a swipe gesture so a single flick steps exactly once.
+const SWIPE_DISTANCE = 80
+const SWIPE_IDLE_MS = 250
+
+// One trackpad gesture, shared by every viewer: a swipe that steps to the next
+// image lands on a NEW viewer (its own hook instance) while the same gesture
+// keeps sending wheel events. Per-instance state would forget it already
+// stepped and skip another image every 80px.
+const swipeGesture: { dx: number; fired: boolean; timer: null | number } = { dx: 0, fired: false, timer: null }
 
 interface UseZoomPanOptions {
   enabled?: boolean
   maxScale?: number
   minScale?: number
+  /** A horizontal two-finger swipe: `1` = toward the next item, `-1` = previous. */
+  onSwipe?: (direction: -1 | 1) => void
 }
 
 /**
@@ -53,7 +65,7 @@ interface UseZoomPanOptions {
  * click, so callers can gate click-to-dismiss on it.
  */
 export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoomPanOptions = {}) {
-  const { enabled = true, minScale = MIN_SCALE, maxScale = MAX_SCALE } = options
+  const { enabled = true, minScale = MIN_SCALE, maxScale = MAX_SCALE, onSwipe } = options
   const clamp = useCallback((scale: number) => Math.min(maxScale, Math.max(minScale, scale)), [minScale, maxScale])
 
   const ref = useRef<T>(null)
@@ -160,21 +172,43 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     fit()
   }, [fit])
 
+  // The toolbar buttons zoom about the stage centre, which is zoomAt's origin
+  // (0, 0). Passing the half-size here zoomed about the bottom-right corner,
+  // so every press slid the content down and to the right.
   const zoomIn = useCallback(() => {
     fittedRef.current = false
-
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    zoomAt(BUTTON_STEP)
   }, [zoomAt])
 
   const zoomOut = useCallback(() => {
     fittedRef.current = false
-
-    const node = ref.current
-    const rect = node?.getBoundingClientRect()
-    zoomAt(1 / BUTTON_STEP, rect ? rect.width / 2 : 0, rect ? rect.height / 2 : 0)
+    zoomAt(1 / BUTTON_STEP)
   }, [zoomAt])
+
+  // A horizontal two-finger swipe (trackpad) is navigation, not zoom: it
+  // steps once per gesture when the caller listens, and otherwise does nothing.
+  const onHorizontalWheel = useCallback((deltaX: number) => {
+    const state = swipeGesture
+
+    if (state.timer !== null) {
+      window.clearTimeout(state.timer)
+    }
+
+    state.timer = window.setTimeout(() => {
+      Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
+    }, SWIPE_IDLE_MS)
+
+    if (state.fired || !onSwipe) {
+      return
+    }
+
+    state.dx += deltaX
+
+    if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
+      state.fired = true
+      onSwipe(state.dx > 0 ? 1 : -1)
+    }
+  }, [onSwipe])
 
   // Native, non-passive wheel so we can preventDefault page scroll. Attached to
   // the surface node (ref) only while the viewer is enabled, so it never
@@ -197,6 +231,13 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
         return
       }
 
+      // A pinch arrives as a ctrl+wheel and always zooms; a sideways scroll is a swipe.
+      if (!event.ctrlKey && Math.abs(event.deltaX) > Math.abs(event.deltaY)) {
+        onHorizontalWheel(event.deltaX)
+
+        return
+      }
+
       fittedRef.current = false
 
       const rect = node.getBoundingClientRect()
@@ -209,7 +250,7 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
     node.addEventListener('wheel', onWheel, { passive: false })
 
     return () => node.removeEventListener('wheel', onWheel)
-  }, [enabled, node, reset, zoomAt])
+  }, [enabled, node, onHorizontalWheel, reset, zoomAt])
 
   const endPan = useCallback(() => {
     drag.current = null

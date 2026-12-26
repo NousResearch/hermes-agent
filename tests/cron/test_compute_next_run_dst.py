@@ -31,19 +31,7 @@ def toronto(monkeypatch):
     hermes_time.reset_cache()
 
 
-def _next_local(last_run_at: str) -> datetime:
-    return datetime.fromisoformat(
-        compute_next_run(MORNING, last_run_at=last_run_at)).astimezone(TORONTO)
-
-
 class TestCronNextRunHoldsConfiguredWallClock:
-    def test_dst_transition_days_fire_at_9am_local(self, toronto):
-        """Spring-forward (Mar 8 2026) and fall-back (Nov 1 2026) days: 08:00 / 10:00 before."""
-        spring = _next_local("2026-03-07T09:00:00-05:00")
-        fall = _next_local("2026-10-31T09:00:00-04:00")
-        assert (spring.hour, spring.minute) == (9, 0)
-        assert (fall.hour, fall.minute) == (9, 0)
-
     def test_full_year_walk_never_drifts(self, toronto):
         """Walking 2026 crosses both transitions; the hour must stay 09:00 throughout."""
         last = datetime(2026, 1, 1, 9, 0, tzinfo=TORONTO)

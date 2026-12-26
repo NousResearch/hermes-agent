@@ -1,6 +1,8 @@
 import type { DesktopAgentRoster, DesktopConnectionKind, DesktopRegistryConnection } from '@/global'
 import { sortConnectionsForDisplay } from '@/lib/connection-display'
+import { agentDisplayName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { sortByProfileOrder } from '@/lib/profile-order'
+import { machineReachable, type MachineRowFacts } from '@/store/machine-status'
 
 // Pure grouping for the fleet profile rail: which gateways sit "at rest"
 // beside the active one, and which agents each of them carries. Kept free of
@@ -33,6 +35,17 @@ export interface FleetGroup {
 
 export const DEFAULT_PROFILE = 'default'
 
+/** The agent's name on its machine: an untitled default reads as a real machine name ("Spark"),
+ *  else "Hermes", and named profiles keep their profile id. */
+export function fleetAgentName(agent: FleetAgent): string {
+  return agentDisplayName(agent.profile, agent.connectionLabel)
+}
+
+/** The name with its machine, unless the name already IS the machine ("Spark" on Spark). */
+export function fleetAgentLabel(agent: FleetAgent): string {
+  return qualifiedAgentLabel(fleetAgentName(agent), agent.connectionLabel)
+}
+
 export function fleetRouteKey(connectionId: string, profile: string): string {
   return `${connectionId}::${profile}`
 }
@@ -53,12 +66,15 @@ export function buildRestGroups({
   activeConnectionId,
   connections,
   order = [],
-  roster
+  roster,
+  rowFacts
 }: {
   activeConnectionId: null | string
   connections: readonly DesktopRegistryConnection[]
   order?: readonly string[]
   roster: DesktopAgentRoster | null
+  /** Each gateway's row facts (`useMachineRowFactsOf`): its socket says whether it is reachable. */
+  rowFacts?: (connectionId: string) => MachineRowFacts
 }): FleetGroup[] {
   const groups: FleetGroup[] = []
 
@@ -95,7 +111,7 @@ export function buildRestGroups({
       connectionId: connection.id,
       kind: connection.kind,
       label: connection.label,
-      reachable: source?.reachable ?? true,
+      reachable: machineReachable(connection.id, roster, rowFacts?.(connection.id)),
       ...(source?.error && source.error !== 'connect-on-demand' ? { error: source.error } : {}),
       ...(source?.needsSignIn ? { needsSignIn: true } : {}),
       defaultAgent: toAgent(DEFAULT_PROFILE, defaultRow?.handle),

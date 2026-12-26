@@ -16,6 +16,8 @@ import type { AgentSettingsOwner } from './data'
 import { agentMachine } from './landing'
 
 interface NewAgentButtonProps {
+  /** The button's own wording; the Agents directory says "Create agent", other surfaces keep New agent. */
+  label?: string
   owner?: AgentSettingsOwner
   /** The Agents panel draws it as a 40px sidebar row (895:9447), not a 36px page button. */
   row?: boolean
@@ -30,8 +32,9 @@ export const newAgentTarget = (owner?: AgentSettingsOwner) => ({
   }
 })
 
-export function NewAgentButton({ owner, row = false }: NewAgentButtonProps) {
+export function NewAgentButton({ label, owner, row = false }: NewAgentButtonProps) {
   const { t } = useI18n()
+  const text = label ?? t.profiles.newProfile
   const { open: openDialog, dialogs } = useAgentDialogs()
   const [host] = useState(() => Symbol('new-agent'))
   const request = useStore($newAgentRequest)
@@ -61,7 +64,7 @@ export function NewAgentButton({ owner, row = false }: NewAgentButtonProps) {
         variant="secondary"
       >
         <Codicon name="add" />
-        {row ? <span className="new-agent-row-label">{t.profiles.newProfile}</span> : t.profiles.newProfile}
+        {row ? <span className="new-agent-row-label">{text}</span> : text}
         {row && shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} size="sm" />}
       </Button>
       {dialogs}

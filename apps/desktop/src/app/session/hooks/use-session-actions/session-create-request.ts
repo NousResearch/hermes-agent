@@ -1,4 +1,6 @@
-import { requestGatewayForAgent } from '@/store/gateway'
+import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -13,7 +15,9 @@ import {
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
-  getComposerModelSelection
+  composerScopeForOwner,
+  getComposerModelSelection,
+  getComposerSelectionScope
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -30,7 +34,16 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Delete a field once no supported backend predates it. */
 const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
 
-export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number]
+export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'reasoning_effort'
+
+// The main pane's sticky effort may belong to another model. Let the gateway
+// decide eligibility (including the account catalog and profile default), and
+// only fall back on a definite pre-admission refusal of that override.
+function refusedPersistent(params: Record<string, unknown>, error: unknown): boolean {
+  const data = (error as { data?: { reason?: unknown; field?: unknown } } | null)?.data
+
+  return params.reasoning_effort === 'persistent' && data?.reason === 'invalid_params' && data.field === 'reasoning'
+}
 
 function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
   const message = error instanceof Error ? error.message : String(error)
@@ -109,7 +122,7 @@ export async function createGatewaySession(
     try {
       return await send(requestParams)
     } catch (error) {
-      const field = rejectedField(requestParams, error)
+      const field = refusedPersistent(requestParams, error) ? 'reasoning_effort' : rejectedField(requestParams, error)
 
       if (!field) {
         throw error
@@ -118,11 +131,36 @@ export async function createGatewaySession(
       options?.onFieldDropped?.(field)
       const { [field]: _dropped, ...compatible } = requestParams
 
+      if (field === 'reasoning_effort') {
+        // Omitting effort can inherit global Persistent, which clamps to Max
+        // on some routes. Older gateways don't report a per-model choice.
+        const choice = (error as { data?: { model_reasoning_effort?: unknown } }).data?.model_reasoning_effort
+        compatible.reasoning_effort = REASONING_EFFORT_VALUES.find(level => level !== 'persistent' && level === choice)
+          ?? DEFAULT_REASONING_EFFORT
+      }
       return create(compatible)
     }
   }
 
   return create(params)
+}
+
+// Snapshot the destination owner's saved composer pick before Send awaits
+// gateway activation (or when a multiplexed profile rides the primary socket).
+function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+  if (!capturedRoute) {
+    return getComposerModelSelection()
+  }
+
+  const targetProfile = normalizeProfileKey(capturedRoute.profile)
+  const targetScope = composerScopeForOwner(capturedRoute.connectionId, targetProfile)
+  const activeScope = getComposerSelectionScope()
+  const activeMatchesTarget =
+    capturedRoute.connectionId === activeGatewayConnectionId() &&
+    targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
+    (activeScope === '' || activeScope === targetScope)
+
+  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -152,7 +190,7 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const picked = getComposerModelSelection()
+  const picked = composerPickForCreate(capturedRoute)
   const isManualSelection = picked.source === 'manual'
 
   const selection = {

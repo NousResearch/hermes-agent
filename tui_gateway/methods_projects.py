@@ -63,6 +63,23 @@ def _pick(params: dict, *keys: str) -> dict:
     return {k: params.get(k) for k in keys}
 
 
+def _validated_agents(params: dict):
+    """The optional ``agents`` list, normalized/validated against live profiles."""
+    raw = params.get("agents")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("agents must be a list of profile names")
+    from hermes_cli import profiles
+    names = []
+    for agent in raw:
+        name = profiles.normalize_profile_name(agent)
+        if name != "default" and not profiles.profile_exists(name):
+            raise ValueError(f"unknown agent: {name}")
+        names.append(name)
+    return names
+
+
 def _register_project_mutator(suffix: str, fn_name: str, takes_path: bool, kwargs_of) -> None:
     """``projects.<suffix>``: resolve ``params['id']`` (5062 when missing), call
     ``pdb.<fn_name>(conn, id[, path], **kwargs_of(params))``, answer with the refreshed project."""
@@ -98,6 +115,7 @@ def _(rid, params, pdb, conn) -> dict:
 def _(rid, params, pdb, conn) -> dict:
     pid = pdb.create_project(
         conn, name=str(params.get("name") or ""), folders=params.get("folders") or [],
+        agents=_validated_agents(params),
         **_pick(params, "slug", "primary_path", "description", "icon", "color", "board_slug"))
     if params.get("use"):
         pdb.set_active(conn, pid)
@@ -105,6 +123,13 @@ def _(rid, params, pdb, conn) -> dict:
     record_feature_used("projects")
     proj = pdb.get_project(conn, pid)
     return _ok(rid, {"project": proj.to_dict() if proj else None})
+
+
+@_projects_method("projects.set_agents")
+def _(rid, params, pdb, conn) -> dict:
+    proj = _require_project(pdb, conn, params)
+    updated = pdb.set_project_agents(conn, proj.id, _validated_agents(params) or [])
+    return _ok(rid, {"project": updated.to_dict()})  # ty: ignore[unresolved-reference]
 
 
 @_projects_method("projects.archive")
@@ -361,9 +386,10 @@ def _discover_repos_payload(
 # apps/desktop/src/lib/session-source.ts: dropping a source the desktop does not render under
 # Messaging would hide its rows from the sidebar entirely.
 _MESSAGING_SESSION_SOURCES = (
-    "telegram", "discord", "slack", "mattermost", "matrix", "signal", "whatsapp", "bluebubbles",
-    "photon", "homeassistant", "email", "sms", "webhook", "api_server", "weixin", "wecom", "qqbot",
-    "yuanbao", "dingtalk", "feishu",
+    "telegram", "discord", "slack", "teams", "mattermost", "matrix", "signal", "whatsapp",
+    "whatsapp_cloud", "bluebubbles", "photon", "homeassistant", "email", "sms", "irc", "line",
+    "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
+    "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
 _PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
 
@@ -376,7 +402,9 @@ def _project_tree_row(entry) -> dict:
         "id": s.session_id, "_lineage_root_id": entry.lineage_root_id,
         "_lineage_ids": list(entry.lineage_ids) or None,
         "parent_session_id": s.parent_session_id, "_reset_from": s.reset_from, "_branched_from": s.branched_from,
-        "title": s.title, "preview": entry.preview,
+        **({"fork_after_row_id": s.fork_after_row_id} if s.fork_after_row_id is not None else {}),
+        **({"first_branch_message": entry.first_branch_message} if entry.first_branch_message else {}),
+        "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,

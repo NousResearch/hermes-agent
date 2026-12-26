@@ -9,6 +9,34 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 // keeps a slow poll because a push can be lost.
 const request = vi.hoisted(() => vi.fn())
 const listeners = vi.hoisted(() => new Map<string, Set<(event: Record<string, unknown>) => void>>())
+// The room's dictation runs the composer's recorder; the mic and the transcription are faked.
+const mic = vi.hoisted(() => ({ gate: Promise.resolve(), owner: null as unknown, recording: false, transcript: 'hello from the mic' }))
+
+vi.mock('@/app/chat/composer/hooks/use-mic-recorder', () => ({
+  useMicRecorder: () => ({
+    handle: {
+      cancel: () => { mic.recording = false },
+      start: async () => { mic.recording = true },
+      stop: async () => {
+        mic.recording = false
+
+        return { audio: new Blob(['x'], { type: 'audio/webm' }) }
+      }
+    },
+    levelStore: { get: () => 0, listen: () => () => {}, subscribe: () => () => {} },
+    recording: mic.recording
+  })
+}))
+vi.mock('@/app/chat/composer/transcribe-voice-clip', () => ({
+  transcribeVoiceClip: async (_audio: Blob, owner: unknown) => {
+    mic.owner = owner
+    await mic.gate
+
+    return mic.transcript
+  }
+}))
+vi.mock('@/lib/stt-lease', () => ({ VOICE_INPUT_LEASE: 'voice', syncSttLease: async () => true }))
+
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
   const gateway = createGroupGateway()
@@ -365,6 +393,366 @@ it('re-enables the room controls after an action even while pushes keep the room
   const during = reads
   storm = false
   expect(during).toBeGreaterThan(0)
+})
+
+it('stops a running room on Escape from its composer, as a normal chat stops its turn, and leaves Escape to the @mention list, an IME composition and other fields (#166715)', async () => {
+  const room = { log: [message(1)], changeEvents: true }
+  serveRoom(room)
+  const serve = request.getMockImplementation()!
+  const stops: unknown[] = []
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.state') {
+      return { ...(await serve(...args)) as object, driver_status: { working: true, member_activity: [] } }
+    }
+
+    if (args[1] === 'groups.stop') {
+      stops.push(args[2])
+
+      return { cancelled: 1 }
+    }
+
+    return serve(...args)
+  })
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m1')
+  await screen.findByRole('button', { name: 'Stop the group' })
+  const composer = screen.getByRole('textbox')
+
+  // A handler that already used the key (the @mention list closing) keeps it.
+  composer.addEventListener('keydown', event => event.preventDefault(), { once: true })
+  fireEvent.keyDown(composer, { key: 'Escape' })
+  // An IME composition owns Escape (it cancels the candidate), by either browser signal.
+  fireEvent.keyDown(composer, { key: 'Escape', isComposing: true })
+  fireEvent.keyDown(composer, { key: 'Escape', keyCode: 229 })
+  // Another text field in the room (an inline rename box) keeps it too.
+  const field = window.document.createElement('input')
+  window.document.querySelector('[data-room-surface]')!.append(field)
+  fireEvent.keyDown(field, { key: 'Escape' })
+  field.remove()
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(stops).toHaveLength(0)
+
+  fireEvent.keyDown(composer, { key: 'Escape' })
+  await waitFor(() => expect(stops).toHaveLength(1))
+})
+
+it('takes the active-composer key when its transcript is clicked, so Escape stops the room and not a busy chat beside it', async () => {
+  const { useComposerEscCancel } = await import('@/app/chat/composer/hooks/use-composer-esc-cancel')
+  const { getActiveComposer, markActiveComposer, requestComposerFocus } = await import('@/app/chat/composer/focus')
+  const { $floatingComposerOwner } = await import('@/app/chat/composer/floating-state')
+  const room = { log: [message(1)], changeEvents: true }
+  serveRoom(room)
+  const serve = request.getMockImplementation()!
+  const stops: unknown[] = []
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.state') {
+      return { ...(await serve(...args)) as object, driver_status: { working: true, member_activity: [] } }
+    }
+
+    if (args[1] === 'groups.stop') {
+      stops.push(args[2])
+
+      return { cancelled: 1 }
+    }
+
+    return serve(...args)
+  })
+  const chatCancel = vi.fn()
+
+  // The busy normal chat beside the room in a split: the one the user last typed in, and the
+  // floating composer's owner, which wins every lookup unless a live claim outranks it.
+  function BusyChat() {
+    useComposerEscCancel({ awaitingInput: false, busy: true, onCancel: chatCancel, target: 'main' })
+
+    return <div data-testid="busy-chat" />
+  }
+
+  markActiveComposer('main')
+  $floatingComposerOwner.set({ groupId: 'chat-group', id: 'chat-surface', target: 'main' })
+
+  try {
+    render(<><BusyChat /><CanonicalGroupWorkspace binding={binding} /></>)
+    await screen.findByText('m1')
+    await screen.findByRole('button', { name: 'Stop the group' })
+
+    fireEvent.pointerDown(screen.getByRole('log'))
+    fireEvent.keyDown(window.document.body, { key: 'Escape' })
+
+    await waitFor(() => expect(stops).toHaveLength(1))
+    expect(chatCancel).not.toHaveBeenCalled()
+
+    // Type-to-focus follows the key into the room's composer, the character included.
+    act(() => requestComposerFocus('active', { typeChar: 'h' }))
+    const composer = screen.getByRole('textbox') as HTMLTextAreaElement
+    await waitFor(() => expect(composer.value).toBe('h'))
+
+    // Clicking the chat hands the key back, and its Escape is the chat's again.
+    fireEvent.pointerDown(screen.getByTestId('busy-chat'))
+    expect(getActiveComposer('focus')).toBe('main')
+    act(() => composer.blur())
+    fireEvent.keyDown(window.document.body, { key: 'Escape' })
+    expect(chatCancel).toHaveBeenCalledTimes(1)
+    expect(stops).toHaveLength(1)
+  } finally {
+    $floatingComposerOwner.set(null)
+  }
+})
+
+// Escape beside a busy chat: the chat's real Escape-to-stop hook next to a running room.
+async function runningRoomBesideBusyChat() {
+  const { useComposerEscCancel } = await import('@/app/chat/composer/hooks/use-composer-esc-cancel')
+  const focus = await import('@/app/chat/composer/focus')
+  const { $floatingComposerOwner } = await import('@/app/chat/composer/floating-state')
+  serveRoom({ log: [message(1)], changeEvents: true })
+  const serve = request.getMockImplementation()!
+  const stops: unknown[] = []
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.state') {
+      return { ...(await serve(...args)) as object, driver_status: { working: true, member_activity: [] } }
+    }
+
+    if (args[1] === 'groups.stop') {
+      stops.push(args[2])
+
+      return { cancelled: 1 }
+    }
+
+    return serve(...args)
+  })
+  const chatCancel = vi.fn()
+  const focusedTargets: string[] = []
+  const offFocus = focus.onComposerFocusRequest(detail => focusedTargets.push(detail.target))
+
+  function BusyChat() {
+    useComposerEscCancel({ awaitingInput: false, busy: true, onCancel: chatCancel, target: 'main' })
+
+    return null
+  }
+
+  function Split({ room = true, hidden = false }: { hidden?: boolean; room?: boolean }) {
+    return <><BusyChat />{room && <div data-pane-hidden={hidden ? '' : undefined}><CanonicalGroupWorkspace binding={binding} /></div>}</>
+  }
+
+  focus.markActiveComposer('main')
+  $floatingComposerOwner.set({ groupId: 'chat-group', id: 'chat-surface', target: 'main' })
+  const view = render(<Split />)
+  await screen.findByText('m1')
+  await screen.findByRole('button', { name: 'Stop the group' })
+
+  return {
+    Split,
+    chatCancel,
+    focus,
+    focusedTargets,
+    restore: () => {
+      offFocus()
+      $floatingComposerOwner.set(null)
+    },
+    stops,
+    view
+  }
+}
+
+it('keeps the active-composer key in the room while a dialog opens and closes over it', async () => {
+  const { chatCancel, restore, stops } = await runningRoomBesideBusyChat()
+
+  try {
+    fireEvent.pointerDown(screen.getByRole('log'))
+
+    // A portaled dialog (the palette, a menu, a confirm) opens over the room, takes focus, closes.
+    const dialog = window.document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const button = window.document.createElement('button')
+    dialog.append(button)
+    window.document.body.append(dialog)
+    fireEvent.pointerDown(button)
+    act(() => button.focus())
+    act(() => dialog.remove())
+
+    fireEvent.keyDown(window.document.body, { key: 'Escape' })
+    await waitFor(() => expect(stops).toHaveLength(1))
+    expect(chatCancel).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
+})
+
+it('gives Escape and focus back to the chat once the room that claimed them is unmounted or hidden', async () => {
+  const { Split, chatCancel, focus, focusedTargets, restore, stops, view } = await runningRoomBesideBusyChat()
+
+  try {
+    for (const gone of [{ room: false }, { hidden: true }]) {
+      view.rerender(<Split />)
+      await screen.findByRole('log')
+      fireEvent.pointerDown(screen.getByRole('log'))
+      view.rerender(<Split {...gone} />)
+      focusedTargets.length = 0
+
+      fireEvent.keyDown(window.document.body, { key: 'Escape' })
+      act(() => focus.requestComposerFocus('active', { typeChar: 'x' }))
+
+      expect(focusedTargets).toEqual(['main'])
+    }
+
+    expect(chatCancel).toHaveBeenCalledTimes(2)
+    expect(stops).toHaveLength(0)
+  } finally {
+    restore()
+  }
+})
+
+// A running room beside a busy normal chat that holds the key and owns the floating composer.
+async function splitWithBusyChat() {
+  const focus = await import('@/app/chat/composer/focus')
+  const { $floatingComposerOwner } = await import('@/app/chat/composer/floating-state')
+  serveRoom({ log: [message(1)], changeEvents: true })
+  const chat = { dictation: vi.fn(), voice: vi.fn() }
+  const offs = [
+    focus.onComposerDictationRequest(target => target === 'main' && chat.dictation()),
+    focus.onComposerVoiceToggleRequest(target => target === 'main' && chat.voice())
+  ]
+  focus.markActiveComposer('main')
+  $floatingComposerOwner.set({ groupId: 'chat-group', id: 'chat-surface', target: 'main' })
+  render(<><div data-testid="busy-chat"><input aria-label="Chat input" /></div><CanonicalGroupWorkspace binding={binding} /></>)
+  await screen.findByText('m1')
+  const composer = screen.getByRole('textbox', { name: 'Group message' }) as HTMLTextAreaElement
+  fireEvent.pointerDown(screen.getByRole('log'))
+
+  return {
+    chat,
+    composer,
+    focus,
+    restore: () => {
+      offs.forEach(off => off())
+      $floatingComposerOwner.set(null)
+    }
+  }
+}
+
+it('puts the dictation key\'s transcript in the room\'s composer while the room holds the active composer', async () => {
+  const { chat, composer, focus, restore } = await splitWithBusyChat()
+
+  try {
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    act(() => focus.requestComposerDictation())
+
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    expect(chat.dictation).not.toHaveBeenCalled()
+    // Transcribed on the room's own connection and profile, not the window's.
+    expect(mic.owner).toEqual({ connectionId: 'local', profile: 'team' })
+  } finally {
+    restore()
+  }
+})
+
+it('keeps a transcript that settles while a send is in flight and puts it in the draft once the send is done', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  const serve = request.getMockImplementation()!
+  let finishSend = () => {}
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.send') {
+      const { event_id } = args[2] as { event_id: string }
+
+      return new Promise(resolve => { finishSend = () => resolve({ accepted: true, client_event_id: event_id }) })
+    }
+
+    return serve(...args)
+  })
+
+  try {
+    await waitFor(() => expect(composer.disabled).toBe(false))
+    fireEvent.change(composer, { target: { value: 'first message' } })
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.send')).toBe(true))
+
+    // The take ends while the Send waits on the gateway: its words must not ride into that draft,
+    // and neither may a type-to-focus key (the keyboard handler already took it).
+    act(() => focus.requestComposerDictation())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel dictation' })).toBeNull())
+    act(() => focus.requestComposerFocus('active', { typeChar: 'P' }))
+    expect(composer.value).toBe('first message')
+
+    act(() => finishSend())
+    await waitFor(() => expect(composer.value).toBe('P hello from the mic'))
+  } finally {
+    restore()
+  }
+})
+
+it('lands a transcript that settles after the user moved into the chat without taking focus back', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  let transcribed = () => {}
+  mic.gate = new Promise<void>(resolve => { transcribed = resolve })
+
+  try {
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    act(() => focus.requestComposerDictation())
+
+    // While it transcribes, the user clicks into the chat beside the room and starts typing there.
+    const chatInput = screen.getByRole('textbox', { name: 'Chat input' })
+    fireEvent.pointerDown(chatInput)
+    act(() => chatInput.focus())
+    await act(async () => transcribed())
+
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(window.document.activeElement).toBe(chatInput)
+  } finally {
+    mic.gate = Promise.resolve()
+    restore()
+  }
+})
+
+it('lands a transcript that settles while a menu is open over the room without taking focus from the menu', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  let transcribed = () => {}
+  mic.gate = new Promise<void>(resolve => { transcribed = resolve })
+  const menu = window.document.createElement('div')
+  menu.setAttribute('role', 'menu')
+  const item = window.document.createElement('button')
+  menu.append(item)
+
+  try {
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    act(() => focus.requestComposerDictation())
+
+    // While it transcribes, a menu opens over the room and takes focus; the room keeps the key.
+    window.document.body.append(menu)
+    fireEvent.pointerDown(item)
+    act(() => item.focus())
+    await act(async () => transcribed())
+
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(window.document.activeElement).toBe(item)
+  } finally {
+    menu.remove()
+    mic.gate = Promise.resolve()
+    restore()
+  }
+})
+
+it('lets a plugin insert into the room\'s composer while the room holds the active composer, and sends what it cannot take to the chat', async () => {
+  const { composerHost } = await import('@/sdk/composer')
+  const { chat, composer, focus, restore } = await splitWithBusyChat()
+
+  try {
+    fireEvent.change(composer, { target: { value: 'draft' } })
+    await expect(composerHost.insertText(null, 'from a plugin', { mode: 'inline' })).resolves.toBe(true)
+    await waitFor(() => expect(composer.value).toBe('draft from a plugin'))
+    await expect(composerHost.getDraft(null)).resolves.toBe('draft from a plugin')
+
+    // A voice conversation is not the room's: the key goes on to the chat, as with no room.
+    act(() => focus.requestVoiceToggle())
+    await waitFor(() => expect(chat.voice).toHaveBeenCalledTimes(1))
+  } finally {
+    restore()
+  }
 })
 
 // A socket tags its events with its registry connection; a legacy primary (no resolved connectionId) tags none.

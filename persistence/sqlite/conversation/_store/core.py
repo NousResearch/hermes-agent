@@ -150,7 +150,7 @@ def _session_row_dict(row: sqlite3.Row) -> dict[str, Any]:
     # (which strip that heavy field) can still tell a reset sibling from
     # a genuine fork. Keep this a local helper: tests sometimes replace
     # the SessionDB name with a factory lambda.
-    if not (data.get("_reset_from") and data.get("_branched_from")):
+    if not (data.get("_reset_from") and data.get("_branched_from") and data.get("fork_after_row_id") is not None):
         raw = data.get("model_config")
         cfg = None
         if isinstance(raw, str) and raw:
@@ -169,8 +169,11 @@ def _session_row_dict(row: sqlite3.Row) -> dict[str, Any]:
                 value = cfg.get("_branched_from")
                 if isinstance(value, str) and value.strip():
                     data["_branched_from"] = value.strip()
+            if data.get("fork_after_row_id") is None:
+                fork_id = cfg.get("_fork_after_row_id")
+                if isinstance(fork_id, int) and not isinstance(fork_id, bool) and fork_id >= 0:
+                    data["fork_after_row_id"] = fork_id
     return data
-
 
 MAX_TITLE_LENGTH = 100
 

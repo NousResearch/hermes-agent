@@ -49,3 +49,43 @@ def _find_duplicate_replayed_user_message(messages: list[dict[str, Any]],
         elif prev.get("role") == "assistant" and (prev.get("content") or prev.get("tool_calls")):
             return None
     return None
+
+
+class ReplayUserIndex:
+    """One lineage read: exact rotation clones span replies, adjacent duplicates do not."""
+
+    def __init__(self):
+        self.exact: dict[tuple[Any, str], dict[str, Any]] = {}
+        self.recent: set[str] = set()
+
+    def skip(self, messages: list[dict[str, Any]], msg: dict[str, Any]) -> bool:
+        if msg.get("role") != "user":
+            if msg.get("role") == "assistant" and (msg.get("content") or msg.get("tool_calls")):
+                self.recent.clear()
+            return False
+
+        content, _ = _canonical_replayed_user_content(msg)
+        key = _exact_replayed_user_clone_key(msg.get("timestamp"), content)
+        previous = self.exact.get(key) if key is not None else None
+        if previous is not None:
+            for i, candidate in enumerate(messages):
+                if candidate is previous:
+                    messages.pop(i)
+                    break
+            else:
+                previous = None  # a carrier already displaced this row
+
+        # Only rule out impossible matches. Hits and structured content retain
+        # the backward scan's equality, ordering and carrier preference rules.
+        if previous is None and (not isinstance(content, str) or content in self.recent):
+            duplicate = _find_duplicate_replayed_user_message(messages, msg)
+            if duplicate is not None:
+                index, prefer_current = duplicate
+                if not prefer_current:
+                    return True
+                messages.pop(index)
+        if isinstance(content, str):
+            self.recent.add(content)
+        if key is not None:
+            self.exact[key] = msg
+        return False

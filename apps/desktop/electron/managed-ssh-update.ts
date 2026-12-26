@@ -14,6 +14,8 @@
  * by main.ts.
  */
 
+import { rerunFinishesFollowup } from '../../shared/src/update-debt'
+
 import { expandRemotePath, shq } from './remote-lifecycle'
 import { REMOTE_MARKER_JUDGE_PY } from './remote-update-marker-programs'
 import { encodedPowerShell, powerShellCommand, psLiteral } from './windows-remote-lifecycle'
@@ -514,6 +516,7 @@ function managedUpdateMessage(
   const followups = receipt?.followups ?? []
   const userAction = receipt?.userAction
   const owed = [...followups, ...(userAction ? [userAction] : [])]
+  const rerunnable = followups.filter(step => rerunFinishesFollowup(step.step))
 
   const status =
     outcome === 'updated'
@@ -534,9 +537,10 @@ function managedUpdateMessage(
     ].join('; ') +
     '.' +
     // Only follow-ups are finished by a rerun; a user action (e.g. a parked
-    // stash) is the producer's exact manual instruction, shown verbatim.
-    (followups.length
-      ? ` Re-run \`hermes update\` on the remote to finish ${followups.map(step => step.step).join(', ')}.`
+    // stash) is the producer's exact manual instruction, shown verbatim, and a
+    // self-remedied follow-up's reason already names its own fix command.
+    (rerunnable.length
+      ? ` Re-run \`hermes update\` on the remote to finish ${rerunnable.map(step => step.step).join(', ')}.`
       : '') +
     (userAction?.reason ? ` ${userAction.reason}` : '')
 

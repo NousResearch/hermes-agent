@@ -37,3 +37,11 @@ test('every release-age exclude is a version the lockfile holds', () => {
 test('installs never rewrite pnpm-workspace.yaml to prune excludes', () => {
   expect(workspace.minimumReleaseAgeExcludePrune ?? false).toBe(false)
 })
+
+// A user-level enableGlobalVirtualStore links web's dependencies outside the checkout, where the
+// dashboard typecheck loses the dependency types (TS7006, TS2322; #166168), and
+// scripts/build/node-deps.mjs checks installed packages under node_modules/.pnpm. The workspace
+// setting overrides the user's global pnpm config.
+test('installs keep the checkout-local virtual store', () => {
+  expect(workspace.enableGlobalVirtualStore).toBe(false)
+})

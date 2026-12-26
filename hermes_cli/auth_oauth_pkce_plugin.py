@@ -83,6 +83,9 @@ class OAuthPKCEConfig:
     allow_manual_callback_paste: bool = True
     # Pool-row ``extra`` keys holding the account subject that ``logout --sub`` matches (besides id/label).
     subject_extra_keys: tuple[str, ...] = ("sub",)
+    # Serve the callback over https with a certificate made for this login, for an IdP app that
+    # registers an https loopback URI.
+    redirect_tls: bool = False
 
 
 def _err(provider: str, message: str, code: str) -> AuthError:
@@ -271,17 +274,11 @@ def _make_pkce_callback_handler(
                 result.update({key: params.get(key, [None])[0] for key in result})
                 err_val = result["error"]
 
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            if err_val == "access_denied":
-                heading = f"{display_name} sign-in canceled."
-            elif err_val:
-                heading = f"{display_name} authorization failed."
-            else:
-                heading = f"{display_name} authorization received."
-            self.wfile.write(
-                f"<html><body><h1>{heading}</h1>You can close this tab.</body></html>".encode()
+            from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
+
+            send_callback_html(
+                self,
+                render_provider_callback_page(display_name, error=err_val),
             )
 
         def log_message(self, format: str, *args: Any) -> None:
@@ -488,6 +485,7 @@ class PKCELoopbackSession:
             _pkce_code_challenge,
             _pkce_code_verifier,
         )
+        from hermes_cli.auth_loopback_tls import serve_loopback_tls
 
         validate_config(provider, cfg)
         path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
@@ -495,7 +493,14 @@ class PKCELoopbackSession:
         server = _bind_loopback_callback_server(
             "127.0.0.1", int(cfg.redirect_port), handler_cls,
             err=lambda message, code: _err(provider, message, code), bind_failed_code="oauth_callback_bind_failed")
-        redirect_uri = f"http://{cfg.redirect_host}:{server.server_address[1]}{path}"
+        if cfg.redirect_tls:
+            try:
+                serve_loopback_tls(server)
+            except Exception:
+                server.server_close()
+                raise
+        scheme = "https" if cfg.redirect_tls else "http"
+        redirect_uri = f"{scheme}://{cfg.redirect_host}:{server.server_address[1]}{path}"
         verifier = _pkce_code_verifier()
         state = secrets.token_urlsafe(32)
         auth_url, nonce = _authorize_url(

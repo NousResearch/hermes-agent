@@ -1,17 +1,28 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
+import { $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
+import { registry } from '@/contrib/registry'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
+import { previewInterfaceMode } from '@/store/interface-mode'
+import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
+import { $pendingPortalProjectForNewChat, armPortalProjectNewChat, clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
+import { _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
+import { stubResizeObserver } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { type NewSessionPlacement, startNewSessionDrag } from '../new-session-drag'
@@ -39,6 +50,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  $portalAgentAvatars.set({})
   $selectedStoredSessionId.set(null)
   $sessionTiles.set([])
   vi.restoreAllMocks()
@@ -54,12 +66,39 @@ function openPicker() {
   fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Enter' })
 }
 
-it('starts directly with the sole agent, without a picker', () => {
-  profile.$profiles.set([{ name: 'research', is_default: false }] as typeof profile.$profiles.value)
-  render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+it.each([
+  { name: 'dismisses the drawer', narrow: true, staysOpen: false },
+  { name: 'keeps the docked sidebar open', narrow: false, staysOpen: true }
+])('$name after starting a new session', ({ narrow, staysOpen }) => {
+  stubResizeObserver()
+  const dispose = registry.registerMany([
+    {
+      area: 'panes',
+      id: 'sessions',
+      data: { collapsible: true, placement: 'left', width: '237px' },
+      render: () => <SimplifiedNewSession sessions={[]} />
+    },
+    { area: 'panes', id: 'workspace', data: { placement: 'main' }, render: () => <div>Chat</div> }
+  ])
+  const previousNarrow = $narrowViewport.get()
+  const previousTree = $layoutTree.get()
+  onTestFinished(() => {
+    dispose()
+    $layoutTree.set(previousTree)
+    $narrowViewport.set(previousNarrow)
+    _resetUserSessionOpenForTests()
+  })
+  $layoutTree.set(split('row', [group(['sessions']), group(['workspace'])]))
+  $narrowViewport.set(narrow)
+  render(<LayoutTreeRoot />, { wrapper: MemoryRouter })
+  if (narrow) {
+    act(() => togglePaneReveal('sessions', 'open'))
+  }
+
   fireEvent.click(screen.getByRole('button', { name: 'New session' }))
-  expect(screen.queryByRole('listbox')).toBeNull()
+
   expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  expect(Boolean(screen.queryByRole('button', { name: 'New session' }))).toBe(staysOpen)
 })
 
 it('cancels without creating anything, and a pick opens a chat with exactly that gateway’s agent', () => {
@@ -341,4 +380,142 @@ it('starts blank with the saved default agent on this machine and keeps remote d
   openPicker()
   fireEvent.click(screen.getByRole('option', { name: /Start blank chat/ }))
   expect(profile.newSessionInAgent).toHaveBeenLastCalledWith({ connectionId: 'local', profile: 'research' })
+})
+
+it('leads the trigger and every agent row with that agent’s own orb', () => {
+  $fleetRoster.set({
+    primaryConnectionId: 'alpha',
+    sources: [],
+    agents: [
+      {
+        connectionId: 'beta',
+        profile: 'research',
+        connectionLabel: 'Beta',
+        connectionKind: 'remote',
+        handle: 'beta::research'
+      }
+    ]
+  } as NonNullable<typeof $fleetRoster.value>)
+  // Appearance is stored per connection (HADESK-291): each row must resolve its OWN slot, so the
+  // three same-named agents on two machines can be told apart by artwork.
+  setPortalAgentAvatar('research', { index: 71 }, 'alpha')
+  setPortalAgentAvatar('research', { index: 200, inverted: true }, 'beta')
+  setPortalAgentAvatar('default', { index: 42 }, 'alpha')
+
+  render(<SimplifiedNewSession onFallback={vi.fn()} sessions={[]} />)
+
+  const orbIn = (node: Element | null) => node?.querySelector<HTMLElement>('[data-slot="agent-orb"]')
+  const indexOf = (row: Element) => orbIn(row)?.getAttribute('data-avatar-index')
+
+  const trigger = screen.getByRole('combobox')
+  expect(indexOf(trigger)).toBe('71')
+
+  openPicker()
+  const rows = screen.getAllByRole('option')
+  // connectionId + profile reach the resolver: three rows, same profile twice across two machines,
+  // each carrying its own stored orb.
+  expect(rows.map(indexOf)).toEqual(expect.arrayContaining(['71', '200', '42']))
+  const remote = rows.find(row => row.textContent?.includes('Beta'))
+  expect(remote && indexOf(remote)).toBe('200')
+  expect(remote && orbIn(remote)?.getAttribute('data-inverted')).toBe('true')
+})
+
+describe('New chat while main holds a chat (#166424)', () => {
+  const research = { profile: 'research', route: { connectionId: 'alpha', profile: 'research' } }
+
+  beforeEach(() => {
+    clearPendingPortalProjectNewChat()
+    previewInterfaceMode('advanced')
+  })
+  afterEach(() => {
+    clearPendingPortalProjectNewChat()
+    previewInterfaceMode(null)
+  })
+
+  it('stacks a new tab instead of replacing the main chat', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+
+  it('stacks a picked agent as a new tab too', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    openPicker()
+    fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      profile: 'default',
+      route: { connectionId: 'alpha', profile: 'default' }
+    })
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+
+  it('takes the main chat when main is empty', () => {
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
+  it('keeps replacing the main chat in Simple mode, where only a ⌘/⌃-click stacks', () => {
+    previewInterfaceMode('simple')
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledOnce()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { metaKey: true })
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).toHaveBeenCalledOnce()
+  })
+
+  it('takes the main chat on a plain click or pick in a Webapp tab, whose URL names main; ⌘-click still stacks', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    onTestFinished(() => {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    })
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    openPicker()
+    fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenNthCalledWith(1, { connectionId: 'alpha', profile: 'research' })
+    expect(profile.newSessionInAgent).toHaveBeenNthCalledWith(2, { connectionId: 'alpha', profile: 'default' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { ctrlKey: true })
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+  })
+
+  it('leaves the session.new shortcut on the main chat', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    act(() => {
+      requestSimplifiedNewSession()
+    })
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
+  it('clears an armed project draft before opening a generic chat tab via ⌘-click', () => {
+    armPortalProjectNewChat({ connectionId: 'alpha', profile: 'research' }, 'proj-1', [])
+    expect($pendingPortalProjectForNewChat.get()?.projectId).toBe('proj-1')
+
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { metaKey: true })
+
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
 })

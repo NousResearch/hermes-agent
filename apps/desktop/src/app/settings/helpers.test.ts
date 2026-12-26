@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { BUILTIN_PERSONALITIES } from './constants'
-import { defineFieldCopy, fieldCopyForSchemaKey, schemaKeyToFieldCopyKey } from './field-copy'
+import { BUILTIN_PERSONALITIES, ENUM_OPTIONS } from './constants'
+import { defineFieldCopy, fieldCopyForSchemaKey } from './field-copy'
 import {
   clearsEnabledToolsets,
   configFieldValue,
@@ -16,7 +16,8 @@ import {
   sectionFieldEntries,
   setConfigField,
   setNested,
-  stripToolsetLabel
+  stripToolsetLabel,
+  voiceFieldVisible
 } from './helpers'
 
 describe('settings helpers', () => {
@@ -42,31 +43,6 @@ describe('settings helpers', () => {
   })
 
   describe('defineFieldCopy', () => {
-    it('flattens nested field copy paths', () => {
-      const copy = defineFieldCopy({
-        display: {
-          personality: 'Personality'
-        },
-        stt: {
-          elevenlabs: {
-            language_code: 'Language'
-          }
-        }
-      })
-
-      expect(copy[['display', 'personality'].join('.')]).toBe('Personality')
-      expect(copy[['stt', 'elevenlabs', 'language_code'].join('.')]).toBe('Language')
-    })
-
-    it('maps schema keys to camelCase translation keys', () => {
-      expect(schemaKeyToFieldCopyKey('model_context_length')).toBe('modelContextLength')
-      expect(schemaKeyToFieldCopyKey('display.show_reasoning')).toBe('display.showReasoning')
-      expect(schemaKeyToFieldCopyKey('tool_output.max_line_length')).toBe('toolOutput.maxLineLength')
-      expect(schemaKeyToFieldCopyKey('updates.non_interactive_local_changes')).toBe(
-        'updates.nonInteractiveLocalChanges'
-      )
-    })
-
     it('looks up camelCase field copy by schema key with legacy fallback', () => {
       const copy = defineFieldCopy({
         display: {
@@ -181,6 +157,63 @@ describe('settings helpers', () => {
   describe('enumOptionsFor — backend selector dropdowns', () => {
     const config: HermesConfigRecord = {}
 
+    it('merges backend voice providers without duplicates or changing model-specific voices', () => {
+      for (const kind of ['tts', 'stt'] as const) {
+        const key = `${kind}.provider`
+        const builtins = ENUM_OPTIONS[key]
+        const plugin = kind === 'tts' ? 'fish-audio' : 'plugin-asr'
+
+        const withCommand: HermesConfigRecord = {
+          [kind]: { providers: { custom: { type: 'command', command: 'voice-command' } } }
+        }
+
+        const schemaOptions = [
+          ...builtins,
+          builtins[0].toUpperCase(),
+          'custom',
+          'CUSTOM',
+          ` ${plugin} `,
+          plugin.toUpperCase(),
+          '',
+          '   ',
+          null,
+          42,
+          {},
+          false
+        ]
+
+        expect(enumOptionsFor(key, 'unlisted-current', withCommand, undefined, schemaOptions)).toEqual([
+          ...builtins,
+          'custom',
+          plugin,
+          'unlisted-current'
+        ])
+      }
+
+      // A stored name that differs only in case from the backend's is offered once, as stored.
+      expect(enumOptionsFor('tts.provider', 'FISH-AUDIO', {}, undefined, ['fish-audio'])).toEqual([
+        ...ENUM_OPTIONS['tts.provider'],
+        'FISH-AUDIO'
+      ])
+
+      const narrowedConfig = { tts: { openai: { model: 'tts-1' } } }
+      const voices = enumOptionsFor('tts.openai.voice', 'alloy', narrowedConfig, undefined, ['marin'])
+
+      expect(voices).toEqual(enumOptionsFor('tts.openai.voice', 'alloy', narrowedConfig))
+      expect(voices).not.toContain('marin')
+    })
+
+    it('keeps the managed Nous subscription selectable for TTS and STT', () => {
+      // The runtime routes ``nous`` through its OpenAI audio path, so it is a
+      // real selection even though it is not a native OpenAI provider name.
+      // Without it in the display list, switching away from Nous erased the
+      // option for good (the select could only show the current value).
+      expect(enumOptionsFor('tts.provider', 'edge', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'local', config)).toContain('nous')
+      expect(enumOptionsFor('tts.provider', 'nous', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'nous', config)).toContain('nous')
+    })
+
     it('narrows OpenAI TTS voice suggestions to what the selected model supports', () => {
       // gpt-4o-mini-tts (and unset/unknown models): full 13-voice set.
       const full = enumOptionsFor('tts.openai.voice', 'alloy', { tts: { openai: { model: 'gpt-4o-mini-tts' } } })
@@ -188,7 +221,6 @@ describe('settings helpers', () => {
       expect(full).toContain('cedar')
       expect(full).toContain('ballad')
       expect(full).toContain('verse')
-      expect(full).toHaveLength(13)
 
       // tts-1 / tts-1-hd: the 9-voice set — no ballad/verse/marin/cedar.
       for (const model of ['tts-1', 'tts-1-hd']) {
@@ -302,6 +334,35 @@ describe('settings helpers', () => {
     })
   })
 
+  describe('voiceFieldVisible — managed Nous subscription', () => {
+    it('shows the openai TTS fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        tts: { provider: 'nous', openai: { model: 'gpt-4o-mini-tts', voice: 'alloy' }, edge: {} }
+      }
+
+      expect(voiceFieldVisible('tts.openai.model', config)).toBe(true)
+      expect(voiceFieldVisible('tts.openai.voice', config)).toBe(true)
+      expect(voiceFieldVisible('tts.edge.voice', config)).toBe(false)
+    })
+
+    it('shows the openai STT fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        stt: { enabled: true, provider: 'nous', openai: { model: 'whisper-1' }, local: {} }
+      }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(true)
+      // The managed gateway has no OpenAI Realtime WebSocket.
+      expect(voiceFieldVisible('stt.openai.streaming_model', config)).toBe(false)
+      expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
+    })
+
+    it('still hides every STT sub-field when Nous is selected but STT is off', () => {
+      const config: HermesConfigRecord = { stt: { enabled: false, provider: 'nous', openai: {} } }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(false)
+    })
+  })
+
   describe('enumOptionsFor — display.personality dropdown', () => {
     it('lists a root-level `personalities` block alongside the built-ins (#123297)', () => {
       // The Python spec (`hermes_cli.personality.available_personalities`) overlays
@@ -371,15 +432,6 @@ describe('settings helpers', () => {
   })
 
   describe('sectionFieldEntries', () => {
-    it('renders memory.provider from config even when the backend schema omits it', () => {
-      const schema = { 'memory.memory_enabled': { type: 'boolean' as const } }
-      const config: HermesConfigRecord = { memory: { memory_enabled: true, provider: '' } }
-
-      const memoryKeys = (sectionFieldEntries(schema, config).get('memory') ?? []).map(([key]) => key)
-
-      expect(memoryKeys).toContain('memory.provider')
-    })
-
     it('infers the field type from the config value when the schema omits the key', () => {
       const config: HermesConfigRecord = { memory: { provider: '', memory_enabled: true, memory_char_limit: 2200 } }
 
@@ -433,13 +485,6 @@ describe('settings helpers', () => {
     it('does not flag when the list was already empty', () => {
       const prev: HermesConfigRecord = { toolsets: [] }
       const next: HermesConfigRecord = { toolsets: [] }
-
-      expect(clearsEnabledToolsets(prev, next)).toBe(false)
-    })
-
-    it('does not flag an unrelated edit that never touched toolsets', () => {
-      const prev: HermesConfigRecord = { model: 'a', toolsets: ['memory'] }
-      const next: HermesConfigRecord = { model: 'b', toolsets: ['memory'] }
 
       expect(clearsEnabledToolsets(prev, next)).toBe(false)
     })

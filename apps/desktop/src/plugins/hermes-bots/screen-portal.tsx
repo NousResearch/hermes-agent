@@ -91,9 +91,9 @@ const TONE_ICON: Record<PortalTone, string> = {
 }
 
 const TONE_DOT: Record<PortalTone, string> = {
-  live: 'bg-emerald-500',
-  human: 'bg-red-500',
-  other: 'bg-amber-500',
+  live: 'bg-ds-success',
+  human: 'bg-ds-danger',
+  other: 'bg-ds-warning',
   off: 'bg-(--ui-text-quaternary)',
   missing: 'bg-(--ui-text-quaternary)',
   unsupported: 'bg-(--ui-text-quaternary)',

@@ -17,6 +17,16 @@ const TITLEBAR_DRAG_OVERHANG = 3
 /** The Engineer-mode chat bar at the top of the chat column: 48px, in flow, inside the frame. */
 export const PORTAL_CHAT_BAR_HEIGHT = 48
 
+/** The trailing footprint of the renderer-drawn caption cluster (app/shell/window-controls.tsx):
+ *  three 2.875rem buttons, the frame's 0.375rem trailing inset, and the 1px the cluster sits
+ *  inside the frame's perimeter stroke (portal-shell.css seats it on the stroke's inner edge so
+ *  its 14px corner is concentric with the card's 15px one). Published in rem, not px, so the
+ *  header/sheet reservation scales with the same root font size as the DOM cluster and the
+ *  portal's own rem tokens — 145 CSS px at the 16px default (144 + the 1px stroke seat). */
+export const WINDOW_CONTROLS_RESERVE_CSS = 'calc(3 * 2.875rem + 0.375rem + 1px)'
+/** Compact/classic caption band height (the cluster's own 2.125rem) in the same rem basis. */
+export const WINDOW_CONTROLS_TOP_CSS = '2.125rem'
+
 export interface TitlebarBandInput {
   portal: boolean
   /** A coarse pointer on the browser host (`$touchPointer`): native Desktop never reports one. */
@@ -46,6 +56,21 @@ export function windowTopDragInset({ portal, touch }: TitlebarBandInput): number
   }
 
   return titlebarBandHeight({ portal, touch }) + TITLEBAR_DRAG_OVERHANG
+}
+
+/** How far down from the window top the redesign's window controls reach, in CSS px. Native controls
+ *  report their own clearance (`nativeTop`: main's nativeChrome.top, the macOS lights plus their
+ *  gap). The redesign seats the self-drawn Windows/Linux cluster inside the workspace card, spanning
+ *  its chat bar (portal-shell.css: 6px inset + 1px stroke + 48px), deeper than the 34px band main
+ *  reports. */
+export function windowControlsBottom({
+  customControls,
+  nativeTop
+}: {
+  customControls: boolean
+  nativeTop: number
+}): number {
+  return customControls ? PORTAL_WORKSPACE_INSET_TOP + 1 + PORTAL_CHAT_BAR_HEIGHT : nativeTop
 }
 
 /** Permanent native drag target beside a top-edge tab strip. */
@@ -99,15 +124,23 @@ export function titlebarControlsYNudge({
   return TITLEBAR_MAC_TRAFFIC_LIGHTS_Y_NUDGE
 }
 
-/** Whether the band's trailing cluster runs to the window's end: no native caption buttons hold
- *  that corner (macOS keeps its lights at the start; the browser has none). */
+/** Whether the band's trailing cluster runs to the window's end: no caption buttons hold that
+ *  corner (macOS keeps its lights at the start; the browser has none; Windows/Linux/WSLg reserve
+ *  the renderer-drawn cluster's 144px reservation). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
-/** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
+/** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. The
+ *  renderer-drawn caption cluster is a rem-sized DOM surface, so `customWindowControls` reserves
+ *  its footprint in rem (a measured native overlay keeps CSS px). */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,
-  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {}
+  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
+  customWindowControls = false
 ): string {
+  if (customWindowControls && !isFullscreen) {
+    return WINDOW_CONTROLS_RESERVE_CSS
+  }
+
   if (nativeOverlayWidth > 0) {
     return `${nativeOverlayWidth}px`
   }
@@ -153,7 +186,7 @@ export function titlebarControlsPosition(
   const top = Math.max(0, TITLEBAR_CONTROLS_TOP)
 
   // No left-side native controls to dodge:
-  //   - Windows/Linux: native min/max/close render on the right via titleBarOverlay.
+  //   - Windows/Linux/WSLg: the renderer-drawn min/max/close sit on the right.
   //   - macOS fullscreen: traffic lights are hidden.
   // In both cases, pin the cluster to the edge with a small inset.
   if (windowButtonPosition === null || isFullscreen) {

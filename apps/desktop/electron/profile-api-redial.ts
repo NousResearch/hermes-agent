@@ -1,5 +1,32 @@
-import { type ProfileRouteOptions, resolveProfileBackendRoute } from './connection-config'
+import {
+  normalizeRemoteBaseUrl,
+  type ProfileRouteOptions,
+  resolveProfileApiRequest,
+  resolveProfileBackendRoute
+} from './connection-config'
+import type { ResolvedConnectionDescriptor } from './connection-registry'
+import type { DesktopRemoteRoute } from './desktop-remote-route'
 import { isStaleLocalGatewayError } from './local-gateway'
+import { checkRouteTransferSource, routeTransferSource } from './transfer-destination'
+
+export function backupSource(
+  profile: string | null,
+  options: (profile: string | null, request: ProfileApiRouteRequest) => ProfileRouteOptions,
+  resolve: (profile: string | null) => DesktopRemoteRoute | null
+) {
+  const request = { method: 'POST', path: '/api/ops/backup' }
+  const { backendProfile } = resolveProfileApiRequest(profile, request.path, options(profile, request))
+  const route = resolve(backendProfile)
+  return routeTransferSource(route && route.kind !== 'ssh' ? { ...route, url: normalizeRemoteBaseUrl(route.url) } : route)
+}
+
+export function checkTransferBackend(expected: string | undefined, current: ResolvedConnectionDescriptor) {
+  if (expected === undefined) {
+    return
+  }
+  const remote = current.remoteKind === 'ssh' ? { kind: 'ssh', ssh: current.ssh } : { kind: 'remote', url: current.baseUrl }
+  checkRouteTransferSource(expected, current.mode === 'local' ? null : remote)
+}
 
 export interface ProfileApiFetchOptions {
   body?: unknown

@@ -60,7 +60,8 @@ import {
 const INDENT = 12
 
 // Per git status letter: a tinted diff codicon so the file's nature reads at a
-// glance (added / modified / deleted / renamed / untracked).
+// glance (added / modified / deleted / renamed / untracked). These are the diff palette, not
+// status roles.
 const STATUS_GLYPH: Record<string, { icon: string; tone: string }> = {
   A: { icon: 'diff-added', tone: 'text-(--ui-green)' },
   C: { icon: 'diff-added', tone: 'text-(--ui-green)' },

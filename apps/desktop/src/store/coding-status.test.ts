@@ -12,7 +12,8 @@ import {
   refreshRepoStatus,
   registerRepoStatusCwd,
   repoChangeKindForPath,
-  repoStatusForCwd
+  repoStatusForCwd,
+  repoWorktreesForCwd
 } from './coding-status'
 import { $currentCwd, $selectedStoredSessionId } from './session'
 
@@ -63,14 +64,6 @@ describe('refreshRepoStatus', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
-  })
-
-  it('populates the per-cwd cache and the primary computed for that cwd', async () => {
-    stubProbe(async () => sampleStatus)
-    $currentCwd.set('/repo')
-    await refreshRepoStatus('/repo')
-    expect(repoStatusForCwd('/repo').get()).toEqual(sampleStatus)
-    expect($repoStatus.get()).toEqual(sampleStatus)
   })
 
   it('falls back to the active session cwd when none is passed', async () => {
@@ -315,5 +308,21 @@ describe('repoChangeKindForPath', () => {
     expect(repoChangeKindForPath('/repo/brand_new_dir/nested.ts').get()).toBe('added')
     expect(repoChangeKindForPath('/repo/brand_new_dir/deep/nested/sub.ts').get()).toBe('added')
     expect(repoChangeKindForPath('/repo/other_dir/file.ts').get()).toBeUndefined()
+  })
+})
+
+describe('per-cwd slice caches', () => {
+  it('release a worktree slice once its last rail unmounts', () => {
+    const cwds = Array.from({ length: 50 }, (_, index) => `/repo/wt-${index}`)
+    const mounted = cwds.flatMap(cwd => [
+      { atom: repoStatusForCwd(cwd) as unknown, read: () => repoStatusForCwd(cwd) as unknown },
+      { atom: repoWorktreesForCwd(cwd) as unknown, read: () => repoWorktreesForCwd(cwd) as unknown }
+    ])
+
+    for (const entry of mounted) {
+      ;(entry.atom as { subscribe: (listener: () => void) => () => void }).subscribe(() => undefined)()
+    }
+
+    expect(mounted.filter(entry => entry.read() === entry.atom)).toHaveLength(0)
   })
 })

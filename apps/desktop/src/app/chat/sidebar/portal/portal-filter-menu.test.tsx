@@ -13,6 +13,7 @@ import {
 } from '@/store/layout'
 import { $sessions } from '@/store/session'
 import type { SessionDotState } from '@/store/session-dot-state'
+import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -22,11 +23,13 @@ import { filterPortalSessions, sortPortalSessions } from './portal-session-filte
 beforeEach(() => {
   stubMenuDomApis()
   $sessions.set([])
+  resetSidebarMessagingStateForTests()
   resetPortalSidebarFilters()
 })
 
 afterEach(() => {
   cleanup()
+  resetSidebarMessagingStateForTests()
   resetPortalSidebarFilters()
 })
 

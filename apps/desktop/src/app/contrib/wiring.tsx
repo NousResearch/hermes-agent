@@ -189,6 +189,7 @@ import {
 import { useDesktopIntegrations } from './hooks/use-desktop-integrations'
 import { useDesktopMetrics } from './hooks/use-desktop-metrics'
 import { useFirstRunOnboarding } from './hooks/use-first-run-onboarding'
+import { useFollowDesktopHalves } from './hooks/use-follow-desktop-halves'
 import { useNewProjectSessionRequest } from './hooks/use-new-project-session-request'
 import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
@@ -791,7 +792,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   useFirstRunOnboarding(requestGateway, adoptSessionRoute, gatewayState === 'open')
   useWakeWordAutoArm(gatewayState)
-
+  useFollowDesktopHalves()
   useNewProjectSessionRequest(openNewSessionTile)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })

@@ -837,6 +837,12 @@ declare global {
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
       }>
+      /** Move the app's copy of a plugin's page to the commit an agent on another machine has. Only a copy that
+       *  follows this `follower` (or nobody yet) and came from the same repository moves; else `skipped`. */
+      followDesktopHalf?: (payload: { package: string; source: string; sha: string; follower: string }) => Promise<{
+        status: 'current' | 'failed' | 'skipped' | 'updated'
+        error?: string
+      }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
       removeDesktopPlugin?: (payload: { name: string }) => Promise<{ ok: boolean; path?: string; error?: string }>

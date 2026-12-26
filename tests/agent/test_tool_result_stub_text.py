@@ -35,7 +35,7 @@ def test_search_count_survives_hints_and_spillover():
 
 
 def test_search_collection_spills_keep_exact_and_bounded_counts():
-    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.compaction.context_compressor_prune import unread_excerpt_stub
     from tools.builtin.files.models import SearchResult
     from tools.results import maybe_persist_tool_result
 
@@ -80,7 +80,7 @@ def test_terminal_stub_stays_under_the_prune_floor():
 def test_refused_terminal_call_is_not_summarised_as_ran(tmp_path):
     """A call the terminal tool refused before execution stays "did not run" in both stubs, so the
     model never reads a compacted refusal as a command that ran and failed."""
-    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.compaction.context_compressor_prune import unread_excerpt_stub
     from tools.terminal_tool import terminal_tool
 
     marker = tmp_path / "receipt"
@@ -99,7 +99,7 @@ def test_static_fallback_keeps_refusals_did_not_run(tmp_path):
     stub. A real exit 126 (also as an unread excerpt) still reads ran, keeping only the stub's summary
     line, and an envelope that only quotes the markers in its output is parsed as output."""
     from agent.context_compressor import ContextCompressor
-    from agent.context_compressor_prune import unread_excerpt_stub
+    from agent.compaction.context_compressor_prune import unread_excerpt_stub
     from agent.message_metadata import mark_unread_excerpt
     from tools.results import ARCHIVE_POINTER_SEP
     from tools.terminal_tool import terminal_tool

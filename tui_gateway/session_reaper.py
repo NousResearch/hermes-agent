@@ -677,7 +677,7 @@ def _cache_expiry_candidates() -> list[tuple[str, dict, str]]:
 def _offload_expired_cache(sid: str, session: dict) -> None:
     """Step 3: the cache is over and nothing compacted it, so old tool output goes to disk now (the cold
     prune), under the same manual-compress claim as a compaction, so the person returns to a small chat."""
-    from agent.turn_proactive_prune import offload_cold_history
+    from agent.compaction.turn_proactive_prune import offload_cold_history
     agent = session["agent"]
     with _session_profile_runtime_scope(session), _manual_compress_turn(sid, session):
         with session["history_lock"]:

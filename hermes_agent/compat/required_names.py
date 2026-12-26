@@ -69,9 +69,19 @@ REQUIRED_NAMES: dict[str, str] = {
     "agent.conversation_compression_store": "module",  # v0.21.6..v1.1.0: agent/conversation_compression_manual.py:106@v1.1.0
     "agent.conversation_compression_watermark": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:380@v1.1.0
     "agent.context_compressor_handoff_drive": "module",  # v0.23.6..v1.1.0: agent/conversation_loop.py:194@v1.1.0
+    "agent.context_compressor_prune": "module",  # v0.21.6..v1.1.0: agent/turn_identity_projection.py:66@v1.1.0
+    "agent.context_compressor_summary": "module",  # v0.21.6..v1.1.0: agent/subagents/routes.py:332@v1.1.0
+    "agent.context_compressor_tail": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:4349@v1.1.0
+    "agent.context_compressor_window": "module",  # v0.21.6..v1.1.0: agent/prepared_compaction.py:752@v1.1.0
     "agent.manual_compression_feedback": "module",  # v0.21.6..v1.1.0: tui_gateway/methods_slash.py:458@v1.1.0
     "agent.native_compaction": "module",  # v0.21.6..v1.1.0: agent/chat_completion_helpers.py:1418@v1.1.0
+    "agent.prepared_compaction": "module",  # v0.21.6..v1.1.0: agent/agent_init.py:1812@v1.1.0
     "agent.relay_compaction": "module",  # v0.21.7..v1.1.0: agent/compaction_events.py:276@v1.1.0
+    "agent.replay_cleanup": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1859@v1.1.0
+    "agent.turn_context_compaction": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1572@v1.1.0
+    "agent.turn_preflight": "module",  # v0.21.6..v1.1.0: agent/compaction/turn_proactive_prune.py:23@v1.1.0
+    "agent.turn_preflight_gate": "module",  # v0.21.6..v1.1.0: agent/turn_preflight.py:30@v1.1.0
+    "agent.turn_proactive_prune": "module",  # v0.21.6..v1.1.0: agent/turn_context_compaction.py:147@v1.1.0
     "agent.outbound_webhooks": "module",  # v0.21.6..v0.22.6: hermes_cli/plugins.py:1261@v0.22.6
     "agent.retry_utils": "module",  # v0.22.7..v0.23.0: utils.py:259@v0.23.0
     "agent.safe_worker_policy": "module",  # v0.22.7..v0.23.0: hermes_cli/env_loader.py:536@v0.23.0

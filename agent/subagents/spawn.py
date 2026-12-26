@@ -58,6 +58,7 @@ from tools.delegate_tool_tasks import (
     _MAX_TASK_IMAGES, _coerce_task_images, _coerce_task_schemas, _normalize_task_images, _normalize_task_list,
 )
 from agent.subagents.resumable import refused_start
+from agent.subagents.routes import bind_child_profile, delegated_profile_scope
 from agent.subagents.tuning import pin_child_service_tier
 from agent.subagents.toolsets import (
     DELEGATE_BLOCKED_TOOLS, _expand_parent_toolsets, _resolve_child_toolsets, _strip_blocked_tools, child_role,
@@ -252,7 +253,6 @@ def _build_child_agent(
     from run_agent import AIAgent
     from agent.delegation_context import delegated_child_context
     from agent.subagents.resumable import endpoint_identity
-    from agent.subagents.routes import delegated_profile_scope
     # Role is depth-derived: a child may delegate iff the kill switch is on and
     # depth budget remains below max_spawn_depth. The `role` arg is ignored.
     child_depth = getattr(parent_agent, "_delegate_depth", 0) + 1
@@ -402,7 +402,7 @@ def _build_child_agent(
         from agent.subagents.sessions import SUBAGENT_ID_KEY
         child._session_init_model_config["_delegate_from"] = parent_sid
         child._session_init_model_config[SUBAGENT_ID_KEY] = subagent_id
-    child._delegate_profile_home = profile_home  # _ChildRun.await_child runs the conversation in this scope
+    child_profile = bind_child_profile(child, profile_home, parent_agent)
     child._delegate_resume = {  # for action='continue'
         "goal": goal, "context": context, "toolsets": list(child_toolsets),
         "endpoint": endpoint_identity(rt["provider"], rt["base_url"]),  # a digest: the URL may carry a key
@@ -421,7 +421,7 @@ def _build_child_agent(
             "subagent_start", parent_session_id=parent_sid,
             parent_turn_id=getattr(parent_agent, "_current_turn_id", "") or "", parent_subagent_id=parent_subagent_id,
             child_session_id=getattr(child, "session_id", None), child_subagent_id=subagent_id,
-            child_role=effective_role, child_goal=goal,
+            child_role=effective_role, child_goal=goal, child_profile=child_profile,
         )
     return child
 

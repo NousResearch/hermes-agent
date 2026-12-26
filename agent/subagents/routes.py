@@ -124,6 +124,26 @@ def _profile_home(name: Any) -> Path:
     return Path(get_profile_dir(name))
 
 
+def _child_profile_name(home: Optional[Path], parent_agent: Any) -> Optional[str]:
+    """Registered id for a cross-profile route, evaluated outside the child's scope."""
+    if home is None:
+        return None
+    from agent.subagents.owner_identity import profile_home
+    from hermes_cli.profiles import profile_exists, profile_matches_home
+    from hermes_constants import get_hermes_home_override, profile_name_for_home
+
+    # _profile_home retains the registered spelling even for a symlink. Verify the candidate
+    # against the registry: a directory that merely looks like profiles/<name> is not enough.
+    name = profile_name_for_home(home)
+    if not name or not profile_exists(name) or not profile_matches_home(name, home):
+        return None
+    # A multiplexed turn or a routed parent can share the launch profile's store. On an
+    # unbound thread the parent's own store is a better fallback than the process home.
+    bound = get_hermes_home_override() or getattr(parent_agent, "_delegate_profile_home", None)
+    parent_home = Path(bound) if isinstance(bound, (str, Path)) else profile_home(parent_agent)
+    return None if profile_matches_home(name, parent_home) else name
+
+
 @contextlib.contextmanager
 def delegated_profile_scope(home: Any) -> Iterator[None]:
     """Run the block as profile ``home``: HERMES_HOME override, that profile's secret scope,
@@ -159,6 +179,14 @@ def delegated_profile_scope(home: Any) -> Iterator[None]:
             stack.callback(reset_multiplex_context, set_multiplex_context(True))
         stack.callback(reset_terminal_scope, install_profile_terminal_scope(home))
         yield
+
+
+def bind_child_profile(child: Any, home: Optional[Path], parent_agent: Any) -> Optional[str]:
+    """Keep the execution home private and snapshot the hook identity for later stop delivery."""
+    name = _child_profile_name(home, parent_agent)
+    child._delegate_profile_home = home
+    child._delegate_child_profile = name
+    return name
 
 
 def child_profile_scope(child: Any) -> contextlib.AbstractContextManager:

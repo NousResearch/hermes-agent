@@ -481,6 +481,7 @@ Child(
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
     child_role: str | None = None,
+    child_profile: str | None = None,
 )
 ```
 
@@ -499,6 +500,7 @@ ChildFinished(
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
     child_role: str | None = None,
+    child_profile: str | None = None,
     child_summary: Json = None,
     child_status: str | None = None,
     tool_call_history: list[Arguments],
@@ -521,6 +523,7 @@ ChildRequested(
     parent_turn_id: TurnId | None = None,
     child_session_id: SessionId | None = None,
     child_role: str | None = None,
+    child_profile: str | None = None,
     parent_subagent_id: SubagentId | None = None,
     child_subagent_id: SubagentId,
     child_goal: str,

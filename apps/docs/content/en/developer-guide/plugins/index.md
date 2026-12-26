@@ -1191,8 +1191,10 @@ not a session's temporary tools. The inventory does not run availability checks 
 permission to call a tool. Use `ctx.dispatch_tool()` for a call.
 
 `ctx.register_subagent_observer()` delivers a `SubagentEvent` when Hermes announces a child
-and when it reports the result. The event contains IDs and the role, not the goal, summary
-or tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
+and when it reports the result. The event contains IDs, the role and `child_profile`.
+For a cross-profile delegation, `child_profile` is the registered profile name. It is
+`None` for the parent's own profile or an unknown name. The event omits the goal, summary
+and tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
 both subscriptions on unload. The callback is synchronous and its return value is ignored.
 
 ```python

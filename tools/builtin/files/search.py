@@ -995,6 +995,11 @@ class Searcher:
         rg_executable = self.shell.resolve_command('rg')
         if not rg_executable:
             return None
+        # On $HOME or above a probe rescans the whole tree: the hidden/ignored pass can burn
+        # its full 30s timeout after the primary search already did the real work. The
+        # completeness note already tells the model hidden files were not verified there.
+        if self._is_broad_local_search_root(path):
+            return None
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
@@ -1031,6 +1036,11 @@ class Searcher:
         if not rg_executable:
             return None
         path = self.shell.expand_path(path)  # the same backend root the primary search used (~ included)
+        # A broad local root would make this extra `--hidden --no-ignore` scan traverse every
+        # dotdir under home (caches, stores, profiles) up to the 30s timeout. None records the
+        # same honest "not verified" state as a failed probe, without the latency.
+        if self._is_broad_local_search_root(path):
+            return None
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
         words = [self._quote_executable(rg_executable), "--hidden --no-ignore --count --with-filename",
                  f"{glob_expr} {self._search_prune_glob_args()}",

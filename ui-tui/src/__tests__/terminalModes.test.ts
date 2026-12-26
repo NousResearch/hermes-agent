@@ -28,6 +28,15 @@ describe('terminal mode reset', () => {
     expect(write).toHaveBeenCalledWith(TERMINAL_MODE_RESET)
   })
 
+  it('never pops a kitty keyboard mode Hermes did not push', () => {
+    const write = vi.fn()
+
+    resetTerminalModes({ isTTY: true, write } as unknown as NodeJS.WriteStream)
+
+    // A blind CSI < u at startup or exit popped the mode the shell set before launch.
+    expect(write.mock.calls[0]?.[0]).not.toContain('\x1b[<')
+  })
+
   it('skips non-TTY streams', () => {
     const write = vi.fn()
 

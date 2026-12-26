@@ -811,8 +811,8 @@ hermes cron <list|create|edit|pause|resume|run|cancel|remove|status|runs|inciden
 | Subcommand | Description |
 |------------|-------------|
 | `list` | Show scheduled jobs. |
-| `create` / `add` | Create a scheduled job from a prompt, optionally attaching one or more skills via repeated `--skill`. Supports a per-job reasoning pin via `--reasoning-effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>`. |
-| `edit` | Update a job's schedule, prompt, name, delivery, repeat count, or attached skills. Supports `--clear-skills`, `--add-skill`, and `--remove-skill`, plus `--reasoning-effort` (empty string clears the pin). |
+| `create` / `add` | Create a scheduled job from a prompt, optionally attaching one or more skills via repeated `--skill`. Supports a per-job reasoning pin via `--reasoning-effort <none\|minimal\|low\|medium\|high\|xhigh\|max\|ultra>` and a per-job turn budget via `--max-turns N`. |
+| `edit` | Update a job's schedule, prompt, name, delivery, repeat count, or attached skills. Supports `--clear-skills`, `--add-skill`, and `--remove-skill`, plus `--reasoning-effort` (empty string clears the pin) and `--max-turns N` (`0` clears the override). |
 | `pause` | Pause a job without deleting it. |
 | `resume` | Resume a paused job. A recurring slot that came due while paused stays due (one catch-up run or a logged skip on the next tick); otherwise the next future run is computed. To re-arm a one-shot job that already fired, pass exactly one of `--at <ISO-8601 time>` or `--run-now`. |
 | `run` | Run a job now and print the outcome (`Ran now: succeeded` / `failed`), so its side effects (messages, scripts, deliveries) happen immediately. The job's regular schedule is unchanged. Jobs dispatched to a background worker report `Running in background` instead of a verdict. |

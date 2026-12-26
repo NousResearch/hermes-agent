@@ -830,6 +830,7 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("model", "model"), ("provider", "model_provider"), ("pinned", "pinned"),
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
+                   ("max_turns", "max_turns"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
                    ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
@@ -847,6 +848,7 @@ _JOB_DETAIL_LINES = (
     ("no_agent", "  Mode: no-agent (script stdout delivered directly)"),
     ("continuity", "  Continuity: on (each run sees the previous run's output)"),
     ("timezone", "  Timezone: {} (schedule runs on this zone's wall clock)"),
+    ("max_turns", "  Max turns: {}"),
     ("workdir", "  Workdir: {}"),
     ("interpreter", "  Python: {}"))
 

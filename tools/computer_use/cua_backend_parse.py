@@ -64,6 +64,14 @@ def _action_result_from(name: str, ok: bool, message: str, meta: dict[str, Any],
         code=_typed(_raw("code") or _raw("reason_code"), str),
     )
 
+def _target_refused(result: ActionResult) -> bool:
+    """True when cua-driver refused before any input because the captured control is gone, its token was replaced, or
+    another control owns its point. Other ``element_bounds_unavailable`` reasons keep the driver's own next step."""
+    refusal = result.meta.get("refusal")
+    code = result.code or (refusal.get("code") if isinstance(refusal, dict) else None)
+    return not result.ok and (code == "stale_element_token" or (
+        result.effect == "none" and result.meta.get("reason") == "point_owned_by_another_element"))
+
 def _z_index_uninformative(windows: list[dict[str, Any]]) -> bool:
     """True when every window shares the same z_index (common on Linux/X11)."""
     return len({w.get("z_index", 0) for w in windows}) <= 1

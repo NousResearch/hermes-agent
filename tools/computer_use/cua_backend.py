@@ -28,7 +28,7 @@ from tools.computer_use.cua_backend_driver import (
     _CUA_DRIVER_CMD_ENV, cua_driver_binary_available, cua_driver_runtime_contract_status,
     resolve_cua_driver_cmd)
 from tools.computer_use.cua_backend_input import _InputMixin
-from tools.computer_use.cua_backend_parse import _action_result_from
+from tools.computer_use.cua_backend_parse import _action_result_from, _target_refused
 from tools.computer_use.cua_backend_session import _AsyncBridge, _CuaDriverSession
 
 from tools.computer_use.notebook import Notebook
@@ -615,5 +615,11 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             or (str(structured.get("message", "")) if isinstance(structured, dict) else "")
         # Merge data + structuredContent into meta, structured winning on overlap (canonical verdict surface).
         meta = {k: v for part in (data, structured) if isinstance(part, dict) for k, v in part.items()}
-        return _action_result_from(name, not out["isError"], message, meta, structured,
-                                   requested_delivery=args.get("delivery_mode"))
+        result = _action_result_from(name, not out["isError"], message, meta, structured,
+                                     requested_delivery=args.get("delivery_mode"))
+        if _target_refused(result):
+            # Same contract as our own pre-input refusal: capture again. Until then neither the old index nor the
+            # old point may be used, because another control may be there now. The driver's own code stays in meta.
+            result.code = "stale_element"
+            self._clear_active_target()
+        return result

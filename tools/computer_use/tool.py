@@ -1360,7 +1360,7 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
     if res.code == "stale_element":  # refused before any input: the capture no longer describes the window
         return {"decision": "verify_fresh_state", "hint": (
-            "No input was sent: the element changed since the capture. Capture again and act on the new index; "
+            "No input was sent: the element changed or is covered since the capture. Capture again and act on the new index; "
             "do not retry at the old coordinates or with another delivery mode.")}
     meta = res.meta if isinstance(res.meta, dict) else {}
     # Refused before input because of what is at the target point, so the ladder's coordinate retry would click

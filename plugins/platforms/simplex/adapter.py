@@ -26,6 +26,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from weakref import WeakValueDictionary
 
 from urllib.parse import unquote
 
@@ -38,6 +39,7 @@ from hermes_constants import hermes_home_key
 from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_url, describe_proxy_error, env_proxy_for_redaction
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.event import MessageEvent, MessageType, shared_sender_suffix
+from plugins.platforms.simplex.outbound_media import deliverable_media
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ _TEXT_BEARING_TYPES = ("text", "file", "image", "voice", "link", "video")
 _THUMB_URI_PREFIX = "data:image/jpg;base64,"
 _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.PHOTO))  # first match wins
 _FILE_WAIT_SECONDS = 45.0  # stalled XFTP transfer: deliver the caption without the file after this
+# Later texts to the chat wait for this check: stay under the callers' own send limits (15s for a prompt, 60s for cron).
+_FILE_CHECK_SECONDS = 10.0
 _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgress"})
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
 
@@ -223,6 +227,7 @@ class SimplexAdapter(BasePlatformAdapter):
         self._file_wait_seconds = _FILE_WAIT_SECONDS
         self._pending_responses: dict[str, asyncio.Future] = {}  # awaited command replies
         self._corr_counter = 0
+        self._text_order: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()  # chat_id -> send() order
         # SimpleX has no client-side split, so the split delay equals the plain one.
         self._text_batch_delay_seconds = float(os.getenv("HERMES_SIMPLEX_TEXT_BATCH_DELAY", "0.8"))
         self._text_batch_split_delay_seconds = self._text_batch_delay_seconds
@@ -699,12 +704,21 @@ class SimplexAdapter(BasePlatformAdapter):
         """Send text; ``MEDIA:<path>`` tags (TTS / audio tools) are stripped and sent as native voice
         notes or documents. The text send is fire-and-forget: the daemon doesn't always return a corrId
         reply for chat commands, and waiting would serialise all outbound traffic behind a 30s timeout."""
-        media_paths = re.findall(r"MEDIA:(\S+)", content)
-        if media_paths:
-            content = re.sub(r"MEDIA:\S+", "", content).strip()
-        if content:
-            cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
-            await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})
+        media_paths: list[str] = []
+        # Texts leave in call order: one without a tag must not overtake one whose files are being checked.
+        async with self._text_order.setdefault(chat_id, asyncio.Lock()):
+            if "MEDIA:" in content:
+                try:
+                    # Off the loop: a file missing on the host is looked up in the remote sandbox.
+                    async with asyncio.timeout(_FILE_CHECK_SECONDS):
+                        media_paths, content = await asyncio.to_thread(deliverable_media, self, chat_id, content)
+                except TimeoutError:
+                    logger.warning("SimpleX: checking the files of a text timed out, sending it without them")
+                except (Exception, SystemExit) as exc:  # health: allow BLE001 -- the text still goes out (a config backend outage is a SystemExit)
+                    logger.warning("SimpleX: cannot apply a profile's delivery policy, sending the text without its files: %s", exc)
+            if content:
+                cmd_str = _send_cmd(chat_id, [{"msgContent": {"type": "text", "text": content}}])
+                await self._send_ws({"corrId": self._make_corr_id(), "cmd": cmd_str})
         for path in media_paths:
             if os.path.splitext(path)[1].lower() in _VOICE_TAG_EXTS:
                 media_result = await self.send_voice(chat_id, path)

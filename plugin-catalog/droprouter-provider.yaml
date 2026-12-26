@@ -1,0 +1,18 @@
+name: droprouter-provider
+repo: https://github.com/JaredStivala/hermes-droprouter
+sha: ea439f2844f61abc88e847217a0db00483e08188
+title: "DropRouter models"
+description: "Run Hermes on GPT, Claude, Gemini, GLM and other models with one prepaid DropRouter key. The picker lists live models that work with Hermes's tools, with each model's context length and reasoning levels. Disclosure: model provider; prompts, tool schemas, tool results and your DROPROUTER_API_KEY go to https://droprouter.com/v1 (or DROPROUTER_BASE_URL when you set it) through Hermes's own client, and DropRouter passes each request to a third-party supplier that runs the model. The plugin itself only reads the public list at https://droprouter.com/v1/models, without the key. Usage is paid from your DropRouter balance. Submitted by DropRouter, the service's owner. No tools, hooks, file access, telemetry or background processes."
+maintainer: JaredStivala
+tier: community
+category: models
+requires_hermes: ">=1.0.6"
+docs_url: https://droprouter.com/docs/hermes
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - DROPROUTER_API_KEY

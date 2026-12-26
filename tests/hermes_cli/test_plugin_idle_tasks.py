@@ -167,3 +167,22 @@ def test_the_gateway_idle_poll_runs_the_curator_and_the_plugin_tasks(home, monke
 
     gateway_run._housekeeping_curator()
     assert seen == [("curator", float("inf")), ("plugins", float("inf"))]
+
+
+def test_long_idle_task_summary_carries_truncation_notice_within_cap(home):
+    from hermes_cli.plugins_idle_tasks import _SUMMARY_MAX_CHARS
+
+    manager, ctx = _ctx()
+    long_summary = "FINDING: " + ("detail " * 600)
+    assert len(long_summary) > _SUMMARY_MAX_CHARS
+    ctx.register_idle_task("verbose", lambda _run: long_summary, interval_hours=1, first_run="immediate")
+
+    assert _poll(manager, T0) == {"wisdom:verbose": "ok"}
+    state = load_state(ctx.state.data_dir / "idle-tasks" / "verbose.json")
+    recorded = state["last_summary"]
+    assert isinstance(recorded, str)
+    assert len(recorded) <= _SUMMARY_MAX_CHARS
+    assert recorded.startswith("FINDING: ")
+    assert f"/{len(long_summary.strip())} chars]" in recorded
+    assert "[truncated:" in recorded
+

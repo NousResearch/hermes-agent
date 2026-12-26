@@ -413,6 +413,16 @@ You hit a shebang-script invocation that bypassed the `.cmd` shim. Hermes resolv
 **`[scriptblock]::Create(...)` fails with `The assignment expression is not valid`.**
 Your download of `install.ps1` picked up a UTF-8 BOM. The `irm | iex` form strips BOMs automatically; `[scriptblock]::Create((irm ...))` does not. Re-run with the simple `irm | iex` form, or download the script manually and save it without a BOM via `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
 
+**Hermes Desktop shows flicker, static, or speckled rectangles.**
+If the artifacts are confined to Desktop, quit the app completely and try software rendering. Launch Desktop from the same PowerShell session as the override:
+
+```powershell
+$env:HERMES_DESKTOP_DISABLE_GPU = '1'
+hermes desktop
+```
+
+The override affects a fresh launch, not a running Desktop instance. To restore automatic GPU detection, quit Desktop, run `Remove-Item Env:HERMES_DESKTOP_DISABLE_GPU` in that shell, and relaunch. Software rendering can use more CPU, so leave the override off if it does not help. When launching with `hermes desktop`, you can persist the workaround by setting `disable_gpu: true` under `desktop:` in the active `config.yaml`; reset it to `auto` to restore automatic detection. The environment override takes precedence. This YAML setting is not applied when opening a packaged app directly from the Start menu.
+
 **Gateway won't stay running after restart.**
 Check `hermes gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN Hermes_Gateway /V /FO LIST` (`Hermes_Gateway_<profile>` for a named agent) to see the task's failure reason. The Startup-folder fallback engages automatically only when `schtasks` itself fails to register the task; there is no environment variable or flag to force it.
 

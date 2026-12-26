@@ -13,12 +13,14 @@
  */
 
 import { execFile } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import fs from 'node:fs/promises'
 import net from 'node:net'
+import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { platformDefaultHermesHome } from './data-paths'
 import { type GatewayEndpoint, localGatewayConnection, privateNode, reservedHome, resolveControlSocket } from './local-gateway'
 
 /** A gateway too busy to answer in this long is `ensure`'s to wait for. */
@@ -37,6 +39,26 @@ export interface RunningGatewayQuery {
   /** The install root of the backend this app would start. */
   installRoot: null | string | undefined
   git: () => null | string
+}
+
+/** Whether the CLI may use another root than `hermesHome`, with its own `active_profile` and profiles. `_hermes_root_of`
+ *  in `hermes_constants.py` moves any home below the platform default to that default, links resolved. A home that
+ *  can't be resolved counts too. */
+function cliMayUseAnotherRoot(hermesHome: string, env: NodeJS.ProcessEnv): boolean {
+  if (path.basename(path.dirname(hermesHome)) === 'profiles') {return true}
+  const native = platformDefaultHermesHome((process.platform === 'win32' ? env.USERPROFILE : env.HOME) || os.homedir(), env)
+
+  if (path.resolve(hermesHome) === path.resolve(native)) {return false}
+
+  try {
+    const home = realpathSync.native(hermesHome)
+    // With no platform default folder, nothing that exists is below it.
+    const below = existsSync(native) ? path.relative(realpathSync.native(native), home) : ''
+
+    return below !== '' && below.split(path.sep)[0] !== '..' && !path.isAbsolute(below)
+  } catch {
+    return true
+  }
 }
 
 /** `_under_gateway_supervisor` in `hermes_cli/main.py`: with any of these set, `hermes gateway ensure` without
@@ -60,12 +82,14 @@ function unnamedProfile(rootHome: string, env: NodeJS.ProcessEnv): string {
   }
 }
 
-/** `routed`, the profile this launch routes as, when `gateway ensure` would serve that one too; else null, and the
+/** `routed`, the profile this launch routes as, when `gateway ensure` is known to serve that one too; else null, and the
  *  window shows no saved chats until the connection says whose they are. */
 export function profileBeforeConnect(
   { hermesHome, profile, env = process.env }: Pick<RunningGatewayQuery, 'env' | 'hermesHome' | 'profile'>,
   routed: string
 ): null | string {
+  if (cliMayUseAnotherRoot(hermesHome, env)) {return null}
+
   return profile || unnamedProfile(hermesHome, env) === routed ? routed : null
 }
 
@@ -74,7 +98,7 @@ async function profileHome(
   { hermesHome, profile, env = process.env }: RunningGatewayQuery,
   rootHome: string
 ): Promise<null | { home: string; rawDir: string }> {
-  if (path.basename(path.dirname(hermesHome)) === 'profiles') {return null}
+  if (cliMayUseAnotherRoot(hermesHome, env)) {return null}
   const name = profile || unnamedProfile(rootHome, env)
 
   if (!PROFILE_NAME.test(name) || RESERVED_NAMES.has(name)) {return null}

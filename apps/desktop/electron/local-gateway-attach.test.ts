@@ -32,7 +32,7 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
     endpoint: { ...endpointOf(profile_id), ws_url: 'ws://127.0.0.1:4321/api/ws', ws_protocol: 'p', ticket_protocol_prefix: 't' }
   })
 
-  const serve = async (answer: (request: any) => unknown) => {
+  const serve = async (answer: (request: any) => unknown, at = home) => {
     server = net.createServer(socket => {
       socket.on('error', () => {})
       socket.once('data', data => {
@@ -41,14 +41,15 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
         socket.end(`${JSON.stringify(answer(request))}\n`)
       })
     })
-    await new Promise<void>(resolve => server!.listen(path.join(home, 'gateway.sock'), resolve))
-    await fs.chmod(path.join(home, 'gateway.sock'), 0o600)
+    await new Promise<void>(resolve => server!.listen(path.join(at, 'gateway.sock'), resolve))
+    await fs.chmod(path.join(at, 'gateway.sock'), 0o600)
   }
 
   const serveVerdict = (verdict: object) => serve(request => ({ ok: true, protocol: 1, id: request.id, result: verdict }))
 
-  const attach = (query: Partial<Parameters<typeof attachRunningLocalGateway>[0]> = {}) =>
-    attachRunningLocalGateway({ env: {}, git: () => 'git', hermesHome: home, installRoot, profile: null, ...query }, line => logged.push(line), () => attachedCount++)
+  // HOME keeps `home` a standalone root even where the temp folder sits inside the real ~/.hermes.
+  const attach = ({ env, ...query }: Partial<Parameters<typeof attachRunningLocalGateway>[0]> = {}) =>
+    attachRunningLocalGateway({ env: { HOME: home, ...env }, git: () => 'git', hermesHome: home, installRoot, profile: null, ...query }, line => logged.push(line), () => attachedCount++)
 
   beforeEach(async () => {
     home = await shortSocketTmpDir('gw-attach-')
@@ -115,7 +116,7 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   })
 
   it('names the profile a window opens on only where `gateway ensure` would serve that one', async () => {
-    const before = (profile: null | string, routed: string, env = {}) => profileBeforeConnect({ env, hermesHome: home, profile }, routed)
+    const before = (profile: null | string, routed: string, env = {}) => profileBeforeConnect({ env: { HOME: home, ...env }, hermesHome: home, profile }, routed)
     expect(before(null, 'default')).toBe('default')
 
     await fs.writeFile(path.join(home, 'active_profile'), 'work\n')
@@ -124,6 +125,79 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
     expect(before(null, 'default', { INVOCATION_ID: 'a1b2' })).toBe('default')
     expect(before('default', 'default')).toBe('default')
     expect(before('coder', 'coder')).toBe('coder')
+  })
+
+  // `_hermes_root_of` (hermes_constants.py): below the platform default root, the CLI's root is that one.
+  describe('with a HERMES_HOME other than the platform default', () => {
+    const layout = async (hermesHome: string, native = path.join(home, '.hermes')) => {
+      await fs.mkdir(native, { recursive: true, mode: 0o700 })
+      await fs.writeFile(path.join(native, 'active_profile'), 'work\n')
+      await fs.mkdir(hermesHome, { recursive: true, mode: 0o700 })
+      await serve(request => ({ ok: true, protocol: 1, id: request.id, result: readyVerdict(request.params.home) }), hermesHome)
+    }
+
+    const preview = (hermesHome: string, env = {}, profile: null | string = null) =>
+      profileBeforeConnect({ env: { HOME: home, ...env }, hermesHome, profile }, profile ?? 'default')
+
+    const shortcuts = async (hermesHome: string, env = {}) => ({
+      preview: preview(hermesHome, env),
+      previewNamed: preview(hermesHome, env, 'default'),
+      attached: await attach({ env, hermesHome }),
+      attachedNamed: await attach({ env, hermesHome, profile: 'default' }),
+      asked
+    })
+
+    const deferred = { preview: null, previewNamed: null, attached: null, attachedNamed: null, asked: [] }
+
+    it.each([
+      ['a folder below it', '.hermes/sub', {}],
+      ['a folder below a suffixed one', '.hermes-d/sub', { HERMES_DATA_DIR_SUFFIX: '-d' }],
+      ['a profile home', 'c/profiles/w', {}]
+    ])('leaves %s to `gateway ensure`', async (_case, below, env) => {
+      const nested = path.join(home, below)
+      await layout(nested, path.join(home, below.split('/')[0]))
+
+      expect(await shortcuts(nested, env)).toEqual(deferred)
+    })
+
+    it('leaves a link that points below it to `gateway ensure`', async () => {
+      const link = path.join(home, 'link')
+      await layout(path.join(home, '.hermes', 'sub'))
+      await fs.symlink(path.join(home, '.hermes', 'sub'), link)
+
+      expect(await shortcuts(link)).toEqual(deferred)
+    })
+
+    it('leaves a folder below a linked ~/.hermes to `gateway ensure`', async () => {
+      const nested = path.join(home, 'data', 'sub')
+      await layout(nested, path.join(home, 'data'))
+      await fs.symlink(path.join(home, 'data'), path.join(home, '.hermes'))
+
+      expect(await shortcuts(nested)).toEqual(deferred)
+    })
+
+    it.each(['custom', '.hermes-x'])('still reads the active_profile of a standalone %s', async name => {
+      const custom = path.join(home, name)
+      await layout(custom)
+
+      expect(preview(custom)).toBe('default')
+      expect((await attach({ hermesHome: custom }))?.gatewayEndpoint.profile_id).toBe(custom)
+      await fs.writeFile(path.join(custom, 'active_profile'), 'work\n')
+      expect(preview(custom)).toBeNull()
+    })
+
+    it('still reads the active_profile of the platform default itself, linked or not yet created', async () => {
+      const native = path.join(home, '.hermes')
+      expect(preview(native)).toBe('default')
+      await layout(native)
+      await fs.symlink(native, path.join(home, 'link'))
+
+      for (const hermesHome of [native, path.join(home, 'link')]) {
+        expect(preview(hermesHome)).toBeNull()
+        expect(preview(hermesHome, { INVOCATION_ID: 'a1b2' })).toBe('default')
+        expect((await attach({ env: { INVOCATION_ID: 'a1b2' }, hermesHome }))?.gatewayEndpoint.profile_id).toBe(native)
+      }
+    })
   })
 
   it.each(['Work', 'no such!', '../work', 'gone', 'hermes'])('leaves a saved active_profile of %j to `gateway ensure`', async saved => {

@@ -1,8 +1,8 @@
 name: hermes-agent-dashboard
 title: Agent Dashboard
 repo: https://github.com/itpartypattaya/hermes-agent-dashboard
-sha: 6a8e8d79b0689ee185021194b9ce5fec64ccd709
-version: "0.19.0"
+sha: 9bce167340430b6d9a0f34d68f70ca0f24248e0d
+version: "0.20.0"
 description: >-
   A read-only page about your agent in Hermes Desktop and the Webapp: what needs attention, what it costs and what to
   change, what is left of the quota, how the memory works, every cron job with its price, what was changed in
@@ -12,7 +12,7 @@ description: >-
   message or prompt is shown), cron jobs and their ledger, logs, config.yaml and its backups, SOUL.md, memory files and databases,
   what a nightly memory review keeps in cache/ and dreaming.json, skills and plugins of the agent, the default settings of Hermes, and the rule files Hermes loads from its working folder; never .env or auth.json.
   With the Holographic memory plugin 0.61.0 or newer the page shows the texts of the facts the agent keeps; one setting turns
-  that off. The Config section shows values that look like settings, with the defaults of Hermes beside them, and hides your keys, ids, people and texts.
+  that off. The Config section shows values that look like settings, with the defaults of Hermes and a sentence on what the setting does beside them, and hides your keys, ids, people and texts.
   A failed cron job is shown with the beginning of its error. Runs
   its own build as a separate Python process when the page is opened or refreshed, and in it hermes auth list, hermes
   holographic map --json and hermes usage --json, which asks the signed-in providers for plan limits. No telemetry and no other network calls, except
@@ -24,14 +24,14 @@ tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/itpartypattaya/hermes-agent-dashboard
-image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/overview.webp
+image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/overview.webp
 screenshots:
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/overview.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/cost.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/automation.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/config.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/memory-map.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/capability-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/overview.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/cost.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/automation.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/config.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/memory-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/9bce167340430b6d9a0f34d68f70ca0f24248e0d/screenshots/capability-map.webp
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -63,6 +63,18 @@ def profile_config(authority):
     return present_sections(_load_gateway_config(authority_persistence(authority).scope.profile_dir / 'config.yaml'))
 
 
+def snapshot_fallback_chain(policy) -> list:
+    """The chain the frozen snapshot itself declares, before secret recovery may drop entries.
+
+    Tells "this session never had fallbacks" (empty here, the profile chain may serve it) from
+    "its fallback lost a rotated secret" (declared here, dropped from the recovered config, and must
+    stay dropped: a live re-read would resurrect the rotated key).
+    """
+    from hermes_cli.fallback_config import get_fallback_chain
+
+    return get_fallback_chain(present_sections(json.loads(policy.config_json)))
+
+
 def _read_profile_config(authority):
     """The owning profile's current ``config.yaml`` (present sections), or None if missing/unreadable."""
     from gateway.run import _load_gateway_config

@@ -1039,9 +1039,11 @@ def _trim_error(msg: str) -> str:
     """Shrink an error message for inline display (long 'File not found' paths -> filename)."""
     msg = msg.strip()
     if "File not found:" in msg:
-        tail = msg.partition("File not found:")[2].strip()
-        if "/" in tail:
-            msg = t("display.failure.file_not_found", name=tail.rsplit("/", 1)[-1])
+        tail = msg.partition("File not found:")[2].strip().split("\n", 1)[0]  # read_file adds a folder note below
+        if "/" in tail or "\\" in tail:  # Windows: C:\repo\foo.py
+            msg = t("display.failure.file_not_found", name=tail.replace("\\", "/").rsplit("/", 1)[-1])
+        else:
+            msg = msg.split("\n", 1)[0]
     return _tail_trunc(msg, _ERROR_SUFFIX_MAX_LEN)
 
 

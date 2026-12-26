@@ -7,6 +7,7 @@ the model.
 
 import difflib
 import os
+import posixpath
 import re
 import stat
 import time
@@ -639,3 +640,39 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     if not retry.error and not retry.is_binary and tail_start(retry.total_lines, lines, settled) != settled:
         raise ValueError("File changed during tail read; retry with the same negative offset.")
     return settled, retry
+
+
+def similar_names(names: list, filename: str, dir_path: str) -> list:
+    """Up to 5 entries of ``names`` (one directory's listing) that look like ``filename``, best first."""
+    basename_no_ext = os.path.splitext(filename)[0].lower()
+    ext = os.path.splitext(filename)[1].lower()
+    lower_name = filename.lower()
+    # The listing came from a shell: a POSIX folder (SSH/Docker from a Windows host) keeps its "/".
+    join = posixpath.join if dir_path.startswith("/") else os.path.join
+    scored: list = []  # (score, filepath) — higher is better
+    for f in names:
+        if not f:
+            continue
+        lf = f.lower()
+        score = 0
+        if lf == lower_name:
+            score = 100
+        elif os.path.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
+            score = 90
+        elif lf.startswith(lower_name) or lower_name.startswith(lf):
+            score = 70
+        elif lower_name in lf:
+            score = 60
+        elif lf in lower_name and len(lf) > 2:
+            score = 40
+        elif ext and os.path.splitext(f)[1].lower() == ext:
+            common = set(lower_name) & set(lf)
+            if len(common) >= max(len(lower_name), len(lf)) * 0.4:
+                score = 30
+        # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
+        if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
+            score = 50
+        if score > 0:
+            scored.append((score, join(dir_path, f)))
+    scored.sort(key=lambda x: -x[0])
+    return [fp for _, fp in scored[:5]]

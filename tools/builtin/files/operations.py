@@ -33,7 +33,7 @@ from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
-    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
+    page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -159,6 +159,7 @@ MISSING_SENTINEL = "__hermes_missing__"
 _READ_SENTINEL_PREFIX = "__HERMES_RF_"
 _WRITE_SENTINEL_PREFIX = "__HERMES_WF_"
 _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
+_MISSING_DIR_SENTINEL_PREFIX = "__HERMES_MD_"
 
 # read_file_raw loads the whole file into memory (no paging). Cap it so a huge
 # target - reached via the write path's per-path lock, among others - can't
@@ -1443,42 +1444,30 @@ class ShellFileOperations(FileOperations):
         return None
 
     def _suggest_similar_files(self, path: str) -> ReadResult:
-        """"File not found" result listing up to 5 similar names from the same directory."""
+        """"File not found" result listing up to 5 similar names from the same directory. When
+        the directory itself is gone (a removed worktree, a moved folder, a relative path resolved
+        from the wrong place), name the first missing folder and its nearest existing ancestor
+        instead, so the model fixes the folder rather than guessing file names. One shell call."""
         dir_path = os.path.dirname(path) or "."
-        filename = os.path.basename(path)
-        basename_no_ext = os.path.splitext(filename)[0].lower()
-        ext = os.path.splitext(filename)[1].lower()
-        lower_name = filename.lower()
-        ls_result = self._exec(f"ls -1 -- {self._escape_shell_arg(dir_path)} 2>/dev/null | head -50")
-        scored: list = []  # (score, filepath) — higher is better
-        if ls_result.exit_code == 0 and ls_result.stdout.strip():
-            for f in ls_result.stdout.strip().split('\n'):
-                if not f:
-                    continue
-                lf = f.lower()
-                score = 0
-                if lf == lower_name:
-                    score = 100
-                elif os.path.splitext(f)[0].lower() == basename_no_ext:  # config.yml vs config.yaml
-                    score = 90
-                elif lf.startswith(lower_name) or lower_name.startswith(lf):
-                    score = 70
-                elif lower_name in lf:
-                    score = 60
-                elif lf in lower_name and len(lf) > 2:
-                    score = 40
-                elif ext and os.path.splitext(f)[1].lower() == ext:
-                    common = set(lower_name) & set(lf)
-                    if len(common) >= max(len(lower_name), len(lf)) * 0.4:
-                        score = 30
-                # Near-miss spelling (AGENT.md -> AGENTS.md) the substring checks miss.
-                if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
-                    score = 50
-                if score > 0:
-                    scored.append((score, os.path.join(dir_path, f)))
-        scored.sort(key=lambda x: -x[0])
+        quoted, mark = self._escape_shell_arg(dir_path), _new_sentinel(_MISSING_DIR_SENTINEL_PREFIX)
+        # An ancestor we may not search hides whether the next folder exists: no claim then (-x).
+        ls_result = self._exec(
+            f"ls -1 -- {quoted} 2>/dev/null | head -50; d={quoted}; if [ ! -d \"$d\" ]; then c=$d; "
+            "while [ ! -d \"$d\" ]; do c=$d; p=$(dirname -- \"$d\"); [ \"$p\" = \"$d\" ] && break; d=$p; done; "
+            "k=missing; [ -e \"$c\" ] && k=file; "
+            f"[ -x \"$d\" ] && {{ printf '%s\\n%s\\n%s\\n%s\\n' {mark} \"$k\" \"$c\" \"$d\"; ls -1 -- \"$d\" 2>/dev/null | head -50; }}; fi")
+        lines = ls_result.stdout.strip().split("\n") if ls_result.exit_code == 0 and ls_result.stdout.strip() else []
+        if mark in lines and len(lines) >= lines.index(mark) + 4:
+            at = lines.index(mark)
+            kind, missing, nearest = lines[at + 1:at + 4]
+            if _IS_WINDOWS and self.shell.host_fs:  # Git Bash answers /d/src
+                missing, nearest = msys_drive_to_windows(missing), msys_drive_to_windows(nearest)
+            why = (f"{missing} is a file, not a folder." if kind == "file" else
+                   f"The folder {missing} does not exist. The nearest folder that does is {nearest}.")
+            return ReadResult(error=f"File not found: {path}\n\n{why}", not_found=True,
+                              similar_files=similar_names(lines[at + 4:], os.path.basename(missing), nearest))
         return ReadResult(error=f"File not found: {path}", not_found=True,
-                          similar_files=[fp for _, fp in scored[:5]])
+                          similar_files=similar_names(lines, os.path.basename(path), dir_path))
 
     def read_file_raw(self, path: str) -> ReadResult:
         """Whole file as a plain string (no pagination/line numbers/clamping)."""

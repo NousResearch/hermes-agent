@@ -11,6 +11,7 @@ import logging
 import queue
 import tempfile
 import threading
+import time
 import asyncio
 import json
 import os
@@ -37,6 +38,68 @@ from typing import Any, Dict, Optional
 
 _log = logging.getLogger("hermes_cli.web_server")
 router = APIRouter()
+
+# Coalesce bounds for speak-stream WS frames (see _coalesced_piece).
+_COALESCE_MAX_BYTES = 512 * 1024  # stays under the 1 MiB iOS WS frame cap (#156154)
+_COALESCE_MAX_WAIT_S = 0.25  # flush at most this long after the oldest buffered byte
+
+
+def _coalesced_piece(chunks_iter, stop):
+    """Yield PCM to send as single WS frames, bounded by size and wait time.
+
+    Chunks accumulate into one frame until the size cap or the max-wait
+    deadline (measured from the first buffered byte) fires, so first-frame
+    latency stays bounded even for providers that stream continuously. A
+    piece that finishes inside one window becomes a single frame and its
+    resampler seams land in sentence gaps; longer pieces split at the window
+    boundary. The feeder checks ``stop`` per chunk so barge-in stops promptly.
+    """
+    from agent.memory_provider import spawn_context_thread
+
+    q: queue.Queue = queue.Queue()
+    error: list = []
+
+    def _feeder():
+        try:
+            for chunk in chunks_iter:
+                if stop.is_set():
+                    return
+                q.put(chunk)
+        except Exception as exc:  # health: allow BLE001 -- provider errors are re-raised to the consumer below
+            error.append(exc)
+        finally:
+            q.put(None)
+
+    # Not a bare Thread: providers re-resolve their API key from contextvars,
+    # and spawn_context_thread is what carries the grant/profile scope across.
+    spawn_context_thread(_feeder, name="speak-stream-coalesce").start()
+    buf = bytearray()
+    deadline = None
+    while True:
+        timeout = _COALESCE_MAX_WAIT_S if deadline is None else max(0.0, deadline - time.monotonic())
+        try:
+            item = q.get(timeout=timeout)
+        except queue.Empty:
+            if stop.is_set():
+                return
+            if buf:
+                yield bytes(buf)
+                buf = bytearray()
+                deadline = None
+            continue
+        if item is None:
+            if buf:
+                yield bytes(buf)
+            if error:
+                raise error[0]
+            return
+        if not buf:
+            deadline = time.monotonic() + _COALESCE_MAX_WAIT_S
+        buf += item
+        if len(buf) >= _COALESCE_MAX_BYTES:
+            yield bytes(buf)
+            buf = bytearray()
+            deadline = None
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
@@ -804,11 +867,21 @@ async def speak_stream_ws(ws: WebSocket) -> None:
                 if not cleaned:
                     continue
                 for piece in _split_text_for_speak_stream(cleaned, cap):
-                    for chunk in streamer.stream(piece):
+                    # One WS frame per piece. The desktop client schedules every
+                    # binary frame as its own Web Audio buffer and Chromium
+                    # resamples each buffer independently (24k chunks into a
+                    # 48k context) — HTTP chunk boundaries become audible
+                    # resampler seams mid-sentence (the reported buzz).
+                    # Whole-piece frames move the seams to sentence gaps,
+                    # where they are masked by pauses. The coalesce is bounded
+                    # (see _coalesced_piece): a max-wait flush keeps first-frame
+                    # latency sane for continuous streams, and a size cap keeps
+                    # frames under the 1 MiB iOS WebSocket frame limit (#156154).
+                    for buf in _coalesced_piece(streamer.stream(piece), stop):
                         if stop.is_set():
                             return
                         produced_audio = True
-                        loop.call_soon_threadsafe(chunks.put_nowait, chunk)
+                        loop.call_soon_threadsafe(chunks.put_nowait, buf)
         except Exception as exc:
             _log.warning("speak-stream synthesis failed: %s", exc)
             synthesis_failed = True

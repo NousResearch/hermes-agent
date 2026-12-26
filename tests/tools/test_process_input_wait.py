@@ -37,16 +37,34 @@ def _input_waits(events):
     return [e for e in events if e.get("type") == "watch_match" and e.get("input_wait")]
 
 
-@pytest.mark.platforms("posix")
-def test_pty_prompt_wakes_once_and_answer_completes(tmp_path, monkeypatch):
+def _pty_registry(monkeypatch):
     pytest.importorskip("ptyprocess")
     monkeypatch.setattr(pr, "HEARTBEAT_TICK_SECONDS", 0.1)
     monkeypatch.setattr(iw, "PROMPT_QUIET_SECONDS", 1)
     registry = ProcessRegistry()
+    # Delivery asks the live registry whether a notice still holds (should_surface_notification).
+    monkeypatch.setattr(pr, "process_registry", registry)
+    return registry
+
+
+def _finished(registry, session, timeout=10) -> bool:
+    return _wait_until(lambda: session.id in registry._finished and session._completion_event.is_set(), timeout)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", ["notify", "watch"])
+def test_pty_prompt_wakes_once_and_answer_completes(tmp_path, monkeypatch, mode):
+    """One notice per quiet stretch, then exactly the exit notices the job is owed: one completion for a
+    ``notify_on_complete`` job, none for a ``watch_patterns``-only job, whose notice therefore must not
+    promise one and points at ``process_manage wait`` instead."""
+    registry = _pty_registry(monkeypatch)
     session = registry.spawn_local("printf 'Overwrite config.yaml? [y/N] '; read a; echo got:$a",
                                    cwd=str(tmp_path), use_pty=True)
     assert session._pty is not None, session.pty_fallback
-    session.notify_on_complete = True
+    if mode == "notify":
+        session.notify_on_complete = True
+    else:
+        session.watch_patterns = ["NEVER_MATCHES_ZZZ"]
 
     assert _wait_until(lambda: _input_waits(list(registry.completion_queue.queue)), timeout=10)
     time.sleep(2.5)  # health: allow HX013 -- the quiet ticks ARE the behaviour: still one notice after them
@@ -55,13 +73,69 @@ def test_pty_prompt_wakes_once_and_answer_completes(tmp_path, monkeypatch):
     assert events[0]["session_id"] == session.id
     assert events[0]["prompt"] == "Overwrite config.yaml? [y/N]"
     text = pr.format_process_notification(events[0])
+    assert text is not None
     assert "may be waiting for input" in text and "process_manage" in text
+    assert ("you will still be told when it exits" in text) is (mode == "notify"), text
+    if mode == "watch":
+        assert "not be told when it exits" in text and 'process_manage(action="wait"' in text, text
 
     registry.submit_stdin(session.id, "y")
-    assert _wait_until(lambda: any(e.get("type") == "completion" for e in list(registry.completion_queue.queue)),
-                       timeout=10)
-    completion = [e for e in _drain(registry.completion_queue) if e.get("type") == "completion"]
-    assert "got:y" in completion[0]["output"]
+    assert _finished(registry, session)
+    after = _drain(registry.completion_queue)
+    assert not _input_waits(after), after
+    completions = [e for e in after if e.get("type") == "completion"]
+    assert len(completions) == (1 if mode == "notify" else 0), after
+    assert "got:y" in (completions[0]["output"] if completions else registry.poll(session.id)["output_preview"])
+
+
+@pytest.mark.platforms("posix")
+def test_answered_or_finished_notice_is_not_delivered(tmp_path, monkeypatch):
+    """A notice still queued when its prompt was answered (even silently) or its process exited is
+    no longer true: no surface delivers it, while the exit notice still arrives exactly once."""
+    from agent.completion_notices.rendering import should_surface_notification
+
+    registry = _pty_registry(monkeypatch)
+    silent = registry.spawn_local("printf 'Password: '; stty -echo; read a; stty echo; sleep 1; echo done",
+                                  cwd=str(tmp_path), use_pty=True)
+    silent.notify_on_complete = True
+    assert _wait_until(lambda: _input_waits(list(registry.completion_queue.queue)), timeout=10)
+    [queued] = _input_waits(list(registry.completion_queue.queue))
+    assert should_surface_notification(queued)  # still waiting: deliverable
+    total = silent.total_output_chars
+    assert registry.submit_stdin(silent.id, "hunter2")["status"] == "ok"
+    assert silent.total_output_chars == total  # the answer printed nothing
+    assert not should_surface_notification(queued)
+    assert not _input_waits([e for e, _t in registry.drain_notifications()])
+    assert _finished(registry, silent)
+    delivered = [e for e, _t in registry.drain_notifications()]
+    assert [e["type"] for e in delivered] == ["completion"], delivered
+
+    # Exit without a word after the notice was queued: the completion alone is delivered.
+    quits = registry.spawn_local("printf 'Go on? [y/N] '; sleep 2.5", cwd=str(tmp_path), use_pty=True)
+    quits.notify_on_complete = True
+    assert _wait_until(lambda: _input_waits(list(registry.completion_queue.queue)), timeout=10)
+    assert _finished(registry, quits)
+    delivered = [e for e, _t in registry.drain_notifications()]
+    assert [e["type"] for e in delivered] == ["completion"], delivered
+
+
+@pytest.mark.platforms("posix")
+def test_timer_start_failure_never_runs_the_command_twice(tmp_path, monkeypatch):
+    """The shared timer is started before the PTY command: if no thread can start, the pipe fallback
+    is the only copy that runs."""
+    pytest.importorskip("ptyprocess")
+
+    def _no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(ProcessRegistry, "_ensure_heartbeat_thread", _no_thread)
+    registry = ProcessRegistry()
+    runs = tmp_path / "runs"
+    session = registry.spawn_local(f"echo run >> {runs}", cwd=str(tmp_path), use_pty=True)
+    assert session._pty is None and "can't start new thread" in session.pty_fallback
+    assert _finished(registry, session)
+    assert not _wait_until(lambda: runs.read_text().count("run") > 1, timeout=2)
+    assert runs.read_text() == "run\n"
 
 
 def _waiting(registry, sid, output, **fields):
@@ -104,6 +178,9 @@ def test_quiet_wakes_are_bounded_per_process():
     questions = ("Go? [y/N]", "Go (yes/no)", "password:", "Really?", "Go [Y/n/q]")
     assert all(map(iw.prompt_line, questions))
     assert not any(map(iw.prompt_line, ("[=====>    ]", " 40%|##  | 4/10 [04:00<06:00, 61.0s/it]")))
+    # A trailing carriage return moves the cursor but leaves the question on screen.
+    assert iw.prompt_line("Continue? [y/N] \r") == iw.prompt_line("Continue? [y/N] \x1b[?25h") == "Continue? [y/N]"
+    assert not any(map(iw.prompt_line, ("Continue? [y/N]\r\n", "Continue? [y/N]\rDownloading 5%")))
 
 
 @pytest.mark.parametrize("secret", [

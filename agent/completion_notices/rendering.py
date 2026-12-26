@@ -77,6 +77,10 @@ def is_child_process_notification(evt: dict) -> bool:
 
 def should_surface_notification(evt: dict, *, surface_child: bool | None = None) -> bool:
     """Shared policy; callers must first enter the event's owning profile scope."""
+    if evt.get("input_wait"):
+        from terminal_backends.process_registry import process_registry
+        if not process_registry.input_wait_current(evt):
+            return False  # answered, printed more or exited since it was queued
     if not is_child_process_notification(evt):
         return True
     if surface_child is None:
@@ -703,7 +707,9 @@ def format_process_notification(evt: dict) -> str | None:
             f"{attribution}Command: {_cmd}\nLast output:\n{evt.get('output', '')}\n"
             f"If it is waiting, answer with process_manage(action=\"submit\", session_id=\"{_sid}\", data=...) "
             f"or kill it; if it is just busy, leave it. You will not be told {_again}, "
-            f"and you will still be told when it exits.]")
+            + ("and you will still be told when it exits.]" if evt.get("notify_on_complete") else
+               f"and you will not be told when it exits: after answering, check it with "
+               f"process_manage(action=\"wait\", session_id=\"{_sid}\").]"))
     if evt_type == "watch_match":
         _sup = evt.get("suppressed", 0)
         return (

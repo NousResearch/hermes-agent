@@ -733,7 +733,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             async with scope:
                 if not should_surface_notification(evt):
                     continue
-                if self._load_background_notifications_mode() == "off" and evt.get("type") not in OPT_IN_WAKE_TYPES:
+                # ``off`` still delivers the exit of a job the agent asked to hear about (``_watch_process``),
+                # so also that job's input-wait notice: blocked at a prompt, it would never reach that exit.
+                if (self._load_background_notifications_mode() == "off" and evt.get("type") not in OPT_IN_WAKE_TYPES
+                        and not (evt.get("input_wait") and evt.get("notify_on_complete"))):
                     continue
                 if evt.get("type") == "heartbeat":
                     from gateway.session_automation import deliver_heartbeat

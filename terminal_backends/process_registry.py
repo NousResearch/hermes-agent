@@ -748,6 +748,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             from winpty import PtyProcess as _PtyProcessCls
         else:
             from ptyprocess import PtyProcess as _PtyProcessCls
+        # Before the command starts: a timer that cannot start must fail into the pipe fallback with
+        # nothing running yet, never after the PTY copy (the fallback would run the command twice).
+        self._ensure_heartbeat_thread()  # also scans for a PTY session waiting on input
         pty_argv = self._scope_argv(session, safe_command, session.id, "PTY")
         pty_env = self._spawn_env(env_vars)
         if session.systemd_unit:
@@ -762,7 +765,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session.host_start_time = self._safe_host_start_time(session.pid)
         session._pty = pty_proc
         self._track_started(session, self._pty_reader_loop, f"proc-pty-reader-{session.id}")
-        self._ensure_heartbeat_thread()  # also scans for a PTY session waiting on input
         return session
 
     def spawn_local(
@@ -1355,6 +1357,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             if evt.get("type") == "completion" and self._drain_should_skip(
                 _evt_sid, skip_poll_observed=skip_poll_observed):
                 continue
+            if evt.get("input_wait") and not self.input_wait_current(evt):
+                continue  # answered, printed more or exited since it was queued
             # Subagent-owned process notifications are suppressed by default — the
             # child's delegation result is the deliverable. Judge ownership on
             # owner_task_id (RAW spawning id; task_id is the container key, collapsed
@@ -1803,7 +1807,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 return {"status": "error", "error": stdin_unavailable_error(session)}
             else:
                 refused = pipe_op(session.process.stdin)
-            return refused or ok
+            if refused:
+                return refused  # nothing reached the process: a queued input-wait notice still stands
+            self._input_taken(session)  # an input-wait notice still queued is answered now
+            return ok
         except Exception as e:
             return {"status": "error", "error": str(e)}
 

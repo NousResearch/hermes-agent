@@ -17,6 +17,11 @@ every notice is a full agent turn, so each process gets at most :data:`MAX_NOTIC
 watch was disabled: the agent was then promised only the exit notice. Non-interactive one-shot runs (``-q``/``-z``) do not deliver
 it, like heartbeats: their exit linger waits on completions only.
 
+A notice is only true while the process still waits at that output: it is dropped at delivery
+(:meth:`ProcessInputWaitMixin.input_wait_current`, through ``should_surface_notification``) once the
+process printed more, took input or exited. It promises an exit notice only to a
+``notify_on_complete`` process: a ``watch_patterns``-only one publishes no completion.
+
 Inspired by Muse Code 1.5.0: "Background commands that go quiet or stop at a prompt such as
 (y/n) now wake the agent within 5 minutes".
 """
@@ -48,6 +53,7 @@ class InputWaitState:
     notified_at_total: int = -1  # total_output_chars at the last notice
     notices: int = 0
     last_at: float = 0.0
+    pending_event: str = ""  # event_id of the notice still true; cleared when the process takes input
 
 
 def prompt_line(output: str) -> str:
@@ -57,7 +63,7 @@ def prompt_line(output: str) -> str:
     asked; a finished line (``…\\n``) is a log line, not a question. ``\\r`` redraws keep only
     the text after the last carriage return, as a terminal would show it.
     """
-    text = strip_ansi(output or "")
+    text = strip_ansi(output or "").rstrip("\r")  # a trailing CR moves the cursor, the question stays shown
     last = text.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1].strip()
     return last if last and _PROMPT_LINE.search(last) else ""
 
@@ -109,6 +115,9 @@ class ProcessInputWaitMixin:
             "quiet_seconds": int(quiet),
             "output": strip_ansi(output).strip(),
             "suppressed": 0,
+            # Only such a process publishes a completion (``_move_to_finished``): the wording and the
+            # gateway's ``off`` gate depend on it.
+            "notify_on_complete": bool(session.notify_on_complete),
         }
         # Redacted whole, then cut: a cut through a token first leaves a rest no pattern recognizes.
         _redact_process_result(notification)
@@ -122,3 +131,22 @@ class ProcessInputWaitMixin:
             self.completion_queue.put(notification)
             state.notified_at_total, state.last_at = total, now
             state.notices += 1
+            state.pending_event = notification["event_id"]
+
+    def input_wait_current(self, evt: dict) -> bool:
+        """Whether a queued input-wait notice still holds: its process runs, printed nothing and took
+        no input since. Asked at delivery, so an answered, busy-again or exited job is not woken for."""
+        with self._lock:
+            session = self._running.get(evt.get("session_id") or "")
+        if session is None:
+            return False
+        with session._lock:
+            state = session._input_wait
+            return (not session.exited and bool(state.pending_event) and state.pending_event == evt.get("event_id")
+                    and session.total_output_chars == state.notified_at_total)
+
+    @staticmethod
+    def _input_taken(session) -> None:
+        """The process took input (``process_manage`` write/submit/close): its pending notice is answered."""
+        with session._lock:
+            session._input_wait.pending_event = ""

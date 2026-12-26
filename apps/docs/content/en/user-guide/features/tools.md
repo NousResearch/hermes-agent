@@ -273,7 +273,12 @@ process has printed nothing for a minute and its last line looks like a question
 agent gets one message with the last output and the hint to answer with
 `process(action="submit", ...)` or kill it. It gets another only after the process prints
 something new, at least five minutes after the last one and at most eight times per process, and
-none once that process's `watch_patterns` were turned off for matching too often. Non-PTY background processes read no input (stdin is empty), so they are never
+none once that process's `watch_patterns` were turned off for matching too often. A message
+that is no longer true when it would be delivered (the process printed more, was answered or
+exited) is dropped. Only a `notify_on_complete` process is also told when it exits; after
+answering a `watch_patterns`-only one, check it with `process(action="wait", ...)`. With
+`display.background_process_notifications: off` the gateway still delivers this message for a
+`notify_on_complete` process, as it does that process's exit. Non-PTY background processes read no input (stdin is empty), so they are never
 reported this way. Like `heartbeat_seconds`, this wake is not delivered inside a non-interactive
 one-shot run (`hermes chat -q`, `hermes -z`).
 

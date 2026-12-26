@@ -874,7 +874,11 @@ def _legacy_path_has_content(path: Path) -> bool:
     if not stat.S_ISDIR(st.st_mode):
         return True
     try:
-        next(path.iterdir())
+        # Lazy probe: Path.iterdir() materialises the whole listing first (CPython 3.13+),
+        # so a populated dir with tens of thousands of entries (e.g. cache/pruned) stalled
+        # every get_hermes_dir() caller, including ones on the gateway event loop.
+        with os.scandir(path) as entries:
+            next(entries)
     except StopIteration:
         return False
     except OSError:

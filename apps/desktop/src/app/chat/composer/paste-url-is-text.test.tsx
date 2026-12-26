@@ -68,7 +68,7 @@ function Harness() {
 }
 
 /** Focus `editor` and fire the paste event a ⌘V into the composer produces. */
-function pasteInto(editor: HTMLElement, text: string) {
+function pasteInto(editor: HTMLElement, text: string, onRead?: (type: string) => void) {
   // jsdom does not implement isContentEditable, so the app's window-level paste
   // router would treat this target as page chrome and insert through the
   // composer bus instead of the editor's own handler. Pin it.
@@ -79,7 +79,11 @@ function pasteInto(editor: HTMLElement, text: string) {
 
   Object.defineProperty(event, 'clipboardData', {
     value: {
-      getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+      getData: (type: string) => {
+        onRead?.(type)
+
+        return type === 'text' || type === 'text/plain' ? text : ''
+      },
       files: [],
       items: []
     }
@@ -109,5 +113,16 @@ describe('a pasted URL survives the paste', () => {
     // …and nothing was attached above the composer.
     expect(mainComposerScope.$attachments.get()).toEqual([])
     expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('reads the clipboard text once per paste', () => {
+    const { container } = render(<Harness />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    const reads: string[] = []
+
+    pasteInto(editor, `  ${PR_COMMENT_URL}\n`, type => reads.push(type))
+
+    expect(reads).toEqual(['text'])
+    expect(composerPlainText(editor)).toContain(`@url:\`${PR_COMMENT_URL}\``)
   })
 })

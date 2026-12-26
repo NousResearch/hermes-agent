@@ -14,12 +14,15 @@ an upload never recreates a deleted home, and a receipt from one is never redeem
 from __future__ import annotations
 
 from contextlib import contextmanager, suppress
+from datetime import datetime
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import stat
 import time
+from typing import BinaryIO
 
 from fastapi import HTTPException
 
@@ -157,6 +160,43 @@ def publish_staged_upload(staged, profile_home: Path, filename: str) -> Path:
         raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"Could not stage file: {exc}") from exc
+
+
+def publish_chat_media(
+    source: bytes | BinaryIO, home: Path, directory: Path, stem: str, ext: str, *, fallback: str, failed: str,
+) -> Path:
+    """Write a validated chat image or clip as a new file in *directory*, the image cache of *home*.
+
+    *source* is the bytes, or an open file that is copied in chunks. Errors map as in
+    ``ensure_profile_subdir``, a write failure being 500 ``"<failed>: <exc>"``.
+    """
+    from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
+
+    denied = "Image directory is not writable"
+    ensure_profile_subdir(
+        home, str(directory.relative_to(home)), denied=denied, failed="Could not create image directory")
+    apply_secure_dir_policy(directory, home=home)
+    stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem).strip("._-") or fallback
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    target = directory / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
+    with removed_on_failure(target):
+        try:
+            if isinstance(source, bytes):
+                target.write_bytes(source)
+            else:
+                source.seek(0)
+                with target.open("wb") as out:
+                    shutil.copyfileobj(source, out, _CHUNK_BYTES)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=denied) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"{failed}: {exc}") from exc
+        try:
+            # A deletion recorded while the bytes were written wins: never report a path in it.
+            assert_named_profile_home_live(home)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
+    return target
 
 
 def staged_upload_descriptor(path: Path, profile_home: Path) -> dict | None:

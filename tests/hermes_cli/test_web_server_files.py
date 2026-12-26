@@ -1376,6 +1376,33 @@ def test_files_router_loads_and_guards_migration_stores_against_n1_file_safety(t
         assert files_mod._is_local_sensitive_path(readme) is False
 
 
+def test_a_listing_checks_every_store_when_file_safety_was_loaded_before_an_update(tmp_path, monkeypatch):
+    """A gateway updated in place mounts the new router on the ``agent.file_safety`` it loaded at boot."""
+    import agent
+    import agent.file_safety as real_file_safety
+
+    home = tmp_path / ".hermes"
+    (home / "backend_migration").mkdir(parents=True)
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "id").write_text("x", encoding="utf-8")
+    (tmp_path / ".ssh").symlink_to(keys)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    booted = ModuleType("agent.file_safety")
+    vars(booted).update({k: v for k, v in vars(real_file_safety).items() if k != "stores_near"})
+    monkeypatch.setitem(sys.modules, "agent.file_safety", booted)
+    monkeypatch.setattr(agent, "file_safety", booted)
+
+    with _without_files_router():
+        router = importlib.import_module("hermes_cli.web_routers.files")
+        assert [e["name"] for e in router._fs_list_entries(home)] == ["notes.txt"]
+        assert router._fs_list_entries(keys) == []
+
+
 def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.file_safety", None)
     with _without_files_router(), pytest.raises(ModuleNotFoundError):

@@ -83,6 +83,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
+    #: ``max_bytes``. Absent on an owner that would refuse those keys.
+    replay_paging: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,

@@ -57,7 +57,7 @@ def _format_row(s: dict, max_x: int) -> str:
     sid = s["id"][:18]
     name = (s.get("title") or "").strip() or (s.get("preview") or "").strip() or sid
     return (
-        f"{fit_cells(name, name_width, name_width)}  {_session_status_tag(s.get('_status')):<5}  "
+        f"{fit_cells(name, name_width, name_width, by_character=True)}  {_session_status_tag(s.get('_status')):<5}  "
         f"{_msgs_str(s):>5}  {_relative_time(s.get('last_active'), session_id=s['id']):<10}  "
         f"{s.get('source', '')[:6]:<5} {sid}"
     )
@@ -132,7 +132,7 @@ class _CursesBrowser:
                     pass
         footer_attr = self._pair(4, c.A_DIM)
         if self.confirm_delete is not None:
-            footer = f"  Delete session '{fit_cells(_label(self.confirm_delete), 40, marker='...')}'? [y/N]"
+            footer = f"  Delete session '{fit_cells(_label(self.confirm_delete), 40, marker='...', by_character=True)}'? [y/N]"
             footer_attr = c.A_BOLD | self._pair(5)
         elif self.flash:
             footer = f"  {self.flash}"

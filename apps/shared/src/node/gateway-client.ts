@@ -163,6 +163,8 @@ export class GatewayClient extends EventEmitter {
   isCanonical = false
   private creationContract?: CreationContract
   private describedSkin?: Record<string, unknown>
+  /** The owner's `gateway.ready.live_work_events`, repeated on the ready this client publishes. */
+  private liveWorkEvents = false
   private runtimeCapabilities: string[] = []
   private describeFlight?: Promise<void>
   private attachHold: AttachHold | null = null
@@ -214,6 +216,10 @@ export class GatewayClient extends EventEmitter {
    * `gateway.ready` itself after `runtime.describe`, so the listener's ready would be a
    * second one) while still negotiating the transport's heartbeat capability. */
   private publishWire(ev: AnyGatewayEvent) {
+    if (ev.type === 'gateway.ready') {
+      this.liveWorkEvents = ev.payload?.live_work_events === true
+    }
+
     if (!this.isCanonical && ev.type === 'gateway.ready' && this.attachUrl !== null &&
         (ev as { payload?: { session_authority?: boolean } }).payload?.session_authority === true) {
       // An explicit HERMES_TUI_GATEWAY_URL endpoint whose session verbs belong to an authority:
@@ -269,7 +275,8 @@ export class GatewayClient extends EventEmitter {
     void this.describeRuntime().then(() => {
       // The owner's resolved profile skin (`runtime.describe.skin`, main's `gateway.ready.skin`)
       // unless the listener's own ready already carried one.
-      const ready = payload.skin === undefined && this.describedSkin ? { ...payload, skin: this.describedSkin } : payload
+      const skin = payload.skin ?? this.describedSkin
+      const ready = { ...payload, ...(skin ? { skin } : {}), live_work_events: this.liveWorkEvents }
 
       if (this.ws === ws) { this.publish({ type: 'gateway.ready', payload: ready } as unknown as AnyGatewayEvent) }
     }).catch(error => {

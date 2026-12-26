@@ -820,6 +820,15 @@ def _process_lineage(authority, ref, live):
     return _compression_lineage(authority_persistence(authority), target)
 
 
+def session_owner_ids(authority, sid, live) -> set:
+    """Every id ``subagent.list`` and ``process.list`` match this session's work by: its route, its
+    compression lineage and its resident agent's session."""
+    from gateway.session_contract import SessionRef
+    ref = SessionRef(authority.profile_id, sid)
+    agent_sid = getattr(authority.agent(ref), 'session_id', None)
+    return {sid, live.route, agent_sid, *_process_lineage(authority, ref, live)} - {None, ''}
+
+
 def _ownership(authority, ref, agent, records, lineage):
     """``(routing keys, owners)`` a registry process must match to belong to this session: its
     routing key AND an owner among the session's compression *lineage*, its agent and its subagents."""

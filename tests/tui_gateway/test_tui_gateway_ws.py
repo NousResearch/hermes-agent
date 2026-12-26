@@ -538,8 +538,9 @@ def test_ready_frame_advertises_a_session_authority_only_when_one_is_bound(monke
         asyncio.run(ws_mod.handle_ws(FakeWS(), auth_identity={"user_id": "u"}))
         return sent[0]["params"]["payload"]
 
-    assert ready({"hermes.session_authority": object()})["session_authority"] is True
-    assert "session_authority" not in ready({})
+    bound = ready({"hermes.session_authority": object()})
+    assert (bound["session_authority"], bound["live_work_events"]) == (True, True)
+    assert not {"session_authority", "live_work_events"} & ready({}).keys()
 
 
 def test_legacy_fallback_requires_the_interactive_grant(monkeypatch):

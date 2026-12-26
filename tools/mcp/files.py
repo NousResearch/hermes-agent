@@ -113,8 +113,17 @@ def file_schema(schema: Any) -> Optional[dict]:
             found = True
             mark = {key: node[MARK][key] for key in ("accept", "maxSize") if key in node[MARK]}
             return {**node, MARK: {**mark, "digest": "digest" in (node.get("properties") or {}), **union}}
-        return {key: alternatives(value) if key in ("anyOf", "oneOf") and isinstance(value, list) else visit(value)
-                for key, value in node.items()}
+        out = {}
+        for key, value in node.items():
+            if key in ("anyOf", "oneOf") and isinstance(value, list):
+                value = alternatives(value)
+                # A path may be a valid value of another alternative too, which "exactly one" would refuse.
+                if key == "oneOf" and "anyOf" not in node and any(MARK in option for option in value if isinstance(option, dict)):
+                    key = "anyOf"
+            else:
+                value = visit(value)
+            out[key] = value
+        return out
 
     def alternatives(options: list) -> list:
         resolved = [resolve_local_schema_ref(option, schema) for option in options]

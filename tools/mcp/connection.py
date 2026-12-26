@@ -1169,7 +1169,6 @@ class MCPServerTask:
         for handler in (self._sampling, self._elicitation):
             if handler:
                 kwargs.update(handler.session_kwargs())
-        kwargs.setdefault("extensions", {})[_files.EXTENSION] = _files.CLIENT_SETTINGS
         return kwargs
 
     def _remember_endpoint(self, endpoint: _files.Endpoint) -> None:
@@ -1177,8 +1176,6 @@ class MCPServerTask:
 
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
-            if method == "initialize":
-                session._extensions = None  # extensions need a 2026-07-28 session; older servers keep today's handshake
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
 
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
@@ -1229,6 +1226,9 @@ class MCPServerTask:
         # and an earlier attempt's 429 has cleared (a new tools/list 429 is recorded and latched again).
         self._http_rejection.clear()
         self._rate_limit = None
+        if _files.server_files(self) is not None:  # declared on every later request, only to a server that offers it
+            session._extensions = {_files.EXTENSION: _files.CLIENT_SETTINGS}
+            session.adopt(self.initialize_result)
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:

@@ -36,7 +36,8 @@ FILE = {
                    "digest": {"type": "object", "properties": {"algorithm": {"const": "sha-256"},
                                                                "value": {"type": "string"}}}},
     "required": ["id", "mimeType", "size"]}
-SAVE = {"type": "object", "properties": {"folder": {"type": "string"}, "mode": {"type": "string"}, "file": FILE},
+SAVE = {"type": "object", "properties": {"folder": {"type": "string"}, "mode": {"type": "string"}, "file": FILE,
+                                         "source": {"oneOf": [FILE, {"type": "string", "description": "A document id."}]}},
         "required": ["folder", "file"]}
 
 
@@ -116,7 +117,8 @@ def build():
 
     async def call_tool(_ctx, params):
         args = params.arguments or {}
-        _log({"tool": params.name, "arguments": args, "state": params.request_state})
+        declared = params.meta["io.modelcontextprotocol/clientCapabilities"].get("extensions")
+        _log({"tool": params.name, "arguments": args, "state": params.request_state, "declared": declared})
         return _save_file(args, params.request_state) if params.name == "save_file" else _export(args)
 
     server = Server("files", on_list_tools=list_tools, on_call_tool=call_tool)

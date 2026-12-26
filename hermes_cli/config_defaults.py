@@ -1610,10 +1610,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "smart_policy": "",
         # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
         "denial_breaker_threshold": 3,
-        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
-        # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
-        # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
-        "deny": [], "tools": {},
+        # `deny`: case-insensitive fnmatch globs on terminal commands, blocking even under --yolo / mode=off (quote in YAML
+        # if starting with * or containing {}/!/:). `tools`: {name-or-glob[(arg=glob)]: deny|ask|allow}, strictest wins,
+        # grants cover exact arguments. `room_allow`: MCP tool globs multi-agent rooms run unasked (security.md).
+        "deny": [], "tools": {}, "room_allow": [],
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)

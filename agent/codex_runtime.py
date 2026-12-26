@@ -857,6 +857,15 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
+    from approval.room_policy import is_room_turn
+    if is_room_turn():
+        # codex runs its own shell, and its hermes-tools MCP child gets a filtered env without the room mark:
+        # neither reaches tool_policy, so a room turn never starts it.
+        refusal = ("BLOCKED: the codex app-server runtime cannot serve a multi-agent room turn: it runs its own "
+                   "shell and tools without the room's approval check. Ask in a direct chat, or switch this "
+                   "member's runtime with `/model --runtime auto`.")
+        return _turn_result(_consume_user_interrupt(agent), messages, api_calls=0, completed=False,
+                            error=refusal, final_response=refusal)
     _ensure_codex_session(agent, messages)
     try:
         _start_codex_thread(agent)

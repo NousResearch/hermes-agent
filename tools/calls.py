@@ -429,7 +429,7 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         # always names exactly what the handler receives.
         if policy_cleared and policy_cleared[0] == args:
             return None
-        if (policy_block := tool_policy_block(function_name, args)) is not None:
+        if (policy_block := tool_policy_block(function_name, args, task_id=ids.task_id)) is not None:
             if policy_blocks is not None:
                 policy_blocks.append(policy_block)
             return tool_error(policy_block)

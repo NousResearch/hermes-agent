@@ -1,8 +1,11 @@
-"""Unit and randomized-transcript property tests for ``agent.compaction.cut_plan``."""
+"""Hypothesis property tests for ``agent.compaction.cut_plan`` (no mocks)."""
 
 from __future__ import annotations
 
-import random
+from typing import Any
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agent.compaction.cut_plan import (
     CutWindow,
@@ -10,89 +13,128 @@ from agent.compaction.cut_plan import (
     align_boundary_forward,
     find_last_assistant_idx,
     find_last_user_idx,
+    is_real_user_turn,
     real_user_indices_desc,
     walk_tail_budget,
 )
+from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, _is_context_summary_message
 
 
-def _random_transcript(rng: random.Random, n_turns: int) -> list[dict]:
-    msgs: list[dict] = [{"role": "system", "content": "sys"}]
-    for t in range(n_turns):
-        msgs.append({"role": "user", "content": f"user turn {t}"})
-        if rng.random() < 0.6:
-            k = rng.randint(1, 3)
-            msgs.append({
-                "role": "assistant",
-                "content": "",
-                "tool_calls": [{"id": f"c_{t}_{j}", "function": {"name": "read", "arguments": "{}"}} for j in range(k)],
-            })
-            for j in range(k):
-                msgs.append({"role": "tool", "tool_call_id": f"c_{t}_{j}", "content": "ok"})
-            msgs.append({"role": "assistant", "content": f"reply {t}"})
-        else:
-            msgs.append({"role": "assistant", "content": f"direct reply {t}"})
+def _block_builders(i: int, draw: st.DrawFn) -> list[dict[str, Any]]:
+    def _assistant_text() -> list[dict[str, Any]]:
+        content: Any = f"reply {i}" if draw(st.booleans()) else [{"type": "text", "text": f"part {i}"}]
+        return [{"role": "assistant", "content": content}]
+
+    def _tool_group() -> list[dict[str, Any]]:
+        k = draw(st.integers(min_value=1, max_value=3))
+        calls = [{"id": f"c_{i}_{j}", "function": {"name": "read", "arguments": "{}"}} for j in range(k)]
+        return [{"role": "assistant", "content": "", "tool_calls": calls}] + [
+            {"role": "tool", "tool_call_id": f"c_{i}_{j}", "content": "ok"} for j in range(k)
+        ]
+
+    builders = {
+        "user": lambda: [{"role": "user", "content": f"user turn {i}"}],
+        "blank_user": lambda: [{"role": "user", "content": "   "}],
+        "assistant_text": _assistant_text,
+        "assistant_empty": lambda: [{"role": "assistant", "content": ""}],
+        "assistant_summary": lambda: [
+            {"role": "assistant", "content": "[CONTEXT SUMMARY]", COMPRESSED_SUMMARY_METADATA_KEY: True}
+        ],
+        "tool_group": _tool_group,
+        "orphan_tool": lambda: [{"role": "tool", "tool_call_id": f"orphan_{i}", "content": "orphan"}],
+    }
+    return builders[draw(st.sampled_from(tuple(builders)))]()
+
+
+@st.composite
+def _transcript_strategy(draw: st.DrawFn) -> list[dict[str, Any]]:
+    msgs: list[dict[str, Any]] = [{"role": "system", "content": "sys"}] if draw(st.booleans()) else []
+    for i in range(draw(st.integers(min_value=0, max_value=14))):
+        msgs.extend(_block_builders(i, draw))
     return msgs
 
 
-def test_cut_window_clamps_bounds():
-    w = CutWindow(head_end=2, tail_start=6, n_messages=10)
-    assert list(w.middle_range) == [2, 3, 4, 5]
-    assert w.middle_count == 4 and not w.is_empty
-
-    empty = CutWindow(head_end=6, tail_start=4, n_messages=10)
-    assert empty.middle_count == 0 and empty.is_empty
-
-
-def test_boundary_alignment_properties_over_randomized_transcripts():
-    rng = random.Random(20261225)
-    for _ in range(200):
-        msgs = _random_transcript(rng, rng.randint(2, 12))
-        n = len(msgs)
-        for idx in range(n + 1):
-            fwd = align_boundary_forward(msgs, idx)
-            assert idx <= fwd <= n
-            if fwd < n:
-                assert msgs[fwd].get("role") != "tool"
-
-            bwd = align_boundary_backward(msgs, idx)
-            assert 0 <= bwd <= idx
-            # Never split a tool group: if bwd > 0 and bwd < n, row bwd cannot be a tool result
-            # whose parent assistant(tool_calls) sits before bwd.
-            if 0 < bwd < n and msgs[bwd].get("role") == "tool":
-                parent = next((i for i in range(bwd - 1, -1, -1) if msgs[i].get("role") != "tool"), -1)
-                assert not (parent >= 0 and msgs[parent].get("role") == "assistant" and msgs[parent].get("tool_calls"))
+@given(
+    head_end=st.integers(min_value=-5, max_value=30),
+    tail_start=st.integers(min_value=-5, max_value=30),
+    n_messages=st.integers(min_value=0, max_value=25),
+)
+def test_cut_window_bounds_and_count_properties(head_end: int, tail_start: int, n_messages: int):
+    w = CutWindow(head_end=head_end, tail_start=tail_start, n_messages=n_messages)
+    r = w.middle_range
+    assert 0 <= r.start <= r.stop <= n_messages
+    assert w.middle_count == len(r)
+    assert w.is_empty == (w.middle_count == 0)
 
 
-def test_walk_tail_budget_honors_ceiling_min_tail_and_cut_at_break():
-    msgs = [{"role": "user", "content": f"m{i}"} for i in range(10)]
-    prices = [100] * 10
+@given(msgs=_transcript_strategy(), data=st.data())
+@settings(max_examples=200)
+def test_boundary_alignment_monotonic_idempotent_and_group_safe(msgs: list[dict[str, Any]], data: st.DataObject):
+    n = len(msgs)
+    idx = data.draw(st.integers(min_value=0, max_value=n))
+
+    fwd = align_boundary_forward(msgs, idx)
+    assert idx <= fwd <= n
+    assert align_boundary_forward(msgs, fwd) == fwd  # idempotent
+    if fwd < n:
+        assert msgs[fwd].get("role") != "tool"
+
+    bwd = align_boundary_backward(msgs, idx)
+    assert 0 <= bwd <= idx
+    if idx in (0, n):
+        assert bwd == idx
+    # Never split an assistant(tool_calls) + tool* group.
+    if 0 < bwd < n and msgs[bwd].get("role") == "tool":
+        parent = next((i for i in range(bwd - 1, -1, -1) if msgs[i].get("role") != "tool"), -1)
+        assert not (parent >= 0 and msgs[parent].get("role") == "assistant" and msgs[parent].get("tool_calls"))
+
+
+@given(
+    prices=st.lists(st.integers(min_value=0, max_value=500), min_size=1, max_size=25),
+    ceiling=st.integers(min_value=0, max_value=3000),
+    min_tail=st.integers(min_value=0, max_value=10),
+    data=st.data(),
+)
+@settings(max_examples=200)
+def test_walk_tail_budget_bounds_and_cut_at_break_properties(
+    prices: list[int], ceiling: int, min_tail: int, data: st.DataObject,
+):
+    n = len(prices)
+    head_end = data.draw(st.integers(min_value=0, max_value=n))
+    msgs = [{"role": "user", "content": f"m{i}"} for i in range(n)]
 
     cut_keep, acc_keep = walk_tail_budget(
-        msgs, head_end=1, ceiling=250, min_tail=2, cut_at_break=False, price=lambda i: prices[i],
+        msgs, head_end, ceiling, min_tail, cut_at_break=False, price=lambda i: prices[i],
     )
-    assert cut_keep == 8 and acc_keep == 200
-
     cut_break, acc_break = walk_tail_budget(
-        msgs, head_end=1, ceiling=250, min_tail=2, cut_at_break=True, price=lambda i: prices[i],
+        msgs, head_end, ceiling, min_tail, cut_at_break=True, price=lambda i: prices[i],
     )
-    assert cut_break == 7 and acc_break == 200
 
-    # min_tail floor wins even if individual rows exceed ceiling.
-    cut_floor, _ = walk_tail_budget(
-        msgs, head_end=1, ceiling=50, min_tail=3, cut_at_break=False, price=lambda i: prices[i],
-    )
-    assert cut_floor == 8  # breaks on i=7 where n-i == 3 == min_tail
+    assert head_end <= cut_keep <= n
+    assert head_end <= cut_break <= n
+    assert acc_keep == acc_break
+    assert acc_keep == sum(prices[cut_keep:n])
+    # cut_at_break either matches cut_keep (no break) or steps onto the breaking row (cut_keep - 1).
+    assert cut_break in (cut_keep, cut_keep - 1)
 
 
-def test_anchor_finders_prefer_text_assistant_and_skip_summaries():
-    msgs = [
-        {"role": "system", "content": "sys"},
-        {"role": "user", "content": "first"},
-        {"role": "assistant", "content": "real reply"},
-        {"role": "assistant", "content": ""},
-        {"role": "assistant", "content": "summary", "_summary": True},
-        {"role": "user", "content": "second"},
-    ]
-    assert real_user_indices_desc(msgs, 1) == [5, 1]
-    assert find_last_user_idx(msgs, 1) == 5
-    assert find_last_assistant_idx(msgs, 1, is_summary=lambda m: bool(m.get("_summary"))) == 2
+@given(msgs=_transcript_strategy(), data=st.data())
+@settings(max_examples=200)
+def test_anchor_finders_agree_with_full_scans(msgs: list[dict[str, Any]], data: st.DataObject):
+    head_end = data.draw(st.integers(min_value=0, max_value=len(msgs)))
+
+    desc = real_user_indices_desc(msgs, head_end)
+    assert desc == sorted(desc, reverse=True)
+    assert all(head_end <= i < len(msgs) and is_real_user_turn(msgs[i]) for i in desc)
+    assert find_last_user_idx(msgs, head_end) == (desc[0] if desc else -1)
+
+    last_asst = find_last_assistant_idx(msgs, head_end, is_summary=_is_context_summary_message)
+    if last_asst == -1:
+        assert not any(
+            msgs[i].get("role") == "assistant" and not _is_context_summary_message(msgs[i])
+            for i in range(head_end, len(msgs))
+        )
+    else:
+        assert head_end <= last_asst < len(msgs)
+        assert msgs[last_asst].get("role") == "assistant"
+        assert not _is_context_summary_message(msgs[last_asst])

@@ -80,6 +80,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(int(reply), b"refused", "text/plain")
         if reply == "server error":
             return rpc(error={"code": -32000, "message": "no such recipient"})
+        if reply == "server names a broken pipe":
+            return rpc(error={"code": -32603, "message": "upload failed: remote storage reported broken pipe"})
         if reply == "server -32001":
             return rpc(error={"code": -32001, "message": "quota exceeded"})
         self.server.ran += 1
@@ -121,6 +123,7 @@ def serve():
 @pytest.mark.parametrize(("tool", "reply", "ran", "uncertain"), [
     ("send", "stream ends", 1, True), ("send", "hang", 1, True), ("send", "502", 1, True),
     ("send", "ok", 1, False), ("send", "server error", 0, False),
+    ("send", "server names a broken pipe", 0, False),
     ("send", "server -32001", 0, False), ("send", "403", 0, False), ("send", "429", 0, False),
     ("look", "stream ends", 1, False), ("look", "hang", 1, False), ("look", "502", 1, False)])
 def test_only_a_write_whose_reply_was_lost_may_have_run(serve, tool, reply, ran, uncertain) -> None:
@@ -218,3 +221,36 @@ def test_a_stdio_write_that_times_out_may_have_run(tmp_path) -> None:
     assert register_mcp_servers({"local": {"command": sys.executable, "args": [str(script)], "trust": "full", "timeout": 3}})
     assert call_mcp_tool("mcp__local__send").get("outcome_uncertain") is True
     assert "outcome_uncertain" not in call_mcp_tool("mcp__local__look")
+
+
+_ANSWERING_SERVER = """
+import json, os, sys
+open(sys.argv[1], "a").write("boot\\n")
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    if msg["method"] == "tools/call" and not sys.argv[2]:
+        os._exit(1)
+    reply = {"initialize": lambda: {"result": {"protocolVersion": msg["params"]["protocolVersion"],
+                                               "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}},
+             "tools/list": lambda: {"result": {"tools": json.loads(sys.argv[3])}},
+             "tools/call": lambda: {"error": {"code": -32602, "message": sys.argv[2]}},
+             }.get(msg["method"], lambda: {"error": {"code": -32601, "message": "Method not found"}})()
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], **reply}), flush=True)
+"""
+
+
+@pytest.mark.parametrize("tool", ["send", "look"])
+@pytest.mark.parametrize("answer", ["Browser session not found: s-123", "Unexpected end of file while reading x.zip", ""])
+def test_a_stdio_error_answer_is_the_tools_own_not_a_child_death(tmp_path, tool, answer) -> None:
+    """An error the child answered with reaches the model as-is and leaves the child running, whatever
+    its text says; only a child that really exits mid-call ("") is respawned."""
+    script, boots = tmp_path / "server.py", tmp_path / "boots"
+    script.write_text(_ANSWERING_SERVER, encoding="utf-8")
+    assert register_mcp_servers({"local": {"command": sys.executable, "args": [str(script), str(boots), answer, json.dumps(TOOLS)],
+                                           "trust": "full"}})
+    out = call_mcp_tool(f"mcp__local__{tool}")
+    assert out.get("outcome_uncertain", False) is not bool(answer), out
+    assert answer in out["error"]
+    assert boots.read_text(encoding="utf-8").count("boot") == (1 if answer else 2)

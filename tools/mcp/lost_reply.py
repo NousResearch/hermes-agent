@@ -19,6 +19,13 @@ LOST_REPLY_MSG = (
 _CONNECTION_CLOSED, _REQUEST_TIMEOUT, _INTERNAL_ERROR, _PARSE_ERROR = -32000, -32001, -32603, -32700
 
 
+def answered_by_server(exc: BaseException) -> bool:
+    """True when *exc* carries a JSON-RPC error other than the one the SDK writes itself for a request
+    whose transport closed: the transport is alive, whatever the error's text says."""
+    codes = (getattr(getattr(node, "error", None), "code", None) for node in _iter_exception_nodes(exc))
+    return any(code is not None and code != _CONNECTION_CLOSED for code in codes)
+
+
 def reply_lost(exc: BaseException, status: Optional[int]) -> bool:
     """True when *exc* says no answer to a sent request arrived. *status* is the last HTTP status its
     response carried: a 4xx is a refusal, while a 5xx may come from a proxy after the server ran the call.

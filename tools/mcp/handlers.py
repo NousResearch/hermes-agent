@@ -40,7 +40,7 @@ from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detai
 from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
-from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
+from tools.mcp.lost_reply import LOST_REPLY_MSG, answered_by_server, reply_lost
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -144,6 +144,12 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
         srv = _store.servers.get(_resolve_server_key(server_name))
     ok = srv is not None and hasattr(srv, "_reconnect_event") and (_mcp_loop_running() or not require_loop)
     return srv if ok else None
+
+
+def _is_stdio_server(server) -> bool:
+    """callable()/``is False`` because MagicMock attributes are truthy."""
+    _is_http = getattr(server, "_is_http", None)
+    return callable(_is_http) and _is_http() is False
 
 
 class _RetryFailed(Exception):
@@ -255,6 +261,10 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     healed but the call is never re-run; the model gets an ``outcome_uncertain`` error instead (same
     contract as the mid-call stdio death path). Callers pass True unless the tool is positively read-only.
     """
+    # A stdio child has no server-side session: an error it answered with is the tool's own, whatever
+    # its text says ("Browser session not found"), and must not respawn a healthy child.
+    if answered_by_server(exc) and _is_stdio_server(_lookup_reconnectable_server(server_name)):
+        return None
     http_404 = (
         getattr(getattr(exc, "error", None), "code", None) in (404, -32601, -32603)
         and swallowed_404()
@@ -592,8 +602,7 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
         try:
             return await rpc_task
         except Exception as exc:
-            _is_http = getattr(server, "_is_http", None)
-            if callable(_is_http) and _is_http() is False and _is_session_expired_error(exc):
+            if _is_stdio_server(server) and not answered_by_server(exc) and _is_session_expired_error(exc):
                 raise _StdioChildExited(
                     f"MCP stdio subprocess for '{server_name}' closed its transport mid-call",
                     in_flight=True,

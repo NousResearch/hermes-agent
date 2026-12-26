@@ -631,10 +631,18 @@ def _is_auth_error(exc: BaseException) -> bool:
     return getattr(exc.response, "status_code", None) == 401 if isinstance(exc, http_types) else True
 
 
+# What a Streamable-HTTP server ANSWERS with once it dropped our session (#13383), so these count even
+# inside a JSON-RPC error reply.
 _SESSION_EXPIRED_MARKERS: tuple = (
     "invalid or expired session", "expired session", "session expired", "session not found",
-    "unknown session", "session terminated", "closedresourceerror", "closed resource",
-    "transport is closed", "connection closed", "broken pipe", "end of file")
+    "unknown session", "session terminated")
+# Network-error names describe only OUR side of the pipe: a server that answered with a JSON-RPC error
+# proved the transport alive, so "broken pipe" in that reply is the tool's own failure text.
+_TRANSPORT_CLOSED_MARKERS: tuple = (
+    "closedresourceerror", "closed resource", "transport is closed", "connection closed", "broken pipe",
+    "end of file")
+# The SDK's own code for a pending request whose transport closed.
+_CONNECTION_CLOSED_CODE = -32000
 
 # The TS SDK's Streamable-HTTP session gate answers a session id a restarted server no longer knows
 # (README session example) or never initialized (its transport) with HTTP 400 and exactly these JSON-RPC
@@ -659,11 +667,13 @@ def _is_session_expired_error(exc: BaseException) -> bool:
         # Messages vary across SDK versions/servers: a narrow allow-list of stable substrings avoids false positives.
         msg = str(current).lower()
         err_code = getattr(getattr(current, "error", None), "code", None)
+        answered = err_code is not None and err_code != _CONNECTION_CLOSED_CODE
+        markers = _SESSION_EXPIRED_MARKERS if answered else _SESSION_EXPIRED_MARKERS + _TRANSPORT_CLOSED_MARKERS
         found = (
             found
             or err_code == 404
             or isinstance(current, transport_error_types)
-            or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
+            or any(m in msg for m in markers)
         )
     return found
 

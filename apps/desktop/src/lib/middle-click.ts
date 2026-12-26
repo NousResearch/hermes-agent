@@ -32,6 +32,13 @@ let pressedOn: EventTarget | null = null
  * dies on every middle press, action or not, so the pan widget can't appear on
  * a surface that owns the button.
  *
+ * The pointerup default dies too. Chromium on Linux pastes the PRIMARY
+ * selection into whichever editable still has focus when the middle button is
+ * released, even though the pointer is over the tab — and cancelling mousedown
+ * is exactly what kept the composer focused. Without this, middle-clicking a
+ * tab to close it also dumps the last-selected text into the draft. Surfaces
+ * that do not own the middle button (the chat composer) keep the native paste.
+ *
  * A plain factory, not a hook: tab strips call it inside `map()`.
  */
 export function middleClickHandlers(action: (() => void) | undefined) {
@@ -52,6 +59,11 @@ export function middleClickHandlers(action: (() => void) | undefined) {
       if (event.button !== MIDDLE_BUTTON) {
         return
       }
+
+      // Keep Chromium's Linux middle-click paste from firing into the focused
+      // composer while a surface that owns the middle button consumes the
+      // release. Non-middle buttons keep their default.
+      event.preventDefault()
 
       const armed = pressedOn === event.currentTarget
       pressedOn = null

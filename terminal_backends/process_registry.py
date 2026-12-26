@@ -20,6 +20,7 @@ from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
+from terminal_backends.fd_wait import pty_chunks
 from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
@@ -1077,23 +1078,19 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             self._ingest_output(session, text, unless_exited=True)
 
         try:
-            while pty.isalive():
-                try:
-                    chunk = pty.read(4096)
-                    if chunk:
-                        # ptyprocess returns bytes; pywinpty returns str
-                        if responder is not None and isinstance(chunk, bytes):
-                            chunk, replies = responder.process(chunk)
-                            if replies:
-                                try:
-                                    write_pty(pty, replies)  # canonical mode: replies pend in the line too
-                                except Exception:
-                                    logger.debug("PTY query response write failed", exc_info=True)
-                        text = chunk if isinstance(chunk, str) else decoder.decode(chunk)
-                        if text:
-                            ingest(text)
-                except Exception:  # EOFError included
-                    break
+            # Reads to the child's exit, then whatever it left buffered in the PTY.
+            for chunk in pty_chunks(pty, drain_max=_FINAL_DRAIN_MAX_CHARS):
+                # ptyprocess returns bytes; pywinpty returns str
+                if responder is not None and isinstance(chunk, bytes):
+                    chunk, replies = responder.process(chunk)
+                    if replies:
+                        try:
+                            write_pty(pty, replies)  # canonical mode: replies pend in the line too
+                        except Exception:
+                            logger.debug("PTY query response write failed", exc_info=True)
+                text = chunk if isinstance(chunk, str) else decoder.decode(chunk)
+                if text:
+                    ingest(text)
         except Exception as e:
             logger.debug("PTY stdout reader ended: %s", e)
         if responder is not None:

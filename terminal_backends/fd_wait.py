@@ -56,3 +56,44 @@ def open_fd_waiter(fd: int):
         if sys.platform == "darwin" and stat.S_ISCHR(os.fstat(fd).st_mode):
             raise
     return FdWaiter(fd, selectors.PollSelector)
+
+
+def pty_chunks(pty, size: int = 4096, drain_max: int | None = None):
+    """Yield what a PTY reader ingests: chunks while the child lives, then what it left buffered.
+
+    ``while pty.isalive(): read()`` alone stopped at the child's exit, so output still in the PTY
+    buffer (the child wrote it while the reader was busy with the previous chunk) was dropped. After
+    the exit only bytes that are already readable are taken (a zero-timeout wait), so a detached
+    descendant that keeps the slave open cannot park the reader. A read error or EOF ends it, and so
+    does ``drain_max`` (bytes or characters taken after the exit): a descendant that keeps writing
+    faster than the consumer reads would otherwise keep the buffer non-empty forever.
+    """
+    while pty.isalive():
+        try:
+            chunk = pty.read(size)
+        except (EOFError, OSError, ValueError):  # the child's side closed, or the handle did
+            return
+        if chunk:
+            yield chunk
+    fd = getattr(pty, "fd", None)
+    if sys.platform == "win32" or not isinstance(fd, int):  # pywinpty's ConPTY reads have no such buffer
+        return
+    try:
+        waiter = open_fd_waiter(fd)
+    except OSError:
+        return
+    if waiter is None:
+        return
+    drained = 0
+    try:
+        while (drain_max is None or drained < drain_max) and waiter.wait(0):
+            try:
+                chunk = pty.read(size)
+            except (EOFError, OSError, ValueError):  # the slave side is closed and nothing is left
+                return
+            if not chunk:
+                return
+            drained += len(chunk)
+            yield chunk
+    finally:
+        waiter.close()

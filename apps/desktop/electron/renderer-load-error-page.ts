@@ -11,8 +11,11 @@
  *    screen that no amount of restarting fixes.
  * 2. LOAD FAILURE: a missing/blocked index.html surfaces only as a bare
  *    ERR_FILE_NOT_FOUND window (see #39484) with a log line nobody sees.
+ * 3. CRASH LOOP: the renderer dies (GPU driver fault, out of memory) faster
+ *    than the bounded auto-reload can help. That page also offers a full
+ *    restart and a restart with software rendering (chromium-flags.ts).
  *
- * Both used to leave the user staring at a blank window with the only
+ * All used to leave the user staring at a blank window with the only
  * explanation in `logs/desktop.log`. This module renders the failure INTO
  * the window — error code, what is missing, how to repair — with a Reload
  * button, so the white screen becomes a diagnosable, actionable surface.
@@ -46,6 +49,15 @@ export interface RendererLoadErrorDetails {
   reloadUrl?: string
   /** The AppImage this version replaced, while it has never opened. */
   previousAppImage?: string | null
+  /** Buttons besides Reload; each runs its main-process handler once. */
+  recovery?: RecoveryActions
+}
+
+export interface RecoveryActions {
+  /** "Restart Hermes": relaunch the whole app (a fresh GPU process and renderer). */
+  restart?: () => void
+  /** "Restart with software rendering". Omitted when GPU acceleration is already off. */
+  softwareRendering?: () => void
 }
 
 /**
@@ -70,6 +82,25 @@ function escapeInlineScriptJson(value: string): string {
 // second click after a failed reload is seen too), and the main process, which may load any URL,
 // performs the reload when it sees one; see armMainProcessReload.
 export const RELOAD_REQUEST_TITLE = 'hermes-recovery:reload'
+
+// The recovery buttons ask the same way: a data: page has no preload bridge, and the window's
+// navigation guard would treat a custom-scheme link as an external URL.
+const RECOVERY_BUTTONS: Record<keyof RecoveryActions, { label: string; title: string }> = {
+  restart: { label: 'Restart Hermes', title: 'hermes-recovery:restart' },
+  softwareRendering: { label: 'Restart with software rendering', title: 'hermes-recovery:software-rendering' }
+}
+
+const RECOVERY_NAMES = Object.keys(RECOVERY_BUTTONS) as (keyof RecoveryActions)[]
+
+function recoveryButtonsHtml(recovery: RecoveryActions = {}): string {
+  return RECOVERY_NAMES.filter(name => recovery[name])
+    .map(name => {
+      const { label, title } = RECOVERY_BUTTONS[name]
+
+      return `\n  <button type="button" onclick="document.title='${title}'+Date.now()">${label}</button>`
+    })
+    .join('')
+}
 
 function reloadButtonJs(details: RendererLoadErrorDetails): string {
   const target = details.reloadUrl
@@ -169,7 +200,7 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   }
   ul { margin: 8px 0; padding-left: 20px; font-size: 13px; }
   button {
-    margin-top: 16px;
+    margin: 16px 8px 0 0;
     padding: 8px 18px;
     border: 0;
     border-radius: 6px;
@@ -190,7 +221,7 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
   ${repair}
   ${previousAppImageHelp(details.previousAppImage)}
   <p>If this keeps happening, ${retry}</p>
-  ${reloadButtonJs(details)}
+  ${reloadButtonJs(details)}${recoveryButtonsHtml(details.recovery)}
 </main>
 </body>
 </html>`
@@ -200,6 +231,7 @@ export function buildRendererLoadErrorPage(details: RendererLoadErrorDetails = {
 export interface LoadErrorWindowLike {
   loadURL: (url: string) => Promise<unknown>
   webContents?: {
+    getURL?: () => string
     on: (
       event: 'page-title-updated',
       listener: (event: { preventDefault: () => void }, title: string) => void
@@ -207,25 +239,39 @@ export interface LoadErrorWindowLike {
   }
 }
 
-// The URL each window's error page reloads to. One listener per window, installed on the first
-// error page; a later page replaces the target, so repeated failures never stack listeners.
-const reloadTargets = new WeakMap<object, string>()
+// What each window's current error page may ask for. One listener per window, installed on the first
+// error page; a later page replaces the entry, so repeated failures never stack listeners.
+const pageActions = new WeakMap<object, { recovery: RecoveryActions; reloadUrl?: string }>()
 
-function armMainProcessReload(win: LoadErrorWindowLike, reloadUrl: string): void {
+function armMainProcessActions(win: LoadErrorWindowLike, { recovery = {}, reloadUrl }: RendererLoadErrorDetails): void {
   const contents = win.webContents
 
   if (!contents) {
     return
   }
 
-  if (!reloadTargets.has(contents)) {
+  if (!pageActions.has(contents)) {
     contents.on('page-title-updated', (event, title) => {
+      const name = RECOVERY_NAMES.find(key => title.startsWith(RECOVERY_BUTTONS[key].title))
+
+      // Only the error page may restart the app: the listener outlives it, and the real UI's
+      // title can carry a chat's name.
+      if (name && contents.getURL?.().startsWith(DATA_URL_PREFIX)) {
+        event.preventDefault()
+        const actions = pageActions.get(contents)?.recovery
+        const run = actions?.[name]
+        pageActions.set(contents, { ...pageActions.get(contents), recovery: {} })
+        run?.()
+
+        return
+      }
+
       if (!title.startsWith(RELOAD_REQUEST_TITLE)) {
         return
       }
 
       event.preventDefault()
-      const target = reloadTargets.get(contents)
+      const target = pageActions.get(contents)?.reloadUrl
 
       if (target) {
         void win.loadURL(target).catch(() => undefined)
@@ -233,7 +279,7 @@ function armMainProcessReload(win: LoadErrorWindowLike, reloadUrl: string): void
     })
   }
 
-  reloadTargets.set(contents, reloadUrl)
+  pageActions.set(contents, { recovery, reloadUrl })
 }
 
 const DATA_URL_PREFIX = 'data:text/html;charset=utf-8,'
@@ -249,8 +295,8 @@ export async function loadRendererLoadErrorPage(
 ): Promise<void> {
   const url = `${DATA_URL_PREFIX}${encodeURIComponent(buildRendererLoadErrorPage({ previousAppImage: previousAppImage(), ...details }))}`
 
-  if (details.reloadUrl) {
-    armMainProcessReload(win, details.reloadUrl)
+  if (details.reloadUrl || details.recovery) {
+    armMainProcessActions(win, details)
   }
 
   try {

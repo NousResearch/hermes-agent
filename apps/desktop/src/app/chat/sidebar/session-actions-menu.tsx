@@ -203,6 +203,8 @@ export async function renameSessionPreferringRpc(
 interface SessionActions {
   sessionId: string
   title: string
+  /** A line above the verbs: a Pinned row's agent and machine, in full, which the row may clip. */
+  heading?: string
   pinned?: boolean
   /** Backend-derived read state — drives the Mark as unread/read label. */
   unread?: boolean
@@ -550,6 +552,7 @@ export function buildSessionPinActionItem({
 function useSessionActions({
   sessionId,
   title,
+  heading,
   pinned = false,
   unread = false,
   archived = false,
@@ -856,6 +859,7 @@ function useSessionActions({
 
   const renderItems = (kit: MenuKit) => (
     <>
+      {heading && <kit.Label>{heading}</kit.Label>}
       {openItems.map(item => renderActionItem(kit, item))}
       {openItems.length > 0 && <kit.Separator />}
       {identityItems.map(item => renderActionItem(kit, item))}

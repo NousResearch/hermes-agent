@@ -174,3 +174,34 @@ def durable_user_text(event: Any, message_text: Any) -> Any:
     if not refs:
         return authored or text
     return f"{authored}\n{refs}" if authored else refs
+
+
+async def clarify_answer_text(runner: Any, event: MessageEvent, source: Any, pending: Any) -> tuple[str, str]:
+    """``(answer, shown)`` for a reply to the clarify *pending*. The waiting tool gets the typed text
+    plus a path note per attachment; the answered card in the chat shows only what the user typed.
+    Runs under the routed profile, whose sandbox and cache the asking agent reads."""
+    from approval.clarify_gateway import is_selection
+    async with runner._async_profile_scope_for_source(source):
+        text = await runner._prepare_clarify_reply_text(event)
+        takes_text = not pending.choices or pending.awaiting_text
+        unheard = not text and runner._pending_event_audio_paths(event)
+        if not event.media_urls or not takes_text or unheard or text.startswith("/") or is_selection(pending, text):
+            return text, text
+        rehome_inbound_media(event)  # may rewrite paths quoted in the text, so read it again
+        answer = _with_attachment_notes(runner, event, await runner._prepare_clarify_reply_text(event))
+        return answer, text or "📎"
+
+
+def _with_attachment_notes(runner: Any, event: MessageEvent, text: str) -> str:
+    """*text* with the path note a normal turn gives each attachment. STT voice is excluded: it is
+    already transcribed into *text*. Images get a path, not pre-analysis: the agent is waiting."""
+    image_paths, _stt, audio_files, videos = runner._classify_inbound_media(event, True)
+    names = runner._inbound_original_names(event)
+    text = runner._prepend_inbound_media_file_notes(text, audio_files, videos, names)
+    text = runner._prepend_inbound_document_notes(event, text)
+    for path in reversed(image_paths):
+        _display, visible = runner._inbound_attachment_display_name(path, names.get(path, ""))
+        where = (f"It is saved at: {visible}. Look at it with vision_analyze (image_url: {visible}) when the "
+                 "answer depends on it.") if visible else "File unavailable in this sandbox."
+        text = f"[The user sent an image. {where}]\n\n{text}"
+    return text.strip()

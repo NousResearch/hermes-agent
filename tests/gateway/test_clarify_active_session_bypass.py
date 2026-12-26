@@ -138,3 +138,120 @@ async def test_active_session_bypass_uses_profile_namespaced_key_under_multiplex
     assert adapter._pending_messages == {}
 
 
+@pytest.mark.asyncio
+async def test_gateway_clarify_document_reply_reaches_waiting_agent_with_file_context(
+    tmp_path, monkeypatch
+):
+    """A PDF attached as an open-ended clarify answer must not collapse to its ID.
+
+    Slack existing-file shares can carry a short ``F…`` text body plus a cached
+    document path. The clarify intercept resolves the waiting tool directly and
+    bypasses the normal inbound preprocessing path, so it must preserve the same
+    document context note the agent would receive on an ordinary turn.
+    """
+    _clear_clarify_state()
+    from gateway.run import GatewayRunner
+    from approval import clarify_gateway as cm
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    pdf_path = tmp_path / "doc_abc_SIE_Regions_Offline_Reference.pdf"
+    pdf_path.write_bytes(b"%PDF-1.7 fake")
+
+    adapter = _ClarifyBypassAdapter()
+    event = _event("F0BKY3BG6F4")
+    event.message_type = MessageType.DOCUMENT
+    event.media_urls = [str(pdf_path)]
+    event.media_types = ["application/pdf"]
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._startup_restore_in_progress = False
+    runner._scale_to_zero_note_real_inbound = lambda: None
+    runner._is_user_authorized = lambda source: True
+    runner._session_key_for_source = lambda source: "clarify-document-session"
+    runner._adapter_for_source = lambda source: adapter
+    runner._update_prompt_pending = {}
+
+    cm.register(
+        "clarify-document",
+        "clarify-document-session",
+        "Please attach the PDF",
+        None,
+    )
+
+    with patch("hermes_cli.plugins.invoke_hook", return_value=[]):
+        result = await runner._handle_message(event)
+
+    assert result == ""
+    with cm._lock:
+        entry = cm._entries.get("clarify-document")
+    assert entry is not None
+    assert entry.event.is_set()
+    assert entry.response is not None
+    assert "F0BKY3BG6F4" in entry.response
+    assert "[The user sent a document:" in entry.response
+    assert "SIE_Regions_Offline_Reference.pdf" in entry.response
+    assert str(pdf_path) in entry.response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choices, numbered, caption, settled_as", [
+    (None, False, "", "note"),  # open-ended
+    (["staging", "prod"], False, "prod", "prod"),  # native buttons, a pick
+    (["staging", "prod"], True, "2", "prod"),  # numbered text prompt (no buttons), a pick
+    (["staging", "prod"], True, "neither, this one", "note"),  # free text there
+    (["staging", "prod"], False, "", "released"),  # native buttons, not a pick: a normal turn takes the file
+])
+async def test_clarify_photo_reply_reaches_the_agent_without_spoiling_a_pick(
+        tmp_path, choices, numbered, caption, settled_as):
+    """Under multiplexing the photo lands in the asking profile's cache, and the answered card in the
+    chat never shows the path note written for the agent."""
+    _clear_clarify_state()
+    from contextlib import asynccontextmanager
+
+    from approval import clarify_gateway as cm
+    from gateway.run import GatewayRunner
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    launch_file = get_hermes_home() / "cache" / "images" / "img_abc_bug.png"
+    launch_file.parent.mkdir(parents=True, exist_ok=True)
+    launch_file.write_bytes(b"\x89PNG fake")
+    routed_file = tmp_path / "ops" / "cache" / "images" / "img_abc_bug.png"
+
+    cards = []
+
+    class _CardAdapter(_ClarifyBypassAdapter):
+        async def retire_clarify_card(self, clarify_id, text):
+            cards.append(text)
+
+    @asynccontextmanager
+    async def ops_scope(_source):
+        token = set_hermes_home_override(tmp_path / "ops")
+        try:
+            yield
+        finally:
+            reset_hermes_home_override(token)
+
+    adapter = _CardAdapter()
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda _source: adapter
+    runner._async_profile_scope_for_source = ops_scope
+    runner._refused_clarify = lambda _event, _clarify_id: None
+    runner._current_session_run_generation = lambda _key: 1
+    event = _event(caption)
+    event.message_type = MessageType.PHOTO
+    event.media_urls, event.media_types = [str(launch_file)], ["image/png"]
+    entry = cm.register("c1", "s1", "Which one?", choices)
+    if numbered:
+        cm.mark_awaiting_text("c1")
+
+    result = await runner._hm_clarify_reply(event, event.source, "s1")
+
+    assert entry.event.is_set() and len(cards) == 1
+    assert str(tmp_path) not in cards[0] and "vision_analyze" not in cards[0]
+    if settled_as == "released":
+        assert result is None and entry.response == cm.CANCELLED
+    elif settled_as == "note":
+        assert result == "" and str(routed_file) in entry.response and routed_file.is_file()
+        assert caption in entry.response and caption in cards[0]
+    else:
+        assert result == "" and entry.response == settled_as

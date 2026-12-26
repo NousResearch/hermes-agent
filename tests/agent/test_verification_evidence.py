@@ -553,6 +553,76 @@ def test_older_workspace_verify_does_not_clear_later_edit(tmp_path, monkeypatch)
     assert verification_status(session_id="s-edit", cwd=tmp_path)["status"] == "unverified"
 
 
+def _git_python_project(tmp_path: Path, monkeypatch) -> Path:
+    """A committed git workspace beside (never containing) the ledger's HERMES_HOME."""
+    import subprocess
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    root = tmp_path / "ws"
+    root.mkdir()
+    _python_project(root)
+    (root / ".gitignore").write_text(".env\n")
+    (root / "app.py").write_text("VALUE = 1\n")
+    (root / ".env").write_text("MODE=a\n")
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                                 "commit", "-qm", "init"]):
+        subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    return root
+
+
+def test_git_workspace_freshness_follows_content_not_edit_time(tmp_path, monkeypatch):
+    """Evidence is reused while the bytes it checked are unchanged and invalidated the moment
+    they change, whether or not a file tool recorded the change."""
+    root = _git_python_project(tmp_path, monkeypatch)
+    app, env_file = root / "app.py", root / ".env"
+
+    def status() -> str:
+        return verification_status(session_id="s", cwd=root)["status"]
+
+    def tool_write(path: Path, text: str) -> None:
+        path.write_text(text)
+        mark_workspace_edited(session_id="s", cwd=root, paths=[str(path)])
+
+    record_terminal_result(command="pytest", cwd=root, session_id="s", exit_code=0, output="1 passed")
+    tool_write(app, "VALUE = 1\n")  # identical bytes
+    assert status() == "passed"
+    tool_write(app, "VALUE = 2\n")
+    assert status() == "stale"
+    tool_write(app, "VALUE = 1\n")  # reverted
+    assert status() == "passed"
+
+    app.write_text("VALUE = 3\n")  # `sed -i` / `git checkout`: no file-tool marker
+    assert status() == "stale"
+    app.write_text("VALUE = 1\n")
+    assert status() == "passed"
+    (root / "test_new.py").write_text("def test_x(): pass\n")  # new untracked input
+    assert status() == "stale"
+    (root / "test_new.py").unlink()
+    assert status() == "passed"
+    import subprocess
+
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                    "commit", "-q", "--allow-empty", "-m", "note"], check=True, capture_output=True)
+    assert status() == "passed"  # a new commit with the same tree changes no bytes
+
+    tool_write(env_file, "MODE=b\n")  # git-ignored input the revision cannot see
+    assert status() == "stale"
+
+
+def test_shared_workspace_verify_counts_only_at_the_same_revision(tmp_path, monkeypatch):
+    """Another session's passing ``hermes verify`` is a receipt for the content it ran on."""
+    root = _git_python_project(tmp_path, monkeypatch)
+    app = root / "app.py"
+    mark_workspace_edited(session_id="s-edit", cwd=root, paths=[str(app)])
+    record_verify_run(root=root, session_id="other", ok=True, output="all green")
+    assert verification_status(session_id="s-edit", cwd=root)["status"] == "passed"
+
+    app.write_text("VALUE = 9\n")
+    assert verification_status(session_id="s-edit", cwd=root)["status"] != "passed"
+    app.write_text("VALUE = 1\n")
+    assert verification_status(session_id="s-edit", cwd=root)["status"] == "passed"
+
+
 def test_recording_expires_old_edit_only_state(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))

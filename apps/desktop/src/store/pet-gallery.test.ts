@@ -1,7 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $petInfo, setPetInfo } from './pet'
-import { $petGallery, adoptPet, type GatewayRequest, loadPetGallery, resetPetGallery, setPetScale } from './pet-gallery'
+import {
+  $petGallery,
+  adoptPet,
+  type GatewayRequest,
+  loadPetGallery,
+  PET_SCALE_DEFAULT,
+  PET_SCALE_MIN,
+  PET_SCALE_STEP,
+  resetPetGallery,
+  setPetScale
+} from './pet-gallery'
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
 import { $selectedStoredSessionId, setConnection } from './session'
 
@@ -266,5 +276,14 @@ describe('pet RPCs stay with the agent they started for (HADESK-675)', () => {
     await load
 
     expect($petGallery.get()).toBeNull()
+  })
+})
+
+describe('pet scale slider', () => {
+  it('can land on the default scale', () => {
+    // A range input snaps to min + k * step, so the default must sit on that grid.
+    const steps = (PET_SCALE_DEFAULT - PET_SCALE_MIN) / PET_SCALE_STEP
+
+    expect(Math.abs(steps - Math.round(steps))).toBeLessThan(1e-9)
   })
 })

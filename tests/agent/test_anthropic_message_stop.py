@@ -296,3 +296,37 @@ def test_chunked_server_withholding_zero_chunk_exits_promptly_at_message_stop():
 
     assert [block.text for block in msg.content] == ["DONE"]
     assert elapsed < 5, f"chunked held-open reply waited {elapsed:.1f}s"
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_capitalised_stop_reason_reads_like_the_anthropic_one(stream):
+    """A gateway that answers MAX_TOKENS still reports a cut reply, on the streamed and the plain wire."""
+    import anthropic
+    import httpx
+
+    from agent.anthropic_adapter import create_anthropic_message
+    from agent.transports import get_transport
+
+    message = {"id": "msg_1", "type": "message", "role": "assistant", "model": "m",
+               "content": [{"type": "text", "text": "CUT"}], "stop_reason": "MAX_TOKENS", "stop_sequence": None,
+               "usage": {"input_tokens": 1, "output_tokens": 1}}
+    frames = [
+        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "CUT"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "MAX_TOKENS", "stop_sequence": None}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+
+    def reply(request):
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="".join(
+                f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames))
+        return httpx.Response(200, json=message)
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as http_client:
+        client = anthropic.Anthropic(api_key="dummy-key", base_url="http://gateway.test", max_retries=0, http_client=http_client)
+        response = create_anthropic_message(
+            client, {"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}, prefer_stream=stream)
+    assert get_transport("anthropic_messages").normalize_response(response).finish_reason == "length"

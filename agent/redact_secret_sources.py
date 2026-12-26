@@ -69,6 +69,7 @@ class _Applied:
 # and startup publishes from load_hermes_dotenv BEFORE hermes_cli/main.py bridges that setting.
 _VALUES_BY_HOME: dict[tuple[str, str], tuple[str, ...] | _Applied] = {}
 _LOCK = threading.Lock()
+changed: bool = False  # set by every publish; redact_for_egress drops its cache on seeing it
 
 
 def _worth_registering(name: str, value: str, min_chars: int = _MIN_VALUE_CHARS) -> bool:
@@ -150,6 +151,8 @@ def publish_secret_source_values(hermes_home: str | Path, values: dict[str, str]
             _VALUES_BY_HOME[key] = _Applied(applied, max(MIN_KNOWN_SECRET_CHARS, min_chars))
         else:  # revoked or never supplied: unregister, and keep the empty-registry fast path
             _VALUES_BY_HOME.pop(key, None)
+        global changed
+        changed = True  # atomic: a single bool store, guaranteed by the GIL
 
 
 def _registered(key: tuple[str, str]) -> tuple[str, ...]:

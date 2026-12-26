@@ -245,17 +245,26 @@ def _optional(cast: Callable[[Any], Any]) -> Callable[[Any], Any]:
     return lambda value: cast(value) if value is not None else None
 
 
+def _stored_result(value: Any) -> Any:
+    """The decoded stored task result; a value that is not JSON text (a non-text value, invalid UTF-8 or invalid
+    JSON) refuses ``TaskConflictError``."""
+    try:
+        return json.loads(value)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TaskConflictError("stored task result is invalid") from exc
+
+
 # Task-view casts per row column (columns after payload_digest in _TASK_COLUMN_ORDER, same key order;
 # result_json is exposed as "result"). Columns not listed are passed through untouched.
 _TASK_VIEW_CASTS: dict[str, Callable[[Any], Any]] = {
     "execution_generation": int, "cancel_generation": int, "run_lease_generation": _optional(int),
-    "result_json": _optional(json.loads), "created_at": float, "updated_at": float, "started_at": _optional(float),
+    "result_json": _optional(_stored_result), "created_at": float, "updated_at": float, "started_at": _optional(float),
     "terminal_at": _optional(float), "indeterminate_at": _optional(float)}
 
 
 def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
-    """The task view of one stored row; a stored payload that fails its normalization or integrity check refuses
-    ``TaskConflictError``."""
+    """The task view of one stored row; a stored payload that fails its normalization or integrity check, or a
+    stored result that is not valid JSON, refuses ``TaskConflictError``."""
     try:
         payload, encoded_payload, payload_digest = normalize_task_payload(json.loads(row["payload_json"]))
     except (TypeError, json.JSONDecodeError, DriverValidationError) as exc:

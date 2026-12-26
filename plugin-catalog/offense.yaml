@@ -1,13 +1,13 @@
 name: offense
 repo: https://github.com/offense-research/offense-hermes-plugin
-sha: 3689398072bfe6f5960e387d8b5cdddf75bea631
-version: "0.3.0"
-description: "Offense security tools for Hermes: free npm/pnpm dependency advisory audits and prepaid hosted security tools (source, infrastructure, target, TLS, API) through the official Offense MCP server, exposed as mcp__offense__* tools. Disclosure — the plugin connects to the configured Offense origin (https://app.purpleteam.sh by default, moving to https://offense.sh) over HTTPS; the free audit sends sanitized dependency names, exact versions and relative paths, prepared by Offense's `offense.mjs` Node helper that the bundled skill tells the agent to run from an Offense checkout or download from the Offense origin (not part of the pinned package; it runs through your terminal tool); hosted tools upload the selected source, artifact, target or infrastructure only after a reviewed quote and an explicit run; the free audit needs no account; OFFENSE_API_KEY is read through Hermes' secret store and kept in the active profile; hosted calls spend prepaid Offense credit on your account and are gated by trust: untrusted, a $5.00 per-chat spend limit and a $0.05-$1.00 cost per reviewed quote; no self-updater, no telemetry."
+sha: 1f3ab6f7160cf380860496e172fa45a0eb6fa49d
+version: "0.4.0"
+description: "Official Offense security plugin for Hermes: local git diff security checks (auth/IDOR, Postgres/Supabase RLS, secrets, GitHub Actions/IaC, AI tool files), zero-model code graph impact analysis, dependency/IaC scans, and GitHub App repository PR scans through the local offense-mcp stdio server (https://offense.sh), exposed as mcp__offense__* tools. Disclosure — runs `npx -y offense-mcp --toolsets=core` locally over stdio with telemetry disabled (`OFFENSE_MCP_ANALYTICS=false`); hosted repository and PR scans connect to `https://app.offense.sh` over HTTPS; `OFFENSE_API_KEY` is optional and read through Hermes' secret store in the active profile (never stored in the plugin); gated by `trust: untrusted` so Hermes asks before write-capable tool calls; no self-updater, no telemetry."
 maintainer: offense-research
 tier: community
 category: tools
 requires_hermes: ">=0.23.1"
-docs_url: https://github.com/offense-research/offense-hermes-plugin/blob/3689398072bfe6f5960e387d8b5cdddf75bea631/README.md
+docs_url: https://github.com/offense-research/offense-hermes-plugin/blob/1f3ab6f7160cf380860496e172fa45a0eb6fa49d/README.md
 readme: true
 capabilities:
   provides_tools: []

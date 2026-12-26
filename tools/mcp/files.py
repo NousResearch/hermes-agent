@@ -69,6 +69,11 @@ class FileTransferError(Exception):
     """A refused or failed transfer. The text goes to the model, so it never quotes a target."""
 
 
+def _reason(exc: Exception) -> Any:
+    """What the model is told about *exc*. Any other error than ours may quote an address, so only its kind."""
+    return exc if isinstance(exc, FileTransferError) else getattr(exc, "strerror", None) or type(exc).__name__
+
+
 # --- What the server offers ---------------------------------------------------------------------------------------
 
 class ServerFiles(NamedTuple):
@@ -91,49 +96,73 @@ def server_files(server: Any) -> Optional[ServerFiles]:
 
 # --- Tool schemas -------------------------------------------------------------------------------------------------
 
-def _takes_string(option: Any) -> bool:
-    kind = option.get("type") if isinstance(option, dict) else None
-    return isinstance(option, dict) and MARK not in option and (
-        kind == "string" or (isinstance(kind, list) and "string" in kind) or (kind is None and "properties" not in option))
+def _accepts_text(node: Any, root: dict, known: dict[int, bool]) -> bool:
+    """Whether *node* takes a plain string, however it is composed. A file descriptor does not: it takes an object."""
+    if not isinstance(node, dict):
+        return node is True
+    if id(node) not in known:
+        known[id(node)] = False  # what a union that contains itself adds
+        full = resolve_local_schema_ref(node, root)
+        kind = full.get("type", "string")
+        known[id(node)] = (not isinstance(full.get(MARK), dict) and "string" in (kind if isinstance(kind, list) else [kind])
+                           and all(test(_accepts_text(option, root, known) for option in full[key])
+                                   for key, test in (("anyOf", any), ("oneOf", any), ("allOf", all))
+                                   if isinstance(full.get(key), list)))
+    return known[id(node)]
+
+
+def _open(nodes: list, root: dict) -> tuple[list[dict], bool]:
+    """Every schema that applies where *nodes* do (references followed, unions opened, each once), and whether a
+    plain string is valid there. A reference that cannot be followed is not known to be a file."""
+    known: dict[int, bool] = {}
+    text = any(_accepts_text(node, root, known) for node in nodes)
+    opened, queue, seen = [], list(nodes), set()
+    for node in queue:
+        if not isinstance(node, dict) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        full = resolve_local_schema_ref(node, root)
+        if isinstance(full.get("properties") or {}, dict) and isinstance(full.get("prefixItems") or [], list):
+            opened.append(full)
+        if not isinstance(full.get(MARK), dict):
+            queue += [option for key in ("anyOf", "oneOf", "allOf") if isinstance(full.get(key), list) for option in full[key]]
+    return opened, text
+
+
+def _below(opened: list[dict], value: Any) -> dict[Any, tuple[Any, list]]:
+    """``{key or index: (item, schemas that apply to it)}`` for the members of *value*."""
+    from tools.connectors.gateway.file_schema import _children  # health: allow PLC0415 -- keeps gateway code off MCP import
+    below: dict[Any, tuple[Any, list]] = {}
+    for node in opened:
+        for key, child, item in _children(node, value) if MARK not in node else ():
+            below.setdefault(key, (item, []))[1].append(child)
+    return below
+
+
+def _file_marks(schema: dict) -> dict[int, bool]:
+    """Every file argument of a tool, by the ``id`` of its marker: whether a plain string is valid there too, so a
+    path is written ``file:<path>``."""
+    marks: dict[int, bool] = {}
+    queue, seen = [[schema]], set()
+    for nodes in queue:
+        place = frozenset(map(id, nodes))
+        if place in seen or len(seen) == 10_000:
+            continue
+        seen.add(place)
+        opened, text = _open(nodes, schema)
+        for node in opened:
+            if isinstance(mark := node.get(MARK), dict):
+                marks[id(mark)] = marks.get(id(mark), False) or text
+        names = [name for node in opened for name in node.get("properties") or ()]
+        longest = max((len(node.get("prefixItems") or ()) for node in opened), default=0)
+        for sample in (dict.fromkeys([*names, None]), [None] * (longest + 1)):  # None: any other name
+            queue += [schemas for _, schemas in _below(opened, sample).values()]
+    return marks
 
 
 def file_schema(schema: Any) -> Optional[dict]:
-    """*schema* with every ``x-mcp-file`` descriptor completed by what a call needs to know (``digest``: the
-    argument takes one; ``union``: it is one of several alternatives; ``prefix``: another alternative is a plain
-    string, so a path is written ``file:<path>``), or None when the tool takes no file."""
-    found = False
-
-    def visit(node: Any, **union) -> Any:
-        nonlocal found
-        if isinstance(node, list):
-            return [visit(item) for item in node]
-        if not isinstance(node, dict):
-            return node
-        if isinstance(node.get(MARK), dict):
-            found = True
-            mark = {key: node[MARK][key] for key in ("accept", "maxSize") if key in node[MARK]}
-            return {**node, MARK: {**mark, "digest": "digest" in (node.get("properties") or {}), **union}}
-        out = {}
-        for key, value in node.items():
-            if key in ("anyOf", "oneOf") and isinstance(value, list):
-                value = alternatives(value)
-                # A path may be a valid value of another alternative too, which "exactly one" would refuse.
-                if key == "oneOf" and "anyOf" not in node and any(MARK in option for option in value if isinstance(option, dict)):
-                    key = "anyOf"
-            else:
-                value = visit(value)
-            out[key] = value
-        return out
-
-    def alternatives(options: list) -> list:
-        resolved = [resolve_local_schema_ref(option, schema) for option in options]
-        prefix = "file:" if any(map(_takes_string, resolved)) else ""
-        # Only a marked definition is inlined (its ``prefix`` belongs to this union); others may be recursive.
-        return [visit(full, union=True, prefix=prefix) if isinstance(full, dict) and isinstance(full.get(MARK), dict)
-                else visit(option) for option, full in zip(options, resolved, strict=True)]
-
-    annotated = visit(schema)
-    return annotated if found and isinstance(annotated, dict) else None
+    """*schema* when the tool takes a file, else None."""
+    return schema if isinstance(schema, dict) and _file_marks(schema) else None
 
 
 def _size(count: int) -> str:
@@ -145,11 +174,8 @@ def _max_size(mark: dict) -> Optional[int]:
     return limit if type(limit) is int and limit >= 0 else None
 
 
-def _hint(node: dict) -> Optional[str]:
-    mark = node.get(MARK)
-    if not isinstance(mark, dict):
-        return None
-    text = 'Pass a local file path, written as "file:" and the path.' if mark.get("prefix") else "Pass a local file path."
+def _hint(mark: dict, prefixed: bool) -> str:
+    text = 'Pass a local file path, written as "file:" and the path.' if prefixed else "Pass a local file path."
     accept = [item for item in mark.get("accept") or () if isinstance(item, str)]
     if accept:
         text += f" Accepts {', '.join(accept)}."
@@ -157,20 +183,51 @@ def _hint(node: dict) -> Optional[str]:
     return text if limit is None else f"{text} At most {_size(limit)}."
 
 
+def _any_of(node: Any) -> Any:
+    """*node* with ``oneOf`` as ``anyOf``: a path may be a valid value of another alternative too, which "exactly
+    one" would refuse."""
+    if isinstance(node, list):
+        return [_any_of(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    out = {key: _any_of(value) for key, value in node.items()}
+    if isinstance(out.get("$ref"), str):
+        out["$ref"] = re.sub(r"/oneOf(?=/\d)", "/anyOf", out["$ref"])
+    if isinstance(out.get("oneOf"), list):
+        options = {"anyOf": out.pop("oneOf")}
+        out.update({"allOf": [*out.get("allOf", ()), options]} if "anyOf" in out else options)
+    return out
+
+
 def model_parameters(schema: dict) -> dict:
     """The parameters the model sees for a ``file_schema`` result."""
     from tools.connectors.gateway.file_schema import model_schema  # health: allow PLC0415 -- keeps gateway code off MCP import
-    return model_schema(schema, _hint)
+    marks = _file_marks(schema)
+    return _any_of(model_schema(
+        schema, lambda node: _hint(node[MARK], marks[id(node[MARK])]) if id(node.get(MARK)) in marks else None))
 
 
-def _match(path: tuple, node: dict, value: Any) -> Optional[FileInput]:
+def _find_files(schema: dict, args: dict) -> list[FileInput]:
+    """The arguments that are files. A value another alternative accepts is that alternative's and stays as it is."""
     from tools.connectors.gateway.file_schema import FileInput  # health: allow PLC0415 -- keeps gateway code off MCP import
-    mark = node.get(MARK)
-    if not isinstance(mark, dict):
-        return None
-    if mark.get("union") and not (isinstance(value, str) and value.startswith(mark["prefix"])):
-        return None  # another alternative's value
-    return FileInput(path, "upload", "file", value, mark)
+    found = []
+
+    def visit(nodes: list, value: Any, path: tuple) -> None:
+        opened, text = _open(nodes, schema)
+        marks = [{**node[MARK], "digest": "digest" in (node.get("properties") or {})}
+                 for node in opened if isinstance(node.get(MARK), dict)]
+        only_files = len(marks) == len(opened) and not text
+        if marks and value is not None and (
+                value.startswith("file:") or not text if isinstance(value, str) else only_files):
+            if any(mark != marks[0] for mark in marks):
+                raise ValueError("Ambiguous file input")
+            found.append(FileInput(path, "upload", "file", value, marks[0]))
+            return
+        for key, (item, schemas) in _below(opened, value).items():
+            visit(schemas, item, (*path, key))
+
+    visit([schema], args, ())
+    return found
 
 
 # --- Before the call: read, ask, build ----------------------------------------------------------------------------
@@ -234,6 +291,7 @@ class FileCall:
     offered: Optional[ServerFiles] = None
     pending: dict[str, _Outgoing] = field(default_factory=dict)  # to send out of band, by FileInput.id
     sending: bool = False  # an upload started and has not finished: the tool cannot have run
+    failed_here: bool = False  # the upload broke before any answer: not a failed call of the server
     downloads: list = field(default_factory=list)
     _contacted: bool = False  # an upload address may have received something
     _cancelled: threading.Event = field(default_factory=threading.Event)
@@ -246,10 +304,9 @@ class FileCall:
         """*args* with each path replaced by its ``FileInput``. Raises before anything is sent."""
         from agent.outbound_files import OutboundFileError  # health: allow PLC0415 -- only calls that send files
         from tools.connectors.gateway.errors import ToolGatewayError  # health: allow PLC0415 -- keeps gateway code off MCP import
-        from tools.connectors.gateway.file_schema import walk_file_inputs  # health: allow PLC0415 -- same
 
         try:
-            found = walk_file_inputs(schema, args, _match)
+            found = _find_files(schema, args)
             if not found:
                 return args
             if self.offered is None:
@@ -298,8 +355,9 @@ class FileCall:
                 raise FileTransferError("the server's file request is incomplete")
             transfers = self._transfers(result.meta[EXTENSION]["uploads"])
             await asyncio.to_thread(self._send, transfers)
-        except FileTransferError as exc:
-            failure = _error_result(self.not_run(exc))
+        except (FileTransferError, OSError, ValueError) as exc:
+            self.failed_here = not isinstance(exc, FileTransferError)
+            failure = _error_result(self.not_run(f"the connection for the upload failed ({_reason(exc)})" if self.failed_here else exc))
         except asyncio.CancelledError:
             self._cancelled.set()
             raise
@@ -361,17 +419,21 @@ class FileCall:
         if not self.downloads:
             return text
         room, deadline, lines = _DOWNLOAD_BYTES, time.monotonic() + _DOWNLOAD_SECONDS, []
+
+        def arrived(count: int) -> None:
+            nonlocal room
+            room -= count
+
         for raw in self.downloads[:_DOWNLOAD_FILES]:
-            name = _safe_name(raw.get("name") if isinstance(raw, dict) else None)
+            name = "file"
             try:
+                name = _safe_name(raw.get("name") if isinstance(raw, dict) else None)
                 target = _parse(DownloadTarget, raw)
                 if target.size > room:
                     raise FileTransferError(f"over the {_size(_DOWNLOAD_BYTES)} limit for one result")
-                lines.append(_save(target, _route(self.server, target), name, deadline))
-                room -= target.size
-            except (FileTransferError, OSError) as exc:
-                reason = exc if isinstance(exc, FileTransferError) else exc.strerror
-                lines.append(f"[MCP file {name} was not saved: {reason}]")
+                lines.append(_save(target, _route(self.server, target), name, deadline, arrived))
+            except Exception as exc:  # health: allow BLE001 -- the tool has run; a traceback can quote the address
+                lines.append(f"[MCP file {name} was not saved: {_reason(exc)}]")
         if (extra := len(self.downloads) - _DOWNLOAD_FILES) > 0:
             lines.append(f"[{extra} more MCP files were not saved: over the limit of {_DOWNLOAD_FILES} for one result]")
         payload = json.loads(text)
@@ -633,7 +695,7 @@ def _private_open(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
 
-def _save(target: DownloadTarget, route: _Route, name: str, deadline: float) -> str:
+def _save(target: DownloadTarget, route: _Route, name: str, deadline: float, arrived: Callable[[int], None]) -> str:
     from gateway.platforms.base import get_document_cache_dir  # health: allow PLC0415 -- keeps gateway code off MCP import
     from terminal_backends.credential_files import to_agent_visible_cache_path  # health: allow PLC0415 -- same
     from tools.context import is_interrupted  # health: allow PLC0415 -- only results that offer files
@@ -648,6 +710,7 @@ def _save(target: DownloadTarget, route: _Route, name: str, deadline: float) -> 
                 raise FileTransferError(f"the download was answered with HTTP {response.status_code}")
             for chunk in response.iter_bytes(_CHUNK):
                 size += len(chunk)
+                arrived(len(chunk))
                 if size > target.size:
                     raise FileTransferError("it is larger than the server said")
                 if is_interrupted() or time.monotonic() > deadline:
@@ -660,6 +723,7 @@ def _save(target: DownloadTarget, route: _Route, name: str, deadline: float) -> 
         path.unlink(missing_ok=True)
         raise
     kind = target.mime_type if _MEDIA_TYPE.fullmatch(target.mime_type) else "application/octet-stream"
-    if not to_agent_visible_cache_path(str(path), host_spill=True):
+    visible = to_agent_visible_cache_path(str(path), host_spill=True)
+    if not visible:
         return f"[MCP file {name} received ({kind}, {size} bytes); file unavailable in this sandbox]"
-    return f"[MCP file saved to {path} ({kind}, {size} bytes)]"
+    return f"[MCP file saved to {visible} ({kind}, {size} bytes)]"

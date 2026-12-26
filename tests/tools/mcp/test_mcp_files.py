@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 import sys
 
 import pytest
@@ -130,11 +131,13 @@ def test_a_refused_file_sends_nothing_at_all(world, monkeypatch, name, size, ans
 
 
 @pytest.mark.parametrize(("mode", "reached_storage"), [
-    ("http", 0), ("private", 0), ("elsewhere", 0), ("cookie", 0), ("redirect", 1), ("refuse", 1), ("stall", 1), ("twice", 1)])
+    ("http", 0), ("private", 0), ("punycode", 0), ("elsewhere", 0), ("cookie", 0), ("redirect", 1), ("refuse", 1), ("stall", 1), ("twice", 1)])
 def test_a_bad_or_failed_upload_ends_the_call_without_running_the_tool(world, mode, reached_storage) -> None:
     world.connect(**({"timeout": 3} if mode == "stall" else {}))
     out = world.save(mode)
-    assert "did not run" in out["error"]
+    assert "did not run" in out["error"] and ("took too long" in out["error"]) is (mode == "stall")
+    if mode == "punycode":
+        assert not any(get_runtime_store().error_counts.values()), "no failed call of the server"
     assert len(world.storage.requests) == reached_storage
     assert len(world.storage.calls()) == (2 if mode == "twice" else 1), "no repeat after a failed upload"
 
@@ -161,6 +164,26 @@ def test_offered_files_are_saved_and_only_their_path_is_shown(world) -> None:
     assert len(world.storage.calls()) == 1
 
 
+@pytest.mark.parametrize(("files", "saved", "why"), [
+    (["label", "punycode", "moved", "good"], [False, False, False, True], "Unicode|Codepoint|Protocol|not a public"),
+    (["corrupt", "good"], [False, False], "do not match|limit for one result"),
+], ids=["malformed-address", "failed-bytes-count"])
+def test_a_failed_download_is_one_line_and_its_bytes_count(world, monkeypatch, files, saved, why) -> None:
+    monkeypatch.setattr("tools.mcp.files._DOWNLOAD_BYTES", 2 * len(files_server.REPORT) - 1)
+    world.connect()
+    text = handle_function_call(EXPORT, {"files": files})
+    first, *lines = json.loads(text)["result"].splitlines()
+    assert first == "Exported." and "SECRET" not in text and len(world.storage.calls()) == 1
+    assert [line.startswith("[MCP file saved to ") for line in lines] == saved, lines
+    assert all(ok or re.search(why, line) for ok, line in zip(saved, lines, strict=True)), lines
+
+
+def test_a_docker_sandbox_is_shown_the_path_it_can_open(world, monkeypatch) -> None:
+    world.connect()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    assert "[MCP file saved to /root/.hermes/cache/documents/doc_" in handle_function_call(EXPORT, {"files": ["good"]})
+
+
 def test_a_server_without_the_extension_is_left_alone(world) -> None:
     world.connect(settings=None)
     assert registry.get_schema(SAVE)["parameters"]["properties"]["file"]["type"] == "object"
@@ -169,15 +192,23 @@ def test_a_server_without_the_extension_is_left_alone(world) -> None:
     assert world.prompts == [] and call["arguments"]["file"] == "plain text" and call["declared"] is None
 
 
-@pytest.mark.parametrize("value", ["doc-17", "file:{path}"])
-def test_a_file_or_text_argument_is_usable_through_the_deferred_call(world, value) -> None:
+@pytest.mark.parametrize(("name", "value"), [
+    *((name, value) for name in ("source", "nested", "wrapped", "both") for value in ("doc-17", "file:PATH")),
+    ("tagged", {"kind": "id", "value": "doc-17"}), ("tagged", {"kind": "file", "value": "file:PATH"}),
+    ("listed", ["doc-17", "doc-18"]), ("listed", ["file:PATH"]),
+    ("optional", "PATH"), ("pointer", "doc-17"), ("address", "Main St 1")])
+def test_a_value_of_another_alternative_passes_unchanged_and_a_path_is_sent(world, name, value) -> None:
     world.connect()
     world.file.write_bytes(b"short note\n")
-    args = {"folder": "inbox", "file": str(world.file), "source": value.format(path=world.file)}
+    given = json.loads(json.dumps(value).replace("PATH", str(world.file)))
+    args = {"folder": "inbox", "file": str(world.file), name: given}
     out = handle_function_call("tool_call", {"name": SAVE, "arguments": args}, enabled_tools=[SAVE, "tool_call"])
     assert "saved Q3 report.txt" in out
-    sent = world.storage.calls()[0]["arguments"]["source"]
-    assert sent == value if value == "doc-17" else sent["name"] == "Q3 report.txt"
+    sent = world.storage.calls()[0]["arguments"][name]
+    if "PATH" in json.dumps(value):
+        assert '"name": "Q3 report.txt"' in json.dumps(sent) and str(world.file) not in json.dumps(sent)
+    else:
+        assert sent == value
 
 
 def test_debug_logs_hold_no_file_bytes_or_upload_address(world, caplog) -> None:

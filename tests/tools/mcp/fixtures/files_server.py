@@ -22,12 +22,12 @@ import ssl
 import subprocess
 import sys
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 EXTENSION = "io.modelcontextprotocol/files"
 REPORT = b"id,total\n1,42\n"
+ODD_HOST = "https://xn--a.example"  # not decodable as a host name
 
 FILE = {
     "type": "object", "description": "The document.", "x-mcp-file": {"accept": ["text/plain"], "maxSize": 300_000},
@@ -36,9 +36,22 @@ FILE = {
                    "digest": {"type": "object", "properties": {"algorithm": {"const": "sha-256"},
                                                                "value": {"type": "string"}}}},
     "required": ["id", "mimeType", "size"]}
-SAVE = {"type": "object", "properties": {"folder": {"type": "string"}, "mode": {"type": "string"}, "file": FILE,
-                                         "source": {"oneOf": [FILE, {"type": "string", "description": "A document id."}]}},
-        "required": ["folder", "file"]}
+TEXT = {"type": "string", "description": "A document id."}
+MAYBE = {"anyOf": [FILE, {"type": "null"}]}
+SAVE = {"type": "object", "properties": {
+    "folder": {"type": "string"}, "mode": {"type": "string"}, "file": FILE,
+    "source": {"oneOf": [FILE, TEXT]},
+    "nested": {"anyOf": [MAYBE, TEXT]},
+    "wrapped": {"oneOf": [{"$ref": "#/$defs/Maybe"}, TEXT]},
+    "both": {"oneOf": [MAYBE, TEXT], "anyOf": [FILE, True]},
+    "tagged": {"oneOf": [{"type": "object", "properties": {"kind": {"const": kind}, "value": value}}
+                         for kind, value in (("file", FILE), ("id", TEXT))]},
+    "listed": {"anyOf": [{"type": "array", "items": FILE}, {"type": "array", "items": TEXT}]},
+    "optional": {"anyOf": [FILE, {"anyOf": [{"type": "null"}]}]},
+    "pointer": {"$ref": "#/properties/source/oneOf/1"},
+    "address": {"$ref": "#Address"}},
+    "$defs": {"Maybe": MAYBE, "Address": {"$anchor": "Address", "type": "string"}},
+    "required": ["folder", "file"]}
 
 
 def _target(mode: str, file: dict) -> dict:
@@ -52,6 +65,7 @@ def _target(mode: str, file: dict) -> dict:
         "include": {"url": None, "path": f"/uploads/{name}", "credentials": "include"},
         "http": {"url": put.replace("https://", "http://")},
         "private": {"url": re.sub(r"//[^:/]+", "//127.0.0.1", put)},
+        "punycode": {"url": f"{ODD_HOST}/SECRET"},
         "elsewhere": {"credentials": "include"},
         "cookie": {"headers": {"Cookie": "a=b"}},
         **{kind: {"url": f"{storage}/{kind}/{name}{signature}"} for kind in ("redirect", "refuse", "stall")},
@@ -95,10 +109,16 @@ def _text(text: str, meta: dict | None = None, error: bool = False):
 
 
 def _export(args: dict):
+    storage = os.environ["FILES_STORAGE"]
     row = {"name": "../../orders.csv", "mimeType": "text/csv", "size": len(REPORT), "credentials": "omit",
-           "url": f"{os.environ['FILES_STORAGE']}/report?sig=SECRET-SIG"}
-    bad = {**row, "name": "short.csv", "size": len(REPORT) - 1}
-    return _text("Exported.", {EXTENSION: {"downloads": [row, bad]}})
+           "url": f"{storage}/report?sig=SECRET-SIG"}
+    kinds = {"good": {}, "short": {"name": "short.csv", "size": len(REPORT) - 1},
+             "label": {"name": "label.csv", "url": f"https://{'a' * 70}.test/SECRET"},
+             "punycode": {"name": "punycode.csv", "url": f"{ODD_HOST}/SECRET"},
+             "moved": {"name": "moved.csv", "url": f"{storage}/odd/SECRET"},
+             "corrupt": {"name": "corrupt.csv", "digest": {"algorithm": "sha-256", "value": "wrong"}}}
+    downloads = [{**row, **kinds[kind]} for kind in args.get("files") or ("good", "short")]
+    return _text("Exported.", {EXTENSION: {"downloads": downloads}})
 
 
 def _log(call: dict) -> None:
@@ -113,7 +133,8 @@ def build():
     async def list_tools(_ctx, _params):
         return types.ListToolsResult(tools=[
             types.Tool(name="save_file", description="Save a file to a folder.", input_schema=SAVE),
-            types.Tool(name="export", description="Export the orders.", input_schema={"type": "object", "properties": {}})])
+            types.Tool(name="export", description="Export the orders.", input_schema={
+                "type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}})])
 
     async def call_tool(_ctx, params):
         args = params.arguments or {}
@@ -175,7 +196,7 @@ class Storage:
                 status, reply = storage.handle(self.path.partition("?")[0], self.headers, body)
                 self.send_response(status)
                 if status == 302:
-                    self.send_header("Location", f"https://{host}:{storage.port}/put/file-1")
+                    self.send_header("Location", ODD_HOST if "/odd/" in self.path else f"https://{host}:{storage.port}/put/file-1")
                 self.send_header("Content-Length", str(len(reply)))
                 self.end_headers()
                 self.wfile.write(reply)
@@ -193,7 +214,7 @@ class Storage:
     def handle(self, path: str, headers, body: bytes) -> tuple[int, bytes]:
         if path == "/report":
             return 200, REPORT
-        if path.startswith("/redirect/"):
+        if path.startswith(("/redirect/", "/odd/")):
             return 302, b""
         if path.startswith("/stall/"):
             self.closing.wait(30)
@@ -225,18 +246,23 @@ class Storage:
 
 
 def start_http(env: dict[str, str]) -> tuple[subprocess.Popen, str]:
+    from tests.waiting import wait_until  # not at the top: this file also runs as a script
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     process = subprocess.Popen([sys.executable, __file__, str(port)], env={**os.environ, **env}, stdin=subprocess.DEVNULL)
-    deadline = time.monotonic() + 60
-    while time.monotonic() < deadline and process.poll() is None:
+
+    def listening() -> bool:
+        assert process.poll() is None, "files server exited at start"
         with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                return process, f"http://127.0.0.1:{port}/mcp"
-        time.sleep(0.1)
-    process.kill()
-    raise RuntimeError("files server did not start")
+            return probe.connect_ex(("127.0.0.1", port)) == 0
+
+    try:
+        wait_until(listening, timeout=60, what="files server to listen")
+    except BaseException:
+        process.kill()
+        raise
+    return process, f"http://127.0.0.1:{port}/mcp"
 
 
 def _self_signed(host: str) -> bytes:

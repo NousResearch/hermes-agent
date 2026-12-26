@@ -145,7 +145,7 @@ def test_inline_header_in_merged_prefix_does_not_hide_a_later_snapshot():
 
 
 def test_timestamped_legacy_snapshot_preserves_merged_request():
-    from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot_from_row
+    from agent.compaction.conversation_compression_scaffolding import _strip_stale_todo_snapshot_from_row
 
     legacy = f"[Sun 2025-06-15 15:06:40 UTC] {TODO_INJECTION_HEADER}\n- [>] stale"
     rows, _ = _merge_consecutive_users([{"role": "user", "content": text} for text in (legacy, "next request")])

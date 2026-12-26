@@ -22,9 +22,11 @@ from session_rules.recovery import (
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
 )
+from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources
 
 logger = logging.getLogger(__name__)
 
@@ -575,14 +577,19 @@ def _has_compressed_summary_metadata(message: Any) -> bool:
     return isinstance(message, dict) and bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
-def _is_synthetic_compression_user_turn(message: Any) -> bool:
-    """Recognize internal user-role rows by content marker (the store drops metadata)."""
-    if not isinstance(message, dict) or message.get("role") != "user":
+_LEGACY_BACKGROUND_NOTICE = re.compile(
+    r"\[IMPORTANT: [0-9]+ background (?:process results arrived while this session was busy\."
+    r"|processes completed(?: for this session)?\.|subagent delegations completed for this session\.)"
+    r"|\[Background process \S+ heartbeat #\S+ — still running after "
+)
+
+
+def is_runtime_user_text(content: Any) -> bool:
+    """Return True if *content* (optionally prefixed with gateway timestamps) is runtime scaffolding text."""
+    text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
+    if not text:
         return False
-    if _is_context_summary_message(message):
-        return True
-    text = _content_text_for_contains(message.get("content")).strip()
-    return text in {
+    return _LEGACY_BACKGROUND_NOTICE.match(text) is not None or text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
@@ -590,8 +597,37 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
-        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
     ))
+
+
+def extract_human_user_text(message: Mapping[str, Any]) -> str:
+    """Read-only projection of genuine human text from a user row, dropping merged runtime notices."""
+    return user_row_provenance(message).human_text
+
+
+def user_row_provenance(message: Any, *, for_task: bool = False) -> UserRowProvenance:
+    """Single authoritative provenance owner for user-role rows across compaction and scaffolding."""
+    return classify_user_row_provenance(
+        message, is_context_summary=_is_context_summary_message,
+        content_to_text=_content_text_for_contains,
+        is_runtime_text=_is_task_context if for_task else is_runtime_user_text,
+    )
+
+
+def _is_task_context(text: str) -> bool:
+    # Delegation results remain verbatim history, but cannot start a task.
+    from session_rules.user_provenance import is_delegation_text
+
+    return is_runtime_user_text(text) or is_delegation_text(text)
+
+
+def is_synthetic_compression_user_turn(message: Any) -> bool:
+    """Recognize internal user-role rows by authoritative producer provenance or runtime content marker."""
+    return user_row_provenance(message).is_synthetic
+
+
+_is_synthetic_compression_user_turn = is_synthetic_compression_user_turn
 
 
 def _is_context_summary_message(message: Any) -> bool:
@@ -649,9 +685,7 @@ def _is_actionable_user_turn(message: Any) -> bool:
 
 
 def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Drop stale handoff data while preserving merged prior-tail content.
-    Returns a copy for non-handoff rows, the unwrapped prior-tail content for merged handoffs
-    (delimiter form, or legacy end-marker form), and ``None`` for standalone ones."""
+    """Strip summary text, retaining prior content and any tool calls joined during reload."""
     if not isinstance(message, dict):
         return message
     if not _is_context_summary_message(message):
@@ -661,8 +695,12 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     def _unwrapped(new_content: Any) -> dict[str, Any]:
         unwrapped = {**message, "content": new_content}
         unwrapped.pop(COMPRESSED_SUMMARY_METADATA_KEY, None)
+        if unwrapped.get("display_kind") == "hidden":
+            unwrapped.pop("display_kind", None)
         return unwrapped
 
+    # A summary merged with the next assistant call must not orphan its results.
+    carrier = _unwrapped("") if message.get("role") == "assistant" and message.get("tool_calls") else None
     if isinstance(content, str):
         if _MERGED_SUMMARY_DELIMITER in content:
             prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
@@ -672,7 +710,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
         else:
             prior = ""
-        return _unwrapped(prior) if prior else None
+        return _unwrapped(prior) if prior else carrier
     if isinstance(content, list):
         prior_blocks: list[Any] = []
         found_delimiter = False
@@ -693,8 +731,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                     remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
                     legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
                     legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
-                    return _unwrapped(legacy_blocks) if legacy_blocks else None
-            return None
+                    return _unwrapped(legacy_blocks) if legacy_blocks else carrier
+            return carrier
 
         # Strip the PRIOR CONTEXT header from the first block that carries it.
         for index, item in enumerate(prior_blocks):
@@ -706,8 +744,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                 else:
                     prior_blocks.pop(index)
                 break
-        return _unwrapped(prior_blocks) if prior_blocks else None
-    return None
+        return _unwrapped(prior_blocks) if prior_blocks else carrier
+    return carrier
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
@@ -729,7 +767,7 @@ def is_compaction_summary_message(message: Any) -> bool:
 
 # Display metadata that survives projection; other metadata may describe synthetic events and must
 # not look human.
-SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions",)
+SUMMARY_CARRIER_DURABLE_DISPLAY_METADATA_KEYS = ("reactions", "presentation")
 
 
 def _handoff_only_content(content: Any) -> Any:
@@ -1015,7 +1053,6 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
 # Unanswered text a merged user row held before the current turn was absorbed
 # (_merge_consecutive_users below); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.
-MERGED_TURN_PREFIX = "_merged_turn_prefix"
 # The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
 # every host copy of that logical message (in-place compaction generation, rotation child, concurrent-tail
 # clone, replace re-issue, rewrite in place). Unlike ``_row_id`` (a physical id re-issued per copy, opt-in on
@@ -1113,7 +1150,6 @@ def submission_fields(*messages: Mapping[str, Any]) -> dict[str, Any]:
 # A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
 # joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
 # only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
-MERGED_TURN_SPANS = "_merged_turn_spans"
 TURN_TOKEN = "_turn_token"  # in-memory attribution only, never persisted or sent to the model
 
 
@@ -1643,12 +1679,13 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))
             and bool(prev.get("observed")) == bool(msg.get("observed"))
+            and can_fold_user_sources(prev, msg)
         ):
             prev_content, new_content = prev.get("content", ""), msg.get("content", "")
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
-            # Which constituent text is whose, by uid (read before the merge rewrites either dict).
+            # Which constituent text is whose, by uid (read before merge rewrites either dict).
             from session_rules.turn_spans import constituents
             layout = (constituents(prev, prev_content) if prev_content else []) + (
                 constituents(msg, new_content) if new_content else [])
@@ -1670,31 +1707,7 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
                 prev[MERGED_TURN_PREFIX] = prev_content
             # Merged content invalidates the api_content sidecar; drop it so replay cannot use stale bytes.
             drop_stale_api_content(prev)
-            # A display-marker row (e.g. a model-switch marker persisted as role=user on
-            # purpose) merging with a plain user row must not bury the plain row's
-            # addressable identity: keeping the marker's display_kind hides the merged pair
-            # from every user-turn index used for rewind/submit addressing (display rows are
-            # excluded), so the plain row's durable id becomes unresolvable and the client's
-            # next prompt.submit fails closed with the input silently dropped. Keep
-            # the pair addressable instead: drop the display classification and carry the
-            # plain row's id, retiring the marker's own id onto the absorbed list. display_kind
-            # never reaches providers (stripped from every outgoing copy), so the merged
-            # turn's wire payload is unchanged. Deliberate scope: when BOTH rows carry
-            # display_kind (two consecutive model-switch markers) the pair keeps the first
-            # marker's classification and id — no plain row is swallowed there, so no
-            # addressable turn is lost.
-            if prev.get("display_kind") and not msg.get("display_kind"):
-                marker_row_id = prev.get("_row_id")
-                prev.pop("display_kind", None)
-                if msg.get("_row_id") is not None:
-                    if isinstance(marker_row_id, int) and not isinstance(marker_row_id, bool):
-                        absorbed_ids = prev.setdefault("_absorbed_row_ids", [])
-                        if marker_row_id not in absorbed_ids:
-                            absorbed_ids.append(marker_row_id)
-                    prev["_row_id"] = msg["_row_id"]
-                # display_kind is part of the persisted row; reclassifying stales it even
-                # when the merged bytes reproduce the persisted content (empty absorb).
-                prev.pop(_DB_PERSISTED_MARKER, None)
+            reconcile_merged_display_identity(prev, msg, db_persisted_marker=_DB_PERSISTED_MARKER)
             # Pop the persist marker only when the durable row actually changed: a merge that
             # reproduces the persisted bytes (e.g. an empty incoming turn) keeps its stamp.
             if merged_content != prev_content or had_api_sidecar:

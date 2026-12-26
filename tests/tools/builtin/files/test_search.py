@@ -569,3 +569,72 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     assert result.files
     assert "'/c/remote-tools/rg' --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]
+
+
+def _stub_search_env(output: str, code: int, *, rg: bool = True):
+    """A stub terminal env where every search command answers ``output``; ``rg=False``
+    leaves only ``find`` installed."""
+    def resp(cmd, _kw):
+        if cmd.startswith("command -v rg") or (cmd.startswith("command -v ") and "rg" in cmd):
+            return {"output": "/usr/bin/rg\n" if rg else "", "returncode": 0 if rg else 1}
+        if "exists" in cmd:
+            return {"output": "exists\n", "returncode": 0}
+        if cmd.startswith("command -v "):
+            return {"output": "yes\n", "returncode": 0}
+        return {"output": output, "returncode": code}
+    return _StubSearchEnv(resp)
+
+
+def test_macos_tcc_operation_not_permitted_is_a_skipped_path_not_a_failure():
+    # macOS reports TCC-protected folders (~/Library/Messages, ...) as EPERM, not EACCES.
+    eperm = "rg: /Users/x/Library/Messages: Operation not permitted (os error 1)"
+    # files_only rows carry the runner's row mark; stderr lines do not.
+    ops = ShellFileOperations(_stub_search_env(f"{eperm}\n@hermes-file@ /Users/x/notes.md\n", 2))
+    r = ops.search("*.md", path="/Users/x", target="content", output_mode="files_only")
+    assert r.error is None
+    assert r.files == ["/Users/x/notes.md"]
+    assert r.skipped_paths == ["/Users/x/Library/Messages"]
+    assert "/Users/x/Library/Messages" in (r.warning or "")
+
+    # Nothing readable at all is still an explicit empty result, not "File search failed".
+    only = ShellFileOperations(_stub_search_env(eperm, 2)).search(
+        "x", path="/Users/x", target="content", output_mode="files_only")
+    assert only.error is None and only.total_count == 0
+    assert only.skipped_paths == ["/Users/x/Library/Messages"]
+
+
+def test_macos_tcc_operation_not_permitted_from_bsd_find_is_a_skipped_path():
+    # BSD find (no rg on the host) prints the same EPERM wording without an ``(os error N)`` suffix.
+    out = "find: /Users/x/Library/Messages: Operation not permitted\n/Users/x/a.md\n"
+    ops = ShellFileOperations(_stub_search_env(out, 1, rg=False))
+    r = ops.searcher._search_files("*.md", "/Users/x", limit=10, offset=0, order="discovery")
+    assert r.error is None
+    assert r.files == ["/Users/x/a.md"]
+    assert "Skipped 1 unreadable path(s)" in (r.warning or "")
+    assert "/Users/x/Library/Messages" in r.warning
+
+    # Nothing readable: an explicit empty result, not "File search failed".
+    only = ShellFileOperations(_stub_search_env(
+        "find: /Users/x/Library/Messages: Operation not permitted\n", 1, rg=False)
+    ).searcher._search_files("*.md", "/Users/x", limit=10, offset=0, order="discovery")
+    assert only.error is None and only.total_count == 0
+    assert only.skipped_paths == ["/Users/x/Library/Messages"]
+
+
+def test_macos_tcc_operation_not_permitted_in_rg_file_listing_keeps_results():
+    # The #169353 path: target="files" lists via ``rg --files`` and used to fail the whole listing.
+    out = ("rg: /Users/x/Library/Messages: Operation not permitted (os error 1)\n"
+           "/Users/x/notes.md\n")
+    r = ShellFileOperations(_stub_search_env(out, 2)).search("*.md", path="/Users/x", target="files")
+    assert r.error is None
+    assert "/Users/x/notes.md" in r.files
+    assert r.skipped_paths == ["/Users/x/Library/Messages"]
+
+
+def test_operation_not_permitted_beside_a_real_error_still_fails():
+    # An EPERM skip must not mask a genuine invocation error such as a bad regex.
+    out = ("rg: /Users/x/Library/Messages: Operation not permitted (os error 1)\n"
+           "rg: regex parse error:\n    unclosed group")
+    r = ShellFileOperations(_stub_search_env(out, 2)).search(
+        "(", path="/Users/x", target="content", output_mode="files_only")
+    assert r.error

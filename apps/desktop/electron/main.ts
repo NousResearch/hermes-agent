@@ -16660,6 +16660,16 @@ app.whenReady().then(async () => {
     return
   }
 
+  // Ahead of the launch guards, which can wait on a dialog. At a session end nobody can answer the active-work question.
+  onLinuxSessionEnd({
+    powerMonitor,
+    quit: () => app.quit(),
+    settle: reason => {
+      settleLinuxExit()
+      rememberLog(`[quit] the desktop session is ending (${reason})`)
+      quitConfirmedWithActiveWork = true
+    }
+  })
   const launchGuards = await runBundleLaunchGuards({
     app,
     dialog,
@@ -16689,16 +16699,6 @@ app.whenReady().then(async () => {
   // never landed) are deleted silently.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
   crashRecovery.beginRun()
-  onLinuxSessionEnd({
-    end: reason => {
-      settleLinuxExit()
-      rememberLog(`[quit] the desktop session is ending (${reason})`)
-      // Nobody can answer the active-work question now, and waiting for an answer would hold up the logout.
-      quitConfirmedWithActiveWork = true
-      app.quit()
-    },
-    powerMonitor
-  })
 
   if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)

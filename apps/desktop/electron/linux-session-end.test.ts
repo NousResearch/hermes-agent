@@ -21,30 +21,45 @@ function fakePowerMonitor() {
 function start(platform: NodeJS.Platform = 'linux') {
   const { monitor, delaysShutdown } = fakePowerMonitor()
   const signals = new EventEmitter()
-  const end = vi.fn()
-  onLinuxSessionEnd({ end, platform, powerMonitor: monitor, signals })
+  const calls: string[] = []
 
-  return { delaysShutdown, end, monitor, signals }
+  onLinuxSessionEnd({
+    platform,
+    powerMonitor: monitor,
+    quit: () => calls.push('quit'),
+    settle: () => calls.push('settle'),
+    signals
+  })
+
+  return { calls, delaysShutdown, monitor, signals }
 }
 
 describe('onLinuxSessionEnd', () => {
   it('holds a system shutdown open and ends Hermes before anything is killed', () => {
-    const { delaysShutdown, end, monitor } = start()
+    const { calls, delaysShutdown, monitor } = start()
     const event = { preventDefault: vi.fn() }
 
     expect(delaysShutdown()).toBe(true)
     monitor.emit('shutdown', event)
 
     expect(event.preventDefault).toHaveBeenCalledOnce()
-    expect(end).toHaveBeenCalledOnce()
+    expect(calls).toEqual(['settle', 'quit'])
   })
 
   it.each(['SIGTERM', 'SIGHUP'])('ends Hermes on %s, and a repeat cannot kill it while it quits', signal => {
-    const { end, signals } = start()
+    const { calls, signals } = start()
 
     signals.emit(signal)
-    expect(end).toHaveBeenCalledOnce()
+    expect(calls).toEqual(['settle', 'quit'])
     expect(signals.listenerCount(signal)).toBe(1)
+  })
+
+  it('keeps both copies of a Ctrl-C on the ordinary quit, which may still ask about running chats', () => {
+    const { calls, signals } = start()
+
+    signals.emit('SIGINT')
+    signals.emit('SIGINT')
+    expect(calls).toEqual(['quit', 'quit'])
   })
 
   it.each(['darwin', 'win32'] as const)('leaves %s to its own quit events', platform => {

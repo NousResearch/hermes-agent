@@ -91,8 +91,15 @@ for (const [ending, endSession] of Object.entries(endings)) {
   })
 }
 
-for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
-  test(`${signal} to the Wayland launcher alone still closes Hermes`, async () => {
+const launcherSignals: Record<string, (launcher: number) => void> = {
+  'SIGTERM to the Wayland launcher alone': launcher => process.kill(launcher, 'SIGTERM'),
+  'SIGHUP to the Wayland launcher alone': launcher => process.kill(launcher, 'SIGHUP'),
+  // A terminal signals its whole process group and the launcher passes its own copy on, so Hermes gets two.
+  'one Ctrl-C in the terminal': launcher => process.kill(-launcher, 'SIGINT')
+}
+
+for (const [name, sendTo] of Object.entries(launcherSignals)) {
+  test(`${name} closes Hermes normally`, async () => {
     test.skip(process.platform !== 'linux', 'only Linux starts Hermes through a launcher')
     const provider = await startScriptedProvider()
     const sandbox = createCoreSandbox('launcher-signal')
@@ -105,6 +112,7 @@ for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
       [DESKTOP_ROOT, '--disable-gpu', '--no-sandbox'],
       {
         cwd: DESKTOP_ROOT,
+        detached: true,
         env: coreAppEnv(sandbox, {
           ELECTRON_OZONE_PLATFORM_HINT: 'x11',
           SSH_CLIENT: '',
@@ -140,7 +148,7 @@ for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
       await expect.poll(findHermes, { message: 'the launcher started Hermes' }).toBeGreaterThan(0)
       await expect.poll(() => fs.existsSync(runState), { message: 'Hermes is running' }).toBe(true)
 
-      launcher.kill(signal)
+      sendTo(launcher.pid!)
       await expect.poll(open, { timeout: 30_000, message: 'Hermes is still open' }).toBe(false)
       await expect.poll(() => launcher.exitCode, { message: 'the launcher reports how Hermes ended' }).toBe(0)
       expect(JSON.parse(fs.readFileSync(runState, 'utf8')).state).toBe('clean')

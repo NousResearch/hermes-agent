@@ -15,13 +15,16 @@ round trip and attempt-ownership guards. The invariants below must hold for ever
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import itertools
 import json
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
-import pytest
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
 from agent.compaction.attempt import (
@@ -46,15 +49,14 @@ from agent.compaction.attempt import (
     tail_cut_progress_floor,
 )
 from agent.context_compressor import _MIN_SUMMARY_TOKENS, ContextCompressor
-from agent.model_metadata import CHARS_PER_TOKEN
+from agent.compaction.skills import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
+from agent.model_metadata import CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH
+from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 _SETTINGS = settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-_STORE_SETTINGS = settings(
-    max_examples=40, deadline=None,
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.function_scoped_fixture],
-)
+# Each example opens its own store, so fewer examples keep the run short.
+_STORE_SETTINGS = settings(max_examples=30, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
 _WORDS = st.text(alphabet="abcdefghij klmnop qrstuvwxyz0123456789.,-", min_size=0, max_size=40)
 _TOOLS = st.sampled_from(["terminal", "read_file", "search_files", "web_extract", "clarify"])
@@ -170,19 +172,62 @@ def test_tail_cut_progress_floor_stays_past_the_head(messages, head, cut):
     assert floor <= max(head_end + 1, len(messages))
 
 
+# The policy range: a real model window (the smallest Hermes accepts up to the largest shipped) and a trigger
+# threshold above the summary floor and inside that window. compute_tail_budget's other branches (no window, no
+# threshold, a threshold at or below the summary floor) are judged by the fallback test below.
+_POLICY_WINDOWS = st.integers(MINIMUM_CONTEXT_LENGTH, 2_000_000)
+
+
+@st.composite
+def policy_windows(draw) -> tuple[int, int]:
+    """A context window and a trigger threshold in the normal policy range."""
+    context_length = draw(_POLICY_WINDOWS)
+    return context_length, draw(st.integers(_MIN_SUMMARY_TOKENS + 1, context_length))
+
+
+@_SETTINGS
+@given(window=policy_windows(), growth=st.integers(0, 2_000_000))
+def test_tail_budget_clamps_in_the_policy_range(window, growth):
+    context_length, threshold = window
+    budget = lean_tail_budget(context_length, threshold)
+    half = int(threshold * TAIL_MAX_THRESHOLD_FRACTION)
+    assert 0 < budget <= half  # held to the trigger share
+    assert budget <= LEAN_TAIL_CAP_TOKENS
+    assert budget >= min(LEAN_TAIL_FLOOR_TOKENS, half)  # the floor holds wherever the share allows it
+    assert lean_tail_budget(context_length + growth, threshold) >= budget  # a bigger window never shrinks the tail
+
+
+@_SETTINGS
+@example(context_length=1, threshold=1)  # a one-token window and threshold: the budget is 0, not an error
+@example(context_length=0, threshold=2_001)  # no window: the floor, whatever the threshold
+@example(context_length=200_000, threshold=0)  # no threshold: the window term, floored
+@given(
+    context_length=st.one_of(st.integers(-1, 0), st.integers(1, MINIMUM_CONTEXT_LENGTH), _POLICY_WINDOWS),
+    threshold=st.one_of(st.integers(-1, 0), st.integers(1, _MIN_SUMMARY_TOKENS), st.integers(1, 2_000_000)),
+)
+def test_tail_budget_fallback_and_tiny_windows(context_length, threshold):
+    """Outside the policy range the budget follows the fallback branches and is never negative or above the cap."""
+    budget = lean_tail_budget(context_length, threshold)
+    assert 0 <= budget <= LEAN_TAIL_CAP_TOKENS
+    window_term = min(LEAN_TAIL_CAP_TOKENS, int(max(context_length, 0) * 0.025))
+    half = int(threshold * TAIL_MAX_THRESHOLD_FRACTION)
+    if context_length <= 0:
+        assert budget == LEAN_TAIL_FLOOR_TOKENS
+    elif threshold <= 0:
+        assert budget == max(LEAN_TAIL_FLOOR_TOKENS, window_term)
+    elif threshold <= _MIN_SUMMARY_TOKENS:  # a tiny threshold does not hold the window term to its share
+        assert budget == max(min(LEAN_TAIL_FLOOR_TOKENS, half), window_term)
+    else:
+        assert budget <= half
+
+
 @_SETTINGS
 @given(
-    context_length=st.integers(-1, 2_000_000),
     threshold=st.integers(-1, 2_000_000),
     tokens=st.integers(0, 200_000),
     extra=st.integers(0, 50_000),
 )
-def test_tail_budget_clamps(context_length, threshold, tokens, extra):
-    budget = lean_tail_budget(context_length, threshold)
-    assert budget > 0
-    if threshold > _MIN_SUMMARY_TOKENS:
-        assert budget <= max(1, int(threshold * TAIL_MAX_THRESHOLD_FRACTION))
-
+def test_trigger_limit_clamps(threshold, tokens, extra):
     limited = lean_trigger_limit(tokens, threshold)
     assert 0 <= limited <= tokens
     if threshold > _MIN_SUMMARY_TOKENS:
@@ -362,31 +407,36 @@ _DURABLE_PAIRS = [
 ]
 
 
-@pytest.fixture
-def bound_compressor(tmp_path):
-    store = storage_handle(tmp_path)
-    seed_session(store, "prop-session", "cli")
-    cc = _compressor(64_000, 0, 4)
-    cc._session_db, cc._session_id, cc._persistence = store, "prop-session", store
-    return cc
+@contextlib.contextmanager
+def _bound_compressor() -> Iterator[ContextCompressor]:
+    """A compressor bound to a fresh store in its own temporary profile home, closed on exit."""
+    with tempfile.TemporaryDirectory() as home:
+        store = open_persistence(profile_scope(home=Path(home)))
+        try:
+            seed_session(store, "prop-session", "cli")
+            cc = _compressor(64_000, 0, 4)
+            cc._session_db, cc._session_id, cc._persistence = store, "prop-session", store
+            yield cc
+        finally:
+            store.close()
 
 
 @_STORE_SETTINGS
 @given(data=st.data())
-def test_durable_values_round_trip_through_a_real_store(bound_compressor, data):
-    cc = bound_compressor
-    for setter, getter, coerce, default, values in _DURABLE_PAIRS:
-        value = data.draw(values, label=setter)
-        assert cc._durable_write(setter, setter, value) is True
-        found, read = cc._durable_read(getter, getter, coerce, default)
-        assert found is True
-        assert read == max(default, coerce(value))
-    streak = data.draw(st.integers(0, 50), label="streak")
-    assert cc._durable_write("set_compression_fallback_streak", "streak", streak)
-    cc._fallback_compression_streak = -1
-    cc._load_fallback_compression_streak()
-    assert cc._fallback_compression_streak == streak
-    assert cc._persisted_timeout_streak() == 0  # no backoff stamp was ever written
+def test_durable_values_round_trip_through_a_real_store(data):
+    with _bound_compressor() as cc:
+        for setter, getter, coerce, default, values in _DURABLE_PAIRS:
+            value = data.draw(values, label=setter)
+            assert cc._durable_write(setter, setter, value) is True
+            found, read = cc._durable_read(getter, getter, coerce, default)
+            assert found is True
+            assert read == max(default, coerce(value))
+        streak = data.draw(st.integers(0, 50), label="streak")
+        assert cc._durable_write("set_compression_fallback_streak", "streak", streak)
+        cc._fallback_compression_streak = -1
+        cc._load_fallback_compression_streak()
+        assert cc._fallback_compression_streak == streak
+        assert cc._persisted_timeout_streak() == 0  # no backoff stamp was ever written
 
 
 @_SETTINGS

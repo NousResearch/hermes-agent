@@ -203,6 +203,8 @@ class SimplexAdapter(BasePlatformAdapter):
         self.group_allow_from = set(_parse_comma_list(group_allowed_str))
         self._ws = None  # websockets connection
         self._ws_ready = asyncio.Event()  # set while the persistent listener owns an open socket
+        self._ws_failed = asyncio.Event()  # wakes connect() immediately on first connect failure
+        self._ws_connect_error: Optional[Exception] = None
         self._ws_task: Optional[asyncio.Task] = None
         self._health_task: Optional[asyncio.Task] = None
         self._running = False
@@ -241,21 +243,34 @@ class SimplexAdapter(BasePlatformAdapter):
         if not self.ws_url:
             logger.error("SimpleX: SIMPLEX_WS_URL is required")
             return False
-        _warn_name_allowlist_entries()  # before the probe so a daemon-down cold boot still warns
-        try:  # quick connectivity check — open and immediately close
-            async with _wsclient.connect(self.ws_url, open_timeout=10):
-                pass
-        except Exception as e:
-            logger.error("SimpleX: cannot reach daemon at %s: %s", self.ws_url, e)
-            return False
+        _warn_name_allowlist_entries()  # before connecting so a daemon-down cold boot still warns
+        # No open-and-close pre-check: simplex-chat fans events out over one shared outputQ, so a
+        # short-lived probe socket can consume and drop events queued during a restart.
         self._running = True
+        self._ws_ready.clear()
+        self._ws_failed.clear()
+        self._ws_connect_error = None
         self._last_ws_activity = time.time()
         self._ws_task = asyncio.create_task(self._ws_listener())
         self._health_task = asyncio.create_task(self._health_monitor())
+        ready_wait = asyncio.create_task(self._ws_ready.wait())
+        fail_wait = asyncio.create_task(self._ws_failed.wait())
         try:  # sends before the listener owns a socket would be dropped, so do not report connected yet
-            await asyncio.wait_for(self._ws_ready.wait(), timeout=WS_READY_TIMEOUT)
-        except TimeoutError:
-            logger.error("SimpleX: listener did not connect within %.0fs", WS_READY_TIMEOUT)
+            _done, pending = await asyncio.wait(
+                (ready_wait, fail_wait), timeout=WS_READY_TIMEOUT, return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+        except Exception:
+            ready_wait.cancel()
+            fail_wait.cancel()
+            await self.disconnect()
+            raise
+        if not self._ws_ready.is_set():
+            if self._ws_failed.is_set() and self._ws_connect_error is not None:
+                logger.error("SimpleX: cannot reach daemon at %s: %s", self.ws_url, self._ws_connect_error)
+            else:
+                logger.error("SimpleX: listener did not connect within %.1fs", WS_READY_TIMEOUT)
             await self.disconnect()
             return False
         self._mark_connected()
@@ -297,6 +312,8 @@ class SimplexAdapter(BasePlatformAdapter):
                 logger.debug("SimpleX WS: connecting to %s", self.ws_url)
                 async with _wsclient.connect(self.ws_url, ping_interval=20, ping_timeout=20, close_timeout=10) as ws:
                     self._ws = ws
+                    self._ws_connect_error = None
+                    self._ws_failed.clear()
                     self._ws_ready.set()
                     backoff = WS_RETRY_DELAY_INITIAL
                     self._last_ws_activity = time.time()
@@ -315,9 +332,15 @@ class SimplexAdapter(BasePlatformAdapter):
                 break
             except ConnectionClosed as e:
                 if self._running:
+                    if not self._ws_ready.is_set() and self._ws is None:
+                        self._ws_connect_error = e
+                        self._ws_failed.set()
                     logger.warning("SimpleX WS: connection closed: %s (reconnecting in %.0fs)", e, backoff)
             except Exception as e:
                 if self._running:
+                    if not self._ws_ready.is_set() and self._ws is None:
+                        self._ws_connect_error = e
+                        self._ws_failed.set()
                     logger.warning("SimpleX WS: unexpected error: %s (reconnecting in %.0fs)", e, backoff)
             finally:
                 self._ws = None

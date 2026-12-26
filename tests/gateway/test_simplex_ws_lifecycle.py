@@ -1,6 +1,7 @@
 """SimpleX WebSocket lifecycle against a real loopback server."""
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -16,37 +17,51 @@ def _adapter(port):
 
 
 @pytest.mark.asyncio
-async def test_connect_returns_only_once_sends_reach_the_daemon():
+async def test_connect_opens_single_socket_and_receives_queued_events():
+    connections = 0
     got = asyncio.Queue()
+    events: list[dict] = []
 
     async def daemon(ws):
+        nonlocal connections
+        connections += 1
+        for i in range(3):
+            await ws.send(json.dumps({"resp": {"type": "newChatItems", "chatItems": [{"id": i}]}}))
         async for raw in ws:
             got.put_nowait(json.loads(raw)["cmd"])
 
     async with websockets.serve(daemon, "127.0.0.1", 0) as srv:
         adapter = _adapter(srv.sockets[0].getsockname()[1])
+        orig = adapter._handle_event
+
+        async def record(event):
+            events.append(event)
+            await orig(event)
+
+        adapter._handle_event = record
         assert await adapter.connect() is True
         await adapter.send("4", "boot notice")
         assert "boot notice" in await asyncio.wait_for(got.get(), 5)
+        await asyncio.sleep(0.05)
+        assert connections == 1
+        assert len([e for e in events if (e.get("resp") or {}).get("type") == "newChatItems"]) == 3
         await adapter.disconnect()
 
 
 @pytest.mark.asyncio
-async def test_connect_fails_when_listener_never_opens(monkeypatch):
-    monkeypatch.setattr(_simplex, "WS_READY_TIMEOUT", 0.3)
-    seen = 0
-
-    def only_probe(conn, request):
-        nonlocal seen
-        seen += 1
-        return None if seen == 1 else conn.respond(503, "busy")
+async def test_connect_fails_fast_when_listener_is_rejected():
+    def reject(conn, request):
+        return conn.respond(503, "busy")
 
     async def daemon(ws):
         await ws.wait_closed()
 
-    async with websockets.serve(daemon, "127.0.0.1", 0, process_request=only_probe) as srv:
+    async with websockets.serve(daemon, "127.0.0.1", 0, process_request=reject) as srv:
         adapter = _adapter(srv.sockets[0].getsockname()[1])
+        started = time.monotonic()
         assert await adapter.connect() is False
+        elapsed = time.monotonic() - started
+        assert elapsed < 3.0
         assert not adapter.is_connected
         assert adapter._ws_task.done() and adapter._health_task.done()
 

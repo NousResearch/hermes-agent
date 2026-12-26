@@ -551,32 +551,27 @@ async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(mo
     monkeypatch.setenv("SIMPLEX_ALLOWED_USERS", "bob")  # default profile's bridge output
     monkeypatch.setattr(_simplex, "_NAME_ALLOWLIST_WARNED", set())
 
-    class DummyWs:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return None
-
     attempts = []
-
-    def fake_connect(url, **kwargs):
-        attempts.append(url)
-        if len(attempts) == 1:
-            raise OSError("daemon down")
-        return DummyWs()
 
     async def _idle():
         return None
 
+    async def _fail_fast(adapter):
+        adapter._ws_connect_error = OSError("daemon down")
+        adapter._ws_failed.set()
+
+    async def _ready(adapter):
+        adapter._ws_ready.set()
+
     def _fresh_adapter():
         adapter = SimplexAdapter(PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"}))
-        adapter._ws_ready.set()
-        monkeypatch.setattr(adapter, "_ws_listener", _idle)
+        attempts.append(adapter)
+        if len(attempts) == 1:
+            monkeypatch.setattr(adapter, "_ws_listener", lambda: _fail_fast(adapter))
+        else:
+            monkeypatch.setattr(adapter, "_ws_listener", lambda: _ready(adapter))
         monkeypatch.setattr(adapter, "_health_monitor", _idle)
         return adapter
-
-    monkeypatch.setattr(websockets, "connect", fake_connect)
 
     # Scope set inside the test: a sync fixture's ContextVar token can't be reset from here.
     set_multiplex_active(True)

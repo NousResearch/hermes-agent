@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
@@ -583,7 +583,7 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
     install the re-priced anchors, let the engine roll back a speculative seed and credit its real readings by
     the provider count the anchor lost (the gap kept), and move the interrupted-turn display snapshot along so
     a Stop before any response cannot restore a pre-projection count."""
-    from agent.compaction.context_compressor_prune import ProactivePruneMixin
+    from agent.compaction.stubs import ProactivePruneMixin
     from agent.compaction.usage_anchor import set_usage_anchor
 
     credit = 0

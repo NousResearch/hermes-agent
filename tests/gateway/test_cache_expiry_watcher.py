@@ -275,7 +275,7 @@ async def test_claimed_job_rechecks_running_state_and_minimum_history(make_runne
 
 @pytest.mark.asyncio
 async def test_cold_claim_offloads_instead_of_requesting_a_summary(make_runner, monkeypatch):
-    import agent.compaction.turn_proactive_prune as prune
+    import agent.compaction.stubs as prune
 
     entry = _entry("k1", "s1", _source())
     runner = make_runner({"k1": entry}, ["k1"])

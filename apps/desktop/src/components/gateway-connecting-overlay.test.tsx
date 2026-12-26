@@ -7,7 +7,7 @@ import { $desktopBoot, registerBootRetry } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $introView } from '@/store/onboarding-intro'
-import { markOnboardingDecided } from '@/store/onboarding-presence'
+import { markOnboardingDecided, rememberOnboardingDue, resetOnboardingDecided } from '@/store/onboarding-presence'
 import { setGatewayState, setRememberedSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
@@ -375,7 +375,7 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
         primary: 'night-owl'
       } as never)
     })
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }
@@ -386,6 +386,99 @@ it('leaves when the saved rows name a Cloud primary while its first dial is stil
     $connectionsRegistry.set(null)
     vi.useRealTimers()
   }
+})
+
+it('lets input through to the app the moment it is ready, and is gone within a quarter second', async () => {
+  vi.useFakeTimers()
+  markOnboardingDecided()
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  try {
+    let container!: HTMLElement
+    await act(async () => {
+      ;({ container } = render(<GatewayConnectingOverlay />))
+    })
+    expect(container.firstElementChild?.className).not.toContain('pointer-events-none')
+
+    await act(async () => setGatewayState('open'))
+    expect(container.firstElementChild?.className).toContain('pointer-events-none')
+    expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true')
+    expect(container.firstElementChild?.hasAttribute('inert')).toBe(true)
+
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(container.firstElementChild).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+describe('a launch by someone who has set Hermes up', () => {
+  const bootStep = (phase: string) =>
+    act(async () => $desktopBoot.set({ ...$desktopBoot.get(), phase, progress: 50, running: true, visible: true }))
+
+  const launch = async (lastAnswer: 'due' | 'not due', localProfile: null | string = 'default') => {
+    vi.stubGlobal('hermesDesktop', { localProfile })
+    rememberOnboardingDue(lastAnswer === 'due')
+    resetOnboardingDecided()
+    setGatewayState('connecting')
+    await bootStep('renderer.boot')
+    let container!: HTMLElement
+    await act(async () => {
+      ;({ container } = render(<GatewayConnectingOverlay />))
+    })
+
+    return () => container.firstElementChild
+  }
+
+  beforeEach(() => vi.useFakeTimers())
+
+  afterEach(() => {
+    rememberOnboardingDue(true)
+    vi.useRealTimers()
+  })
+
+  it('opens the app for a returning user at once, while the gateway is still starting', async () => {
+    const cover = await launch('not due')
+
+    for (const phase of ['backend.starting', 'backend.ready', 'renderer.gateway.connect', 'renderer.config']) {
+      expect(cover()).toBeNull()
+      await bootStep(phase)
+    }
+
+    expect(cover()).toBeNull()
+  })
+
+  it('goes on behind the loading screen after a start that failed, until it opens', async () => {
+    await launch('not due')
+    await act(async () => $desktopBoot.set({ ...$desktopBoot.get(), error: 'no gateway', running: false }))
+    await act(async () => $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true }))
+    expect(loadingShown()).toBe(true)
+
+    // The due check has not answered, and a returning user does not wait for it.
+    await act(async () => setGatewayState('open'))
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(loadingShown()).toBe(false)
+  })
+
+  it('holds the app for the due check when onboarding was due, or never answered', async () => {
+    await launch('due')
+    expect(loadingShown()).toBe(true)
+
+    await bootStep('backend.ready')
+    await act(async () => setGatewayState('open'))
+    await act(async () => vi.advanceTimersByTime(5_000))
+    expect(loadingShown()).toBe(true)
+
+    await act(async () => markOnboardingDecided())
+    await act(async () => vi.advanceTimersByTime(250))
+    expect(loadingShown()).toBe(false)
+  })
+
+  it('still shows the connecting overlay for a remote launch even after local onboarding was not due', async () => {
+    await launch('not due', null)
+    expect(loadingShown()).toBe(true)
+  })
 })
 
 describe('first-run starting screen', () => {
@@ -409,7 +502,7 @@ describe('first-run starting screen', () => {
 
     await act(async () => $introView.set('intro'))
 
-    // The exit choreography: text out, then the overlay fades.
+    // The exit fade.
     for (let step = 0; step < 3; step += 1) {
       await act(async () => vi.advanceTimersByTime(1_000))
     }

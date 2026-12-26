@@ -26,7 +26,7 @@ def _recovery(*, attempts: int, compress=None, messages=None):
     agent = SimpleNamespace(
         model="m", provider="openrouter", base_url=_HOSTED, api_key="k", api_mode="chat_completions",
         tools=None, max_tokens=None, session_id="s", log_prefix="", _interrupt_requested=False,
-        context_compressor=SimpleNamespace(context_length=200_000, update_model=lambda **kw: None),
+        context_compressor=SimpleNamespace(context_length=200_000, threshold_tokens=150_000, update_model=lambda **kw: None),
         _compress_context=compress or (lambda msgs, system, **kw: (msgs, system)),
         _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
         _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a: None,
@@ -320,7 +320,7 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
     with patch("agent.compaction.turn_context_compaction.idle_compaction_admission", return_value=admitted), \
             patch.object(agent, "_compress_context", side_effect=stopped_pass), \
             patch("agent.compaction.turn_context_compaction._preflight_compression", side_effect=lambda *a: later.append("preflight")), \
-            patch("agent.compaction.turn_proactive_prune.turn_start_cold_prune", side_effect=lambda *a: later.append("prune")):
+            patch("agent.compaction.stubs.turn_start_cold_prune", side_effect=lambda *a: later.append("prune")):
         run_turn_start_compaction(
             agent, messages=[{"role": "user", "content": "old"}, {"role": "assistant", "content": "a"}],
             system_message=None, active_system_prompt=None, conversation_history=[], current_turn_user_idx=-1,

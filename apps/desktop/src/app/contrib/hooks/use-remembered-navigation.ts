@@ -13,8 +13,14 @@ import {
   ownerHasListed,
   setLastFocusedChat
 } from '@/store/last-focused-chat'
+import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
+import { normalizeProfileKey } from '@/store/profile'
+import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
+import { savedResumeLastSession } from '@/store/resume-last-session'
 import {
   $sessionResumeRequest,
+  $sessions,
+  $sessionsLoading,
   forgetSessionOwnerHintsForSession,
   getRememberedRoute,
   getRememberedSessionId,
@@ -28,16 +34,19 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import {
   isBrowserWindow,
   isHudWindow,
   isPeerInstanceWindow,
+  launchesOnThisMachine,
   windowConnectionOverride,
   windowProfileOverride
 } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
+import { showReopenedChat } from '../../session/hooks/use-saved-chat-preview'
 
 import { resolveRememberedSessionId } from './remembered-session'
 
@@ -197,6 +206,7 @@ function restoreRememberedSession(
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
         setRememberedSessionId(null, activeProfile)
+        settleLaunchRestore()
 
         return
       }
@@ -218,7 +228,7 @@ function restoreRememberedSession(
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })
-    .catch(() => undefined)
+    .catch(() => settleLaunchRestore())
 }
 
 /**
@@ -374,6 +384,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
   if (restoreDeclined(ctx)) {
+    settleLaunchRestore()
+
     return true
   }
 
@@ -383,6 +395,8 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   }
 
   if (!resumeLastSession) {
+    settleLaunchRestore()
+
     return true
   }
 
@@ -408,9 +422,75 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
 
   if (last) {
     restoreRememberedSession(ctx, last)
+  } else {
+    settleLaunchRestore()
   }
 
   return true
+}
+
+/** Whether the list kept from the last launch names the chat to reopen, whoever's it is. */
+function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[]): boolean {
+  if (!sessions.some(isSidebarSnapshotRow)) {
+    return false
+  }
+
+  const focused = focusedChatForWindow()
+
+  if (focused) {
+    return Boolean(focusedChatRow(sessions, focused))
+  }
+
+  const route = getRememberedRoute(profile)
+  const last = route && route !== NEW_CHAT_ROUTE ? routeSessionId(route) : getRememberedSessionId(profile)
+
+  return Boolean(last && sessionBelongsToProfile(sessions, last, profile) && findStoredSessionRow(sessions, last))
+}
+
+/**
+ * Run once, before the first render: when the list kept from the last launch settles which chat to
+ * reopen, the window opens on that chat, with its gateway up or still starting (`useSavedChatPreview`).
+ * Whatever the list cannot settle waits for the live one, below.
+ */
+export function reopenLastChatBeforeRender(): void {
+  if ($remoteLaunchActive.get()) {
+    const last = $remoteLaunchPicture.get()?.lastSessionId
+    if (last && liveRoutePath() === NEW_CHAT_ROUTE) {
+      window.history.replaceState(null, '', `#${sessionRoute(last)}`)
+      announceNewSessionDraftKey(null)
+      settleLaunchRestore()
+      showReopenedChat(last)
+    }
+    return
+  }
+
+  const activeProfile = normalizeProfileKey(window.hermesDesktop?.localProfile)
+  const sessions = $sessions.get()
+
+  if (!launchesOnThisMachine() || !savedListNamesLastChat(activeProfile, sessions)) {
+    return
+  }
+
+  runColdStartRestore({
+    activeProfile,
+    diskPluginsScanPending: false,
+    focusedOwnerWaitOver: false,
+    leftNewChatRef: { current: false },
+    locationPathname: liveRoutePath(),
+    navigate: route => window.history.replaceState(null, '', `#${route}`),
+    resumeLastSession: savedResumeLastSession(activeProfile),
+    sessions,
+    userInput: { acted: false }
+  })
+  // No draft was typed yet for the chat to take over.
+  announceNewSessionDraftKey(null)
+
+  const chat = routeSessionId(liveRoutePath())
+
+  if (chat) {
+    settleLaunchRestore()
+    showReopenedChat(chat)
+  }
 }
 
 const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'Shift'])
@@ -519,6 +599,7 @@ export function useRememberedNavigation({
     return () => clearTimeout(timer)
   }, [profileReady])
   const diskPluginsScanPending = useStore($diskPluginsScanPending)
+  const sessionsLoading = useStore($sessionsLoading)
 
   // Wait until boot has adopted the primary profile, then restore that profile's
   // navigation exactly once. The same effect owns subsequent writes so the
@@ -528,6 +609,12 @@ export function useRememberedNavigation({
   useEffect(() => {
     if (locationPathname !== NEW_CHAT_ROUTE) {
       leftNewChatRef.current = true
+      $launchRestore.set('settled')
+    } else if (userInput.acted) {
+      settleLaunchRestore('declined')
+    } else if (!sessionsLoading && sessions.length === 0) {
+      // The list came back empty: the remembered chat is gone.
+      settleLaunchRestore()
     }
 
     // A peer instance window (Ctrl+Shift+N / New Window) boots on the fresh
@@ -591,6 +678,7 @@ export function useRememberedNavigation({
     resumeLastSession,
     routedSessionId,
     sessions,
+    sessionsLoading,
     userActed,
     userInput
   ])

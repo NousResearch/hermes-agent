@@ -29,7 +29,7 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,

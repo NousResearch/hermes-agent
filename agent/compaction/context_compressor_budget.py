@@ -7,9 +7,8 @@ import re
 from typing import Any
 
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.compaction.media import _is_image_part
-from agent.compaction.context_compressor_salvage import _last_index_with_role
 from agent.context_engine import sanitize_memory_context
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
 from agent.redact import redact_derived_text
@@ -42,6 +41,11 @@ def _dedupe_append(items: list[str], value: str, *, limit: int) -> None:
     value = value.strip()
     if value and value not in items and len(items) < limit:
         items.append(value)
+
+
+def _last_index_with_role(messages: list[dict[str, Any]], role: str) -> int:
+    """Index of the newest dict message with ``role``, or -1."""
+    return max((i for i, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == role), default=-1)
 
 
 def _tc_get(obj: Any, key: str, default: Any = "") -> Any:

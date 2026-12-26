@@ -1,46 +1,24 @@
 ---
-title: "Micro-compaction"
-description: "How micro-compaction amortizes context compression cost: triggers, tail sizing, the cached-prefix trade-off"
+title: "Micro-compaction (deprecated)"
+description: "How to turn off legacy post-turn summaries and keep standard compression."
 ---
 
-# Micro-compaction
+# Micro-compaction (deprecated)
 
-**A way to amortize the cost of compression.**
+Micro-compaction can delay the end of a turn and invalidate the provider's
+prompt cache by rewriting earlier messages. It is off by default. Existing
+opt-ins still work, but `hermes doctor` now flags the effective opt-in. If a
+managed configuration enables it, ask the administrator to change it there.
 
-Long conversations eventually outgrow the model's context window, and something
-has to be thrown away or summarized. Hermes has always done this in one batch:
-when the transcript crosses a threshold, the session stops, a large chunk of the
-middle is summarized in a single call, and the conversation resumes. That works,
-but the whole bill comes due at once — one visible pause, one big summarization
-request, at whatever moment you happened to cross the line.
+To stop these extra summaries, run `hermes config set compression.micro_compact false`
+and restart the agent. Leave `compression.enabled` and your thresholds unchanged.
+You can also remove `compression.micro_compact_every_n_turns` and
+`compression.micro_compact_defrag_threshold_tokens`. These settings
+have no effect when micro-compaction is off.
 
-Micro-compaction pays the same bill in instalments. After each completed turn,
-Hermes folds the single oldest un-absorbed exchange into a running summary. The
-work is the same work; it just happens continuously, a piece at a time, instead
-of all at once in the middle of your session.
-
-It is not free and it is not a magic bullet, and it is **off by default** —
-`compression.micro_compact: true` turns it on. Each pass is a real call to the
-compression model, and it runs at the end of a turn — your answer has already
-streamed, but the turn does not close until the pass finishes. Each pass also
-rewrites already-sent history, which breaks the provider prompt-cache prefix
-every turn; read [Prompt caching](#prompt-caching--the-cost-you-are-opting-into)
-before enabling it, because for some setups that cost exceeds the benefit.
-
-What the feature gives you is a **tuning option**: you choose how the
-compression cost is distributed, and which model pays it. See
-[Choosing a compression model](#choosing-a-compression-model), because that
-choice matters more than anything else here.
-
-**The tradeoff is that knowledge gets a little earlier than you may be used to.**
-Because compaction is always running, older parts of the conversation become
-summaries sooner than they would under batch compaction — which leaves
-everything verbatim until the window actually fills. Detail from earlier in the
-session turns second-hand faster. You trade some of that fidelity for never
-eating one long stall, and for a context window that stays consistently smaller
-rather than sawtoothing up to the threshold and back.
-
----
+This change does not undo earlier summaries or require a new session. See
+[Context compression and caching](./context-compression-and-caching) for the
+standard compression path. The rest of this page describes legacy behavior.
 
 ## What it does
 
@@ -181,17 +159,8 @@ batch path fires much less often.
 
 ## Configuration
 
-Micro-compaction is **off by default**. Turn it on explicitly:
-
-```yaml
-compression:
-  micro_compact: true             # default: false
-  micro_compact_every_n_turns: 1  # cadence — how often a pass runs
-  micro_compact_defrag_threshold_tokens: 2000
-```
-
-With `micro_compact` unset or `false` Hermes behaves exactly as it always has:
-batch-only compaction. Everything else about compression is unchanged.
+An existing profile may have `micro_compact: true` under `compression`.
+Setting it to `false` or removing it disables the post-turn pass.
 
 `micro_compact_every_n_turns` is the knob that matters most after the on/off
 switch, because it sets how often you pay the cache break described below. At
@@ -210,7 +179,7 @@ It ships opt-in rather than on because of the prompt-cache cost described in
 the next section — that cost is real, it is not universally worth paying, and
 it should be a decision you make rather than one you inherit.
 
-## Prompt caching — the cost you are opting into
+## Prompt caching — the cost of rewriting history
 
 Read this before enabling the feature. It is the strongest argument against it.
 
@@ -231,9 +200,7 @@ whatever the one absorbed exchange happened to save, large or small. What it
 has instead is a *frequency* dial, `micro_compact_every_n_turns`. Raising it
 makes the breaks rarer and more episodic, which is the same end the prune's
 gate serves by a different route, though it gets there by absorbing less rather
-than by waiting for a bigger win. If you want the prune's exact semantics here,
-a reclaim threshold on micro-compaction is the obvious follow-up and does not
-exist yet.
+than by waiting for a bigger win.
 
 So the honest framing is a trade of one cost for another, not a saving:
 

@@ -410,7 +410,7 @@ export function usePromptActions({
       role: ChatMessage['role'],
       text: string,
       storedSessionId?: string | null,
-      options: { appendAfterActiveReply?: boolean; voiceAside?: boolean } = {}
+      options: { appendAfterActiveReply?: boolean; correction?: boolean; voiceAside?: boolean } = {}
     ) => {
       // Strip ANSI: slash-command output from the backend worker carries SGR
       // color codes (e.g. "Unknown command" in red). The ESC byte is invisible
@@ -432,7 +432,8 @@ export function usePromptActions({
             role,
             parts: [textPart(body)],
             // Said aloud to a voice chat: the row the backend stores carries the same flag.
-            ...(options.voiceAside && { voiceAside: true as const })
+            ...(options.voiceAside && { voiceAside: true as const }),
+            ...(options.correction ? { correction: true } : {})
           }
 
           // Mid-turn correction: arrival order. The bubble lands after the
@@ -1012,9 +1013,11 @@ export function usePromptActions({
       // message after the interrupted checkpoint, matching the durable core
       // transcript rather than a system note that changes role after reload.
       const send = async (id: string): Promise<boolean> => {
-        // Reserve the correction's arrival position, but do not seal the live
-        // stream until acceptance: a refusal must leave in-flight deltas intact.
+        // Reserve the correction's arrival position before awaiting the gateway (the
+        // completion event can race the RPC), but do not seal the live stream until
+        // acceptance: a refusal must leave in-flight deltas intact (#73793, #83151).
         const messageId = appendSessionTextMessage(id, 'user', text, target.storedSessionId, {
+          correction: true,
           voiceAside: Boolean(voiceAside)
         })
 
@@ -1024,13 +1027,18 @@ export function usePromptActions({
             messages: state.messages.filter(message => message.id !== messageId)
           }))
 
+        // A queued redirect IS the next turn, so it stops being a mid-turn correction.
         const moveOptimisticMessageToEnd = () =>
           updateSessionState(id, state => {
             const message = state.messages.find(candidate => candidate.id === messageId)
 
-            return message
-              ? { ...state, messages: [...state.messages.filter(candidate => candidate.id !== messageId), message] }
-              : state
+            if (!message) {
+              return state
+            }
+
+            const { correction: _correction, ...nextTurn } = message
+
+            return { ...state, messages: [...state.messages.filter(candidate => candidate.id !== messageId), nextTurn] }
           })
 
         try {

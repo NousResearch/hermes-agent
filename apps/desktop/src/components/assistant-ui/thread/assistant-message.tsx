@@ -94,7 +94,7 @@ import { markAssistantIdSpoken } from '@/lib/spoken-reply'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
-import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
+import { haltVoicePlayback, playSpeechText } from '@/lib/voice-playback'
 import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
 import { $connectionsRegistry, registryConnectionKind } from '@/store/connection-registry-state'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
@@ -1505,7 +1505,8 @@ function useReadAloudAction({
   const onActivate = useCallback(
     (event?: { shiftKey?: boolean }) => {
       triggerHaptic('selection')
-      void (isSpeaking ? stopVoicePlayback() : read(Boolean(event?.shiftKey)))
+      // The user Stop path: it also retires the turn and ends a Pause (voice-playback-output).
+      void (isSpeaking ? haltVoicePlayback() : read(Boolean(event?.shiftKey)))
     },
     [isSpeaking, read]
   )

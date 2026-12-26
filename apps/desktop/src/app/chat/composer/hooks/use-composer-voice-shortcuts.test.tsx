@@ -39,7 +39,6 @@ vi.mock('./use-voice-live-conversation', () => ({
   useVoiceLiveConversation: () => ({ end: mocks.endConversation, start: vi.fn(), status: 'idle' })
 }))
 
-vi.mock('./use-auto-speak-replies', () => ({ useAutoSpeakReplies: vi.fn() }))
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({

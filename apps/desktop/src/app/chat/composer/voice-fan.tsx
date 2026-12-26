@@ -5,8 +5,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { FanMenu, type FanMenuItem } from '@/components/ui/fan-menu'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
-import { Ear, EarOff, iconSize, Loader2, Square, Volume2, VolumeX } from '@/lib/icons'
+import { ChevronRight, Ear, EarOff, iconSize, Loader2, MessageSquareText, Square, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $readAloudFinalOnly, setReadAloudFinalOnly } from '@/store/read-aloud-final-only'
+import { $readAloudStopMode, setReadAloudStopMode } from '@/store/read-aloud-stop'
 import { $wakeWord, toggleWakeWord } from '@/store/wake-word'
 
 import { ACTIVE_ICON_BTN, GHOST_ICON_BTN } from './control-classes'
@@ -23,7 +25,8 @@ export interface VoiceFanProps {
 
 /**
  * The voice toggles behind one hub. The mic is the button in the row; hovering
- * it fans the other two — spoken replies and the wake word — out of it.
+ * it fans the others — spoken replies, what Stop silences while they are read, and the wake
+ * word — out of it.
  * Starting a conversation stays on the primary button beside it.
  *
  * The hub is the mic and reports dictation only (recording, transcribing);
@@ -36,6 +39,8 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
   const { t } = useI18n()
   const c = t.composer
   const wake = useStore($wakeWord)
+  const stopMode = useStore($readAloudStopMode)
+  const finalOnly = useStore($readAloudFinalOnly)
 
   const phrase = wake.phrase || 'hey hermes'
   const dictating = state.voice.active || voiceStatus !== 'idle'
@@ -91,6 +96,39 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
           onToggleAutoSpeak()
         }
       },
+      // What Stop silences while replies are read aloud: the current reply, or the whole turn.
+      ...(autoSpeak
+        ? [
+            {
+              id: 'stop-mode',
+              active: false,
+              disabled,
+              icon:
+                stopMode === 'current' ? (
+                  <ChevronRight className={iconSize.sm} />
+                ) : (
+                  <Square className={iconSize.xs} />
+                ),
+              label: stopMode === 'current' ? c.readAloudStopCurrent : c.readAloudStopTurn,
+              onSelect: () => {
+                triggerHaptic('selection')
+                setReadAloudStopMode(stopMode === 'current' ? 'turn' : 'current')
+              }
+            },
+            // Read every message as it is written, or only the turn's final reply once it ends.
+            {
+              id: 'final-only',
+              active: finalOnly,
+              disabled,
+              icon: <MessageSquareText className={iconSize.sm} />,
+              label: finalOnly ? c.readAloudFinalOnly : c.readAloudEveryMessage,
+              onSelect: () => {
+                triggerHaptic('selection')
+                setReadAloudFinalOnly(!finalOnly)
+              }
+            }
+          ]
+        : []),
       {
         id: 'wake',
         active: wakeListening,
@@ -103,7 +141,7 @@ export function VoiceFan({ autoSpeak, disabled, state, voiceStatus, onDictate, o
         }
       }
     ],
-    [autoSpeak, c, disabled, onToggleAutoSpeak, phrase, wakeListening, wakePending]
+    [autoSpeak, c, disabled, finalOnly, onToggleAutoSpeak, phrase, stopMode, wakeListening, wakePending]
   )
 
   return <FanMenu direction="vertical" hub={hub} items={items} label={c.voiceControls} />

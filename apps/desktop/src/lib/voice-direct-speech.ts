@@ -80,7 +80,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
   const abort = new AbortController()
   const pendingTexts: string[] = []
   const jobs: SpeechJob[] = []
-  const timers = new Set<number>()
+  const timers = new Set<ReturnType<typeof setTimeout>>()
   const audibleEnds = new Set<() => void>()
   let streamPcm = directTtsStreamsPcm(tts)
   let context: AudioContext | null = null
@@ -118,13 +118,22 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
   }
 
   const at = (contextTime: number, fn: () => void) => {
-    const delay = Math.max(0, (contextTime - (context?.currentTime ?? 0)) * 1_000)
-    const timer = window.setTimeout(() => {
+    const delay = Math.max(context?.state === 'suspended' ? 100 : 0, (contextTime - (context?.currentTime ?? 0)) * 1_000)
+    const timer = setTimeout(() => {
       timers.delete(timer)
 
-      if (!settled) {
-        fn()
+      if (settled) {
+        return
       }
+
+      // Paused (voice-playback-output.ts): the audio clock stood still, so this is not due yet.
+      if (context?.state === 'suspended' && context.currentTime < contextTime) {
+        at(contextTime, fn)
+
+        return
+      }
+
+      fn()
     }, delay)
 
     timers.add(timer)
@@ -142,7 +151,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
       settled = true
       untrack()
       abort.abort()
-      timers.forEach(timer => window.clearTimeout(timer))
+      timers.forEach(timer => clearTimeout(timer))
       timers.clear()
       audibleEnds.forEach(end => end())
       audibleEnds.clear()

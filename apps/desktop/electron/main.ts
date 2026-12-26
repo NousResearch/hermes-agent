@@ -32,7 +32,6 @@ import {
   globalShortcut,
   ipcMain,
   type IpcMainEvent,
-  type IpcMainInvokeEvent,
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
@@ -285,7 +284,6 @@ import { preReadyDockLaunchSteps } from './dock-launch-order'
 import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
-import { createAmbientClaimArbiter } from './event-dedupe'
 import { openExternalUrl as externalOpen, type ExternalOpenDeps, reportPreOpenStatFailure } from './external-open'
 import {
   buildTerminalScript,
@@ -636,6 +634,7 @@ import { ensureLoginShellPath } from './shell-path'
 import { adoptShellPreference, shellMessages } from './shell-wording'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
+import { registerSpeechIpc } from './speech-ipc'
 import { registerSpellcheckDictionaryIpc } from './spellcheck-dictionary-ipc'
 import { resolveSshBinary, windowsSshEnv } from './ssh-binary'
 import { createBootstrapCoordinator, sshConfigFingerprint } from './ssh-bootstrap-coordinator'
@@ -15102,11 +15101,7 @@ ipcMain.handle('hermes:api', withCloudSignInSentinel(async (_event, request) => 
   }
 }))
 
-// Speech claims outlive instant cues so throttled peer windows cannot replay a reply.
-const ownsAmbientCue: ReturnType<typeof createAmbientClaimArbiter> = createAmbientClaimArbiter()
-ipcMain.handle('hermes:ambient:claim', (_event: IpcMainInvokeEvent, key: unknown): boolean =>
-  ownsAmbientCue(String(key ?? ''))
-)
+registerSpeechIpc(ipcMain, app.getPath('userData'), rememberLog)
 
 const nativeNotifications = registerNativeNotifications({
   getMainWindow: (): BrowserWindow | null => mainWindow,

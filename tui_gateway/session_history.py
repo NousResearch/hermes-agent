@@ -374,6 +374,12 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _user_turn_uid(role: str | None, message: dict) -> dict[str, str]:
+    """A user row's logical uid as a display field, empty when the row has none."""
+    uid = message.get("message_uid")
+    return {"message_uid": uid} if role == "user" and isinstance(uid, str) and uid else {}
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -443,6 +449,9 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         # Durable row identity (_rows_to_conversation); reactions etc. address persisted messages by it.
         if m.get("_row_id") is not None:
             msg["row_id"] = m["_row_id"]
+        # A compaction copy of a user turn gets a new row id but keeps its logical uid, so clients that key
+        # a turn (read-aloud) need the uid to recognise the copy as the same turn.
+        msg.update(_user_turn_uid(role, m))
         # A user turn shows its skill invocation, never the expanded body (rewind re-sends by ordinal).
         invocation = _skill_scaffold_projection(content_text) if role == "user" else ""
         if invocation:

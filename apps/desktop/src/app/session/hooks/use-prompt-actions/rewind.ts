@@ -40,6 +40,7 @@ import {
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
+  isVisibleUserMessage,
   readImageForRemoteAttach,
   submitWithAgentNoteFallback,
   visibleUserIndexAtOrdinal,
@@ -58,12 +59,50 @@ type RequestGateway = <T = unknown>(method: string, params?: Record<string, unkn
  * `replace_messages` re-inserts the kept prefix as NEW SQLite rows, so every
  * cached rowId is stale the moment the rewind lands.
  */
-export type SurvivorUserRowIds = readonly (null | number)[] | Map<number, null | number>
+export type SurvivorUserRowIds = (readonly (null | number)[] | Map<number, null | number>) & {
+  /** The resubmitted turn's OWN durable row (the receipt's `user_row_id`). Without it the
+   *  bubble keeps no rowId for its whole run, and read-aloud defers a turn it cannot name. */
+  readonly resubmittedUserRowId?: number
+}
 
 interface PromptSubmitResult {
   status?: string
   survivor_user_row_ids?: unknown
   survivor_row_id_map?: unknown
+  user_row_id?: unknown
+}
+
+/** Attach the receipt's `user_row_id`. A plain resubmit has no survivors: an EMPTY map carries
+ *  it, because an empty ordinal list would clear every visible turn's rowId. */
+function withResubmittedUserRowId(
+  survivors: SurvivorUserRowIds | undefined,
+  raw: unknown
+): SurvivorUserRowIds | undefined {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
+    return survivors
+  }
+
+  return Object.assign(survivors ?? new Map<number, null | number>(), { resubmittedUserRowId: raw })
+}
+
+/** Give the resubmitted turn (the newest visible user bubble) its durable row, unless that
+ *  bubble still owns another row or some bubble already holds this one. */
+function bindResubmittedTurn(messages: ChatMessage[], rowId: number | undefined): ChatMessage[] {
+  if (rowId === undefined || messages.some(message => message.rowId === rowId)) {
+    return messages
+  }
+
+  let index = messages.length - 1
+
+  while (index >= 0 && !isVisibleUserMessage(messages[index])) {
+    index -= 1
+  }
+
+  if (index < 0 || messages[index].rowId !== undefined) {
+    return messages
+  }
+
+  return messages.map((message, i) => (i === index ? { ...message, rowId } : message))
 }
 
 export function survivorRowIdsFrom(result: PromptSubmitResult | undefined): SurvivorUserRowIds | undefined {
@@ -100,11 +139,16 @@ export function survivorRowIdsFrom(result: PromptSubmitResult | undefined): Surv
  * Rebind the surviving visible user turns to their authoritative post-rewind
  * row ids (positional, same visible-user filter `visibleUserOrdinal` uses —
  * the exact parity truncate ordinals already rely on). Turns past the end of
- * the survivor list — the resubmitted turn itself, whose durable id doesn't
- * exist yet — and `null` entries get their cached rowId cleared instead: a
- * stale id now addresses an archived row and would be refused with 4018.
+ * the survivor list and `null` entries get their cached rowId cleared instead:
+ * a stale id now addresses an archived row and would be refused with 4018.
+ * The resubmitted turn then takes the receipt's `user_row_id` when the gateway
+ * sent one (it persists the row before replying).
  */
 export function rebindSurvivorRowIds(messages: ChatMessage[], survivorRowIds: SurvivorUserRowIds): ChatMessage[] {
+  return bindResubmittedTurn(rebindSurvivors(messages, survivorRowIds), survivorRowIds.resubmittedUserRowId)
+}
+
+function rebindSurvivors(messages: ChatMessage[], survivorRowIds: SurvivorUserRowIds): ChatMessage[] {
   if (survivorRowIds instanceof Map) {
     return messages.map(message => {
       if (message.rowId === undefined) {
@@ -641,7 +685,7 @@ export async function runRewindSubmit(
 
     liveSessionId = usedId
 
-    return survivorRowIdsFrom(result)
+    return withResubmittedUserRowId(survivorRowIdsFrom(result), result?.user_row_id)
   }
 
   if (interruptFirst === true) {

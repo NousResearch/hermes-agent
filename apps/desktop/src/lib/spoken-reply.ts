@@ -25,6 +25,14 @@ export interface SpokenReplyMessage {
   hidden?: boolean
   id: string
   role: string
+  /** Durable backend `messages.id` once the row is persisted (bound by the
+   *  submit receipt's `user_row_id`, and by hydration). This is the ONE form of
+   *  a user turn's identity that does not move when hydration rewrites the row's
+   *  optimistic id. */
+  rowId?: number
+  /** The owning user row's logical uid (submit receipt and hydration). Compaction gives the row a
+   *  new `rowId` but keeps this, so it outranks `rowId` as a turn's identity when known. */
+  messageUid?: string
 }
 
 const NO_SESSION = '\0'
@@ -33,6 +41,14 @@ const lastSpokenBySession = new Map<string, SpokenReplyAnchor>()
 
 export function isLiveTailReplyId(id: string): boolean {
   return id.startsWith('assistant-stream-') || id.startsWith('inflight-assistant-')
+}
+
+/** True for the optimistic, pre-persist user-row id the composer mints
+ *  (`user-<ms>-<rand>` — submit.ts / session-tile-actions.ts). Hydration rewrites
+ *  it to the durable `<sec>.<frac>-<idx>-user` form, so the live form is a MOVING
+ *  component and must never key a claim. */
+export function isTransientUserMessageId(id: string): boolean {
+  return id.startsWith('user-')
 }
 
 function sessionKey(sessionId: string | null | undefined): string {
@@ -79,6 +95,41 @@ export function assistantTurnIndex(messages: readonly SpokenReplyMessage[], id: 
   }
 
   return -1
+}
+
+/** The user row that owns `id` (the last user row before it), or null when no
+ *  user row precedes it. Hidden user rows count — a widget intent is a real turn
+ *  boundary. */
+export function owningUserTurn(
+  messages: readonly SpokenReplyMessage[],
+  id: string
+): SpokenReplyMessage | null {
+  let owner: SpokenReplyMessage | null = null
+
+  for (const message of messages) {
+    if (message.role === 'user') {
+      owner = message
+    }
+
+    if (message.id === id) {
+      return message.role === 'assistant' ? owner : null
+    }
+  }
+
+  return null
+}
+
+/** The ONE canonical identity a user turn's intent key may be minted from: its
+ *  persisted backend row id. Both id forms of one turn resolve to the same row
+ *  id, so the key no longer depends on whether hydration has rewritten the id
+ *  yet. Null while the row still wears only the transient optimistic form — the
+ *  caller must DEFER, never key on the live form. */
+export function canonicalUserMessageRef(message: SpokenReplyMessage): string | null {
+  if (typeof message.rowId === 'number' && Number.isSafeInteger(message.rowId) && message.rowId > 0) {
+    return `#${message.rowId}`
+  }
+
+  return isTransientUserMessageId(message.id) ? null : message.id
 }
 
 /** Stable across a live-id rewrite. Session-scoped so two chats' first turns

@@ -1,207 +1,575 @@
-import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+/**
+ * useAutoSpeakReplies — the read-aloud path built on the delivery core.
+ *
+ * Every tick goes to `createDeliveryCore`, which reads the PERSISTED ledger (main process) and
+ * emits only the unseen suffix, so the cursor survives a reload/restart and is shared by every
+ * window.
+ *
+ * WHICH turn speaks: `selectTurnToSpeak` (newest-first), and only if the live-turn gate admits
+ * it — replies that arrive while you watch, never a session's history.
+ *
+ * WHO speaks it: read-aloud yields to a voice conversation, which speaks its own replies.
+ *
+ * WITH WHOSE VOICE: the composer's current owner (connection/profile), read at play time — a
+ * pane whose session moves to another profile speaks with that profile's TTS, and the turn's
+ * identity is scoped to that owner's database.
+ *
+ */
 
-import { releaseUnplayedSpokenReply, spokenReplyOf, spokenSegmentKey } from '@/lib/spoken-reply'
-import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
-import { ownsAmbientCue } from '@/store/ambient'
-import { notifyError } from '@/store/notifications'
+import { randomUuid } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
+import { useEffect, useMemo, useRef } from 'react'
+
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import {
+  type ChatMessage,
+  collectTurnSpeech,
+  selectTurnToSpeak,
+  type TurnSpeech
+} from '@/lib/chat-messages'
+import { continuousSentenceChunker, createDeliveryCore, speechMessages } from '@/lib/speech-delivery'
+import type { PreviousTurn, TurnSyncInput } from '@/lib/speech-delivery'
+import { createLiveTurnGate } from '@/lib/speech-delivery/live-turn-gate'
+import { createVoicePlaybackSink } from '@/lib/speech-delivery/sink'
+import { haltVoicePlayback, voicePlaybackHaltToken } from '@/lib/voice-playback'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $readAloudFinalOnly } from '@/store/read-aloud-final-only'
+import { $readAloudStopMode } from '@/store/read-aloud-stop'
+import { $connection } from '@/store/session'
+import { rendererSpeechLedger } from '@/store/speech-ledger'
+import { sessionDraftingTool } from '@/store/tool-drafting'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { useComposerScope } from '../scope'
 
-interface AutoSpeakReply {
-  id: string
-  pending: boolean
-  text: string
-  /** Text that identifies this message within its turn: the bubble's last text
-   *  part. Hydration folds a tool-call turn into one bubble whose full text
-   *  changes, but whose last text part is still this message. Defaults to `text`. */
-  segmentText?: string
-  /** Survives the live-id rewrite. Absent callers still speak; they just cannot join an in-flight play. */
-  turnKey?: string
+export interface AutoSpeakRepliesParams {
+  sessionId?: null | string
+  /** A voice conversation is running: it speaks its own replies, so read-aloud yields. */
+  conversationActive: boolean
+  /** The session's turn is still running (final-only mode waits for it to end). */
+  turnBusy?: boolean
 }
 
-// Turns this window speaks for. The window that wins a turn's first message
-// voices every later message of that turn, so a second, idle window cannot
-// start the final reply over the first window's progress update.
-const OWNED_TURNS_MAX = 64
-const ownedTurns = new Set<string>()
-const pendingTurnClaims = new Map<string, Promise<boolean>>()
+/** Final-only mode: where the turn's final reply starts in its text (its last bubble). */
+const finalReplyStart = (speech: TurnSpeech): number => speech.finalStart
 
-async function claimSpeech(turnKey: string | undefined, claimKey: string): Promise<boolean> {
-  if (turnKey && !ownedTurns.has(turnKey)) {
-    let claim = pendingTurnClaims.get(turnKey)
+interface Owner {
+  connectionId?: null | string
+  profile?: null | string
+}
 
-    if (!claim) {
-      // An interim and final can arrive before the first IPC claim settles.
-      // They share this window's turn claim, but still claim each message separately.
-      claim = ownsAmbientCue(`speak:turn:${turnKey}`)
-        .then(owns => {
-          if (pendingTurnClaims.get(turnKey) !== claim) {
-            return false
-          }
+/** `<connection>/<profile>` of the database the composer's turns live in. An undefined scope
+ *  owner means "the active connection / gateway profile". */
+function identityScopeOf(owner: Owner): string {
+  const connection = owner.connectionId || $connection.get()?.connectionId || 'local'
 
-          if (owns) {
-            ownedTurns.add(turnKey)
+  return `${connection}/${owner.profile || $activeGatewayProfile.get()}`
+}
 
-            if (ownedTurns.size > OWNED_TURNS_MAX) {
-              ownedTurns.delete(ownedTurns.values().next().value!)
-            }
-          }
+/** One alert per failed span, to the desktop log (and the console in dev). */
+function raiseFailedSpanAlert(input: { turnId: string; seq: number; attempts: number; reason: string }): void {
+  const line = `auto-speak: span FAILED turn=${input.turnId} seq=${input.seq} attempts=${input.attempts} reason=${input.reason}`
 
-          return owns
-        })
-        .finally(() => {
-          if (pendingTurnClaims.get(turnKey) === claim) {
-            pendingTurnClaims.delete(turnKey)
-          }
-        })
-      pendingTurnClaims.set(turnKey, claim)
+  try {
+    window.hermesDesktop?.logLine?.(line)
+  } catch {
+    // best-effort
+  }
+
+  console.warn(line)
+}
+
+/** Why a tick spoke nothing, logged once per change, so a silent reader names its gate in the
+ *  desktop log. */
+function silentTickReporter(): (key: string, reason: string) => void {
+  let last = ''
+
+  return (key, reason) => {
+    const line = `auto-speak: silent turn=${key} reason=${reason}`
+
+    if (line === last) {
+      return
     }
 
-    if (!(await claim)) {
-      return false
+    last = line
+
+    try {
+      window.hermesDesktop?.logLine?.(line)
+    } catch {
+      // best-effort
+    }
+  }
+}
+
+/**
+ * Is the turn's text still growing? A streaming turn whose newest assistant part is NOT text (a tool
+ * call running, or reasoning before the next reply) has finished its narration, so it is read now
+ * rather than when the tool returns. The drafting signal covers the window before the tool-call part
+ * exists.
+ */
+export function textStillStreaming(
+  messages: readonly ChatMessage[],
+  pending: boolean,
+  drafting: boolean,
+  text = ''
+): boolean {
+  if (!pending) {
+    return false
+  }
+
+  // Drafting is announced while text deltas may still be QUEUED (they flush on tool.start), so it only
+  // seals text that already ends a sentence or a lead-in; otherwise the sentence's last words are lost.
+  if (drafting && /[.!?…:][\s"'”’)\]*_`]*$/u.test(text)) {
+    return false
+  }
+
+  const newest = messages.findLast(message => message.role === 'assistant' && !message.hidden)
+  const lastPart = newest?.parts?.[newest.parts.length - 1]
+
+  return !lastPart || lastPart.type === 'text'
+}
+
+/** `speech` as the delivery core takes it, without its place among earlier turns. */
+function syncInputOf(
+  view: { drafting: boolean; finalOnly: boolean; messages: ChatMessage[]; sessionId?: null | string },
+  speech: TurnSpeech
+): TurnSyncInput {
+  return {
+    sessionId: view.sessionId,
+    messages: view.messages,
+    assistantId: speech.id,
+    currentText: speech.text,
+    pending: textStillStreaming(view.messages, Boolean(speech.pending), view.drafting, speech.text),
+    segmentStarts: speech.starts,
+    ...(view.finalOnly ? { readFrom: finalReplyStart(speech) } : {})
+  }
+}
+
+/** How far back the catch-up looks for the last heard turn before giving up. */
+const CATCH_UP_LOOKBACK = 20
+
+/**
+ * The turns after the newest one this chat has HEARD, oldest first: opening a chat reads every reply
+ * since the last one you heard. Empty when no heard turn is found within `lookback`, so an old chat
+ * never read aloud reads only its newest reply (the gate).
+ */
+export async function catchUpTurns<T>(
+  turns: readonly T[],
+  isHeard: (turn: T) => Promise<boolean>,
+  lookback = CATCH_UP_LOOKBACK
+): Promise<T[]> {
+  for (let index = turns.length - 1; index >= Math.max(0, turns.length - lookback); index -= 1) {
+    if (await isHeard(turns[index])) {
+      return turns.slice(index + 1)
     }
   }
 
-  return ownsAmbientCue(claimKey)
+  return []
 }
 
-export function clearOwnedSpeechTurnsForTests(): void {
-  ownedTurns.clear()
-  pendingTurnClaims.clear()
+/** Chars a turn's text may gain in one snapshot before its rows are logged. */
+const TEXT_JUMP_CHARS = 1500
+
+/** The rows a turn's text is built from, when that text jumped or was rewritten: the log line that
+ *  explains old text joining a live turn. */
+function textJumpReport(
+  messages: Parameters<typeof selectTurnToSpeak>[0],
+  speech: { id: string; text: string },
+  before: string
+): null | string {
+  const grew = speech.text.length - before.length
+
+  if (!before || (grew <= TEXT_JUMP_CHARS && speech.text.startsWith(before))) {
+    return null
+  }
+
+  const at = messages.findIndex(message => message.id === speech.id)
+  let from = at
+
+  while (from > 0 && messages[from].role !== 'user') {
+    from -= 1
+  }
+
+  const rows = messages
+    .slice(Math.max(0, from - 1), at + 1)
+    .map(message => `${message.role[0]}:${message.id}@${message.timestamp ?? '-'}${message.correction ? '!c' : ''}`)
+
+  return `text-jump from=${before.length} to=${speech.text.length} prefix=${speech.text.startsWith(before)} rows=${rows.join(',')}`
 }
 
-interface UseAutoSpeakReplies {
-  conversationActive: boolean
-  failureLabel: string
-  /** Mark the current last reply spoken — shared dedupe with the conversation consumer. */
-  markSpoken: () => void
-  /** Latest completed assistant reply, or null; `pending` true while still streaming. */
-  pendingReply: () => AutoSpeakReply | null
-  /** Re-arm on session switch so opening a chat never reads its existing last reply. */
-  sessionId: string | null | undefined
-}
+/** Every turn with assistant text, oldest first (one per user row). */
+function speakableTurns(messages: Parameters<typeof selectTurnToSpeak>[0]): TurnSpeech[] {
+  const turns: TurnSpeech[] = []
 
-// Replies auto-speak started reading. Turning read-aloud off (here or in another
-// window) silences one of these mid-clip; a reply the user started by hand from
-// the message's own button keeps playing.
-const autoStartedReplies = new Set<string>()
-
-/**
- * Pure-TTS auto-speak: when `voice.auto_tts` is on, read each completed assistant
- * turn aloud — no dictation, no conversation loop. Stays off while a full voice
- * conversation runs (it speaks replies itself) and never overlaps clips: a reply
- * landing mid-playback is held and spoken on the playback-idle edge. Always reads
- * the latest reply, so a backlog collapses to the newest.
- */
-export function useAutoSpeakReplies({
-  conversationActive,
-  failureLabel,
-  markSpoken,
-  pendingReply,
-  sessionId
-}: UseAutoSpeakReplies) {
-  const enabled = useStore($autoSpeakReplies)
-  // Wake on THIS composer's transcript: a tile subscribed to the primary's
-  // would never fire on its own replies (and would fire on someone else's).
-  const { $messages, connectionId, profile } = useComposerScope()
-  const latest = useRef({ connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile })
-  latest.current = { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile }
-  useEffect(() => {
-    if (!enabled) {
-      const playback = $voicePlayback.get()
-
-      if (
-        playback.status !== 'idle' &&
-        playback.source === 'read-aloud' &&
-        playback.messageId !== null &&
-        autoStartedReplies.has(playback.messageId)
-      ) {
-        stopVoicePlayback()
-      }
-
-      autoStartedReplies.clear()
-
-      return undefined
+  messages.forEach(message => {
+    if (message.role !== 'user') {
+      return
     }
 
-    // Don't read whatever reply already sits at the bottom when the toggle flips
-    // on (or a chat opens) — consume it so only later replies are spoken.
-    latest.current.markSpoken()
+    const turn = collectTurnSpeech(messages, message.id)
 
-    let attemptSeq = 0
+    if (turn?.text.trim()) {
+      turns.push(turn)
+    }
+  })
 
-    const speakLatest = () => {
-      const { connectionId, conversationActive, failureLabel, markSpoken, pendingReply, profile } = latest.current
+  return turns
+}
 
-      if (conversationActive || $voicePlayback.get().status !== 'idle') {
+/** How many turns before `previous` are checked for a reply that moved into the live turn. */
+const MOVED_LOOKBACK = 6
+
+/** The user rows up to the one owning `assistantId`, newest first: the owner is [0]. */
+function usersUpTo<T extends { id: string; role: string }>(messages: readonly T[], assistantId: string): T[] {
+  const at = messages.findIndex(message => message.id === assistantId)
+
+  return messages
+    .slice(0, Math.max(at, 0))
+    .filter(message => message.role === 'user')
+    .reverse()
+}
+
+/** Where the turn owning `assistantId` sits among the turns before it: `TurnSyncInput.previous`,
+ *  `earlier` and `resurfaced`. A turn's text is '' when it holds no reply any more (its reply
+ *  moved under a newer user row). */
+function turnContext(
+  messages: Parameters<typeof selectTurnToSpeak>[0],
+  assistantId: string
+): Pick<TurnSyncInput, 'previous' | 'earlier' | 'resurfaced'> {
+  const [, prior, ...older] = usersUpTo(messages, assistantId)
+
+  const turnOf = (user: { id: string }): PreviousTurn => ({
+    userId: user.id,
+    currentText: collectTurnSpeech(messages, user.id)?.text ?? ''
+  })
+
+  return {
+    previous: prior && turnOf(prior),
+    earlier: older.slice(0, MOVED_LOOKBACK).map(turnOf),
+    resurfaced: resurfacedTurn(messages, assistantId)
+  }
+}
+
+/** Is the user row owning `assistantId` older than a user row ahead of it? */
+export function resurfacedTurn(
+  messages: readonly { id: string; role: string; timestamp?: number }[],
+  assistantId: string
+): boolean {
+  const [owner, ...ahead] = usersUpTo(messages, assistantId)
+  const at = owner?.timestamp
+
+  return typeof at === 'number' && ahead.some(user => typeof user.timestamp === 'number' && user.timestamp > at)
+}
+
+/** The id of the user row owning `assistantId`, for the deferred log line. */
+function owningUserId(messages: Parameters<typeof selectTurnToSpeak>[0], assistantId: string): string {
+  const at = messages.findIndex(message => message.id === assistantId)
+
+  return messages.slice(0, Math.max(at, 0)).findLast(message => message.role === 'user')?.id ?? '-'
+}
+
+/** ONE speaker identity per mounted pane: the same chat in two split zones is two readers of one
+ *  reply, and only one may speak it. A pane that stops showing a chat releases its claims, so the pane
+ *  that shows it next does not wait for them to expire. */
+const newPaneId = () => `pane-${randomUuid()}`
+
+/** Re-drive delay for a sync that left words unread. */
+const RETRY_MS = 1500
+/** A claim held by another pane frees when that pane finishes, leaves or dies. */
+const DENIED_RETRY_MS = 2000
+/** Re-drives allowed without the transcript changing, so a sync that never settles cannot loop. A new
+ *  snapshot resets the budget. A refused claim does not count: it always frees or expires. */
+const MAX_IDLE_RETRIES = 40
+
+export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = false }: AutoSpeakRepliesParams): void {
+  const enabled = useStore($autoSpeakReplies)
+  // Keep-alive keeps every opened tab mounted; only the tab on screen reads aloud.
+  const visible = usePaneVisible()
+  const finalOnly = useStore($readAloudFinalOnly)
+  const { $messages, connectionId, profile } = useComposerScope()
+  const transcript = useStore($messages)
+  // A mid-turn steer bubble is not a turn: read through it (see speechMessages).
+  const messages = useMemo(() => speechMessages(transcript), [transcript])
+  // The model is streaming a tool call's arguments: the narration before it is finished, even though the
+  // turn still streams, and a large argument payload can take a minute.
+  const drafting = Boolean(useStore(useMemo(() => sessionDraftingTool(sessionId ?? null), [sessionId])))
+
+  const latest = useRef({
+    connectionId,
+    conversationActive,
+    drafting,
+    enabled,
+    finalOnly,
+    messages,
+    profile,
+    sessionId,
+    turnBusy,
+    visible
+  })
+
+  latest.current = {
+    connectionId,
+    conversationActive,
+    drafting,
+    enabled,
+    finalOnly,
+    messages,
+    profile,
+    sessionId,
+    turnBusy,
+    visible
+  }
+
+  const gate = useMemo(createLiveTurnGate, [])
+  const reportSilent = useMemo(silentTickReporter, [])
+
+  const core = useMemo(
+    () =>
+      createDeliveryCore({
+        ledger: rendererSpeechLedger(),
+        sink: createVoicePlaybackSink({
+          playback: () => ({
+            connectionId: latest.current.connectionId,
+            profile: latest.current.profile,
+            source: 'read-aloud'
+          })
+        }),
+        chunk: continuousSentenceChunker,
+        alert: raiseFailedSpanAlert,
+        // ONE Stop halts EVERYTHING: the user Stop advances this token and the core retires
+        // the rest of the turn instead of advancing to the next queued span.
+        haltToken: voicePlaybackHaltToken,
+        // Read at each Stop, so a change in Settings applies to the next Stop.
+        stopMode: () => $readAloudStopMode.get(),
+        yieldTurn: () => latest.current.conversationActive,
+        // A background tab waits until it is shown, and so does a chat switched away from in this pane.
+        standBy: turnSession =>
+          // Read from the store: a pane that unmounted mid-reply sees no more renders.
+          !$autoSpeakReplies.get() ||
+          !latest.current.visible ||
+          turnSession !== latest.current.sessionId,
+        identityScope: () => identityScopeOf(latest.current),
+        windowId: newPaneId()
+      }),
+    []
+  )
+
+  // Switching read-aloud off silences the reply it is reading, here and when another window flips
+  // the switch. A clip started from a message's own button (it carries that message's id) is not
+  // the switch's to stop.
+  useEffect(() => {
+    if (!enabled && core.speaking() && !$voicePlayback.get().messageId) {
+      haltVoicePlayback()
+    }
+  }, [core, enabled])
+
+  // An unmounted pane finishes the reply it is reading and starts nothing more: its snapshot is frozen.
+  const pane = useMemo(() => ({ mounted: true }), [])
+
+  useEffect(() => {
+    pane.mounted = true
+
+    return () => void (pane.mounted = false)
+  }, [pane])
+
+  // Leaving a chat (another tab, another session, switched off, closed) hands its claims over.
+  useEffect(() => () => core.release(), [core, enabled, sessionId, visible])
+
+  // Serialized drive: one sync at a time; a request while one runs re-runs it once more, and
+  // every run reads the newest snapshot.
+  //
+  // RE-DRIVE. A sync can end with words still unread and no transcript change to come (claim held by a
+  // remounted pane, turn still deferred, text held while streaming), so it schedules its own retry.
+  const drive = useMemo(() => {
+    let running = false
+    let queued = false
+    let retry: ReturnType<typeof setTimeout> | null = null
+    let idleRetries = 0
+    let snapshot: unknown = null
+
+    const retryIn = (ms: number, counted = true): void => {
+      if (latest.current.messages !== snapshot) {
+        snapshot = latest.current.messages
+        idleRetries = 0
+      }
+
+      if (counted && idleRetries >= MAX_IDLE_RETRIES) {
+        if (idleRetries === MAX_IDLE_RETRIES) {
+          idleRetries += 1
+          // Not a failure: a long tool run leaves the transcript unchanged, and its next snapshot
+          // drives again. Logged as a silent tick, never as a FAILED span alert.
+          reportSilent('-', `redrive-paused-until-new-text after=${MAX_IDLE_RETRIES}`)
+        }
+
         return
       }
 
-      const reply = pendingReply()
+      if (retry === null) {
+        idleRetries += counted ? 1 : 0
+        retry = setTimeout(() => {
+          retry = null
+          void run()
+        }, ms)
+      }
+    }
 
-      if (!reply || reply.pending) {
+    const lastText = new Map<string, string>()
+
+    const noteText = (messages: Parameters<typeof selectTurnToSpeak>[0], speech: { id: string; text: string }) => {
+      const jump = textJumpReport(messages, speech, lastText.get(speech.id) ?? '')
+
+      if (jump) {
+        reportSilent(speech.id, jump)
+      }
+
+      lastText.set(speech.id, speech.text)
+    }
+
+    const reportRefused = (messages: Parameters<typeof selectTurnToSpeak>[0]) => {
+      const newest = selectTurnToSpeak(messages, null)
+
+      if (newest) {
+        reportSilent(newest.id, `gate-refused ${gate.explain(messages, newest.id)}`)
+      }
+    }
+
+    const onScreen = () => pane.mounted && latest.current.visible
+
+    const run = async (): Promise<void> => {
+      if (running) {
+        queued = true
+
         return
       }
 
-      const attempt = ++attemptSeq
+      if (retry !== null) {
+        clearTimeout(retry)
+        retry = null
+      }
 
-      markSpoken()
-      const marked = spokenReplyOf(sessionId)
-      // Only one window voices a turn when the same chat is open in several:
-      // the turn's owner (see claimSpeech), then once per message. Keys are the
-      // turn and its message text, not the row id: hydration rewrites the row
-      // id, and a second claim would start a second clip. A turn with tool
-      // calls speaks several messages, so the turn alone would let the first
-      // message's claim refuse the final reply.
-      const segmentKey = reply.turnKey ? spokenSegmentKey(reply.turnKey, reply.segmentText ?? reply.text) : null
-      const claimKey = `speak:${segmentKey ?? reply.id}`
+      if (!latest.current.enabled || !onScreen()) {
+        return
+      }
 
-      void claimSpeech(reply.turnKey, claimKey).then(owns => {
-        if (attempt !== attemptSeq) {
-          return
-        }
+      running = true
 
-        if (!owns) {
-          // Another window owns this turn, or this message was already voiced.
-          console.debug('[auto-speak] claim already taken', claimKey)
+      try {
+        do {
+          queued = false
 
-          return
-        }
+          const current = latest.current
 
-        autoStartedReplies.add(reply.id)
+          // Every speakable turn, oldest first: the replies that arrived while this session was
+          // not on screen are read in order, then the live one. A turn already
+          // heard costs one cursor read.
+          const all = speakableTurns(current.messages)
 
-        void playSpeechText(reply.text, {
-          connectionId,
-          messageId: reply.id,
-          profile,
-          source: 'read-aloud',
-          ...(segmentKey ? { turnKey: segmentKey } : {})
-        }).then(
-          started => {
-            if (!started && attempt === attemptSeq) {
-              releaseUnplayedSpokenReply(sessionId, marked)
+          const behind = new Set(
+            await catchUpTurns(all, turn =>
+              core.heard({
+                sessionId: current.sessionId,
+                messages: current.messages,
+                assistantId: turn.id,
+                currentText: turn.text,
+                pending: Boolean(turn.pending)
+              })
+            )
+          )
+
+          const turns = all.filter(
+            turn => behind.has(turn) || gate.admits(current.messages, turn.id, Boolean(turn.pending))
+          )
+
+          if (turns.length === 0) {
+            reportRefused(current.messages)
+
+            // `continue`, not `break`: in a do-while it re-checks `queued`, so a snapshot that
+            // arrived while this pass found nothing is read now instead of waiting for the next one.
+            continue
+          }
+
+          // One Stop silences every reply already waiting, not just the one speaking: the turns of this
+          // pass were all known before any Stop that lands during it.
+          const haltAtPass = voicePlaybackHaltToken()
+
+          for (const [index, speech] of turns.entries()) {
+            noteText(current.messages, speech)
+
+            if (!onScreen()) {
+              break // closed or hidden mid-pass: the rest waits for the tab to be shown
             }
-          },
-          error => {
-            if (attempt === attemptSeq) {
-              releaseUnplayedSpokenReply(sessionId, marked)
-              notifyError(error, failureLabel)
+
+            // Final-only: the live turn stays silent until it ends; then only its final reply reads.
+            if (current.finalOnly && current.turnBusy && index === turns.length - 1) {
+              reportSilent(speech.id, 'final-only-waiting')
+
+              continue
+            }
+
+            const input: TurnSyncInput = { ...syncInputOf(current, speech), ...turnContext(current.messages, speech.id) }
+
+            if (voicePlaybackHaltToken() !== haltAtPass) {
+              await core.dismiss(input)
+              reportSilent(speech.id, 'stopped-waiting')
+
+              continue
+            }
+
+            const outcome = await core.sync(input)
+
+            if (outcome.emittedSpans > 0) {
+              reportSilent(outcome.turnId ?? speech.id, 'spoke')
+            }
+
+            if (outcome.denied) {
+              reportSilent(outcome.turnId ?? speech.id, 'claim-denied')
+              retryIn(DENIED_RETRY_MS, false)
+
+              break // keep the order: later turns wait for this one
+            }
+
+            if (outcome.turnId?.startsWith('turn:pending:')) {
+              // Not identifiable yet (its user row has no saved id). Retry later, but never let it hold up a
+              // later turn: a row that never gains an id would block the live one.
+              reportSilent(outcome.turnId, `deferred-no-durable-row owner=${owningUserId(current.messages, speech.id)}`)
+              retryIn(RETRY_MS)
+
+              continue
+            }
+
+            if (speech.pending) {
+              // Still streaming: the chunker may be holding a tail that no later snapshot touches.
+              retryIn(RETRY_MS)
             }
           }
-        )
-      })
+        } while (queued)
+      } catch (error) {
+        raiseFailedSpanAlert({ turnId: '-', seq: -1, attempts: 0, reason: `sync-error:${String(error)}` })
+      } finally {
+        running = false
+      }
     }
 
-    // Re-check on a reply completing ($messages) and on the prior clip ending
-    // ($voicePlayback → idle), which frees us to read the next held reply.
-    const stops = [$messages.subscribe(speakLatest), $voicePlayback.listen(speakLatest)]
+    return run
+  }, [core, gate, pane, reportSilent])
 
-    return () => {
-      attemptSeq += 1
-      stops.forEach(f => f())
+  useEffect(() => {
+    // Every snapshot feeds the gate — even while read-aloud is off — so the baseline is the
+    // transcript as it was when the session was entered.
+    gate.observe(sessionId ?? null, messages)
+
+    if (!enabled || !visible) {
+      return
     }
-  }, [$messages, enabled, sessionId])
+
+    // Text that arrives while a clip plays: warm the next clip now, not after this one ends.
+    const speech = selectTurnToSpeak(messages, null)
+
+    if (speech && !(finalOnly && turnBusy) && gate.admits(messages, speech.id, Boolean(speech.pending))) {
+      core.lookahead(syncInputOf({ drafting, finalOnly, messages, sessionId }, speech))
+    }
+
+    void drive()
+  }, [core, drafting, drive, enabled, finalOnly, gate, messages, sessionId, turnBusy, visible])
 }

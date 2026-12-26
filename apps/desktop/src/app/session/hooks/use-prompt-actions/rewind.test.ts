@@ -250,6 +250,45 @@ describe('rebindSurvivorRowIds', () => {
     expect(rebindSurvivorRowIds(messages, [7])[0]).toBe(messages[0])
   })
 
+  // A regenerate clears the resubmitted bubble's rowId. Unless the receipt re-binds it, read-aloud cannot
+  // name the turn and defers it until the transcript re-hydrates.
+  it('binds the resubmitted turn to the receipt user_row_id (survivor map form)', () => {
+    const messages = [user('u0', 1), assistant('a0', 2), user('u1', 3)]
+
+    const survivors = Object.assign(
+      new Map<number, null | number>([
+        [1, 11],
+        [2, 12],
+        [3, null]
+      ]),
+      { resubmittedUserRowId: 20 }
+    )
+
+    const rebound = rebindSurvivorRowIds(messages, survivors)
+
+    expect(rebound[0].rowId).toBe(11)
+    expect(rebound[2].rowId).toBe(20)
+  })
+
+  it('binds the resubmitted turn to the receipt user_row_id (ordinal form)', () => {
+    const messages = [user('u0', 1), assistant('a0', 2), user('u1', 5)]
+    const rebound = rebindSurvivorRowIds(messages, Object.assign([7], { resubmittedUserRowId: 20 }))
+
+    expect(rebound[0].rowId).toBe(7)
+    expect(rebound[2].rowId).toBe(20)
+  })
+
+  it('never gives the receipt id to a bubble that already owns another durable row', () => {
+    const messages = [user('u0', 1), user('u1', 3)]
+
+    const rebound = rebindSurvivorRowIds(
+      messages,
+      Object.assign(new Map<number, null | number>(), { resubmittedUserRowId: 20 })
+    )
+
+    expect(rebound[1].rowId).toBe(3)
+  })
+
   it('rebinds a paged tail by previous row id instead of global position', () => {
     const messages = [
       user('archived-u250', 800),
@@ -639,6 +678,25 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     await runRewindSubmit(gateway, 'sid', 'again', undefined, undefined, interruptFirst)
 
     expect(methods).toEqual(['prompt.submit', ...(interrupts ? ['session.interrupt'] : []), 'prompt.submit'])
+  })
+
+  it('carries the receipt user_row_id for the resubmitted turn, even without survivors', async () => {
+    const gateway = (async (method: string) =>
+      method === 'prompt.submit' ? { status: 'streaming', user_row_id: 42 } : {}) as <T>(
+      method: string,
+      params?: Record<string, unknown>,
+      timeoutMs?: number
+    ) => Promise<T>
+
+    const survivors = await runRewindSubmit(gateway, 'sid', 'plain resubmit', undefined, undefined, false)
+
+    expect(survivors?.resubmittedUserRowId).toBe(42)
+    // A plain resubmit has no survivor list: the carrier must rebind NOTHING else.
+    expect(
+      rebindSurvivorRowIds([row('u0', 'user', 'kept', { rowId: 3 }), row('u1', 'user', 'again')], survivors!).map(
+        m => m.rowId
+      )
+    ).toEqual([3, 42])
   })
 
   it('resolves a missing rowId by content before submitting, and drops the client ordinal', async () => {

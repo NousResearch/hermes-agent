@@ -22,3 +22,6 @@ export const $voicePlayback = atom<VoicePlaybackState>({
 export function setVoicePlaybackState(next: VoicePlaybackState) {
   $voicePlayback.set(next)
 }
+
+/** Read-aloud is paused in place (lib/voice-playback-output.ts owns it). */
+export const $voicePlaybackPaused = atom(false)

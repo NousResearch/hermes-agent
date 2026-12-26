@@ -3,6 +3,16 @@ const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|[\u{FE0F}\u{200D}]|[
 const FENCED_CODE_RE = /```[\s\S]*?(?:```|$)/g
 const INLINE_CODE_RE = /`([^`]+)`/g
 const MARKDOWN_LINK_RE = /\[([^\]]+)\]\(([^)]+)\)/g
+// An image is spoken by its alt text (or not at all) — it must run BEFORE the link pass, which
+// would otherwise leave the bang behind ("!alt").
+const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\([^)]*\)/g
+// A thematic break (---, ***, ___, "- - -") is layout, not words.
+const THEMATIC_BREAK_RE = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/gm
+
+// Formatting HTML a reply may carry. An allowlist, so prose like `Array<string>` survives.
+const HTML_FORMATTING_TAG_RE =
+  /<\/?(?:a|abbr|b|br|code|del|details|div|em|hr|i|img|ins|kbd|li|mark|ol|p|pre|s|small|span|strong|sub|summary|sup|u|ul)\b[^<>]*\/?>/gi
+
 const PARAGRAPH_BREAK_RE = /[ \t]*\n{2,}[ \t]*/g
 const PUNCTUATED_PARAGRAPH_BREAK_RE = /([.!?])([*_~`>"'’”)}\]]*)[ \t]*\n{2,}[ \t]*/g
 const SOFT_BREAK_RE = /[ \t]*\n[ \t]*/g
@@ -265,6 +275,7 @@ export function cutSentences(
   // tts.streaming.min_len when the backend sends it (a 5–7 char CJK opener is a
   // whole clause); the historical 24 for older backends without the key.
   const minChars = minSentenceChars ?? MIN_SENTENCE_CHARS
+
   const sentences: string[] = []
   let rest = buffer
   let start = 0
@@ -341,6 +352,83 @@ export function cutSpeechChunks(
   return cut
 }
 
+// Sentence aggregation. Every span is synthesized by its own session, so one span per sentence puts
+// a synthesis gap at every sentence boundary. The first unit stays small so speech starts promptly,
+// and a trailing fragment below `minChars` folds into the previous unit.
+
+export interface SpeechUnitPolicy {
+  /** Target length of the FIRST unit only — small, so audio starts promptly. */
+  firstTargetChars: number
+  /** Target length of every later unit. */
+  targetChars: number
+  /** A trailing fragment below this is merged into the previous unit. */
+  minChars: number
+}
+
+export const CONTINUOUS_SPEECH_POLICY: SpeechUnitPolicy = {
+  firstTargetChars: 90,
+  targetChars: 320,
+  minChars: 24
+}
+
+/** One aggregated speech unit plus how many cut sentences it consumed (the
+ *  consumer needs the count to recover the unit's exact char range). */
+export interface SpeechUnit {
+  text: string
+  sentenceCount: number
+}
+
+/**
+ * Greedy sentence aggregation. Never holds a unit waiting for text that may not
+ * arrive: whatever sentences are present are aggregated and returned at once, so
+ * a streaming append is not delayed by the merge.
+ */
+export function aggregateSentenceUnits(
+  sentences: readonly string[],
+  policy: SpeechUnitPolicy = CONTINUOUS_SPEECH_POLICY
+): SpeechUnit[] {
+  const units: SpeechUnit[] = []
+  let text = ''
+  let count = 0
+
+  for (const sentence of sentences) {
+    text = text ? `${text} ${sentence}` : sentence
+    count += 1
+
+    const target = units.length === 0 ? policy.firstTargetChars : policy.targetChars
+
+    if (text.length >= target) {
+      units.push({ sentenceCount: count, text })
+      text = ''
+      count = 0
+    }
+  }
+
+  if (text) {
+    const previous = units[units.length - 1]
+
+    if (previous && text.length < policy.minChars) {
+      previous.text = `${previous.text} ${text}`
+      previous.sentenceCount += count
+    } else {
+      units.push({ sentenceCount: count, text })
+    }
+  }
+
+  return units
+}
+
+/**
+ * A span must never be 1-2 characters of pure punctuation/whitespace. A genuine
+ * short word ("Ok", "5") is kept — it carries a letter or digit — but a split
+ * artifact does not.
+ */
+export function isDegenerateSpeechUnit(text: string): boolean {
+  const trimmed = text.trim()
+
+  return trimmed.length <= 2 && !/[\p{L}\p{N}]/u.test(trimmed)
+}
+
 /** Incremental wrapper over cutSentences() for the sync (non-streaming
  *  provider) fallback. Deliberately a pure accumulator — like the streaming
  *  session's ingest (voice-playback.ts) — because the reply text it is fed is
@@ -380,7 +468,7 @@ export function sanitizeTextForSpeech(text: string): string {
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,
   // and the voice hangs on it. Closing early turns it into "the regex list.".
-  const pre = withoutTables.replace(LINE_FINAL_COLON_RE, '.')
+  const pre = withoutTables.replace(THEMATIC_BREAK_RE, '').replace(LINE_FINAL_COLON_RE, '.')
 
   // Unspeakable tokens are silence, never a placeholder word: an English
   // "code block omitted" / "link" is wrong for every non-English voice.
@@ -392,7 +480,9 @@ export function sanitizeTextForSpeech(text: string): string {
     normalizeLineBreaks(pre)
       .replace(FENCED_CODE_RE, '')
       .replace(THINKING_PREFIX_RE, ' ')
+      .replace(MARKDOWN_IMAGE_RE, ' $1 ')
       .replace(MARKDOWN_LINK_RE, '$1')
+      .replace(HTML_FORMATTING_TAG_RE, ' ')
       .replace(INLINE_CODE_RE, '$1')
       .replace(URL_RE, '')
       .replace(MEDIA_PATH_RE, '')

@@ -3282,6 +3282,15 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string
+    readAloudStopCurrent: string
+    readAloudStopTurn: string
+    readAloudFinalOnly: string
+    readAloudEveryMessage: string
+    readAloudVolume: string
+    pauseAudio: string
+    resumeAudio: string
+    readingPaused: string
+    stopAudio: string
     wakeWord: (phrase: string) => string
     wakeWordListening: (phrase: string) => string
     wakeWordOff: (phrase: string) => string

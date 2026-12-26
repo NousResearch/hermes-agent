@@ -50,7 +50,7 @@ class GatewayDiscovery:
     reason_code: str | None = None
     # Human-readable cause behind a bounded ``reason_code`` when the owner published one (the
     # multiplexer's park reason), or the redacted output tail of a start this call made that died
-    # (``runtime_exited``), or the saved state that start refused and the way back
+    # (``runtime_exited``), or why that gateway refused to start, in its own words
     # (``incompatible_saved_state``), or the unsafe local control node a discovery refused (path, owner uid or
     # mode, and the fix); never raw peer data.
     detail: str | None = None
@@ -514,33 +514,23 @@ def _spawn_mode(sessions_only: bool) -> dict:
     return {"sessions_only": True} if sessions_only else {}
 
 
-# Verdicts that say a start failed but not why: a service manager keeps the exit to itself.
-_UNEXPLAINED_FAILURES = frozenset({"deadline", "service_start_failed"})
-
-
-def _refused_saved_state(home: Path) -> GatewayDiscovery | None:
-    """The verdict when a start for *home* failed because this build cannot take over the store of the
-    gateway that serves it, its own or its host's (``session_rules.state_compat``), else None. Asked only
-    after a start failed, never to prevent one: an installed service may run a build that reads the store."""
-    from hermes_cli.gateway_runtime_multiplex import implied_host_root
-    from hermes_cli.update_state_compat import REFUSAL_REASON, saved_state_refusal
-    for owner in filter(None, (home, implied_host_root(home))):
-        if detail := saved_state_refusal(owner):
-            return GatewayDiscovery("inaccessible", reason_code=REFUSAL_REASON, detail=detail)
+def _recorded_refusal(home: Path, waiting, asked_at: float) -> GatewayDiscovery | None:
+    """The refusal *home*'s gateway, or one this call awaits (``waiting``), recorded since this call began, else
+    None; None too while it awaits no start. Only that gateway knows it refused: the store does not, the same
+    failure may have another cause and another build may read what this one cannot."""
+    from hermes_cli.gateway_start_refusal import start_refusal_since
+    for owner in (home, *waiting) if waiting else ():
+        if refusal := start_refusal_since(owner, asked_at):
+            return GatewayDiscovery("inaccessible", reason_code=refusal.reason_code, detail=refusal.detail)
     return None
 
 
-def _failed_start(home: Path, was_starting: bool, child, status: int | None, child_home: Path,
+def _failed_start(home: Path, waiting, asked_at: float, child, status: int | None, child_home: Path,
                   child_offset: int) -> GatewayDiscovery | None:
-    """The verdict for a start that ended without leaving an owner, else None to keep waiting.
-
-    *status* is the exit of the one this call spawned: waiting out the deadline cannot change that, and
-    this call never launches a second one. Its own (redacted) output is the answer the user needs, not a
-    pointer to a file. *was_starting*: the previous pass saw a start that is gone now. Its service manager
-    may start it again, so only a cause every start meets ends the wait."""
-    if status is None and not was_starting:
-        return None
-    if refused := _refused_saved_state(home):
+    """The verdict on a start that left no owner, else None to keep waiting. A recorded refusal is final even when
+    a service manager starts it again. Otherwise only the exit *status* of the one start this call spawned is: it
+    never launches a second one, and that start's own (redacted) output is the answer the user needs."""
+    if refused := _recorded_refusal(home, waiting, asked_at):
         return refused
     if status is None:
         return None
@@ -556,11 +546,8 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = 
     discoveries it runs for the resolved owner home reuse that decision. Update rollback sets
     ``replace_existing=False``: it may restore an absent gateway, never stop a new owner."""
     with lock_decision(profile_home) as repair:
-        verdict = _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
-                                          sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
-        if verdict.reason_code not in _UNEXPLAINED_FAILURES:
-            return verdict
-        return _refused_saved_state(_overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)) or verdict
+        return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
+                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
 
 
 def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
@@ -604,10 +591,11 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     child = None
     child_home, child_offset = home, 0
     waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
+    asked_at = time.time()
     # A gateway ending through its own idle exit is not a refusal: wait for it to go (its lock is
     # still held for a moment after its control socket closes, which reads as "starting"), then
     # start the replacement this call owes the client.
-    retiring = was_starting = False
+    retiring = False
     replaced: set[Path] | None = set() if replace_existing else None
     delay = 0.025
     try:
@@ -641,10 +629,9 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 from hermes_cli.gateway_runtime_service import refresh_ready_owner_launcher
                 refresh_ready_owner_launcher(home, observed)
                 return observed
-            if observed.state == "absent" and (failed := _failed_start(home, was_starting, child, status,
+            if observed.state == "absent" and (failed := _failed_start(home, waiting, asked_at, child, status,
                                                                        child_home, child_offset)):
                 return failed
-            was_starting = observed.state == "starting"
             if observed.state == "starting" and not retiring:
                 requested = True
                 waiting[home] = None
@@ -677,6 +664,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                 if observed.state != "absent":
                     waiting.update(dict.fromkeys([home] if observed.state == "starting" else []))
                     continue
+                waiting[target] = None  # before the start: a service manager may block on it until it fails
                 if service is not None:
                     start_existing_gateway_service(service, deadline=deadline)
                 else:
@@ -685,16 +673,16 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                     child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
                                                     **_spawn_mode(sessions_only))
                 requested = True
-                waiting[target] = None
             # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
             # Capped low: each probe is a lock-file read or one local identify, and READY is noticed
             # within ~50 ms instead of up to 250 ms later on every cold start.
             delay = min(delay * 1.5, 0.05)
     except TimeoutError:
-        return GatewayDiscovery("starting", reason_code="deadline")
+        return _recorded_refusal(home, waiting, asked_at) or GatewayDiscovery("starting", reason_code="deadline")
     except RuntimeStartError as exc:
-        return GatewayDiscovery(exc.state, reason_code=exc.reason, detail=exc.detail)
+        return _recorded_refusal(home, waiting, asked_at) or GatewayDiscovery(
+            exc.state, reason_code=exc.reason, detail=exc.detail)
     except PermissionError:
         return _refused(home)
     except OSError:

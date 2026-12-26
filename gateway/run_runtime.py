@@ -19,6 +19,7 @@ import sys
 import threading
 import uuid
 
+from hermes_cli.gateway_start_refusal import record_start_refusal
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
 from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
@@ -72,17 +73,20 @@ async def _build_profile_authority(runner, name, home, *, register):
             if not register:  # the launch slot is never removed: the boot fails with the build's own error
                 registry.remove(home)
             elif isinstance(exc, IncompatibleSavedState):
-                _warn_unreadable_saved_state(name, home, exc)
+                _report_unreadable_saved_state(name, home, exc)
             raise
         authority.store_reference = reference
     registry.replace(home, authority)
     return authority
 
 
-def _warn_unreadable_saved_state(name, home, exc):
-    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
-    logger.warning("Profile '%s' (%s) not started: %s. %s",
-                   name, home, exc.verdict.reason, saved_state_way_back(exc.verdict.blocking_features))
+def _report_unreadable_saved_state(name, home, exc):
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back,
+    in the log and to the client that asked for this start."""
+    way_back = saved_state_way_back(exc.verdict.blocking_features)
+    logger.warning("Profile '%s' (%s) not started: %s. %s", name, home, exc.verdict.reason, way_back)
+    record_start_refusal(home, exc.reason, f"this version of Hermes cannot use {home / 'state.db'}: "
+                                           f"{exc.verdict.reason}. {way_back}")
 
 
 def open_profile_store(runner, home):

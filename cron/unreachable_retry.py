@@ -79,6 +79,14 @@ def retry_enabled(cfg: Optional[dict] = None) -> bool:
     return cron_cfg.get("retry_unreachable") is not False
 
 
+def failed_turn_error(result: dict[str, Any], final_response_text: str = "") -> RuntimeError:
+    """The exception the scheduler raises for a failed turn: the same text as before, plus the
+    turn's classified ``failure_reason`` for ``is_model_unreachable_failure``."""
+    error = RuntimeError(result.get("error") or final_response_text or "agent reported failure")
+    error.__dict__["failure_reason"] = result.get("failure_reason")
+    return error
+
+
 def is_model_unreachable_failure(exc: BaseException, agent: Any = None) -> bool:
     """True when *agent* (may be ``None``) never completed a model call — the run consumed
     nothing and executed nothing — and *exc* is a transient network/DNS failure or a failed

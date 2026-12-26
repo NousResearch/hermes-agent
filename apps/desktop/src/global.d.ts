@@ -413,6 +413,8 @@ declare global {
       }) => Promise<{ canceled?: boolean; path?: string; saved: boolean }>
       writeClipboard: (text: string) => Promise<boolean>
       readClipboard: () => Promise<string>
+      /** macOS: the clipboard carries a dictation app's concealed-paste marker. */
+      clipboardIsDictation?: () => Promise<boolean>
       saveGatewayFile?: (payload: {
         connectionId?: null | string
         /** A route that serves this file from the host that wrote it (an allow-listed

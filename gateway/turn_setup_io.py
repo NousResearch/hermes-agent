@@ -12,14 +12,17 @@ from gateway.turn_executor import _UnboundedThreadExecutor
 def _housekeeping_executor_factory():
     """Build the housekeeping pool, honouring the ``housekeeping_max_workers`` config knob.
 
-    The registry creates pools lazily with no runner handle, so the width is read from the
-    gateway config at first use. Falls back to the historical width (4) when the config is
-    unavailable (early import, tests without a loaded gateway), so the factory never fails.
+    Width comes from the live runner's already-loaded config (authoritative; no independent
+    re-load that could fail and silently cache a fallback width). Falls back to the historical
+    width (4) only when no runner is registered yet (early import, bare tests), so the factory
+    never fails to build a pool.
     """
     workers = 4
     try:
-        from gateway.config import load_gateway_config
-        workers = max(1, int(getattr(load_gateway_config(), "housekeeping_max_workers", 4) or 4))
+        from gateway.run import _gateway_runner_ref
+        runner = _gateway_runner_ref()
+        if runner is not None:
+            workers = max(1, int(getattr(getattr(runner, "config", None), "housekeeping_max_workers", 4) or 4))
     except Exception:
         pass
     return ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hermes-gateway-hk")

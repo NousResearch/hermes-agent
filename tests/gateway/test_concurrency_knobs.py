@@ -105,3 +105,32 @@ def test_watch_interval_scale_reads_nested_spelling(isolated_home):
     from tui_gateway.change_watcher import _watch_interval_scale
     (isolated_home / "config.yaml").write_text(_NESTED_YAML)
     assert _watch_interval_scale() == 2.5
+
+
+def test_housekeeping_factory_uses_runner_config_width(monkeypatch):
+    # The registry factory reads the LIVE runner's config width (authoritative), not a global
+    # re-load — pins the wiring so a future refactor cannot silently drop the knob.
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    class _FakeConfig:
+        housekeeping_max_workers = 16
+
+    class _FakeRunner:
+        config = _FakeConfig()
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: _FakeRunner())
+    pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 16
+    pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_falls_back_without_runner(monkeypatch):
+    # No runner registered (early import / bare test) -> historical width 4, never raises.
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: None)
+    pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    pool.shutdown(wait=False)

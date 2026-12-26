@@ -129,7 +129,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
   § Profile scope (HX002/HX004/HX005/HX012, PS-P05/P06).
 - **state.db only via `persistence_assembly`** (`persistence/AGENTS.md`).
 - **Machine facts and executable lookup go through `hermes_platform`.**
-- **Dependencies carry upper bounds** (`>=floor,<next_major`; git URLs and Actions pinned to a SHA);
+- **Pin direct dependencies exactly** (`==X.Y.Z`; git URLs and Actions to a SHA; a range needs a reason);
   after editing `pyproject.toml` run `hermes pm lock` and commit `uv.lock`; never mutate a Hermes
   environment with raw pip/uv.
 - **Desktop/TUI TS:** feature nanostores, thin roots, narrow hooks, colocated actions, `interface`

@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from hermes_cli import loops as loops_mod  # noqa: E402
+from hermes_cli import loops as loops_mod
 
 LOOP_JSON = json.dumps({
     "session_id": "gate-check-session",

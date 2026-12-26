@@ -211,7 +211,7 @@ _META_PREFIX = "loop:"
 _REVISION_KEY = "loops_revision:v1"
 
 #: ``(revision read, rows scanned at that revision)``. Only a revision move rescans.
-_active_loops_memo: Optional[tuple[str, list[tuple[str, "LoopState"]]]] = None
+_active_loops_memo: Optional[tuple[str, list[tuple[str, LoopState]]]] = None
 
 #: Default for a revision read: a store that raised has NOT read the row, so it must scan.
 _REVISION_UNSET = object()

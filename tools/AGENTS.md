@@ -16,10 +16,9 @@ consume it. Discovery imports the modules listed in `registry.py::_TOOL_MODULES`
 from `tools/<pkg>/tool.py`, listed as `tools.<pkg>.tool`; every sibling in the package is a library,
 and the package needs an `__init__.py` (setuptools would drop it from the wheel). The registry handles schema collection, dispatch (`handle_function_call()`),
 availability (`check_fn`, TTL-cached process-wide), and error wrapping. **All handlers return a JSON
-string**, except a tool that hands the model pixels: it may return the multimodal envelope
-`{"_multimodal": True, "content": [text, image_url…], "text_summary": str}` (`registry._normalize_handler_result`
-accepts exactly that shape). Its image path goes through `vision_tools._native_tool_result_images` — never a
-private vision check.
+string**, except native-media tools (images/video/audio/PDF): they may return the multimodal envelope
+`{"_multimodal": True, "content": [text, image_url|video_url|audio_url|input_audio|document…], "text_summary": str}` (`registry._normalize_handler_result`
+accepts that shape). Native checks go through `vision_tools._native_tool_result_*`, `agent.media_input`, or `agent.native_media_routing` — never private.
 
 ## Adding a core tool (3 edits) — only when the user is explicitly contributing a core tool
 
@@ -115,7 +114,7 @@ fixed at the mount, not by adding a tool.
 (and the browser screenshot twin in `browser_use_cli.py`) bake the image
 into a tool result that is re-sent on every later API call. Size and repeat policy live in
 `vision_tools_history_budget.py` (config section `vision`: `embed_target_bytes`, `max_calls_per_image`);
-the repeat counter is keyed on (session id, resolved source) so region crops share their file's count,
+the repeat counter is keyed on `(hermes_home_key, session id, resolved source)` so profiles stay isolated and crops share counts,
 and its default cap applies only inside `agent.delegation_context.is_delegated_child_process_context()`.
 Put new embed-cost rules there, never a second counter in a tool.
 

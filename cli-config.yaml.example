@@ -1243,6 +1243,17 @@ agent:
   # inactivity guards instead of a fixed cap.
   # max_turns: 500
 
+  # Native multimodal attachment modes (also exposed in Desktop Settings -> Chats & History / Chat -> Attachments).
+  # Caps on native inline routes: 15 MB raw per file, 20 MB raw / 8 attachments per turn.
+  # video_input_mode: "auto" (native on Gemini 2.5+ user turns & Gemini 3+ video_analyze unless
+  # auxiliary.video / auxiliary.vision / AUXILIARY_VIDEO_MODEL is set), "native", or "text" (legacy alias "auxiliary").
+  # audio_input_mode: "auto" | "native" | "text" (legacy alias "auxiliary") for inbound/@file:/video_analyze audio.
+  # pdf_input_mode: "auto" | "native" | "text" (legacy alias "auxiliary") for inbound/@file:/pdf.attach/read_file PDFs.
+  # image_input_mode: auto
+  # video_input_mode: auto
+  # audio_input_mode: auto
+  # pdf_input_mode: auto
+
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
   # API responses.  Only fires after the agent has been idle for this duration.

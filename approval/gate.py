@@ -45,6 +45,7 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
+from approval.detection.script_process import script_bypasses_terminal_guard
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
@@ -1917,10 +1918,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
 
     ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
     on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
-    ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
-    workspace files its harness loads); it is called only where someone is asked (a person or the
-    smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
-    (#157913).
+    ``code`` may be a callable building the text to assess/show (#157913); it is
+    evaluated for detection or approval, never under a configured decision or earlier grant.
 
     The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
     through ``terminal()`` / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by
@@ -1960,26 +1959,26 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if contexts:
         return _approved()
 
-    # Only gateway/ask contexts get the one-shot whole-script approval. In an interactive CLI the script's terminal()
-    # calls are guarded per-call (context propagates into the RPC thread, #33057), so a whole-script prompt would fire
-    # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
-    # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the
-    # engine falls through to the CLI Dangerous Command panel instead of a silent pending_approval.
-    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule: the script's terminal()
-    # calls reach the session's own prompt per call, so no whole-script prompt. Injected and automation turns keep the
-    # gate (cron/-q resolved above; messaging/API unchanged).
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    local_viewer = _is_local_viewer_turn()
+    local_turn = (not is_gateway and not is_ask) or local_viewer
+    if local_turn and (tool != "execute_code" or not (is_cli or local_viewer)):
         return _approved()
-
+    # Respect prior whole-script grants before building or inspecting code (#39275).
     session_key = get_current_session_key()
-    # Without this, "Approve session" / "Always" choices are stored but never
-    # consulted, so every execute_code call re-prompts (#39275).
     if is_approved(session_key, pattern_key):
         return _approved()
 
-    # Built only past the early-return gates (a grant included) so common paths don't copy a potentially-large script
-    # into this string, and a callable script is built only where someone is asked.
-    script = code if isinstance(code, str) else code()
+    # CLI terminal() retains per-call approval; recognizable process APIs get
+    # whole-script approval (#174461).
+    script: str | None = None
+    if local_turn:
+        script = code if isinstance(code, str) else code()
+        if not script_bypasses_terminal_guard(script):
+            return _approved()
+
+    # Build the display only after the early-return gates (including existing grants).
+    if script is None:
+        script = code if isinstance(code, str) else code()
     command = f"{tool} <<'PY'\n{script}\nPY"
 
     # Smart mode: an APPROVE only suppresses the redundant whole-script prompt; the per-call terminal() guards still

@@ -2714,9 +2714,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return None, lock_error
-        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
-            return None, _error_response(
-                "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         lock_active = bool(runtime_request.get("require_model_lock"))
         if lock_active:
             route = runtime_request.get("route")
@@ -2745,9 +2742,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             self, [{"role": "user", "content": user_message}],
             lambda: _error_response("Audio input requires a native-audio model.", 400,
                                     code="unsupported_content_type"),
-            route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)
+            route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id,
+            session_model=session_model, confirmed_runtime_lock=lock_active)
         if refused is not None:
             return None, refused
+        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+            return None, _error_response(
+                "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         run_kwargs = dict(
             user_message=user_message, ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, route=route, session_model=session_model,

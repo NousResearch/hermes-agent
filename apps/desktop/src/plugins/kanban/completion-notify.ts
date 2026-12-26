@@ -163,19 +163,28 @@ function notifyOne(kind: string, spec: { titleKey: string; toast: ToastKind }, e
   const detail = [taskId, artifactText, rawErrorFor(kind, ev)].filter(Boolean).join(' · ')
   const title = t(spec.titleKey)
   const message = body || taskId || title
+  const boardTarget = taskId
+    ? `/kanban?task=${encodeURIComponent(taskId)}`
+    : '/kanban'
+
   host.notify({
     kind: spec.toast,
     title,
     message,
     ...(detail ? { detail } : {}),
-    action: { label: t('notify.openKanban'), onClick: () => host.navigate('/kanban') }
+    action: { label: t('notify.openKanban'), onClick: () => host.navigate(boardTarget) }
   })
 
   // Native OS notification — the desktop shell fires it only while the user
   // is away from Hermes (the toast above covers the foreground case). Isolated:
-  // a missing/broken shell must not mark the toast as unfired.
+  // a missing/broken shell must not mark the toast as unfired. `activate` makes
+  // the OS notification click land on the task itself, same target as the toast.
   try {
-    osDoor?.notify({ title, body: [message, detail].filter(Boolean).join('\n') })
+    osDoor?.notify({
+      activate: boardTarget,
+      body: [message, detail].filter(Boolean).join('\n'),
+      title
+    })
   } catch {
     /* swallowed */
   }

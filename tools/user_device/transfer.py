@@ -26,9 +26,9 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 from tools.connectors.gateway.wire import TREE_MAX_FILES, DeliveredFile, FileMode, StageEntry, StageUpload
 from tools.context import is_interrupted
 from tools.terminal_tool import tool_session_cwd
-from tools.user_device.binding import device_env_key, route_for_task
+from tools.user_device.binding import chat_locked, device_env_key, route_for_task
 from tools.user_device.dispatch import (
-    NOT_CONNECTED_ERROR, WITHDRAWN_ERROR, _authorize, _ensure_device_env, _Refused, _release)
+    LOCKED_ERROR, NOT_CONNECTED_ERROR, WITHDRAWN_ERROR, _authorize, _ensure_device_env, _Refused, _release)
 from tools.user_device.paths import device_path, native_path, shell_path
 from tools.user_device.routes import CallGrant, DeviceRequestError, DeviceRoute
 
@@ -261,6 +261,8 @@ def device_transfer(task_id: str, tool: str, paths: list[str], *,
     if not paths:
         raise DeviceTransferError("TRANSFER_NOT_APPROVED", "no path to transfer")
     env_task = device_env_key(route, str(task_id or "default"))
+    if chat_locked(env_task):
+        raise DeviceRequestError(4403, LOCKED_ERROR)
     _ensure_device_env(route, env_task)
     windows = route.descriptor.get("os") == "windows"
     cwd = shell_path(str(tool_session_cwd(env_task) or route.descriptor.get("cwd") or ""), windows=windows)

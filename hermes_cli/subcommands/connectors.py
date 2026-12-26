@@ -71,6 +71,14 @@ def build_connectors_parser(subparsers) -> None:
     parser.set_defaults(func=_cmd_connectors)
     transfer = subparsers.add_parser("connector-transfer", help="Process a Desktop file transfer from standard input")
     transfer.set_defaults(func=_transfer)
+    protected = subparsers.add_parser(
+        "protected-input", help="Summarize a protected file for a Desktop chat from standard input")
+    protected.set_defaults(func=_protected_input)
+
+
+def _protected_input(args) -> None:
+    from tools.user_device.protected_reader import main
+    main(args)
 
 
 def _transfer(args) -> None:

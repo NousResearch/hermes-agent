@@ -274,8 +274,8 @@ class RoutingRepository(Protocol):
         """Give ``orphan_id`` the routing identity of ``donor_id`` and retire the donor in one write. Both rows are re-read inside the write: False, nothing written, when an id is empty, the ids are equal, a row is missing, the donor is unkeyed, the orphan is keyed, the sources differ, or (store inside the profile tree) the effective profiles differ. Otherwise the orphan takes the donor's key and fills its null ``chat_id``, ``chat_type``, ``thread_id``, ``user_id``, ``origin``, ``display_name`` and ``parent_session_id`` (the donor's id) from the donor; the donor is ended now unless already ended, with ``end_reason`` :data:`END_REASON_SUPERSEDED_BY_REPAIR`."""
         ...
 
-    def prune_never_active(self, *, older_than_days: float, artifacts: SessionArtifacts | None = None, media_root: str) -> NeverActivePrune:
-        """Delete the ``never_active_keyed_sessions`` candidates (a sequence of transactions): local reset tips (a candidate whose local conversation holds other segments) are excluded; the routing entries naming the rest are counted; the rows are deleted as ``SessionRepository.delete_many(skip_guarded=True)`` deletes them (delegate cascade, retirement and route drop in one write; a row under a live turn lease or compression lock is kept and counted skipped). The prune ends with that delete: the caller runs the delete's post-commit work, then ``sweep_routing_entries_for_sessions`` over ``deleted_ids`` for the entries a concurrent writer re-added. ``routing_entries_deleted`` counts the entries that named a candidate that was not kept, read before the delete. With ``artifacts`` the transcript files of every removed id are unlinked after the delete commits. ``older_than_days < 0`` raises ``ValueError``. ``media_root`` goes to that delete as ``SessionRepository.delete`` takes it."""
+    def prune_never_active(self, *, older_than_days: float, source: str | None = None, artifacts: SessionArtifacts | None = None, media_root: str) -> NeverActivePrune:
+        """Delete the ``never_active_keyed_sessions`` candidates, narrowed to ``source`` when given (a sequence of transactions): local reset tips (a candidate whose local conversation holds other segments) are excluded; the routing entries naming the rest are counted; the rows are deleted as ``SessionRepository.delete_many(skip_guarded=True)`` deletes them (delegate cascade, retirement and route drop in one write; a row under a live turn lease or compression lock is kept and counted skipped). The prune ends with that delete: the caller runs the delete's post-commit work, then ``sweep_routing_entries_for_sessions`` over ``deleted_ids`` for the entries a concurrent writer re-added. ``routing_entries_deleted`` counts the entries that named a candidate that was not kept, read before the delete. With ``artifacts`` the transcript files of every removed id are unlinked after the delete commits. ``older_than_days < 0`` raises ``ValueError``. ``media_root`` goes to that delete as ``SessionRepository.delete`` takes it."""
         ...
 
     def sweep_routing_entries_for_sessions(self, session_ids: Iterable[str]) -> int:
@@ -365,8 +365,8 @@ class RoutingRepository(Protocol):
         """
         ...
 
-    def never_active_keyed_sessions(self, *, older_than_days: float) -> tuple[NeverActiveSession, ...]:
-        """Keyed, still-open rows started more than ``older_than_days`` ago with no title, no activity stamp, zero message, tool-call, API-call and token counters, no stored message, not pinned and not archived, ordered by ``started_at``. ``older_than_days < 0`` raises ``ValueError``."""
+    def never_active_keyed_sessions(self, *, older_than_days: float, source: str | None = None) -> tuple[NeverActiveSession, ...]:
+        """Keyed, still-open rows started more than ``older_than_days`` ago with no title, no activity stamp, zero message, tool-call, API-call and token counters, no stored message, not pinned and not archived, ordered by ``started_at``. With ``source`` only rows of that platform source. ``older_than_days < 0`` raises ``ValueError``."""
         ...
 
     def is_topic_mode_enabled(self, *, chat_id: str, user_id: str, profile_name: str = "default") -> bool:

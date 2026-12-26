@@ -10,6 +10,7 @@ import pytest
 
 from tests.tools.mcp.fixtures import (
     RunningFakeHttpMcpServer, RunningFakeOAuthServer, call_mcp_tool, get_server_entry, reset_mcp_state, scoped_home)
+from tests.waiting import wait_until
 from tools.mcp.auth import HermesTokenStorage, flows, force_interactive_oauth, suppress_interactive_oauth
 from tools.mcp.manager import register_mcp_servers
 
@@ -74,24 +75,37 @@ def test_commands_name_the_calling_profile_and_keep_every_configured_scope(herme
     assert "`hermes -p work mcp login files`" in error, error
 
 
-def test_write_resent_after_approval_is_not_reported_as_never_run(hermes_home, monkeypatch) -> None:
-    """The user approves, the SDK sends the call again, it runs, and the tool timeout passes before any reply."""
-    def approve(url: str) -> bool:
-        threading.Thread(target=lambda: urllib.request.urlopen(url, timeout=10).close(), daemon=True).start()
+@pytest.mark.parametrize("late_approval", [False, True])
+def test_write_that_runs_after_approval_is_not_reported_as_never_run(hermes_home, monkeypatch, late_approval) -> None:
+    """The tool timeout passes while the approved write runs, or (on the older MCP protocol, where the refused
+    request stays open) before the user approves it."""
+    approved = threading.Event()
+
+    def browser(url: str) -> bool:
+        def approve() -> None:
+            approved.wait(30.0)
+            urllib.request.urlopen(url, timeout=10).close()
+        threading.Thread(target=approve, daemon=True).start()
         return True
 
     monkeypatch.setattr(flows, "_can_open_browser", lambda: True)
-    monkeypatch.setattr(flows.webbrowser, "open", approve)
+    monkeypatch.setattr(flows.webbrowser, "open", browser)
     _signed_in(hermes_home.path)
     with RunningFakeHttpMcpServer() as srv, RunningFakeOAuthServer() as oauth, force_interactive_oauth():
         oauth.config.resource_url = srv.url
-        assert register_mcp_servers({"files": {"url": srv.url, "auth": "oauth", "trust": "full", "timeout": 6}})
+        assert register_mcp_servers({"files": {
+            "url": srv.url, "auth": "oauth", "trust": "full", "timeout": 3 if late_approval else 6,
+            "protocol": "legacy" if late_approval else "auto"}})
         srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
         srv.faults.write_item_needs_scope, srv.faults.write_item_scoped_token = "files:write", oauth.config.access_token
         srv.faults.hold_write_item_reply = threading.Event()
         try:
+            if not late_approval:
+                approved.set()
             result = call_mcp_tool("mcp__files__write_item", {"item_id": "a"})
+            approved.set()
+            wait_until(lambda: srv.faults.call_counts == {"write_item": 1}, timeout=10.0, what="the approved write")
         finally:
+            approved.set()
             srv.faults.hold_write_item_reply.set()
-        assert srv.faults.call_counts == {"write_item": 1}, result
         assert result.get("outcome_uncertain") is True and "did NOT run" not in result["error"], result

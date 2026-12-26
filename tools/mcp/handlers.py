@@ -41,7 +41,7 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
-from tools.mcp.missing_scope import missing_scope_message
+from tools.mcp.missing_scope import APPROVAL_PENDING_MSG, missing_scope_message
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -209,6 +209,8 @@ def _handle_missing_scope(server_name: str, exc: BaseException, _retry_call, op_
     missing = next((r["missing_scope"] for r in rejections.values() if r.get("missing_scope") is not None), None)
     if missing is None or _http_auth_shape(server_name) != "oauth":
         return None
+    if isinstance(exc, TimeoutError):  # still waiting for approval, and an open request is sent again once it comes
+        return tool_error(APPROVAL_PENDING_MSG.format(s=server_name), outcome_uncertain=True, server=server_name)
     srv = _lookup_reconnectable_server(server_name)
     if srv is not None and _is_session_expired_error(exc):  # an approval that was started but not finished
         _loop._signal_reconnect_and_wait(server_name, srv, op_description=f"{op_description} after a scope refusal")

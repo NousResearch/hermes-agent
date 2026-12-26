@@ -1978,9 +1978,9 @@ class MatrixAdapter(BasePlatformAdapter):
             is_bot=is_bot)
         # An unnamed m.direct room is classed "dm" whatever its size; its one room-keyed session is
         # shared unless it provably has at most two members, so session-scoped state (turning the /yolo
-        # bypass on) fails closed when the count is unknown.
-        members = getattr(identity, "joined_member_count", None)
-        source.shared_session = bool(is_dm and (members is None or members > 2))
+        # bypass on) fails closed when the count is unknown: a guess, good for this message only.
+        members = getattr(identity, "joined_member_count", None) if is_dm else 2
+        source.shared_session, source.shared_session_assumed = members is None or members > 2, members is None
         if thread_id:
             await self._threads.mark_async(thread_id)  # covers real roots and synthetic ones alike
         self._background_read_receipt(room_id, event_id)

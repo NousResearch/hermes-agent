@@ -284,3 +284,21 @@ def test_abandoned_capture_is_not_counted_as_delivered(agent, capture, monkeypat
 def test_completed_capture_call_still_dedups(agent, capture, path):
     assert "screen_unchanged" not in _run_capture_call(agent, capture, path)
     assert "screen_unchanged" in _run_capture_call(agent, capture, path)
+
+
+def test_count_limit_redelivers_a_dropped_capture_once_there_is_room(capture):
+    """A screenshot the image-count cap dropped was never seen, so it is delivered again, but not while the
+    user's own upload fills the ceiling: that capture would be dropped too, on every try."""
+    from agent.image_count_limit import apply_learned_image_count_limit
+
+    agent = _make_agent()
+    agent._image_count_limits = {(agent.provider, agent.model): 1}
+    result = capture()
+    assert _is_multimodal(result)
+
+    upload = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}
+    assert apply_learned_image_count_limit(agent, [upload, _tool_row(result)]) == 1
+    assert json.loads(capture())["screen_unchanged"] is True
+
+    apply_learned_image_count_limit(agent, [upload, _tool_row(result), {"role": "user", "content": "and now?"}])
+    assert _is_multimodal(capture())

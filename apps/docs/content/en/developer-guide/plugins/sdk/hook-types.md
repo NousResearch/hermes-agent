@@ -725,6 +725,7 @@ class FailoverReason(StrEnum):
     payload_too_large = 'payload_too_large'
     image_too_large = 'image_too_large'
     image_corrupt = 'image_corrupt'
+    too_many_images = 'too_many_images'
     model_not_found = 'model_not_found'
     provider_policy_blocked = 'provider_policy_blocked'
     data_policy_denied = 'data_policy_denied'

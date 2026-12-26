@@ -285,6 +285,30 @@ def _resolve_hook_callback_timeout() -> float:
     return timeout
 
 
+def _resolve_parallel_hook_callbacks() -> bool:
+    """Whether native callbacks of a plain (non-policy, non-transform) hook may fan out:
+    ``plugins.parallel_hook_callbacks``, default off.
+
+    The serial registration order is the contract callbacks that share payload state rely on, so
+    parallelism is opt-in for hosts whose hook callbacks are independent. Read like the timeout:
+    ``load_config_readonly()`` serves a cache hit without calling it profiler-visible code, and this
+    is a dict lookup per eligible hook invocation.
+    """
+    try:
+        plugins_cfg = (load_config_readonly() or {}).get("plugins")
+        if not isinstance(plugins_cfg, dict):
+            return False
+        value = plugins_cfg.get("parallel_hook_callbacks")
+    except Exception:  # health: allow BLE001 -- a config read that failed must not turn one hook call into an exception
+        return False
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    logger.warning("plugins.parallel_hook_callbacks is not a boolean; using default off")
+    return False
+
+
 class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     """Central manager that discovers, loads, and invokes plugins."""
 

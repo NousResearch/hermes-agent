@@ -26,3 +26,8 @@ def test_run_gateway_coro_uses_uvloop_run(monkeypatch):
 def test_run_gateway_coro_falls_back_without_uvloop_run(monkeypatch):
     monkeypatch.setitem(sys.modules, "uvloop", types.SimpleNamespace())
     assert run_gateway_coro(_answer()) == 42
+
+
+def test_run_gateway_coro_falls_back_without_uvloop(monkeypatch):
+    monkeypatch.setitem(sys.modules, "uvloop", None)
+    assert run_gateway_coro(_answer()) == 42

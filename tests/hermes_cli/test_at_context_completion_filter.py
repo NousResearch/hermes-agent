@@ -45,6 +45,19 @@ def test_at_folder_only_yields_directories(tmp_path, monkeypatch):
 
 
 
+def test_composed_query_finds_decomposed_names(tmp_path, monkeypatch):
+    """macOS stores many names decomposed (NFD); keyboards type them composed (NFC)."""
+    import unicodedata
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / unicodedata.normalize("NFD", "Résumé.pdf")).write_text("x")
+    completer = SlashCommandCompleter()
+
+    for word in ("@file:résu", "@résumé"):
+        texts = [c.text for c in completer._context_completions(unicodedata.normalize("NFC", word))]
+        assert unicodedata.normalize("NFD", "@file:Résumé.pdf") in texts, (word, texts)
+
+
 def test_at_file_bare_without_colon_lists_files(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 

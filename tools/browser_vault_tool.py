@@ -30,6 +30,7 @@ autofill (kernel-login-autofill.ts / fill_from_vault.ts).
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import secrets
@@ -1142,6 +1143,30 @@ def _read_back(task_id: str, fills: list[dict[str, Any]], nonce: str, page_origi
     return {"success": True, "landed": landed}
 
 
+def _payment_redaction_values(secret: dict[str, Any]) -> list[str]:
+    """The card values to scrub from model-facing output: the CVC and the card number as stored, bare
+    digits, and the space/dash grouped layouts a checkout's input mask shows it in (4-6-5 for a
+    15-digit Amex, 4-6-4 for 14-digit Diners, groups of 4 otherwise). Never the expiry, cardholder
+    name or billing postal code: those are not secret."""
+    values: list[str] = []
+    pan = secret.get("card_number")
+    if isinstance(pan, str) and pan:
+        values.append(pan)
+        digits = re.sub(r"\D", "", pan)
+        if digits:
+            sizes = {15: (4, 6, 5), 14: (4, 6, 4)}.get(len(digits))
+            if sizes:
+                bounds = [sum(sizes[:i]) for i in range(len(sizes) + 1)]
+                groups = [digits[a:b] for a, b in itertools.pairwise(bounds)]
+            else:
+                groups = [digits[i:i + 4] for i in range(0, len(digits), 4)]
+            values += [digits, " ".join(groups), "-".join(groups)]
+    cvc = secret.get("cvc")
+    if isinstance(cvc, str) and cvc:
+        values.append(cvc)
+    return list(dict.fromkeys(values))
+
+
 def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, effective_task_id: str,
                      nonce: str, with_identifier: bool = False) -> str:
     """Inspect the page (stamping under ``nonce``), resolve the item's secret and write it; runs inside
@@ -1214,8 +1239,16 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # Register the secret bytes with the model-egress redaction boundary
     # BEFORE they touch the page: any later browser_* result (including
     # browser_cdp Runtime.evaluate reads) that echoes them is scrubbed.
-    # Address values are not secrets but the card fields are: register every payment value.
-    for value in (secret.values() if meta.kind == "payment" else [secret.get("password", "")]):
+    # Only the actual secrets: the password, or a card's number and CVC. Expiry, name and postal
+    # code are not secret, and a scrub of them (e.g. exp_month "2") corrupts all ordinary output.
+    # Address values are not secrets and are never registered.
+    if meta.kind == "payment":
+        to_register = _payment_redaction_values(secret)
+    elif meta.kind == "login":
+        to_register = [secret.get("password", "")]
+    else:
+        to_register = []
+    for value in to_register:
         register_vault_redaction_value(value)
 
     # Trusted typing (CDP ``Input.insertText``) types the identifier when the task's CDP supervisor

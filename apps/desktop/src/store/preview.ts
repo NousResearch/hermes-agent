@@ -27,7 +27,7 @@ import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
-import { $dirtyPreviewUrls } from './preview-edit'
+import { $dirtyPreviewUrls, holdDraftedTabs, movePreviewDraft, prunePreviewDrafts } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -1452,6 +1452,7 @@ export function retargetPreviewTabsForRename(
     }
 
     changed = true
+    movePreviewDraft(tab.target.url, retargeted.nextTab.target.url)
 
     if (allowUnownedForeground && retargeted.pendingHtml) {
       pendingHtml.push(retargeted.pendingHtml)
@@ -1724,15 +1725,32 @@ export function prunePreviewTabsForSession(sessionId: string): void {
   }
 
   $previewTabs.set($previewTabs.get().filter(keep))
+  forgetOrphanedDrafts()
+}
+
+/** A draft whose file no tab in any profile still shows has nothing to come
+ *  back to; drop it so reopening that file later starts from disk. */
+function forgetOrphanedDrafts() {
+  prunePreviewDrafts(new Set([...tabsByProfile.values()].flatMap(tabs => tabs.map(tab => tab.target.url))))
 }
 
 export function closeRightRailTab(tabId: string) {
   closeRightRailTabs(new Set([tabId]))
 }
 
-/** Close `tabIds` in one write, then re-home the selection once. */
-function closeRightRailTabs(tabIds: ReadonlySet<string>) {
+/** Close a tab that holds an unsaved spot-editor draft, throwing the draft
+ *  away — the discard confirmation's answer. */
+export function discardDraftAndCloseTab(tabId: string) {
+  closeRightRailTabs(new Set([tabId]), { discardDrafts: true })
+}
+
+/** Close the `requested` tabs in one write, then re-home the selection once. A
+ *  tab with an unsaved spot-editor draft never closes silently, whoever asks
+ *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
+ *  and joins the discard confirmation queue. */
+function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
   const current = $previewTabs.get()
+  const tabIds = discardDrafts ? requested : holdDraftedTabs(current, requested)
 
   if (!current.some(tab => tabIds.has(tab.id))) {
     return
@@ -1757,6 +1775,7 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   const closesActive = Boolean(activeId && tabIds.has(activeId))
 
   holdPreviewSelection(closesActive, () => $previewTabs.set(next))
+  forgetOrphanedDrafts()
 
   if (closesActive) {
     // The mirror has dropped the pane by now and the tree fronted its own close

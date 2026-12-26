@@ -59,7 +59,7 @@ import {
   openPreview,
   type PreviewTarget
 } from '@/store/preview'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { previewDraft, setPreviewDraft } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
@@ -793,6 +793,14 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+/** The editor state a (re)mounted preview starts from: the draft parked in the
+ *  store when its body last unmounted dirty, else a clean read view. */
+function restoredDraft(url: string) {
+  const parked = previewDraft(url)
+
+  return parked ? { ...parked, editing: true } : { baseline: '', draft: '', editing: false, scope: '' }
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -1064,14 +1072,17 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // never re-renders this (large) component — `dirty` is the only render-worthy
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
-  const [editing, setEditing] = useState(false)
+  // A draft parked in the store (this body unmounted while dirty: session
+  // switch, tab eviction) comes back on mount instead of being lost.
+  const [restored] = useState(() => restoredDraft(target.url))
+  const [editing, setEditing] = useState(restored.editing)
   const editingRef = useRef(editing)
   editingRef.current = editing
   const editStartAutoKeyRef = useRef(0)
-  const draftRef = useRef('')
-  const baselineRef = useRef('')
-  const editorScopeRef = useRef('')
-  const [dirty, setDirty] = useState(false)
+  const draftRef = useRef(restored.draft)
+  const baselineRef = useRef(restored.baseline)
+  const editorScopeRef = useRef(restored.scope)
+  const [dirty, setDirty] = useState(restored.editing)
   const [editorKey, setEditorKey] = useState(0)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<null | string>(null)
@@ -1101,15 +1112,17 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setForcedPath(null)
       }
 
+      const parked = restoredDraft(target.url)
       setUserMode(null)
-      setEditing(false)
-      setDirty(false)
+      setEditing(parked.editing)
+      setDirty(parked.editing)
       setSaving(false)
       renameAbortErrorRef.current = false
       setSaveError(null)
       setConflict(false)
-      draftRef.current = ''
-      baselineRef.current = ''
+      draftRef.current = parked.draft
+      baselineRef.current = parked.baseline
+      editorScopeRef.current = parked.scope
     },
     () => {
       setForcedPath(previous => (previous === null ? null : filePath))
@@ -1253,18 +1266,33 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
   // triggers a single re-render at most.
-  const handleEditorChange = useCallback((value: string) => {
-    draftRef.current = value
-    const next = value !== baselineRef.current
-    setDirty(prev => (prev === next ? prev : next))
-  }, [])
+  const draftUrl = target.url
 
-  // Publish the unsaved state to the rail so the tab can show a modified dot.
-  // Keyed by url; cleared on unmount/tab-change so a stale dot never lingers.
+  // Mirrored into the store (a Map write, no render) so an unmount at any
+  // moment keeps the latest text and the disk text it is compared against.
+  const parkDraft = useCallback(() => {
+    const { current: draft } = draftRef
+    const { current: baseline } = baselineRef
+    setPreviewDraft(draftUrl, draft === baseline ? null : { baseline, draft, scope: editorScopeRef.current })
+  }, [draftUrl])
+
+  const handleEditorChange = useCallback(
+    (value: string) => {
+      draftRef.current = value
+      const next = value !== baselineRef.current
+      setDirty(prev => (prev === next ? prev : next))
+      parkDraft()
+    },
+    [parkDraft]
+  )
+
+  // Leaving edit mode, or reaching a clean buffer, drops the parked draft.
+  // Deliberately no unmount cleanup: an unmount while dirty is exactly the
+  // case the parked draft exists for. Closing the tab forgets it.
   useEffect(() => {
-    setPreviewDirty(target.url, editing && dirty)
-
-    return () => setPreviewDirty(target.url, false)
+    if (!editing || !dirty) {
+      setPreviewDraft(target.url, null)
+    }
   }, [target.url, editing, dirty])
 
   const beginEdit = () => {
@@ -1367,6 +1395,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       baselineRef.current = outcome.writtenDraft
+      parkDraft()
       setConflict(false)
       notifyWorkspaceChanged()
 
@@ -1412,7 +1441,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         <div className="min-h-0 flex-1 overflow-hidden">
           <CodeEditor
             filePath={filePath}
-            initialValue={baselineRef.current}
+            initialValue={draftRef.current}
             key={editorKey}
             onCancel={cancelEdit}
             onChange={handleEditorChange}

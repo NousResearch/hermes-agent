@@ -1,13 +1,14 @@
 name: deepseek-whale
 repo: https://github.com/bmtrnavsky/deepseek-whale
-sha: 9b284b47a1db1f2cc05e71b0d0b2b58f9d773f1b
-description: Live DeepSeek API peak/off-peak pricing whale for the Hermes desktop titlebar. Blue x0.5 off-peak, grey PEAK at full price, countdown on click, 30s repaint, no backend or API key.
+sha: a3978383c65f9e58ec44467e069bd900c684f005
+description: Live DeepSeek API peak/off-peak pricing whale chip for the Hermes desktop status bar (Hermes 1.0 redesign). Blue whale x0.5 off-peak, grey whale PEAK at full price, countdown on click, 30s repaint, no backend or API key.
 maintainer: bmtrnavsky
 tier: community
 category: desktop
-version: "1.1.0"
-requires_hermes: '>=0.21'
+version: "1.2.0"
+requires_hermes: '>=1.0'
 docs_url: https://github.com/bmtrnavsky/deepseek-whale#readme
+image: https://raw.githubusercontent.com/bmtrnavsky/deepseek-whale/a3978383c65f9e58ec44467e069bd900c684f005/docs/social-preview.png
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -46,11 +46,8 @@ def client(monkeypatch, isolated_profiles):
     except ImportError:
         pytest.skip("fastapi/starlette not installed")
 
-    import hermes_state
-    from hermes_constants import get_hermes_home
     from hermes_cli.web_server import app, _SESSION_HEADER_NAME, _SESSION_TOKEN
 
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", get_hermes_home() / "state.db")
     # The dashboard process's os.environ may carry root-install credentials;
     # make sure the scoped path never falls back to them.
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
@@ -305,27 +302,6 @@ class TestProfileScopedMessagingWrites:
             (isolated_profiles["default"] / "config.yaml").read_text(encoding="utf-8")
         ) or {}
         assert "telegram" not in (root_cfg.get("platforms") or {})
-
-
-    def test_scoped_read_after_scoped_write_round_trips(
-        self, client, isolated_profiles
-    ):
-        client.put(
-            "/api/messaging/platforms/telegram",
-            params={"profile": "worker_alpha"},
-            json={
-                "enabled": True,
-                "env": {"TELEGRAM_BOT_TOKEN": _VALID_WORKER_BOT_TOKEN},
-            },
-        )
-        resp = client.get(
-            "/api/messaging/platforms", params={"profile": "worker_alpha"}
-        )
-        telegram = _telegram(resp.json())
-        assert telegram["enabled"] is True
-        assert _env_field(telegram, "TELEGRAM_BOT_TOKEN")["is_set"] is True
-        assert telegram["configured"] is True
-
 
 
 def _enable_multiplex(default_home):

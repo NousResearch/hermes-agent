@@ -1,10 +1,10 @@
-"""Unit tests for ``agent.turn_context_compaction`` (turn-start compaction extracted
+"""Unit tests for ``agent.compaction.turn_context_compaction`` (turn-start compaction extracted
 from ``build_turn_context``)."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent.turn_context_compaction import (
+from agent.compaction.turn_context_compaction import (
     CompactionOutcome,
     _codex_native_auto_compaction,
     run_turn_start_compaction,
@@ -17,7 +17,7 @@ def _agent(**kw):
     )
     base = dict(
         compression_enabled=False, context_compressor=compressor, session_id="s1",
-        model="m", _clear_context_overflow_warn=MagicMock(),
+        model="m", _clear_context_overflow_warn=MagicMock(), _interrupt_requested=False,
     )
     base.update(kw)
     return SimpleNamespace(**base)

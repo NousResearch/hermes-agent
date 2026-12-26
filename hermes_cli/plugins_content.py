@@ -24,7 +24,7 @@ def plugin_skill_owners(manager, qualified: str) -> set[str]:
     *qualified*: its key and manifest name. A portable plugin's skill prefix is a slug of its name
     (``foo.bar`` -> ``foo-bar``), so the prefix alone can name a different plugin."""
     entry = manager._plugin_skills.get(qualified) or {}
-    owners = {entry.get("plugin_key"), entry.get("plugin_name")} - {None, ""}
+    owners = {v for v in (entry.get("plugin_key"), entry.get("plugin_name")) if isinstance(v, str) and v}
     return owners or {qualified.partition(":")[0]}
 
 
@@ -35,9 +35,11 @@ def register_skill(
 ) -> PluginRegistration:
     """Register a read-only skill resolvable as ``'<plugin_name>:<name>'`` via ``skill_view()``,
     listed by ``skills_list`` and in the system prompt's ``<available_skills>`` while the plugin
-    is enabled. Not copied into ``~/.hermes/skills/``. Raises ``ValueError`` (``':'``/invalid
+    is enabled. ``frontmatter`` defaults to the file's own, so its ``platforms``/``environments``/
+    ``requires_apps`` gates and ``metadata.hermes`` conditions apply; an empty ``description`` defaults to
+    the frontmatter's. Not copied into ``~/.hermes/skills/``. Raises ``ValueError`` (``':'``/invalid
     chars) or ``FileNotFoundError``."""
-    from agent.skill_utils import _NAMESPACE_RE
+    from agent.skill_utils import _NAMESPACE_RE, _SKILL_PROMPT_DESC_LIMIT_MAX, extract_skill_description, parse_frontmatter
     from hermes_cli.plugins_manifest import _portable_slug
     if ":" in name:
         raise ValueError(f"Skill name '{name}' must not contain ':' (the namespace is derived from the "
@@ -50,6 +52,13 @@ def register_skill(
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"SKILL.md not found at {path}")
+    if frontmatter is None:  # the documented (name, path) form: the offer gates come from the file
+        try:
+            frontmatter, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:  # any existing path registers, a directory included
+            frontmatter = {}
+    if not str(description or "").strip():  # full length; the prompt clips it to the configured width
+        description = extract_skill_description(dict(frontmatter or {}), limit=_SKILL_PROMPT_DESC_LIMIT_MAX)
     namespace = _portable_slug(self.manifest.name) if self.manifest.portable else self.manifest.name
     qualified = f"{namespace}:{name}"
     existing = self._manager._plugin_skills.get(qualified)

@@ -41,8 +41,6 @@ class OptionalSkillSource(SkillSource):
     OFFICIAL_REPO = "NousResearch/hermes-agent"
     OPTIONAL_SKILLS_PREFIX = "optional-skills"
 
-    _parse_frontmatter = staticmethod(_parse_frontmatter)
-
     def __init__(self, auth: Optional[GitHubAuth] = None):
         from hermes_constants import get_optional_skills_dir
 
@@ -402,9 +400,13 @@ class HermesIndexSource(SkillSource):
 
     @staticmethod
     def _to_meta(entry: dict) -> SkillMeta:
+        source, identifier = entry.get("source", "hermes-index"), entry.get("identifier", "")
+        if source == "clawhub" and identifier and "/" not in identifier:
+            # Only the full identifier installs from ClawHub; the row's bare slug is a short name.
+            identifier = f"clawhub/{identifier}"
         return SkillMeta(
             name=entry.get("name", ""), description=entry.get("description", ""),
-            source=entry.get("source", "hermes-index"), identifier=entry.get("identifier", ""),
+            source=source, identifier=identifier,
             trust_level=entry.get("trust_level", "community"), repo=entry.get("repo"), path=entry.get("path"),
             tags=entry.get("tags", []), extra=entry.get("extra", {}),
         )

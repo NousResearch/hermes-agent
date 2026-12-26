@@ -12,7 +12,7 @@ interface ApplyConnectionConfigAtomicallyOptions<TConfig, TRegistry> {
   previousConfig: TConfig
   previousRegistry: TRegistry
   writeConfig: (config: TConfig) => void
-  writeRegistry: (registry: TRegistry) => void
+  writeRegistry: (registry: TRegistry, base: TRegistry, onCommitted?: () => void) => void
 }
 
 /**
@@ -37,14 +37,22 @@ export async function applyConnectionConfigAtomically<TConfig, TRegistry>({
     await preflight()
   }
 
+  // The watcher may have advanced the store cache during preflight. Pass the
+  // snapshots defining this edit (and its inverse), not the latest cache.
+  let committed = false
+
   try {
     writeConfig(nextConfig)
-    writeRegistry(nextRegistry)
+    writeRegistry(nextRegistry, previousRegistry, () => { committed = true })
+    committed = true
     await apply()
   } catch (error) {
     try {
       writeConfig(previousConfig)
-      writeRegistry(previousRegistry)
+
+      if (committed) {
+        writeRegistry(previousRegistry, nextRegistry)
+      }
     } catch {
       // Preserve the original activation/write failure. Both storage writers
       // are atomic replacements, so a rollback failure cannot be repaired by

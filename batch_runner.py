@@ -29,12 +29,12 @@ import fire
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
-from agent.conversation_compression_checkpoint import checkpoint_required_from_config
-from agent.trajectory import redact_trajectory_value
+from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS
+from agent.trajectory import redact_trajectory_value
+from tools.deferral import BRIDGE_TOOL_NAMES
+from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
-from tools.registry import registry
-from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
 from toolset_distributions import (
     list_distributions,
     sample_toolsets_from_distribution,
@@ -43,21 +43,18 @@ from toolset_distributions import (
 
 logger = logging.getLogger(__name__)
 
+
 def _current_possible_tools() -> set[str]:
-    """Return every tool name valid for trajectories at merge time.
+    """Every tool name a trajectory may contain, read live.
 
-    Registry snapshots can become stale after CLI startup when plugins or MCP
-    servers register tools dynamically. Inline executors and Tool Search bridge
-    tools bypass the registry, so include those names explicitly as well.
+    Plugins and MCP servers register tools after import, and inline executors and the
+    Tool Search bridge never enter the registry.
     """
-    return (
-        set(registry.get_tool_to_toolset_map())
-        | set(INLINE_TOOL_EXECUTORS)
-        | set(BRIDGE_TOOL_NAMES)
-    )
+    return set(get_all_tool_names()) | set(INLINE_TOOL_EXECUTORS) | set(BRIDGE_TOOL_NAMES)
 
 
-# Backward-compatible snapshot for callers that inspect the initial tool catalog.
+# Import-time catalog: gives every trajectory a consistent tool_stats schema
+# (Arrow/Parquet for HF datasets).
 ALL_POSSIBLE_TOOLS = _current_possible_tools()
 
 DEFAULT_TOOL_STATS = {'count': 0, 'success': 0, 'failure': 0}
@@ -594,7 +591,7 @@ class BatchRunner:
 
         return completed_prompts
 
-    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[dict], list[int]]:
+    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[tuple[int, dict[str, Any]]], list[int]]:
         """Return ``([(index, entry)] not yet completed, [skipped indices])``."""
         filtered_dataset = []
         skipped_indices = []
@@ -935,7 +932,7 @@ def main(
         providers_order (str): Comma-separated list of OpenRouter providers to try in order (e.g. "anthropic,openai,google")
         provider_sort (str): Sort providers by "price", "throughput", or "latency" (OpenRouter only)
 
-        reasoning_effort (str): Reasoning effort: "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" (default: "medium")
+        reasoning_effort (str): Reasoning effort: "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent" (default: "medium")
         reasoning_disabled (bool): Completely disable reasoning/thinking tokens (default: False)
         prefill_messages_file (str): Path to JSON file containing prefill messages (list of {role, content} dicts)
         max_samples (int): Only process the first N samples from the dataset (optional, processes all if not set)
@@ -962,10 +959,10 @@ def main(
         python batch_runner.py --list_distributions
     """
     if list_distributions:
-        from toolset_distributions import print_distribution_info
+        from toolset_distributions import list_distributions as get_distributions, print_distribution_info
         print("📊 Available Toolset Distributions")
         print("=" * 70)
-        all_dists = list_distributions()
+        all_dists = get_distributions()
         for dist_name in sorted(all_dists.keys()):
             print_distribution_info(dist_name)
 
@@ -989,7 +986,7 @@ def main(
         reasoning_config = {"effort": "none"}
         print("🧠 Reasoning: DISABLED (effort=none)")
     elif reasoning_effort:
-        valid_efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        valid_efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
         if reasoning_effort not in valid_efforts:
             print(f"❌ Error: --reasoning_effort must be one of: {', '.join(valid_efforts)}")
             raise SystemExit(1)

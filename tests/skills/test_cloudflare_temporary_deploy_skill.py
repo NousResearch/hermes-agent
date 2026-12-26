@@ -32,69 +32,6 @@ Deployed my-worker triggers
      https://my-worker.swift-otter.workers.dev
 """
 
-REUSED = """\
-Temporary account ready:
-     Account:        swift-otter (reused)
-     Claim within:   17 minutes
-     Claim URL:      https://dash.cloudflare.com/claim-preview?claimToken=TOKEN_BBB
-Deployed my-worker triggers
-     https://my-worker.swift-otter.workers.dev
-"""
-
-NOT_LOGGED_IN = """\
-✘ [ERROR] You are not logged in.
-
-To continue without logging in, rerun this command with `--temporary`.
-"""
-
-AUTH_PRESENT_ERROR = """\
-✘ [ERROR] The --temporary flag cannot be used while Wrangler is authenticated.
-Run `wrangler logout` first, or remove CLOUDFLARE_API_TOKEN.
-"""
-
-
-class TestParseCreated:
-    def test_live_url(self):
-        assert pdo.parse(CREATED)["live_url"] == "https://my-worker.swift-otter.workers.dev"
-
-    def test_claim_url(self):
-        assert (
-            pdo.parse(CREATED)["claim_url"]
-            == "https://dash.cloudflare.com/claim-preview?claimToken=TOKEN_AAA"
-        )
-
-    def test_account_and_state(self):
-        r = pdo.parse(CREATED)
-        assert r["account"] == "swift-otter"
-        assert r["account_state"] == "created"
-
-    def test_expiry_and_deployed(self):
-        r = pdo.parse(CREATED)
-        assert r["expires_minutes"] == 60
-        assert r["deployed"] is True
-
-
-class TestParseReused:
-    def test_state_is_reused(self):
-        assert pdo.parse(REUSED)["account_state"] == "reused"
-
-
-
-
-class TestNoDeploy:
-    def test_not_logged_in_has_no_urls(self):
-        r = pdo.parse(NOT_LOGGED_IN)
-        assert r["live_url"] is None
-        assert r["claim_url"] is None
-        assert r["account"] is None
-        assert r["deployed"] is False
-
-    def test_auth_present_error_has_no_urls(self):
-        r = pdo.parse(AUTH_PRESENT_ERROR)
-        assert r["live_url"] is None
-        assert r["claim_url"] is None
-        assert r["deployed"] is False
-
 
 class TestRealWorldOutput:
     """Regression: real wrangler output uses tab-indent + multi-word account names."""

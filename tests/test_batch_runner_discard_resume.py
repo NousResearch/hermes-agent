@@ -19,26 +19,6 @@ from batch_runner import (
 
 
 # ─────────────────────────────────────────────────────────────────────
-# Worker: discard leaves a tombstone row
-# ─────────────────────────────────────────────────────────────────────
-
-
-def _discarded_result():
-    return {
-        "success": True,
-        "trajectory": [{"role": "assistant", "content": "x"}],
-        "reasoning_stats": {"has_any_reasoning": False},
-        "tool_stats": {},
-        "metadata": {},
-        "completed": True,
-        "api_calls": 1,
-        "toolsets_used": [],
-    }
-
-
-
-
-# ─────────────────────────────────────────────────────────────────────
 # Content scan: tombstones count as completed
 # ─────────────────────────────────────────────────────────────────────
 
@@ -214,9 +194,9 @@ def test_combine_batch_files_keeps_tool_search_bridge_tools(tmp_path):
 def test_combine_batch_files_keeps_tools_registered_after_import(tmp_path, monkeypatch):
     """Late plugin/MCP registrations must not be rejected by a stale module snapshot."""
     monkeypatch.setattr(
-        batch_runner.registry,
-        "get_tool_to_toolset_map",
-        lambda: {"late_registered_mcp_tool": "late_mcp"},
+        batch_runner,
+        "get_all_tool_names",
+        lambda: ["late_registered_mcp_tool"],
     )
     (tmp_path / "batch_1.jsonl").write_text(
         json.dumps({

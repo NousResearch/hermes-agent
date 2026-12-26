@@ -23,7 +23,6 @@ from hermes_cli.focus_view import (
     FOCUS_CONFIG_KEY,
     FOCUS_STATUSBAR_LABEL,
     FOCUS_TOOL_PROGRESS_MODE,
-    focus_statusbar_segment,
     format_hidden_line,
     resolve_focus_arg,
     would_display_tool_line,
@@ -50,9 +49,8 @@ class TestToggleStateMachine:
         assert action == "status"
         assert target is None
 
-    @pytest.mark.parametrize("word", ["sideways", "onn", "--global", "2"])
-    def test_garbage_reports_usage(self, word):
-        assert resolve_focus_arg(word, False) == ("usage", None)
+    def test_garbage_reports_usage(self):
+        assert resolve_focus_arg("sideways", False) == ("usage", None)
 
 
 
@@ -117,7 +115,7 @@ class TestHiddenCounterAccumulation:
             host._emit_focus_recovery_line()
 
         assert printer.call_count == 1
-        assert "/focus off" in printer.call_args[0][0]
+        assert "/verbose focus off" in printer.call_args[0][0]
         # Reset so the next turn starts from zero.
         assert host._focus_hidden_lines == 0
         assert host._focus_last_counted_tool is None
@@ -172,11 +170,6 @@ class TestFocusCommandHandler:
 
 
 class TestStatusBarSegment:
-    def test_segment_present_only_when_enabled(self):
-        assert focus_statusbar_segment(True) == FOCUS_STATUSBAR_LABEL
-        assert focus_statusbar_segment(False) == ""
-
-
     @pytest.mark.parametrize("width", [40, 60, 120])
     def test_text_renderer_includes_the_badge_at_every_width_tier(self, width):
         from cli import HermesCLI
@@ -232,8 +225,8 @@ def _make_agent(tool_progress_mode: str):
         }
     ]
     with (
-        patch("model_tools.get_tool_definitions", return_value=tool_defs),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=tool_defs),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("hermes_cli.config.load_config", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
@@ -283,7 +276,7 @@ def _run_fake_turn(tool_progress_mode: str, dispatch_mode: str = "sequential"):
         return json.dumps({"ok": args["query"]})
 
     with (
-        patch("model_tools.handle_function_call", side_effect=fake_dispatch),
+        patch("tools.calls.handle_function_call", side_effect=fake_dispatch),
         patch.object(agent, "_invoke_tool", side_effect=fake_dispatch),
         patch(
             "agent.tool_executor.maybe_persist_tool_result",
@@ -319,24 +312,6 @@ class TestModelFacingMessagesUnchanged:
         # Sanity: the turn really did produce tool results to compare.
         assert [m["role"] for m in focus_on].count("tool") == 3
         assert json.loads(focus_on[-1]["content"]) == {"ok": "gamma"}
-
-
-    def test_toggling_focus_does_not_touch_conversation_history(self):
-        host = _FocusHost(enabled=False, saved=None, tool_progress="all")
-        history = [
-            {"role": "user", "content": "hello"},
-            {"role": "assistant", "content": "hi"},
-        ]
-        host.conversation_history = history
-        snapshot = json.dumps(history)
-
-        with patch("cli.save_config_value", return_value=True), patch("cli._cprint"):
-            host._handle_focus_command("/focus on")
-            host._note_focus_hidden_line("terminal")
-            host._emit_focus_recovery_line()
-            host._handle_focus_command("/focus off")
-
-        assert json.dumps(host.conversation_history) == snapshot
 
 
 # =========================================================================

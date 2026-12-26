@@ -30,7 +30,7 @@ import fire
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn, TimeElapsedColumn, TimeRemainingColumn
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
-from agent.compression_marker import elide_middle
+from agent.compaction.compression_marker import elide_middle
 from agent.retry_utils import jittered_backoff
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli._startup_fast import project_root_str
@@ -67,7 +67,7 @@ def _effective_temperature_for_model(model: str, requested_temperature: Optional
     fixed_temperature = _fixed_temperature_for_model(model, base_url)
     if fixed_temperature is OMIT_TEMPERATURE:
         return None  # caller must omit temperature
-    return requested_temperature if fixed_temperature is None else fixed_temperature
+    return float(fixed_temperature) if isinstance(fixed_temperature, (int, float)) else requested_temperature
 
 
 def _load_jsonl(path: Path, on_error: Optional[Callable[[int, json.JSONDecodeError], None]] = None, start: int = 0) -> list[tuple[int, Any]]:

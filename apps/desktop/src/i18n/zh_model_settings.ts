@@ -58,6 +58,8 @@ export const zhModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: '聚合模型',
   moaAggregatorBilled: '执行模型 · 整个运行在此计费',
   moaReferenceHint: '默认每轮仅建议一次',
+  moaNotConnected: '未连接',
+  moaOpenProviders: '打开提供方',
   tasks: zhAuxTasks,
   subagents: {
     inherit: '继承主智能体配置',

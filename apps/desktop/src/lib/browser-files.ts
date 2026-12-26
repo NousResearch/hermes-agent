@@ -4,7 +4,14 @@ import type { HermesApiRequest } from '@/global'
 import { translateNow } from '@/i18n'
 import { requireBrowserConnection } from '@/lib/browser-connection'
 import { fetchBrowserImage } from '@/lib/browser-image-download'
-import { browserApi, type BrowserBootstrap, FILE_ENDPOINTS, fileEndpointUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  type BrowserBootstrap,
+  browserFetchBlob,
+  endpointUrl,
+  FILE_ENDPOINTS,
+  fileEndpointUrl
+} from '@/lib/browser-transport'
 import { clickDownloadLink, downloadBlob, downloadFilename } from '@/lib/download'
 import { notifyError } from '@/store/notifications'
 
@@ -16,6 +23,31 @@ function queryPath(route: string, values: Record<string, boolean | null | string
   }
 
   return `${route}?${query.toString()}`
+}
+
+/** Save a file an allow-listed gateway route serves from its own host (a backup archive). Those
+ *  routes take no file ticket: a cookie session follows a plain link, a token session must send
+ *  its header, so the body is fetched. */
+async function saveExplicitDownload(
+  bootstrap: BrowserBootstrap,
+  payload: { downloadPath?: string; suggestedName?: string },
+  profile: null | string
+): Promise<boolean> {
+  const path = String(payload.downloadPath)
+
+  if (!path.startsWith('/api/ops/backup/download?')) {
+    throw new Error('Unsupported gateway download route')
+  }
+
+  if (!bootstrap.token) {
+    clickDownloadLink(endpointUrl(path, bootstrap.basePath, profile).href, payload.suggestedName ?? '')
+
+    return true
+  }
+
+  downloadBlob(await browserFetchBlob(bootstrap, { path, profile }), payload.suggestedName || 'download')
+
+  return true
 }
 
 interface BrowserFilesOptions {
@@ -40,11 +72,12 @@ export function createBrowserFilesBridge({
   | 'readFileDataUrl'
   | 'readFileDataUrlForAttach'
   | 'readFileText'
+  | 'renamePath'
   | 'saveGatewayFile'
   | 'saveImageFromUrl'
 > {
-  const fsGet = <T>(route: string, path: string) =>
-    api<T>({ path: queryPath(`/api/fs/${route}`, { path }), profile: currentProfile() })
+  const fsGet = <T>(route: string, path: string, extra?: Record<string, string | undefined>) =>
+    api<T>({ path: queryPath(`/api/fs/${route}`, { ...extra, path }), profile: currentProfile() })
 
   const readDataUrl = async (path: string) => (await fsGet<{ dataUrl: string }>('read-data-url', path)).dataUrl
 
@@ -101,10 +134,29 @@ export function createBrowserFilesBridge({
       fsGet<Awaited<ReturnType<Window['hermesDesktop']['readDir']>>>('list', path),
     readFileDataUrl: readDataUrl,
     readFileDataUrlForAttach: readDataUrl,
-    readFileText: (path: string) =>
-      fsGet<Awaited<ReturnType<Window['hermesDesktop']['readFileText']>>>('read-text', path),
+    readFileText: (path: string, options?: { full?: boolean }) =>
+      fsGet<Awaited<ReturnType<Window['hermesDesktop']['readFileText']>>>(
+        'read-text',
+        path,
+        options?.full ? { full: '1' } : undefined
+      ),
+    renamePath: async (path: string, newName: string) => {
+      const result = await api<{ ok?: boolean; path?: string }>({
+        body: { name: newName, path },
+        method: 'POST',
+        path: '/api/fs/rename',
+        profile: currentProfile()
+      })
+
+      return { path: result?.path || path }
+    },
     saveGatewayFile: async payload => {
       const target = owner(payload.connectionId)
+
+      if (payload.downloadPath) {
+        return { saved: await saveExplicitDownload(target.bootstrap, payload, payload.profile ?? currentProfile()) }
+      }
+
       const query = { path: payload.path, profile: payload.profile ?? currentProfile(), session_id: payload.sessionId }
 
       // Validate before handing the transfer to the browser so missing or

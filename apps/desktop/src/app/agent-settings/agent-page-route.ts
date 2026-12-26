@@ -21,6 +21,8 @@ export type AgentPageRoute =
   /** An agent's connected apps live on the Connections page; the old Connected apps link redirects there. */
   | { kind: 'connections' }
   | { kind: 'instructions' }
+  /** What I know about you: the facts this agent saved about the user (USER.md). */
+  | { kind: 'about-you' }
   | { kind: 'collection'; collection: AgentCollection }
   | { kind: 'legacy'; section: AgentSettingsSection }
 
@@ -37,6 +39,8 @@ const CHOICE_TABS: Record<AgentChoiceSheet, string> = {
   name: 'agent:name',
   style: 'config:chat'
 }
+
+const ABOUT_YOU_TAB = 'agent:about-you'
 
 const COLLECTION_SECTIONS: Partial<Record<AgentSettingsSection, AgentCollection>> = {
   memory: 'memory',
@@ -66,6 +70,10 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
 
   if (tab === 'agent:apps') {
     return { kind: 'connections' }
+  }
+
+  if (tab === ABOUT_YOU_TAB) {
+    return { kind: 'about-you' }
   }
 
   if (tab === 'agent:name') {
@@ -145,6 +153,10 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
     case 'instructions':
       set('panel', 'settings')
       set('tab', 'agent:instructions')
+      break
+    case 'about-you':
+      set('panel', 'settings')
+      set('tab', ABOUT_YOU_TAB)
       break
     case 'collection': {
       const target = {

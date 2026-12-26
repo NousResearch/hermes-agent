@@ -123,6 +123,17 @@ def _is_blank(entry: Any) -> bool:
     return entry is None or entry == {} or (isinstance(entry, str) and not entry.strip())
 
 
+def _is_heuristic_entry(entry: dict[str, Any]) -> bool:
+    """Return True when *entry* is a declarative (unmaterialized) heuristic fallback rule."""
+    if entry.get("_is_heuristic") or entry.get("criteria_matched"):
+        return False
+    model = str(entry.get("model") or "").strip()
+    return (
+        bool(entry.get("criteria") or entry.get("heuristic") or entry.get("providers"))
+        or model.startswith(("auto:", "heuristic:", "criteria:"))
+    )
+
+
 def _fallback_candidates(key: str, raw: Any) -> list[tuple[str, Any]]:
     """Declared entries before normalization, each with its config location (``key[i]``): a lone
     dict is one entry, a list is many, and any other scalar is one (unusable) declared entry.
@@ -140,9 +151,13 @@ def _dropped_description(where: str, entry: Any) -> str | None:
     if not isinstance(entry, dict):
         kind = "a string" if isinstance(entry, str) else f"a {type(entry).__name__}"
         return f"{where}: {kind}, not a {{provider, model}} mapping"
-    missing = [
-        key for key in ("provider", "model") if not str(entry.get(key) or "").strip()
-    ]
+    if _is_heuristic_entry(entry):
+        return None
+    missing = []
+    if not str(entry.get("provider") or entry.get("model_provider") or "").strip():
+        missing.append("provider")
+    if not str(entry.get("model") or "").strip():
+        missing.append("model")
     if not missing:
         return None
     return f"{where}: missing {' and '.join(repr(key) for key in missing)}"
@@ -180,29 +195,212 @@ def _warn_dropped_once(dropped: list[str]) -> None:
     )
 
 
-def _iter_fallback_entries(key: str, raw: Any) -> list[dict[str, Any]]:
+def is_fallback_heuristics_enabled(
+    config: dict[str, Any] | None = None,
+    entry: dict[str, Any] | None = None,
+) -> bool:
+    """Check whether dynamic fallback heuristics are enabled.
+
+    By default, fallback heuristics are OFF (False) and must be explicitly switched on.
+    Users can enable heuristics via:
+    - Entry level: ``entry["heuristic_enabled"]`` or ``entry["enable_heuristic"]``
+    - Top level config: ``fallback_heuristics: true`` (or ``fallback_heuristics_enabled: true``)
+    - Agent section: ``agent.fallback_heuristics: true``
+    - Fallback section: ``fallback.heuristics: true``
+    """
+    if entry and isinstance(entry, dict):
+        if entry.get("heuristic_enabled") is True or entry.get("enable_heuristic") is True:
+            return True
+        if entry.get("heuristic_enabled") is False or entry.get("enable_heuristic") is False:
+            return False
+
+    if config is None:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            config = load_config_readonly() or {}
+        except (OSError, ValueError, TypeError, KeyError):
+            config = {}
+
+    if not isinstance(config, dict):
+        return False
+
+    for container, keys in (
+        (config, ("fallback_heuristics", "fallback_heuristics_enabled")),
+        (config.get("agent"), ("fallback_heuristics", "fallback_heuristics_enabled")),
+        (config.get("fallback"), ("heuristics", "heuristics_enabled")),
+    ):
+        if isinstance(container, dict):
+            for key in keys:
+                if key in container:
+                    return bool(container[key])
+    return False
+
+
+def _primary_route_from_config(config: dict[str, Any] | None) -> tuple[str, str]:
+    """Extract normalized ``(provider, model)`` for the active primary route from *config*."""
+    if not isinstance(config, dict):
+        return "", ""
+    model_cfg = config.get("model")
+    if not isinstance(model_cfg, dict):
+        return "", ""
+    prov = _normalize_provider_id(str(model_cfg.get("provider") or "").strip())
+    model = str(model_cfg.get("default") or model_cfg.get("model") or "").strip()
+    return prov, model
+
+
+def _expand_heuristic_entry(
+    entry: dict[str, Any],
+    provider: str,
+    model: str,
+    config: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Expand one declarative heuristic entry when enabled, or degrade safely when disabled."""
+    if not is_fallback_heuristics_enabled(config, entry):
+        logger.debug(
+            "Fallback heuristic on provider %s skipped because fallback heuristics are disabled by default. "
+            "Enable via 'fallback_heuristics: true' in config.yaml or 'hermes fallback heuristics on'.",
+            provider,
+        )
+        if model and not model.startswith(("auto:", "heuristic:", "criteria:")):
+            normalized = {**entry, "provider": provider, "model": model}
+            normalized.pop("criteria", None)
+            normalized.pop("heuristic", None)
+            base_url = _normalized_base_url(entry.get("base_url"))
+            if base_url:
+                normalized["base_url"] = base_url
+            return [normalized]
+        return []
+
+    resolve_input = dict(entry)
+    primary_provider, primary_model = _primary_route_from_config(config)
+    if primary_provider and not resolve_input.get("current_provider"):
+        crit_raw = resolve_input.get("criteria")
+        if not (isinstance(crit_raw, dict) and crit_raw.get("current_provider")):
+            resolve_input["current_provider"] = primary_provider
+    if primary_provider and primary_model and "_exclude_routes" not in resolve_input:
+        resolve_input["_exclude_routes"] = [(primary_provider, primary_model.lower())]
+
+    try:
+        from hermes_cli.fallback_heuristics import resolve_fallback_entry
+
+        resolved_entries = resolve_fallback_entry(resolve_input, config=config)
+    except Exception as exc:
+        logger.warning(
+            "Failed to resolve fallback criteria for provider %s: %s",
+            provider,
+            exc,
+            exc_info=True,
+        )
+        return []
+
+    out: list[dict[str, Any]] = []
+    for res in resolved_entries:
+        res_provider = str(res.get("provider") or "").strip()
+        res_model = str(res.get("model") or "").strip()
+        if not res_provider or not res_model:
+            continue
+        normalized = {**res, "provider": res_provider, "model": res_model}
+        base_url = _normalized_base_url(res.get("base_url"))
+        if base_url:
+            normalized["base_url"] = base_url
+        out.append(normalized)
+    return out
+
+
+def _iter_fallback_entries(
+    raw: Any,
+    config: dict[str, Any] | None = None,
+    *,
+    key: str = "fallback_providers",
+) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     dropped: list[str] = []
     for where, entry in _fallback_candidates(key, raw):
         if (description := _dropped_description(where, entry)) is not None:
             dropped.append(description)
             continue
-        provider = str(entry.get("provider") or "").strip()
+        provider = str(entry.get("provider") or entry.get("model_provider") or "").strip()
         model = str(entry.get("model") or "").strip()
+        has_criteria = _is_heuristic_entry(entry)
+        if not provider and has_criteria:
+            try:
+                from hermes_cli.fallback_heuristics import parse_fallback_criteria
+
+                provider = parse_fallback_criteria(entry).provider or "nous"
+            except (ValueError, TypeError, KeyError):
+                provider = "nous"
+            entry = {**entry, "provider": provider}
+        if not provider:
+            continue
+        if has_criteria:
+            entries.extend(_expand_heuristic_entry(entry, provider, model, config))
+            continue
+        if not model:
+            continue
         normalized = {**entry, "provider": provider, "model": model}
         base_url = _normalized_base_url(entry.get("base_url"))
         if base_url:
             normalized["base_url"] = base_url
         entries.append(normalized)
+
     if dropped:
         _warn_dropped_once(dropped)
-    return entries
+
+    seen: set[tuple[str, str, str]] = set()
+    deduped: list[dict[str, Any]] = []
+    for e in entries:
+        ident = _entry_identity(e)
+        if ident not in seen:
+            seen.add(ident)
+            deduped.append(e)
+    return deduped
+
+
+def get_stored_fallback_rules(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Return the raw, declarative fallback rules stored in config.
+
+    Preserves inactive heuristic rules, does not query catalogs or materialize candidates,
+    iterates over both ``fallback_providers`` and ``fallback_model``, dedupes by identity, skips
+    blank/unusable entries (reported separately by :func:`describe_dropped_fallback_entries`), and
+    marks legacy items with ``_from_fallback_model = True``. Always returns fresh dict copies.
+    """
+    if not isinstance(config, dict):
+        return []
+    import copy
+
+    rules: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    for key, is_legacy in (("fallback_providers", False), ("fallback_model", True)):
+        for where, entry in _fallback_candidates(key, config.get(key)):
+            if _dropped_description(where, entry) is not None:
+                continue
+            ident = _entry_identity(entry)
+            if ident in seen:
+                continue
+            seen.add(ident)
+            e_copy = copy.deepcopy(entry)
+            if is_legacy:
+                e_copy["_from_fallback_model"] = True
+            rules.append(e_copy)
+    return rules
 
 
 def _entry_identity(entry: dict[str, Any]) -> tuple[str, str, str]:
+    heur_tag = ""
+    if not entry.get("model") and (
+        entry.get("heuristic") or entry.get("criteria") or entry.get("providers")
+    ):
+        heur_tag = (
+            f"__rule__:{entry.get('providers') or ''}|"
+            f"{entry.get('heuristic') or entry.get('criteria') or ''}"
+        ).strip().lower()
     return (
-        _normalize_provider_id(str(entry.get("provider") or "").strip()),
-        str(entry.get("model") or "").strip().lower(),
+        _normalize_provider_id(
+            str(entry.get("provider") or entry.get("model_provider") or "").strip()
+        ),
+        str(entry.get("model") or "").strip().lower() or heur_tag,
         _normalized_base_url(entry.get("base_url")).lower(),
     )
 
@@ -219,7 +417,7 @@ def get_fallback_chain(config: dict[str, Any] | None) -> list[dict[str, Any]]:
     chain: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
     for key in ("fallback_providers", "fallback_model"):
-        for entry in _iter_fallback_entries(key, config.get(key)):
+        for entry in _iter_fallback_entries(config.get(key), config=config, key=key):
             identity = _entry_identity(entry)
             if identity not in seen:
                 seen.add(identity)
@@ -262,7 +460,12 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
 
 
 def scoped_fallback_chain(
-    inherited: list[dict[str, Any]] | None, declared: Any, *, pinned: bool, owner: str,
+    inherited: list[dict[str, Any]] | None,
+    declared: Any,
+    *,
+    pinned: bool,
+    owner: str,
+    config: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Fallback chain for a route owner that can pin its own primary (delegated child, cron job).
 
@@ -278,7 +481,16 @@ def scoped_fallback_chain(
         return default
     if declared == []:
         return None
-    normalized = get_fallback_chain({"fallback_providers": declared})
+    if config is None:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            config = load_config_readonly() or {}
+        except Exception as exc:
+            logger.debug("Failed to load config for scoped_fallback_chain: %s", exc, exc_info=True)
+            config = {}
+    synth_cfg = {**config, "fallback_providers": declared}
+    normalized = get_fallback_chain(synth_cfg)
     if not normalized:
         logger.warning("%s fallback_providers has no usable routes; using the %s default",
                        owner, "pinned" if pinned else "inherited")

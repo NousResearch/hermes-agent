@@ -16,6 +16,7 @@ import threading
 
 import pytest
 from fastapi import FastAPI, WebSocket
+from uvicorn.protocols.websockets import auto as uvicorn_auto
 from websockets.asyncio.client import connect
 
 from hermes_cli.web_server_lifecycle import build_listener_server
@@ -124,9 +125,30 @@ async def _listener(endpoint, *, compressed):
         await serving
 
 
+def _without_disconnected_flag(base):
+    """*base* as uvicorn 0.50 to 0.52 shipped it: outside uvicorn's own code there is no ``disconnected``."""
+    class NoDisconnectedFlag(base):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.__dict__.pop("disconnected", None)
+
+        async def send(self, message):
+            self.disconnected = self.transport.is_closing()
+            try:
+                await super().send(message)
+            finally:
+                del self.disconnected
+
+    return NoDisconnectedFlag
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("flag", [True, False], ids=["current-uvicorn", "no-disconnected-flag"])
 @pytest.mark.parametrize("compressed", [False, True])
-async def test_a_real_client_gets_ordinary_text_frames_in_order(compressed):
+async def test_a_real_client_gets_ordinary_text_frames_in_order(compressed, flag, monkeypatch):
+    if not flag:
+        monkeypatch.setattr(uvicorn_auto, "AutoWebSocketsProtocol",
+                            _without_disconnected_flag(uvicorn_auto.AutoWebSocketsProtocol))
     long = _reply({"content": "café 🚀 " * 200}, 600)
 
     async def endpoint(ws: WebSocket):

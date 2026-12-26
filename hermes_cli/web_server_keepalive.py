@@ -396,7 +396,6 @@ def _make_listener_send_protocol(base: type) -> type:
     second, a cancelled sender leaves its compressing message to finish. Control frames are never
     compressed: pings and pongs go out meanwhile."""
     from uvicorn.protocols.utils import ClientDisconnected
-    from websockets.exceptions import InvalidState
     from websockets.frames import Frame
     from websockets.protocol import State
 
@@ -429,13 +428,16 @@ def _make_listener_send_protocol(base: type) -> type:
             writing.add_done_callback(lambda _done: self._send_order.release())
             await asyncio.shield(writing)
 
-        async def _send_compressed(self, opcode: Any, data: bytes) -> None:
-            if self.disconnected or self.conn.state is not State.OPEN:
+        def _require_open(self) -> None:
+            # Not uvicorn's own ``disconnected`` flag: 0.50 to 0.52 have this transport without it.
+            if self.transport.is_closing() or self.conn.state is not State.OPEN:
                 raise ClientDisconnected()
+
+        async def _send_compressed(self, opcode: Any, data: bytes) -> None:
+            self._require_open()
             wire = await self.loop.run_in_executor(
                 _deflate_pool, lambda: Frame(opcode, data).serialize(mask=False, extensions=self.conn.extensions))
-            if self.disconnected or self.conn.state is not State.OPEN:  # it closed while we compressed
-                raise ClientDisconnected()
+            self._require_open()  # it can close while we compress
             self.transport.write(wire)
 
         async def _send_now(self, message: Any) -> None:
@@ -444,12 +446,8 @@ def _make_listener_send_protocol(base: type) -> type:
                 await super().send(message)
                 return
             await self.writable.wait()
-            if self.disconnected:
-                raise ClientDisconnected()
-            try:
-                self.conn.send_text(data)
-            except InvalidState:
-                raise ClientDisconnected() from None
+            self._require_open()
+            self.conn.send_text(data)
             self.transport.write(b"".join(self.conn.data_to_send()))
 
     return ListenerSendProtocol

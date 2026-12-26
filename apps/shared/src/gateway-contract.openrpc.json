@@ -21997,6 +21997,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "live_work_events": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Live Work Events"
           }
         },
         "required": [
@@ -26000,6 +26012,34 @@
         ],
         "title": "LiveSessionStatus",
         "type": "string"
+      },
+      "LiveWorkChangedPayload": {
+        "additionalProperties": true,
+        "description": "``gateway/live_work_changes.live_work_payload``. ``roster``: the live ``session.list`` moved.\n``session_ids``: the sessions whose ``subagent.list`` / ``process.list`` moved; absent means any may have.",
+        "properties": {
+          "roster": {
+            "default": false,
+            "title": "Roster",
+            "type": "boolean"
+          },
+          "session_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Ids"
+          }
+        },
+        "title": "LiveWorkChangedPayload",
+        "type": "object"
       },
       "LlmOneshotParams": {
         "additionalProperties": false,
@@ -58662,6 +58702,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/GroupsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "live_work.changed",
+      "summary": "Subagents, background processes or running turns moved; re-read the named sessions' lists.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/LiveWorkChangedPayload"
           }
         }
       ]

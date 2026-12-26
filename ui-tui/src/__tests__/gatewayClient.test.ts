@@ -351,6 +351,28 @@ describe('GatewayClient websocket attach mode', () => {
     } finally { gw.kill(); vi.useRealTimers() }
   })
 
+  it.each([true, undefined])('passes live_work_events=%s from the owner ready frame to its own', async live_work_events => {
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    const gw = new GatewayClient(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
+    const ready: any[] = []
+    gw.on('event', event => event.type === 'gateway.ready' && ready.push(event.payload))
+
+    try {
+      gw.start(); gw.drain()
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+      const socket = FakeWebSocket.instances[0]!
+      socket.open()
+      socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready',
+        payload: { session_authority: true, live_work_events } } }))
+      const describe = () => socket.sent.map(text => JSON.parse(text)).find(frame => frame.method === 'runtime.describe')
+      await vi.waitFor(() => expect(describe()).toBeTruthy())
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: describe().id,
+        result: { session_create: { sources: ['tui'], parameters: ['source', 'request_id'] } } }))
+      await vi.waitFor(() => expect(ready).toHaveLength(1))
+      expect(ready[0].live_work_events).toBe(live_work_events === true)
+    } finally { gw.kill() }
+  })
+
   it('treats a failed runtime.describe as a transport failure: redial, re-describe, then ready (B2-21)', async () => {
     vi.useFakeTimers()
     delete process.env.HERMES_TUI_GATEWAY_URL
@@ -544,13 +566,13 @@ describe('GatewayClient websocket attach mode', () => {
 
     socket.open()
     socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready',
-      payload: { skin: { name: 'mono' }, session_authority: true } } }))
+      payload: { skin: { name: 'mono' }, session_authority: true, live_work_events: true } } }))
     await vi.waitFor(() => expect(frames().some(frame => frame.method === 'runtime.describe')).toBe(true))
     expect(events.some(event => event.type === 'gateway.ready')).toBe(false)
     socket.message(JSON.stringify({ jsonrpc: '2.0', id: frames().find(f => f.method === 'runtime.describe')!.id,
       result: { session_create: { sources: ['tui'], parameters: ['source', 'request_id', 'model'] } } }))
     await vi.waitFor(() => expect(events.filter(event => event.type === 'gateway.ready')).toHaveLength(1))
-    expect(events.find(event => event.type === 'gateway.ready').payload.skin).toEqual({ name: 'mono' })
+    expect(events.find(event => event.type === 'gateway.ready').payload).toEqual({ skin: { name: 'mono' }, live_work_events: true })
     expect(gw.isCanonical).toBe(true)
 
     const created = gw.request<{ session_id: string }>('session.create', { cols: 80, model: 'm' })

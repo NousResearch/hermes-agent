@@ -6679,6 +6679,7 @@ export interface GatewayReadyPayload {
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
   resumed_handshake?: boolean | null
+  live_work_events?: boolean | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -7139,6 +7140,12 @@ export interface PetHatchProgressPayload {
   state?: string | null
   done?: string | null
   total?: string | null
+  [key: string]: unknown
+}
+/** ``gateway/live_work_changes.live_work_payload``. ``roster``: the live ``session.list`` moved. ``session_ids``: the sessions whose ``subagent.list`` / ``process.list`` moved; absent means any may have. */
+export interface LiveWorkChangedPayload {
+  roster?: boolean
+  session_ids?: string[] | null
   [key: string]: unknown
 }
 /** ``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects. */
@@ -8302,6 +8309,8 @@ export interface BackendGatewayEventMap {
   'gateway.ready': GatewayReadyPayload
   /** A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state. */
   'groups.changed': GroupsChangedPayload
+  /** Subagents, background processes or running turns moved; re-read the named sessions' lists. */
+  'live_work.changed': LiveWorkChangedPayload
   /** The turn ended: final text, usage and outcome. */
   'message.complete': MessageCompletePayload
   /** One streamed chunk of the assistant reply (null text: segment boundary). */
@@ -8452,6 +8461,7 @@ export const GATEWAY_EVENT_TYPES = [
   'free_tier.challenge',
   'gateway.ready',
   'groups.changed',
+  'live_work.changed',
   'message.complete',
   'message.delta',
   'message.interim',

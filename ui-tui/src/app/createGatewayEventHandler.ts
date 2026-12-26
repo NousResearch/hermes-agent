@@ -1113,7 +1113,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
   const keepTerminalElseRunning = (s: SubagentProgress['status']) => (isTerminalStatus(s) ? s : 'running')
 
-  const handleReady = (skin?: GatewaySkin) => {
+  const handleReady = (skin?: GatewaySkin, liveWorkEvents?: boolean | null) => {
+    patchUiState({ liveWorkEvents: liveWorkEvents === true })
+
     if (skin) {
       applySkin(skin)
     }
@@ -1366,7 +1368,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         return
 
       case 'gateway.ready':
-        handleReady(ev.payload?.skin)
+        handleReady(ev.payload?.skin, ev.payload?.live_work_events)
 
         return
 

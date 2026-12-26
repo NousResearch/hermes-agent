@@ -83,6 +83,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: This backend broadcasts ``live_work.changed``, so a client need not poll ``subagent.list``,
+    #: ``process.list`` and the live ``session.list``. Absent on an older gateway: keep polling.
+    live_work_events: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -976,6 +979,16 @@ class ProjectsChangedPayload(OpenPayload):
     broadcast_id: str | None = None
 
 
+class LiveWorkChangedPayload(OpenPayload):
+    """``gateway/live_work_changes.live_work_payload``. ``roster``: the live ``session.list`` moved.
+    ``session_ids``: the sessions whose ``subagent.list`` / ``process.list`` moved; absent means any may have."""
+
+    roster: bool = False
+    session_ids: list[str] | None = None
+
+
+event("live_work.changed", LiveWorkChangedPayload,
+      doc="Subagents, background processes or running turns moved; re-read the named sessions' lists.")
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
 event("sessions.changed", SessionsChangedPayload,
       doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
@@ -1011,6 +1024,7 @@ event("provider.auth.changed", ProviderAuthChangedPayload,
 __all__ = [
     "BillingBlock", "BillingStepUpVerificationPayload", "BrowserProgressPayload", "ChangeSignalPayload", "ErrorPayload",
     "ErrorSurface", "FreeTierChallengePayload", "GatewayReadyPayload", "GroupsChangedPayload",
+    "LiveWorkChangedPayload",
     "MessageCompletePayload", "MessageInterimPayload", "MessageReaction", "MessageReactionPayload", "MoaAggregatingPayload",
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",

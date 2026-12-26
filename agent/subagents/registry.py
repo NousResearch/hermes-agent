@@ -303,6 +303,19 @@ def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
     parent may steer/stop its own children and grandchildren, never a sibling tree owned by another conversation."""
     return parent_agent is not None and any(a is parent_agent for a in ancestors(child_agent))
 
+def work_rows() -> list[tuple[str, tuple]]:
+    """``(owner session id, state)`` pairs, the state changing whenever the ``subagent.list`` row does. A
+    worker is also filed under its orchestrators' owners: they alone link it once the root agent is rebuilt."""
+    with _active_subagents_lock:
+        records = list(_active_subagents.values())
+    rows = []
+    for r in records:
+        above = [r, *(o for o in records if _is_descendant_of(r.get("agent"), o.get("agent")))]
+        owners = {str(o.get("owner_agent_session_id") or "") for o in above} | ancestor_session_ids(r.get("agent"))
+        state = tuple(r.get(k) for k in ("subagent_id", "status", "tool_count", "last_tool", "accepting_steer"))
+        rows += [(owner, state) for owner in sorted(owners - {""})]
+    return rows
+
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.
 _CONTROL_ACTIONS = frozenset({"list", "steer", "stop"})

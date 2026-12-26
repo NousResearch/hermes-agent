@@ -448,8 +448,11 @@
   border-bottom-color: transparent;
 }
 
+/* Attribute toggled imperatively on the dock by composer-surface onFocus/onBlur instead of
+   `:has([data-portal-composer] [data-slot='composer-surface']:focus-within)` on the dock
+   ancestor, avoiding `:has()` invalidations across the composer on edits and focus moves. */
 :root[data-shell='portal']
-  [data-redesigned-composer]:has([data-portal-composer] [data-slot='composer-surface']:focus-within)
+  [data-redesigned-composer][data-surface-focused]
   [data-slot='composer-status-stack']
   > div {
   border-color: var(--portal-stroke-field);

@@ -20,8 +20,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from itertools import chain, repeat
+from typing import Any, NamedTuple, Optional
 
+from agent.frozen_value import freeze_or_unique
 from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -44,29 +46,61 @@ def message_fingerprint(msg: Any) -> Optional[str]:
     return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
-def _priced_prefix_fingerprint(messages: list[dict[str, Any]], base_count: int) -> Optional[str]:
+class PricedPrefix(NamedTuple):
+    """A digested prefix beside the exact immutable values it was taken of, one entry per message."""
+
+    digest: str
+    fps: tuple[Optional[str], ...]
+    rows: tuple[Any, ...]
+
+
+class UsageAnchor(dict):
+    """The anchor mapping, carrying the :class:`PricedPrefix` it was captured from or last matched, so that
+    checking it again digests only messages whose values differ. A copy or pickle is a plain dict: the
+    transcript never travels with the anchor."""
+
+    __slots__ = ("priced",)
+
+    def __init__(self, anchor: dict[str, Any], priced: Optional[PricedPrefix] = None) -> None:
+        super().__init__(anchor)
+        self.priced = priced
+
+    def __reduce_ex__(self, _protocol: Any) -> tuple[Any, ...]:
+        return dict, (dict(self),)
+
+
+def _price_prefix(messages: list[dict[str, Any]], base_count: int,
+                  known: Optional[PricedPrefix] = None) -> Optional[PricedPrefix]:
     """Stable digest of the whole provider-priced prefix.
 
     The last priced message fingerprint proves only that one row survived at
     ``base_count - 1``. A compaction can preserve that row while rewriting the
     earlier prefix, so the anchor must also bind to the full priced prefix it
-    represents.
+    represents. ``known`` lends its fingerprint to each message that still holds the same values.
     """
     if base_count <= 0 or len(messages) < base_count:
         return None
-    fps = []
-    for msg in messages[:base_count]:
-        fp = message_fingerprint(msg)
-        if not fp:
-            return None
-        role = msg.get("role") if isinstance(msg, dict) else None
-        fps.append((role, fp))
-    raw = json.dumps(fps, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
+    prefix = messages[:base_count]
+    if not all(isinstance(msg, dict) for msg in prefix):
+        return None
+    rows = tuple([freeze_or_unique([msg.get(k) for k in _FINGERPRINT_KEYS]) for msg in prefix])
+    if known is not None and rows == known.rows:
+        return known
+    before = zip(known.rows, known.fps) if known is not None else ()
+    fps = tuple([old_fp if row == old_row else message_fingerprint(msg)
+                 for msg, row, (old_row, old_fp) in zip(prefix, rows, chain(before, repeat((None, None))))])
+    raw = json.dumps([(msg.get("role"), fp) for msg, fp in zip(prefix, fps)], separators=(",", ":"), ensure_ascii=True)
+    return PricedPrefix(hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest(), fps, rows)
 
 
-def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    """Build a usage anchor from provider-reported usage, or None when usage is unusable."""
+def _priced(anchor: Any) -> Optional[PricedPrefix]:
+    return anchor.priced if isinstance(anchor, UsageAnchor) else None
+
+
+def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: list[dict[str, Any]],
+                         *, previous: Any = None) -> Optional[dict[str, Any]]:
+    """Build a usage anchor from provider-reported usage, or None when usage is unusable. ``previous`` is an
+    anchor of the same transcript, whose digests are reused where its messages are unchanged."""
     try:
         pt = int(prompt_tokens or 0)
         ct = int(completion_tokens or 0)
@@ -75,14 +109,15 @@ def capture_usage_anchor(prompt_tokens: Any, completion_tokens: Any, messages: l
     if pt <= 0 or not isinstance(messages, list) or not messages:
         return None  # some endpoints omit usage — caller keeps its anchor
     last = messages[-1]
-    return {
+    priced = _price_prefix(messages, len(messages), _priced(previous))
+    return UsageAnchor({
         "prompt_tokens": pt,
         "completion_tokens": max(0, ct),
         "base_count": len(messages),
         "base_last_role": last.get("role") if isinstance(last, dict) else None,
-        "base_last_fp": message_fingerprint(last),
-        "base_prefix_fp": _priced_prefix_fingerprint(messages, len(messages)),
-    }
+        "base_last_fp": priced.fps[-1] if priced is not None else message_fingerprint(last),
+        "base_prefix_fp": priced.digest if priced is not None else None,
+    }, priced)
 
 
 def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> bool:
@@ -99,11 +134,14 @@ def _anchor_matches(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> b
     if not isinstance(fp, str) or not fp or message_fingerprint(base_msg) != fp:
         return False
     prefix_fp = anchor.get("base_prefix_fp")
-    return (
-        isinstance(prefix_fp, str)
-        and bool(prefix_fp)
-        and _priced_prefix_fingerprint(messages, base_count) == prefix_fp
-    )
+    if not isinstance(prefix_fp, str) or not prefix_fp:
+        return False
+    priced = _price_prefix(messages, base_count, _priced(anchor))
+    if priced is None or priced.digest != prefix_fp:
+        return False
+    if isinstance(anchor, UsageAnchor):
+        anchor.priced = priced
+    return True
 
 
 def unpriced_delta(messages: list[dict[str, Any]], anchor: dict[str, Any]) -> list[dict[str, Any]]:
@@ -148,19 +186,20 @@ def repriced_usage_anchor(anchor: Any, before: list[dict[str, Any]], after: list
     last = after[base - 1]
     if credit < 0 or prompt_tokens <= 0 or not isinstance(last, dict):
         return None
-    fp, prefix_fp = message_fingerprint(last), _priced_prefix_fingerprint(after, base)
-    if not fp or not prefix_fp:
+    priced = _price_prefix(after, base)
+    if priced is None or not priced.fps[-1]:
         return None
     return {**anchor, "prompt_tokens": prompt_tokens, "base_last_role": last.get("role"),
-            "base_last_fp": fp, "base_prefix_fp": prefix_fp}
+            "base_last_fp": priced.fps[-1], "base_prefix_fp": priced.digest}
 
 
 def anchored_reading(messages: list[dict[str, Any]], anchor: Any, *, charge_stale_thinking: bool = True) -> Optional[tuple[int, str]]:
     """``(tokens, context_source)`` from *anchor* while it still prices *messages*, else None: exact
     (``provider_usage``) at its own position, ``provider_usage_plus_estimate`` once messages followed."""
-    anchor = _serialize(anchor)
-    if not anchor:
+    serialized = _serialize(anchor)
+    if not serialized:
         return None
+    anchor = UsageAnchor(serialized, _priced(anchor))
     used = anchored_context_tokens(messages, anchor, charge_stale_thinking=charge_stale_thinking)
     if used is None:
         return None
@@ -233,8 +272,11 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, readin
 
 
 def set_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, turn_base: bool = False, reading: bool = True) -> None:
-    """Install ``anchor`` on the agent (``None`` clears) and mirror it to the session row."""
+    """Install ``anchor`` on the agent and mirror it to the session row. ``None`` clears it, together with
+    everything else that would keep a rewritten transcript's text and media in memory."""
     agent._usage_anchor = anchor
+    if anchor is None:
+        agent._current_response_anchor = agent._media_digests = None
     if turn_base or anchor is None:
         agent._turn_base_usage_anchor = anchor
     persist_usage_anchor(agent, anchor, reading=reading)
@@ -248,7 +290,8 @@ def release_discarded_reply(agent: Any, messages: list[dict[str, Any]]) -> None:
     if anchor.get("base_count") != len(messages) or not _anchor_matches(messages, anchor):
         return
     turn_base = getattr(agent, "_turn_base_usage_anchor", None) is anchor
-    set_usage_anchor(agent, {**anchor, "completion_tokens": 0, "prompt_only": True}, turn_base=turn_base)
+    released = UsageAnchor({**anchor, "completion_tokens": 0, "prompt_only": True}, _priced(anchor))
+    set_usage_anchor(agent, released, turn_base=turn_base)
 
 
 def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[str, Any]]]) -> None:
@@ -270,6 +313,7 @@ def restore_usage_anchor(agent: Any, conversation_history: Optional[list[dict[st
         return
     if anchor is None:
         return
+    anchor = UsageAnchor(anchor)
     if _anchor_matches(conversation_history, anchor):
         agent._usage_anchor = anchor
     else:

@@ -58,6 +58,22 @@ _CHAIN_STEP_SQL = f"""
 _CHAIN_STEP_SQL_WITHOUT_CREATED = _CHAIN_STEP_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
 
 
+def _chain_steps_sql(step_sql: str) -> str:
+    """Every ``(parent, id)`` step the walks from a JSON list of ids take. UNION drops a step taken before, so walks
+    that meet share the rest and a cycle ends."""
+    return f"""
+        WITH RECURSIVE walk(parent, id) AS (
+            SELECT NULL, value FROM json_each(?)
+            UNION
+            SELECT walk.id, ({step_sql.replace("parent.id = ?", "parent.id = walk.id")}) FROM walk WHERE walk.id IS NOT NULL
+        )
+        SELECT parent, id FROM walk WHERE parent IS NOT NULL AND id IS NOT NULL"""
+
+
+_CHAIN_STEPS_SQL = _chain_steps_sql(_CHAIN_STEP_SQL)
+_CHAIN_STEPS_SQL_WITHOUT_CREATED = _chain_steps_sql(_CHAIN_STEP_SQL_WITHOUT_CREATED)
+
+
 def _cooldown_row(exists: bool, cooldown_until, error) -> dict[str, Any]:
     return {"session_exists": exists,
             "cooldown_until": float(cooldown_until) if cooldown_until is not None else None, "error": error}
@@ -720,8 +736,8 @@ def get_compression_chain(holder: ReadHolder, session_id: str) -> list[str]:
     stale closed siblings such as ``ws_orphan_reap``."""
     sql = [_CHAIN_STEP_SQL]  # an old store's first "no such column" switches the rest of the walk
 
-    def step(current: str):
-        with holder._read_ctx() as conn:
+    with holder._read_ctx() as conn:
+        def step(current: str):
             try:
                 return conn.execute(sql[0], (current,)).fetchone()
             except sqlite3.OperationalError as exc:
@@ -729,7 +745,23 @@ def get_compression_chain(holder: ReadHolder, session_id: str) -> list[str]:
                     raise
                 sql[0] = _CHAIN_STEP_SQL_WITHOUT_CREATED
                 return conn.execute(sql[0], (current,)).fetchone()
-    return _walk_compression_chain(session_id, step)
+        return _walk_compression_chain(session_id, step)
+
+
+def get_compression_chains(holder: ReadHolder, session_ids: Collection[str]) -> dict[str, list[str]]:
+    """``get_compression_chain`` of each of *session_ids*, in one query."""
+    if not session_ids:
+        return {}
+    ids = (json.dumps(list(session_ids)),)
+    with holder._read_ctx() as conn:
+        try:
+            steps = conn.execute(_CHAIN_STEPS_SQL, ids).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "created_source" not in str(exc):
+                raise
+            steps = conn.execute(_CHAIN_STEPS_SQL_WITHOUT_CREATED, ids).fetchall()
+    step_from = {row["parent"]: row for row in steps}
+    return {session_id: _walk_compression_chain(session_id, step_from.get) for session_id in session_ids}
 
 
 def get_compression_tip(holder: ReadHolder, session_id: str) -> Optional[str]:

@@ -676,7 +676,6 @@ class TestWireInvariant:
         make_agent, handler, db, sid = wire_env
         agent1 = make_agent()
         agent1.compression_enabled = True
-        agent1.compression_in_place = True
         agent1._compression_feasibility_checked = True
 
         task = "solve the big task"
@@ -1086,13 +1085,11 @@ class TestSessionRowExistsBeforePreflightCompaction:
     """Moving the crash persist after prefetch/pre_llm_call (one write with
     the final sidecar) must NOT delay session-row creation: with PRAGMA
     foreign_keys=ON, in-place ``archive_and_compact`` inserts message rows
-    referencing ``sessions(id)`` and rotation creates a child whose
-    ``parent_session_id`` points at the current row — both run during
-    preflight compression, which a fresh oversized first turn reaches
+    referencing ``sessions(id)`` during preflight compression, which a fresh oversized first turn reaches
     before the delayed persist. Drives the real ``compress_context`` path
     against a real, empty store."""
 
-    def _make_agent(self, db, sid, *, in_place, current_user_content="hello"):
+    def _make_agent(self, db, sid, *, current_user_content="hello"):
         from run_agent import AIAgent
 
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
@@ -1111,7 +1108,6 @@ class TestSessionRowExistsBeforePreflightCompaction:
         assert not agent._session_db_created
         agent._cached_system_prompt = "SYSTEM"
         agent.compression_enabled = True
-        agent.compression_in_place = in_place
         agent._compression_feasibility_checked = True
 
         calls = {"n": 0}
@@ -1129,7 +1125,7 @@ class TestSessionRowExistsBeforePreflightCompaction:
         def _compress(_messages, **_kwargs):
             # The ordering invariant under test: the row must already exist
             # when compression starts — the DB writes right after this call
-            # (archive_and_compact / child create_session) reference it.
+            # (archive_and_compact) reference it.
             seen["row_at_compress"] = session_row(db, sid)
             # Like the built-in compressor, the surviving current-turn row keeps its message_uid.
             compacted[-1]["message_uid"] = _messages[-1]["message_uid"]
@@ -1165,7 +1161,7 @@ class TestSessionRowExistsBeforePreflightCompaction:
         db = open_persistence(profile_scope(home=tmp_path))
         sid = "sess-fresh-inplace"
         try:
-            agent, seen = self._make_agent(db, sid, in_place=True)
+            agent, seen = self._make_agent(db, sid)
             with patch("hermes_cli.plugins.invoke_hook", return_value=[]):
                 ctx = _build(agent, conversation_history=self._oversized_history())
 
@@ -1173,7 +1169,7 @@ class TestSessionRowExistsBeforePreflightCompaction:
             # FK on messages.session_id rejects the compacted rows and the
             # compaction write is silently lost.
             assert seen["row_at_compress"] is not None
-            assert agent.session_id == sid  # no rotation
+            assert agent.session_id == sid
             assert agent._last_compaction_in_place is True
             contents = [m["content"] for m in transcript_rows(db, sid)]
             assert "[CONTEXT COMPACTION] summary" in contents
@@ -1192,7 +1188,7 @@ class TestSessionRowExistsBeforePreflightCompaction:
         image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
         turn = [{"type": "text", "text": "what is this"}, image]
         try:
-            agent, _seen = self._make_agent(db, sid, in_place=True, current_user_content=list(turn))
+            agent, _seen = self._make_agent(db, sid, current_user_content=list(turn))
             with patch("hermes_cli.plugins.invoke_hook", return_value=[{"context": "PLUGIN-CTX"}]):
                 ctx = _build(
                     agent, user_message=list(turn), conversation_history=self._oversized_history(),
@@ -1205,30 +1201,6 @@ class TestSessionRowExistsBeforePreflightCompaction:
             reloaded = [m for m in conversation(db, sid) if m["role"] == "user"]
             assert reloaded[-1]["content"] == live
             assert reloaded[-1]["display_metadata"][TYPED_ASK] == "what is this"  # backfilled with the part
-        finally:
-            db.close()
-
-    def test_rotation_first_turn_compaction_creates_child(self, tmp_path):
-        db = open_persistence(profile_scope(home=tmp_path))
-        sid = "sess-fresh-rot"
-        try:
-            agent, seen = self._make_agent(db, sid, in_place=False)
-            with patch("hermes_cli.plugins.invoke_hook", return_value=[]):
-                _build(agent, conversation_history=self._oversized_history())
-
-            # The parent row existed before compression started — the child
-            # INSERT's parent_session_id FK needs it; without it
-            # create_session raises and the orphan-avoidance path rolls the
-            # id back, so the rotation never happens.
-            assert seen["row_at_compress"] is not None
-            child = agent.session_id
-            assert child != sid
-            child_row = session_row(db, child)
-            assert child_row is not None
-            assert child_row["parent_session_id"] == sid
-            parent_row = session_row(db, sid)
-            assert parent_row is not None
-            assert parent_row["end_reason"] == "compression"
         finally:
             db.close()
 

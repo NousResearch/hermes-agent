@@ -43,16 +43,22 @@ def _persist_branch(db, new_key: str, parent_key: str, title: str, history: list
             # path can retry cleanly on first submit.
             # Copy the whole parent history in bounded-chunk transactions — a branch seed can be hundreds of
             # rows, and per-row transactions were the write-amplification pattern removed in #23254.
+            from session_rules.recovery import without_projected_orphans
+            durable = without_projected_orphans(history)
             rows = [{"role": msg.get("role", "user"), "content": msg.get("content"),
-                     **{field: msg.get(field) for field in copy_fields}, **message_identity(msg)} for msg in history]
+                     **({"timestamp": msg["timestamp"]} if msg.get("timestamp") is not None else {}),
+                     **{field: msg.get(field) for field in copy_fields}, **message_identity(msg)} for msg in durable]
             batch = persistence.messages.append_batch(new_key, [_new_message(row) for row in rows], chunk_rows=500)
+            last_row_id = max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)
+            if patch_cfg := getattr(persistence.sessions, "patch_model_config", None):
+                patch_cfg(new_key, {"_fork_after_row_id": last_row_id})
             for row, outcome in zip(rows, batch.outcomes):  # the row state the write gave each copied row
                 row.update({k: v for k, v in outcome.as_row_annotation().items() if v is not None})
             if title_source == "user":
                 persistence.sessions.set_title(new_key, title)
             else:
                 persistence.sessions.set_auto_title(new_key, title, source=TitleSource(title_source))
-            sync_flushed_message_markers(history, rows)
+            sync_flushed_message_markers(durable, rows)
         except Exception as exc:
             from storage_errors import is_disk_full_error
             if compensate and not is_disk_full_error(exc):

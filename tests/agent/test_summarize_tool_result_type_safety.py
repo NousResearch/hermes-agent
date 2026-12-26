@@ -78,8 +78,20 @@ def test_attached_skill_safety_rule_keeps_summaries_recognizable():
 
 
 class TestMcpResultSummary:
+    def test_wrapped_result_keeps_evidence_inside_the_untrusted_block(self):
+        from agent.tool_dispatch_helpers import make_tool_result_message
+
+        name = "mcp__docs__search"
+        content = make_tool_result_message(name, "evidence " * 500, "c1")["content"]
+        result = _summarize_tool_result(name, "{}", content)
+        assert content.partition("\n\n")[0] + "\n\nevidence" in result
+        assert result.endswith("\n</untrusted_tool_result>")
+        assert len(result) <= 700
+        assert is_summary_stub(result)
+
+
     def test_failed_mcp_results_keep_outcome_and_bounded_evidence(self):
-        from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+        from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
 
         content = json.dumps({"data": "evidence " + "x" * 5_000, "error": "search unavailable"})
         result = _summarize_tool_result("mcp__docs__search", "{}", content)
@@ -92,7 +104,7 @@ class TestMcpResultSummary:
         assert is_summary_stub(result)
 
     def test_preserves_bounded_content_without_changing_unknown_tool_fallback(self):
-        from agent.compression_marker import _COMPRESSION_MARKER_PREFIX, _elision_marker
+        from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX, _elision_marker
 
         content = "unique MCP evidence " + "x" * 1_200
         result = _summarize_tool_result(

@@ -13,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server, web_server_files
+import hermes_cli.web_routers.chat_image_decode as _rt_chat_image_decode
 import hermes_cli.web_routers.files as _rt_files
 
 
@@ -1291,6 +1292,35 @@ def test_managed_writes_allow_a_plain_chain_of_exactly_the_hop_bound(forced_file
     assert _refused_writes(client, previous) == (200, 200)
 
 
+@pytest.mark.require_symlinks
+def test_managed_writes_refuse_a_dangling_symlink_whose_target_is_outside_the_root(forced_files_client, tmp_path):
+    """A dangling link does not exist, so containment must use the path a write would publish."""
+    client, root = forced_files_client
+    root.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside-secret.txt"
+    link = root / "draft.txt"
+    link.symlink_to(outside)
+
+    assert _refused_writes(client, link) == (403, 403)
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    saved = client.post("/api/fs/write-text", json={"path": str(link), "content": "EVIL"})
+    assert saved.status_code == 403
+    assert not outside.exists()
+    assert link.is_symlink()
+
+    inside = root / "created.txt"
+    alias = root / "alias.txt"
+    alias.symlink_to(inside)
+    created = client.post("/api/files/upload", json={
+        "path": str(alias), "data_url": "data:text/plain;base64,aGVsbG8=", "overwrite": True,
+    })
+    assert created.status_code == 200
+    assert inside.read_text() == "hello"
+    assert alias.is_symlink()
+
+
 @contextlib.contextmanager
 def _without_files_router():
     from hermes_cli import web_routers
@@ -1350,3 +1380,50 @@ def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.file_safety", None)
     with _without_files_router(), pytest.raises(ModuleNotFoundError):
         importlib.import_module("hermes_cli.web_routers.files")
+
+
+@pytest.mark.parametrize(("size", "expected"), [((300, 200), (300, 200)), ((4000, 3000), (2048, 1536))])
+def test_a_pasted_heic_photo_is_stored_as_png(size, expected):
+    """An iPhone photo pasted on macOS arrives as HEIC bytes behind an ``image/png`` data URL; it is
+    transcoded to PNG instead of 400 "Unsupported image type", and only camera-sized shots shrink."""
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", size, (120, 90, 40)).save(heic, format="HEIF")
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    data, mime, ext = _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+
+    assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
+    with Image.open(BytesIO(data)) as image:
+        assert image.size == expected
+
+
+def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch):
+    pillow_heif = pytest.importorskip("pillow_heif")
+    from io import BytesIO
+
+    from fastapi import HTTPException
+    from PIL import Image
+
+    from hermes_cli.web_models import ChatImageUpload
+
+    pillow_heif.register_heif_opener()
+    heic = BytesIO()
+    Image.new("RGB", (64, 64)).save(heic, format="HEIF")
+    monkeypatch.setattr(_rt_chat_image_decode, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    load_calls = []
+    monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
+    monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
+    data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
+
+    with pytest.raises(HTTPException) as refused:
+        _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    assert refused.value.status_code == 400
+    assert load_calls == []

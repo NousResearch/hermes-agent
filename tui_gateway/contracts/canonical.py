@@ -14,10 +14,11 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
-    GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult, RoomParams, RoomTaskReceipt,
+    GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
+    Room, RoomParams, RoomTaskReceipt,
 )
 from .prompt_voice import ClarifyLockParams, ClarifyLockResult
 from .registry import canonical_method, canonical_namespace, method
@@ -40,6 +41,8 @@ class AdmissionStatus(Result):
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+    cancelled_input_ids: list[str] | None = None
+    terminal_input_ids: list[str] | None = None
 
 
 class PromptReceiptParams(Params):
@@ -50,10 +53,14 @@ class PromptReceiptParams(Params):
 
 class PromptReceiptResult(AdmissionStatus):
     """``result`` / ``usage``: the structured turn result committed at settlement, only with
-    ``include_result`` on a terminal admission that saved one."""
+    ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an
+    ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached
+    (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none
+    came back; ``unknown``: no evidence). It never re-runs; absent on every other admission."""
 
     result: JsonValue | None = None
     usage: dict[str, JsonValue] | None = None
+    steer_evidence: Literal["consumed", "needs_confirmation", "unknown"] | None = None
 
 
 canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptReceiptResult,
@@ -62,7 +69,10 @@ canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptRece
 
 class PromptCancelParams(Params):
     session_id: str
-    admission_id: str
+    admission_id: str | None = None
+    input_id: str | None = None
+    admission_ids: list[str] | None = None
+    input_ids: list[str] | None = None
 
 
 canonical_method("prompt.cancel", params=PromptCancelParams, result=AdmissionStatus,
@@ -80,13 +90,22 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
                      "Never requeues the lost input.")
 
 
+class PromptRecheckDetachedHoldResult(Result):
+    status: Literal['alive', 'dead', 'unverified']
+
+
+canonical_method("prompt.recheck_detached_hold", params=PromptResolveUnknownParams, result=PromptRecheckDetachedHoldResult,
+                 doc="Check a held execution after automatic checks end. Never discard or retry its input.")
+
+
 # ── session ───────────────────────────────────────────────────────────────────────────────────
 
 
 class SessionMutateParams(Params):
     """``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;
     ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.
-    ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
+    ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no
+    message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
     the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``
     (``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."""
 
@@ -115,22 +134,53 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
 
 class SessionPruneParams(Params):
     """Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as
-    ``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``)."""
+    ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the
+    dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's
+    delete-empty sweep)."""
 
     filters: dict[str, JsonValue] | None = None
     never_active_days: float | None = None
+    ids: list[str] | None = None
+    empty: bool | None = None
 
 
 class SessionPruneResult(Result):
     deleted: int
     routing_deleted: int | None = None
     skipped: int | None = None
+    #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
+    skipped_ids: list[str] | None = None
 
 
 canonical_method("session.prune", params=SessionPruneParams, result=SessionPruneResult,
                  doc="Local operator only: the owner deletes the ended sessions `hermes sessions prune` "
-                     "selected, skipping busy sessions and retained reset owners.")
+                     "selected, skipping busy sessions and retained reset owners; or the dashboard's "
+                     "bulk delete of named sessions, or its sweep of empty ones.")
 
+
+
+class PromptHistoryListResult(Result):
+    """Newest first, unique, at most 1000: the owner's typed prompts from every surface."""
+
+    entries: list[str]
+
+
+class PromptHistoryAddParams(ProfileParams):
+    text: str
+
+
+class PromptHistoryAddResult(Result):
+    ok: bool
+    remembered: bool  # False: left out (credential shape); the sender drops its cached copy
+
+
+canonical_method("prompt.history.list", params=ProfileParams, result=PromptHistoryListResult,
+                 doc="The machine owner's prompt history (`<profile home>/.hermes_history`, the file the "
+                     "classic CLI and the TUI complete from), for Desktop's composer suggestions. "
+                     "A prompt with a credential shape is left out.")
+canonical_method("prompt.history.add", params=PromptHistoryAddParams, result=PromptHistoryAddResult,
+                 doc="Append one prompt the owner sent from Desktop to the profile's prompt history "
+                     "(skipped when it repeats the newest entry or has a credential shape).")
 
 class CommandObserveParams(Params):
     session_id: str
@@ -213,6 +263,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -258,6 +310,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -381,6 +435,9 @@ class SessionDetachParams(Params):
     session_id: str
     subscription_id: str
     end_reason: str | None = None
+    # Explicit /new only: the replacement this same connection already holds. The owner fires
+    # on_session_reset toward it when this close ends the row; switches and closes omit it.
+    reset_to_session_id: str | None = None
 
 
 class SessionDetachResult(Result):
@@ -481,6 +538,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,
@@ -612,9 +670,21 @@ class WorkerExecution(OpenModel):
     last_sequence: int
 
 
+class WorkerAdoption(WorkerExecution):
+    """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
+    ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
+    transcript. An owner predating any of them omits it."""
+
+    dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
+    compaction_prompt: bool = False
+
+
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
                  doc="Register a compute worker execution on an idle session.")
-canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerExecution,
+canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerAdoption,
                  doc="Adopt a registered execution after verifying the live producer claim.")
 
 
@@ -698,6 +768,23 @@ canonical_method("groups.discard", params=GroupsDiscardParams, result=GroupsDisc
 method("groups.discard", params=GroupsDiscardParams, result=GroupsDiscardResult, doc=_DISCARD_DOC)
 
 
+class ListedProfileRoom(Room):
+    profile: str
+
+
+class GroupsListAllResult(Result):
+    rooms: list[ListedProfileRoom]
+    next_offset: int | None
+    # Served profiles whose rooms could not be read this time: absent from ``rooms``, not gone.
+    unread_profiles: list[str] | None = None
+
+
+canonical_method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+                 doc="Host scoped: list visible rooms across served local profiles, most recently changed first.")
+method("groups.list_all", params=GroupsListParams, result=GroupsListAllResult,
+       doc="List rooms across this backend's profiles, each tagged with the profile that stores it.")
+
+
 # Cross-gateway members: the shared names, with the keys the gateway accepts. Grant ids are the
 # target's to choose, and the room's home derives a route's trace and cancellation identity itself
 # (``gateway/session_group_peers.py``).
@@ -741,4 +828,4 @@ canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParam
 
 
 # Shared-name overrides load after the authority-only value shapes above.
-from . import canonical_sessions, canonical_projections, canonical_stored_reads
+from . import canonical_hello, canonical_sessions, canonical_projections, canonical_stored_reads

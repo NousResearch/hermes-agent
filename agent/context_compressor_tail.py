@@ -28,14 +28,17 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger. At or below ``_MIN_SUMMARY_TOKENS`` the summary alone fills
     the trigger, so no tail leaves room under it and only the floor is held: trimming the recency window there
     would lose context without ending the loop."""
-    from agent.context_compressor import _MIN_SUMMARY_TOKENS, LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
+    from agent.context_compressor import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
     floor, window_term = LEAN_TAIL_FLOOR_TOKENS, min(LEAN_TAIL_CAP_TOKENS, int(context_length * 0.025))
-    if threshold_tokens > 0:
-        share = int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION)
-        floor = min(floor, share)
-        if threshold_tokens > _MIN_SUMMARY_TOKENS:
-            window_term = min(window_term, share)
-    return max(floor, window_term)
+    return max(lean_trigger_limit(floor, threshold_tokens, floor=True), lean_trigger_limit(window_term, threshold_tokens))
+
+
+def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
+    """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
+    from agent.context_compressor import _MIN_SUMMARY_TOKENS
+    if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
+        return tokens
+    return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
 
 
 def is_demoted_stub(content: str) -> bool:
@@ -81,10 +84,8 @@ def demote_stale_tail_tools(
     each demoted original is archived and its stub names the file (a failed write keeps that row whole). Returns
     a new list (untouched rows shared, demoted copied) and the number of rows demoted."""
     from agent.context_compressor import (
-        SKILL_PRUNED_MARKER_PREFIX, _result_failure_suffix, _rewritten, _skill_pruned_marker,
+        SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix, _rewritten, _skill_pruned_marker,
     )
-
-    from agent.context_compressor_tool_summary import is_summary_stub
 
     rounds_seen = 0
     protected: set[int] = set()
@@ -103,7 +104,7 @@ def demote_stale_tail_tools(
         content = msg.get("content")
         if msg.get("role") != "tool" or i in protected or not isinstance(content, str):
             continue
-        if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or is_summary_stub(content):
+        if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
         skills = skill_view_names_by_call_id(messages) if skills is None else skills
@@ -231,7 +232,7 @@ def without_skill_safety_rule(content: str) -> str:
 def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
     """``elide(content, limit)`` that keeps an attached rule: the head-only cut would drop it from a long handoff
     while marker rows beside it survive (anti-growth salvage)."""
-    from agent.compression_marker import elide
+    from agent.compaction.compression_marker import elide
     if SKILL_SAFETY_RULE not in content:
         return elide(content, limit)
     return elide(without_skill_safety_rule(content), limit - len(_SKILL_SAFETY_SUFFIX)) + _SKILL_SAFETY_SUFFIX

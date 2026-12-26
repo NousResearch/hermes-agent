@@ -19,7 +19,7 @@ read_file pagination) are different products and stay separate.
 **Storage.** Tool result persistence -- preserves large outputs instead of truncating. Layers against
 context overflow: (1) per-tool caps inside each tool; (2) ``maybe_persist_tool_result`` —
 output over the tool's threshold is persisted and replaced by a preview + path; canonical home
-is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}.txt`` (works for sessions that never
+is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}_{digest}.txt`` (works for sessions that never
 ran a terminal), remote backends get the translated in-sandbox path (probed for readability)
 else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 
@@ -39,20 +39,27 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import PurePath
 from typing import Any, Dict, NamedTuple
+from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
 
 # --- Budget ---
 
-# Never overridden; read_file=inf prevents infinite persist->read->persist loops.
-PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf")}
+# Never overridden; read_file=inf prevents infinite persist->read->persist loops. skill_view=inf:
+# a skill is the rulebook the model is about to act on, so it loads whole, the same as a skill
+# preloaded with ``hermes -s``; a preview of it reads as "I have the skill" with the rules missing.
+PINNED_THRESHOLDS: dict[str, float] = {"read_file": float("inf"), "skill_view": float("inf")}
 
 # Single source of truth for the defaults.
 DEFAULT_RESULT_SIZE_CHARS: int = 100_000
@@ -247,6 +254,7 @@ def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> s
 
 PERSISTED_OUTPUT_TAG = "<persisted-output>"
 PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+_LINK_HEAD_BYTES = 16_384
 STORAGE_DIR = os.path.join(tempfile.gettempdir(), "hermes-results")
 _ARCHIVE_SUBDIRS = (SPILLOVER_SUBDIR, PRUNED_SUBDIR)
 # Fallback spillover age only (unreadable config); the real default is the session
@@ -312,11 +320,29 @@ def expired_archive_fields(path: str) -> dict:
 
 def referenced_spillover_names(spill_dir) -> set | None:
     """Basenames under *spill_dir* (``cache/spillover`` or ``cache/pruned``) still referenced by any
-    message in the home's ``state.db``; ``None`` when the reference set is unknown (see
-    :func:`referenced_archive_refs`)."""
-    refs = referenced_archive_refs(spill_dir.parent.parent)
+    message in the home's ``state.db``, or for a spill by a prune original such a message names;
+    ``None`` when the reference set is unknown (see :func:`referenced_archive_refs`)."""
+    home = spill_dir.parent.parent
+    refs = referenced_archive_refs(home)
     prefix = f"cache/{spill_dir.name}/"
+    if refs and prefix == SPILLOVER_SUBDIR + "/":
+        try:
+            for ref in [ref for ref in refs if ref.startswith(PRUNED_SUBDIR + "/")]:
+                refs.update(prefix + name for name in spills_linked_from(home / ref))
+        except OSError:
+            return None  # an unreadable original may link any spill: keep them all
     return None if refs is None else {ref[len(prefix):] for ref in refs if ref.startswith(prefix)}
+
+
+def spills_linked_from(original) -> set:
+    """Spill basenames the prune original at *original* links to. The original of an oversized result is
+    only its preview and the path of the full file. That block is small, so a bounded head is read."""
+    try:
+        with open(original, "rb") as fh:
+            head = fh.read(_LINK_HEAD_BYTES).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    return spillover_names_in_text(head) if PERSISTED_OUTPUT_TAG in head else set()
 
 
 def referenced_archive_refs(home) -> set | None:
@@ -427,14 +453,37 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         spill_dir = get_hermes_home() / subdir
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / filename
-        with open(path, "xb" if exclusive else "wb") as fh:  # exclusive: never overwrite another original
+        # Call IDs repeat across sessions. Claim each filename atomically, including
+        # the fallback: a prior transcript may still refer to either path.
+        while True:
+            try:
+                stream = open(path, "xb")
+            except FileExistsError:
+                if exclusive:
+                    raise
+                if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    # Renew before cleanup: this turn has not recorded its reference yet.
+                    os.utime(path, None)
+                    _prune_spillover_once()
+                    return str(path)
+                if path.name == filename:
+                    path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+                else:
+                    # An identical retry may reach the fallback while it is still being
+                    # written. Save a separate copy rather than waiting or losing the link.
+                    path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
+                    stream = open(path, "xb")
+                    break
+            else:
+                break
+        with stream as fh:
             created = True
             fh.write(data)
         persisted_size = os.stat(path).st_size
         # Size first (cheap), then the bytes: the content is already in memory.
         exact = persisted_size == len(data) and path.read_bytes() == data
     except OSError as exc:
-        if exclusive and created:
+        if created:
             try:
                 path.unlink()
             except OSError as cleanup_error:
@@ -464,6 +513,8 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     try:
         from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
+        if visible is None:
+            return None
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
         return None
@@ -505,8 +556,8 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
-# it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): persistent Docker
+# bind-mounts it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
 
@@ -517,10 +568,13 @@ def _archive_backend() -> str | None:
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
     from terminal_backends.hosted_scope import hosted_scope
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
 
     if hosted_scope() is not None:
         return None
     try:
+        if _docker_session_isolation_enabled():
+            return None
         backend = terminal_env("TERMINAL_ENV", "local").strip().lower() or "local"
     except TerminalPolicyUnavailable:
         return None
@@ -532,7 +586,7 @@ def _backend_reads_host_files() -> bool:
     return _archive_backend() == "local"
 
 
-def _archive_stub_path(host_path: str) -> str:
+def _archive_stub_path(host_path: str) -> str | None:
     """Where the model's ``read_file`` finds the archive at *host_path*: the ``~/``-relative display path on
     the local backend, else the mounted/synced path (``/root/.hermes/...`` or ``~/.hermes/...``). Always
     ``/``-separated, so the reference scan finds ``cache/pruned/<name>`` in either form."""
@@ -548,10 +602,48 @@ def _archive_stub_path(host_path: str) -> str:
     return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
 
 
+# A saved result whose name ends in the digest of its content (a retry suffix may follow).
+_CONTENT_NAMED_RE = re.compile(
+    r"(?:^|/)(cache/(?:spillover|pruned)/[A-Za-z0-9_.-]*_([0-9a-f]{16})(?:_[0-9a-f]{32})?\.(?:txt|json))\Z")
+
+
+def _content_named(filename: str, content: str) -> str:
+    """*filename* plus a digest of *content*, which is how a moved file proves it is the result a pointer names."""
+    stem, ext = os.path.splitext(filename)
+    return f"{stem}_{hashlib.sha256(content.encode('utf-8', errors='replace')).hexdigest()[:16]}{ext}"
+
+
+@lru_cache(maxsize=32)
+def _file_digest(path: str, _mtime_ns: int, _size: int) -> str:
+    """Digest of the file at *path*, streamed; the stat arguments let every later page of an unchanged file reuse it."""
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()[:16]
+
+
+def current_archive_path(path: str, resolved):
+    """The file to read for *path*: *resolved* while it exists, else this home's copy of the saved result it names
+    (a pointer recorded before the home moved), else *resolved*, which reports the miss.
+
+    Session and call ids repeat across homes, so the name alone proves nothing: a copy counts only when its bytes
+    match the digest in its name. Results saved before names carried one are readable in place only."""
+    match = _CONTENT_NAMED_RE.search(path.replace("\\", "/"))
+    if match is None or os.path.exists(resolved):
+        return resolved
+    candidate = hermes_constants.get_hermes_home() / match[1]
+    try:
+        if candidate.is_file():
+            info = candidate.stat()
+            if _file_digest(str(candidate), info.st_mtime_ns, info.st_size) == match[2]:
+                return candidate
+    except OSError as exc:
+        logger.debug("Moved archive %s is unreadable: %s", candidate, exc)
+    return resolved
+
+
 def write_pruned_original(content: str, session_id: str, tool_name: str, tool_call_id: str) -> tuple[str, str] | None:
     """Archive one tool result's full original before the proactive prune shortens it.
 
-    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>.<json|txt>`` (``.json``
+    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>_<digest>.<json|txt>`` (``.json``
     when the body parses as JSON), read back and compared byte-for-byte like a spill. Returns
     ``(host path, stub path)``; the stub path is the ``~/``-relative display path, always ``/``-separated so
     the reference scan finds ``cache/pruned/<name>``; on a sandboxed backend it is the path the sandbox reads
@@ -561,23 +653,26 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     try:
         json.loads(content)
         ext = "json"
-    except ValueError:
+    except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
-    from hermes_constants import get_hermes_home
-    if _archive_backend() is None:
+    if (backend := _archive_backend()) is None:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_id = hashlib.sha256(str(tool_call_id or "").encode("utf-8")).hexdigest()[:8]
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    home = hermes_constants.get_hermes_home()
+    archive_dir = home / PRUNED_SUBDIR
     # Resumed histories can repeat a tool_call_id: suffix until the name is free, then create exclusively.
     filename = next(
         name for n in range(1_000)
-        if not (archive_dir / (name := _safe_result_filename(
-            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext))).exists())
+        if not (archive_dir / (name := _content_named(_safe_result_filename(
+            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext), content))).exists())
     host_path = str(archive_dir / filename)
-    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
+    if (written := _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True)) is None:
         return None
-    return host_path, _archive_stub_path(host_path)
+    if backend == "local" and written == host_path:  # saved under this home: its name is already relative to it
+        return host_path, f"{PurePath(hermes_constants.display_hermes_home(home)).as_posix()}/{PRUNED_SUBDIR}/{filename}"
+    stub = _archive_stub_path(host_path)
+    return (host_path, stub) if stub else None
 
 
 # ── Archive-before-stub: compaction / proactive-prune originals under cache/pruned/ ──
@@ -586,14 +681,20 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 # back. A result whose write fails keeps its full body; the files share the spillover sweeper above.
 
 ARCHIVE_POINTER_SEP = " — full result: "
-_ARCHIVE_POINTER_RE = re.compile(r" — full result: \S*cache/pruned/[A-Za-z0-9_.-]+")
+# A displayed home may contain spaces. The writer appends the pointer at the end of the stub,
+# before any safety suffix. A read_file result can itself quote a stub, so don't search a whole envelope.
+_ARCHIVE_POINTER_RE = re.compile(
+    r' — full result: (?:\S*|(?:~/|/|[A-Za-z]:/)[^\r\n"]*/)cache/pruned/[A-Za-z0-9_.-]+\Z')
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 
 
 def has_archive_pointer(content: str) -> bool:
     """True for a prune stub that names its archived original: already shortened, never re-summarized
     (the pointer is the only way back to the body)."""
-    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
+    if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
+        return False
+    from agent.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:
@@ -724,19 +825,40 @@ def pruned_archive_refs(rows: Any) -> set[str]:
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
 
 
+def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
+    """Where the sandbox reads each archive. One folder holds them all, so the first translation (backend, container
+    mounts) answers for every plain name; a name that can lead out of the folder is translated on its own."""
+    paths, folder, known = [], None, False
+    for ref in refs:
+        host_path, name = str(home / ref), ref[len(PRUNED_SUBDIR) + 1:]
+        plain = name not in (".", "..") and not os.path.islink(host_path)
+        if plain and known:
+            path = folder and folder + name
+        else:
+            path = _archive_stub_path(host_path)
+            if plain and (path is None or path.endswith("/" + name)):
+                folder, known = path and path[:-len(name)], True
+        if path:
+            paths.append(path)
+    return paths
+
+
 def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
 
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
-    home = get_hermes_home()
-    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(
-        f"\n- {_archive_stub_path(str(home / ref))}" for ref in sorted(missing))
+    home = hermes_constants.get_hermes_home()
+    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+        prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+    else:
+        paths = _sandbox_archive_paths(home, sorted(missing))
+    return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 
 def discard_archives(paths: list[str]) -> None:
@@ -763,6 +885,7 @@ class _Pageable(NamedTuple):
     lead: str = ""
     trail: str = ""
     command_output: bool = False
+    preview_lead: str = ""
 
     @property
     def content(self) -> str:
@@ -776,13 +899,20 @@ def _tool_metadata_block(fields: dict) -> str:
 
 def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
     strings = [(key, value) for key, value in payload.items() if isinstance(value, str)]
-    if not strings:
-        return _Pageable(content)
-    key, text = strings[0]
+    key, text = strings[0] if strings else ("", "")
     for name, value in strings[1:]:
         if len(value) > len(text):
             key, text = name, value
-    if "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+    if not text or "\n" not in text or "\x00" in text or len(text) < len(content) / 2:
+        # No dominant text to unwrap. A clipped search_files array/map hides its
+        # pagination flags after the rows: keep them in the preview only, since
+        # the saved file must remain loadable as JSON.
+        if type(payload.get("total_count")) is int and payload.keys() & {"files", "counts", "matches"}:
+            fields = {"total_count": payload["total_count"]}
+            for flag in ("total_count_is_lower_bound", "truncated"):
+                if isinstance(payload.get(flag), bool):
+                    fields[flag] = payload[flag]
+            return _Pageable(content, preview_lead=f"{_tool_metadata_block(fields)}\n\n")
         return _Pageable(content)
     header, trailer = {"text_field": key}, {}
     for name, value in payload.items():
@@ -793,7 +923,48 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
                      command_output="exit_code" in payload)
 
 
-def _pageable_text(content: str) -> _Pageable:
+def _quotes_mcp_boundary(text: str, *, archive_width: int = 0) -> bool:
+    # Match the archive reader's splitlines semantics without rewriting the file.
+    if _ENVELOPE_METADATA_TAG not in text:
+        return False
+    # A genuine trailer ends on its closing tag. No JSON document ends
+    # that way, so even deeply nested or large-number JSON needs no parse.
+    lines = text.splitlines()
+    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
+        return False
+    # Validate a whole field object, not an XML root or a JSON-looking prefix.
+    # splitlines() also splits Unicode separators inside quoted field values;
+    # allow those projected newlines when recognizing (not consuming) JSON.
+    decoder = json.JSONDecoder(strict=False)
+    body = "\n".join(lines[:-1])
+    marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
+    pos = body.rfind(marker)
+    # Copied display rows can split even a JSON escape. Rejoin possible
+    # soft breaks in the suffix only and still require a complete field
+    # object. A full-width XML child alone is not evidence of metadata.
+    if archive_width and pos >= 0 and body.endswith("}"):
+        start = pos + len(marker)
+        suffix = body[start:]
+        if suffix.startswith("{"):
+            body = body[:start] + "".join(
+                row.removesuffix("\n") if len(row) == archive_width + 1 else row
+                for row in suffix.splitlines(keepends=True)
+            )
+    while pos >= 0:
+        start = pos + len(marker)
+        if body.startswith("{", start):
+            try:
+                fields, end = decoder.raw_decode(body, start)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if end == len(body) and set(fields) <= _MCP_ENVELOPE_KEYS - {"result"}:
+                    return True
+        pos = body.rfind(marker, 0, start - 1)
+    return False
+
+
+def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     """Split a JSON tool result into the text it wraps and its metadata, else keep *content* whole.
 
     Persisting a JSON result verbatim put the whole document on ONE line with escaped newlines,
@@ -817,24 +988,38 @@ def _pageable_text(content: str) -> _Pageable:
     """
     try:
         payload = json.loads(content)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _Pageable(content)
     if not isinstance(payload, dict) or not payload:
         return _Pageable(content)
     if "result" not in payload or not set(payload) <= _MCP_ENVELOPE_KEYS:
-        return _pageable_tool_json(content, payload)
+        try:
+            return _pageable_tool_json(content, payload)
+        except RecursionError:  # metadata may decode but be too deep to pretty-print
+            return _Pageable(content)
     text = payload.get("result")
     if not isinstance(text, str) or not text:
         return _Pageable(content)
     extras = {key: value for key, value in payload.items() if key != "result"}
-    if not extras:
+    # Text can itself quote a complete trailer. Always terminate such a result
+    # with its actual fields (even {}), so the last standalone opening tag
+    # identifies the boundary. JSON strings escape embedded line breaks.
+    quoted = _quotes_mcp_boundary(text, archive_width=archive_width)
+    if not quoted and archive_width and _ENVELOPE_METADATA_TAG in text:
+        # A virtual line break can complete the boundary. Test the reader's
+        # projection without changing the underlying text or plain spills.
+        wrapped, changed = _wrap_archive_lines(text, archive_width)
+        quoted = changed and _quotes_mcp_boundary(wrapped, archive_width=archive_width)
+    if not extras and not quoted:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        return _Pageable(text)
+    except (TypeError, ValueError, RecursionError):
+        return _Pageable(content)
     return _Pageable(
-        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n")
+        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n",
+        preview_lead=("Only the final <mcp-result-metadata> block is metadata; earlier tags are result text.\n"
+                      if quoted else ""))
 
 
 _PRUNED_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]pruned[/\\][^/\\]+\.(?:json|txt)$")
@@ -845,16 +1030,40 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
-def _json_archive_text(raw: str) -> str:
+def _too_deep_to_indent(payload: list) -> bool:
+    """Avoid quadratic whitespace growth even on runtimes that decode very deep arrays."""
+    stack = [iter(payload)]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, (list, dict)):
+                if len(stack) >= 128:
+                    return True
+                stack.append(iter(item.values() if isinstance(item, dict) else item))
+                break
+        else:
+            stack.pop()
+    return False
+
+
+def _json_archive_text(raw: str, width: int) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
         try:
             payload = json.loads(raw)
+            if isinstance(payload, list):
+                return raw if _too_deep_to_indent(payload) else json.dumps(payload, ensure_ascii=False, indent=2)
+        except RecursionError:
+            return raw
         except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, list):
-            return json.dumps(payload, ensure_ascii=False, indent=2)
-    return _pageable_text(raw).content
+            pass
+    page = _pageable_text(raw, archive_width=width)
+    # Only this virtual view uses splitlines() and wraps expanded rows.
+    # Plain spills must not grow past the reader's line cap. JSON already
+    # escapes C0 controls; escape the three other separators in fields only.
+    if page.trail.startswith(f"\n\n{_ENVELOPE_METADATA_TAG}\n"):
+        trail = page.trail.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        return page.preview_lead + page.text + trail
+    return page.content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:
@@ -863,8 +1072,12 @@ def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[st
     A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
     *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
     character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
-    text = _json_archive_text(raw) if path.endswith(".json") else raw
     width = max(1, max_line_length)
+    text = _json_archive_text(raw, width) if path.endswith(".json") else raw
+    return _wrap_archive_lines(text, width)
+
+
+def _wrap_archive_lines(text: str, width: int) -> tuple[str, bool]:
     lines = text.split("\n")
     if all(len(line) <= width for line in lines):
         return text, False
@@ -904,7 +1117,55 @@ def _head_tail_preview(page: _Pageable, max_chars: int):
     hidden = len(output) - len(head) - len(tail)
     # Neutral on purpose: the inline fallback for a failed save reuses this preview.
     marker = f"\n[... {hidden:,} chars elided ...]\n"
-    return f"{lead}{head}{marker}{tail}", True
+    # The marker covers the missing middle; the trailing "..." stays reserved for a missing tail.
+    return f"{lead}{head}{marker}{tail}", False
+
+
+def result_environment(task: str | None):
+    """Select the same environment as read_file without creating a terminal."""
+    from terminal_backends.lifecycle import get_active_env  # health: allow PLC0415 -- backends import tools.results
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if terminal_tool._docker_session_isolation_enabled():
+        return _session_container(task)
+    return get_active_env(task) if task is not None else None
+
+
+def _session_container(task: str | None):
+    from tools import terminal_tool  # health: allow PLC0415 -- terminal_tool imports tools.results
+
+    if not task:
+        return None
+    # The raw task id may belong to a different profile. Never fall back to it on a miss.
+    key = terminal_tool._resolve_container_task_id(task)
+    backends = terminal_tool._planned_backends(task)
+    with terminal_tool._env_lock:
+        env = terminal_tool._cached_env_on_backend(key, backends)
+    if getattr(env, "env_type", None) != "docker":
+        return None
+    if getattr(env, "_session_scoped", False):
+        return env
+    # Batch images have a task-owned container but a different teardown policy.
+    has_override = terminal_tool._has_isolation_overrides(task)
+    if not has_override:
+        owner = terminal_tool._resolve_container_alias(task)
+        has_override = terminal_tool._qualify_task_key(owner) == key and terminal_tool._has_isolation_overrides(owner)
+    if (has_override
+            and getattr(env, "_task_id", None) == key
+            and getattr(env, "_persistent", None) is False):
+        return env
+    return None
+
+
+def spill_session_text(content: str) -> str | None:
+    """Best effort, only to this turn's existing per-session container."""
+    from terminal_backends.terminal_scope import bound_terminal_task  # health: allow PLC0415 -- backends import tools.results
+
+    env = _session_container(bound_terminal_task())
+    if env is None:
+        return None
+    path = f"{_resolve_storage_dir(env)}/{uuid4().hex}.txt"
+    return path if _write_to_sandbox(content, path, env) else None
 
 
 def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
@@ -993,9 +1254,9 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     # and the preview carry the pageable text inside an MCP envelope (#90426).
     page = _pageable_text(content)
     persisted_content = page.content
-    filename = _safe_result_filename(tool_use_id)
+    filename = _content_named(_safe_result_filename(tool_use_id), persisted_content)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
-        persisted_content, max_chars=config.preview_size)
+        page.preview_lead + persisted_content, max_chars=config.preview_size)
 
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
@@ -1004,6 +1265,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
+
+    if env is None and _docker_session_isolation_enabled():
+        return _inline_truncated(preview, tool_name, content)
     # Always persist host-side first: cache/spillover is the single canonical home.
     host_path = _write_to_spillover(persisted_content, filename)
     host_side = _is_host_side_env(env)
@@ -1015,7 +1280,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
         if visible is not None:
             return _persisted(visible, f" [host: {host_path}]")
-        remote_path = f"{_resolve_storage_dir(env)}/{filename}"
+        remote_path = f"{_resolve_storage_dir(env)}/{os.path.basename(host_path or filename)}"
         try:
             if _write_to_sandbox(persisted_content, remote_path, env):
                 return _persisted(remote_path)
@@ -1085,11 +1350,15 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
-    sizes = [_content_text_size(msg.get("content", "")) for msg in tool_messages]
+    # skill_view loads whole (see PINNED_THRESHOLDS) and is outside this budget entirely: counting it
+    # would spill every other result in the batch, however small, to make room it can never free.
+    sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
+             for msg in tool_messages]
     total_size = sum(sizes)
     candidates = [(i, size) for i, size in enumerate(sizes)
-                  if isinstance(tool_messages[i].get("content"), list)
-                  or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", "")]
+                  if tool_messages[i].get("name") != "skill_view"
+                  and (isinstance(tool_messages[i].get("content"), list)
+                       or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):
@@ -1120,21 +1389,6 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
 FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
 
 
-# Tools whose interrupted/dangling execution is safe to discard because they
-# cannot mutate either external state or Hermes session state. Unknown/plugin/
-# MCP tools stay effect-capable by default.
-NO_EFFECT_TOOL_NAMES = frozenset({
-    "read_file", "search_files", "session_search", "skill_view", "skills_list",
-    "web_extract", "web_search", "vision_analyze", "browser_snapshot",
-    "browser_get_images", "browser_console", "read_terminal", "read_window_below",
-    "kanban_show", "kanban_list", "kanban_attachments",
-})
-
-
-def tool_may_have_side_effect(tool_name: str) -> bool:
-    return tool_name not in NO_EFFECT_TOOL_NAMES
-
-
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical
 # read/search). The body still carries ``"error"`` so the model reads it as a stop
 # signal, but nothing failed: failure classifiers must not count it, or the cheap
@@ -1151,6 +1405,23 @@ def is_guardrail_refusal(result: Any) -> bool:
         except Exception:
             return False
     return isinstance(data, dict) and data.get(GUARDRAIL_REFUSAL_KEY) is True
+
+
+# Set by a tool whose call the USER declined on an approval card (a schedule card's Deny). The call
+# did what it should: it asked and got an answer. Counting it as a failure lets three denied jobs
+# trip the loop guardrail's "keep using tools" warning, the opposite of "never retry it".
+USER_DECLINED_KEY = "declined"
+
+
+def is_user_decline(result: Any) -> bool:
+    """Return True when ``result`` (JSON string or parsed dict) is a user's declined approval."""
+    data = result
+    if isinstance(result, str):
+        try:
+            data = json.loads(result.strip())
+        except ValueError:
+            return False
+    return isinstance(data, dict) and data.get(USER_DECLINED_KEY) is True
 
 
 # A quoted "error"/"failed" in a result's head marks it failed UNLESS it is a key whose value is
@@ -1183,7 +1454,7 @@ def is_rate_limited(result: Any) -> bool:
     if isinstance(result, str):
         try:
             data = json.loads(result.strip())
-        except ValueError:
+        except (ValueError, RecursionError):
             return bool(_RATE_LIMIT_RE.search(result[:500]))
     if not isinstance(data, dict):
         return False

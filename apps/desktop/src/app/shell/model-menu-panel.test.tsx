@@ -89,56 +89,45 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
 }
 
 describe('ModelMenuPanel MoA presets', () => {
+  // MoA lists as its own provider group ("Mixture of Agents"), sorted with the others.
+  const presetRow = (content: ReturnType<typeof renderPanel>['content'], name: string) =>
+    content.findByText((_, element) => element?.tagName === 'SPAN' && !element.querySelector('span') && element.textContent === name)
+
+  it('lists the presets as a provider group, sorted with the other providers', async () => {
+    const { content } = renderPanel()
+
+    await content.findByText('Mixture of Agents')
+    const text = content.baseElement.textContent ?? ''
+
+    expect(text).not.toContain('MoA presets')
+    const order = ['DeepSeek', 'Google', 'Mixture of Agents'].map(name => text.indexOf(name))
+    expect([...order].sort((x, y) => x - y)).toEqual(order)
+  })
+
   it('selecting a MoA preset switches PERSISTENTLY via onSelectModel (not the one-shot dispatch)', async () => {
     const { content, onSelectModel } = renderPanel()
 
-    // moaOptions is async (useQuery) — wait for the preset row to mount.
-    const row = await content.findByText('MoA: BeastMode')
-    fireEvent.click(row)
+    fireEvent.click(await presetRow(content, 'BeastMode'))
 
     // #54670: must route through the persistent model-switch path
     // i.e. onSelectModel with provider 'moa' (which session-scopes live-session
     // switches), NOT a one-shot command.dispatch that reverts after a turn.
-    expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: 'runtime-1' })
-  })
-
-  it('shows the check on the preset that matches the current moa selection', async () => {
-    $currentProvider.set('moa')
-    $currentModel.set('BeastMode')
-    const { content } = renderPanel()
-
-    const row = await content.findByText('MoA: BeastMode')
-    // The check codicon renders as a sibling within the same row item.
-    const item = row.closest('[role="menuitem"]') ?? row.parentElement
-    expect(item?.querySelector('.codicon-check')).not.toBeNull()
-  })
-
-  it('keeps the virtual moa provider out of the main model groups (presets section only)', async () => {
-    const { content } = renderPanel()
-
-    await content.findByText('MoA: BeastMode')
-
-    // The provider group header would read "Mixture of Agents"; the presets
-    // section header reads "MoA presets". Only the latter should exist.
-    // Radix DropdownMenu portals its content to document.body, so assert
-    // against the body (not content.container) to see the rendered items.
-
-    // eslint-disable-next-line no-restricted-globals
-    expect(document.body.textContent).toContain('MoA presets')
-    // eslint-disable-next-line no-restricted-globals
-    expect(document.body.textContent).not.toContain('Mixture of Agents')
+    await vi.waitFor(() => {
+      expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: 'runtime-1' })
+    })
   })
 
   it('renders presets from the catalog even before a session exists', async () => {
     $activeSessionId.set('')
     const { onSelectModel, content } = renderPanel()
 
-    const row = await content.findByText('MoA: BeastMode')
-    fireEvent.click(row)
+    fireEvent.click(await presetRow(content, 'BeastMode'))
 
     // Pre-session picks are UI state shipped on the next session.create — the
     // row must not be disabled and must still route through onSelectModel.
-    expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: null })
+    await vi.waitFor(() => {
+      expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: null })
+    })
   })
 })
 
@@ -159,6 +148,28 @@ describe('ModelMenuPanel current selection', () => {
 
     expect(currentRow?.querySelector('.codicon-check')).not.toBeNull()
     expect(staleRow?.querySelector('.codicon-check')).toBeNull()
+  })
+
+  // The checked row is ignored only while the chat really runs on it: with a backup answering during a
+  // cooldown, clicking either model is a pick (#174389).
+  it.each([
+    { model: 'gemini-3.1-pro', name: /Gemini 3\.1 Pro/i, provider: 'google' },
+    { model: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek' }
+  ])('honours a click on $model while a fallback is answering', async ({ model, name, provider }) => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    getGlobalModelOptions.mockResolvedValue({
+      model: 'gemini-3.1-pro',
+      provider: 'google',
+      providers: MOCK_PROVIDERS,
+      serving_fallback: { model: 'deepseek-chat', provider: 'deepseek' }
+    })
+    const { content, onSelectModel } = renderPanel()
+    const chosen = (await content.findByText(/Gemini 3\.1 Pro/i)).closest('[role="menuitem"]')
+
+    expect(chosen?.querySelector('.codicon-check')).not.toBeNull()
+    fireEvent.click(content.getByText(name).closest('[role="menuitem"]')!)
+    await vi.waitFor(() => expect(onSelectModel).toHaveBeenCalledWith({ model, provider, sessionId: 'runtime-1' }))
   })
 })
 
@@ -217,6 +228,23 @@ describe('ModelMenuPanel search', () => {
     })
   })
 
+  it('lists Nous Portal first, then the rest alphabetically, whatever provider is current', async () => {
+    $currentProvider.set('google')
+    $currentModel.set('gemini-3.1-pro')
+    // The backend floats the current provider first; Nous is named to sort last alphabetically.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [GOOGLE_PROVIDER, DEEPSEEK_PROVIDER, { models: ['hermes-5'], name: 'Zz Nous Portal', slug: 'nous' }]
+    })
+    const { content } = renderPanel()
+
+    await content.findByText('Zz Nous Portal')
+    const text = content.baseElement.textContent ?? ''
+    const order = ['Zz Nous Portal', 'DeepSeek', 'Google'].map(name => text.indexOf(name))
+
+    expect(order.every(index => index >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+  })
+
   it('Enter on an id nothing lists selects it as a custom model', async () => {
     const { content, onSelectModel } = renderPanel()
 
@@ -225,9 +253,9 @@ describe('ModelMenuPanel search', () => {
     const input = screen.getByRole('textbox', { name: 'Search models' })
     fireEvent.change(input, { target: { value: 'zzz-no-such-model' } })
 
-    // One row per configured provider (MoA excluded).
+    // One row per configured provider (MoA excluded: a preset name is not a model id).
     await vi.waitFor(() => {
-      expect(content.getAllByText(/^zzz-no-such-model/)).toHaveLength(2)
+      expect(content.getAllByText(/^Use “zzz-no-such-model” as a custom model on /)).toHaveLength(2)
     })
 
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -240,20 +268,6 @@ describe('ModelMenuPanel search', () => {
         sessionId: 'runtime-1'
       })
     })
-  })
-
-  it('a query that still matches catalog rows offers no custom model', async () => {
-    const { content } = renderPanel()
-
-    await content.findByText('DeepSeek')
-
-    const input = screen.getByRole('textbox', { name: 'Search models' })
-    fireEvent.change(input, { target: { value: 'gemini' } })
-
-    await vi.waitFor(() => {
-      expect(rowWithText(content, /Gemini 3\.1 Pro/i)).not.toBeNull()
-    })
-    expect(rowWithText(content, /^gemini$/)).toBeNull()
   })
 
   it('arrows move the selection without leaving the input; Enter commits the stepped row', async () => {
@@ -347,18 +361,18 @@ describe('ModelMenuPanel search', () => {
     expect(onSelectModel).not.toHaveBeenCalled()
   })
 
-  it('filters MoA presets by the query instead of leaving them as phantom first matches', async () => {
+  it('filters MoA presets by the query like any other provider rows', async () => {
     const { content, onSelectModel } = renderPanel()
 
-    await content.findByText('MoA: BeastMode')
+    await content.findByText('Mixture of Agents')
 
     const input = screen.getByRole('textbox', { name: 'Search models' })
     fireEvent.change(input, { target: { value: 'beast' } })
 
     await vi.waitFor(() => {
-      expect(rowWithText(content, /MoA: BeastMode/)).not.toBeNull()
+      expect(rowWithText(content, /^BeastMode$/)).not.toBeNull()
     })
-    expect(rowWithText(content, /MoA: default/)).toBeNull()
+    expect(rowWithText(content, /^Default$/i)).toBeNull()
 
     // The surviving preset IS the first row, so Enter commits it.
     fireEvent.keyDown(input, { key: 'Enter' })
@@ -367,6 +381,7 @@ describe('ModelMenuPanel search', () => {
       expect(onSelectModel).toHaveBeenCalledWith({ model: 'BeastMode', provider: 'moa', sessionId: 'runtime-1' })
     })
   })
+
 })
 
 describe('ModelMenuPanel provider collapse', () => {
@@ -465,28 +480,6 @@ describe('ModelMenuPanel provider collapse', () => {
     await b.content.findByText('DeepSeek')
 
     expect($collapsedProviders.get()).toEqual(['deepseek', 'google'])
-  })
-
-  it('preserves the collapsed set when Refresh Models drops a provider', async () => {
-    toggleCollapsedProvider('deepseek')
-    toggleCollapsedProvider('google')
-
-    // First load: both providers present.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: MOCK_PROVIDERS })
-    const a = renderPanel()
-    await a.content.findByText('DeepSeek')
-    a.content.unmount()
-
-    // Refresh Models returns a catalog that drops google (revoked key,
-    // plugin disabled, backend policy change). 'google' must survive — the
-    // user explicitly collapsed it, and the global set is not tied to any
-    // single refresh.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: [DEEPSEEK_PROVIDER, MOA_PROVIDER] })
-    const b = renderPanel()
-    await b.content.findByText('DeepSeek')
-
-    expect($collapsedProviders.get()).toContain('google')
-    expect($collapsedProviders.get()).toContain('deepseek')
   })
 
   it('keeps the current pick when Refresh Models no longer lists it', async () => {

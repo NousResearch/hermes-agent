@@ -8,6 +8,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import {
   bumpModelPickEpoch,
   currentModelPickEpoch,
+  modelPickFamilyId,
   modelPickKey,
   readReconciledPickRoute
 } from '@/app/session/hooks/model-pick-ledger'
@@ -96,8 +97,8 @@ export function useModelMenuController({
   // never repaint that fallback once the catalog resolved.
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, activeSessionId, ownerConnectionId),
-    queryFn: (): Promise<ModelOptionsResult> =>
-      requestModelOptions({ gateway, profile, request: requestGateway, sessionId: activeSessionId })
+    queryFn: (catalog): Promise<ModelOptionsResult> =>
+      requestModelOptions({ catalog, gateway, profile, request: requestGateway, sessionId: activeSessionId })
   })
 
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
@@ -143,7 +144,7 @@ export function useModelMenuController({
   const matchesSurface = (route: { model: string; provider: string }) =>
     latestHostScope.current === hostScope &&
     view.$runtimeId.get() === activeSessionId &&
-    (!view.$model.get() || view.$model.get().replace(/-fast$/, '') === route.model.replace(/-fast$/, '')) &&
+    (!view.$model.get() || modelPickFamilyId(view.$model.get()) === modelPickFamilyId(route.model)) &&
     (!view.$provider.get() || view.$provider.get() === route.provider)
 
   const resolvedSurfaceRoute = (row: { model: string; provider: string }) =>
@@ -274,7 +275,10 @@ export function useModelMenuController({
       fast: currentFastMode,
       serviceTier: currentServiceTier,
       model: optionsModel,
-      provider: optionsProvider
+      provider: optionsProvider,
+      standIn: Boolean(
+        currentModel && currentProvider && (currentModel !== optionsModel || currentProvider !== optionsProvider)
+      )
     },
 
     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},

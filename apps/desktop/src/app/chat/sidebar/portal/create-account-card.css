@@ -66,8 +66,9 @@
 }
 
 .portal-account-offer-body {
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-display);
   line-height: 1.2;
   opacity: 0.8;
 }

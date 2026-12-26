@@ -67,3 +67,19 @@ def test_namespace_scoped_and_idempotent(tmp_path):
 
     assert "agent:foo_bar:mattermost:dm:chatA" not in store._entries
     assert "agent:fooXbar:mattermost:dm:chatB" in store._entries
+
+
+def test_a_profile_named_main_owns_its_marked_namespace_not_the_default_agents(tmp_path):
+    """The gateway keys a profile named ``main`` as ``agent:main~:`` (``agent:main:`` is the default
+    agent's), so renaming or deleting it moves or drops its chats and never the default agent's."""
+    store = _make_store(tmp_path)
+    default_key, main_key = "agent:main:mattermost:dm:chatA", "agent:main~:mattermost:dm:chatA"
+    with store._lock:
+        store._entries[default_key] = _entry(default_key, "chatA", "default")
+        store._entries[main_key] = _entry(main_key, "chatA", "main")
+
+    assert store.rekey_profile_routing("main", "bob") == 1
+    assert set(store._entries) == {default_key, "agent:bob:mattermost:dm:chatA"}
+    assert store.rekey_profile_routing("bob", "main") == 1
+    assert store.purge_profile_routing("main") == 1
+    assert set(store._entries) == {default_key}

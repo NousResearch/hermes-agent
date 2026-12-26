@@ -25,6 +25,8 @@ from . import shared_metrics_efficiency as eff
 from . import shared_metrics_engagement as engagement_
 from . import shared_metrics_fields as fields_
 from . import shared_metrics_model as model_
+from .shared_metrics import route as route_
+from .shared_metrics import tasks as tasks_
 from .shared_metrics_contract import MODEL_CALL_SCOPE, SUBSCRIBER_NAME, TASK_SCOPE
 from .shared_metrics_subscriber import SharedMetricsSubscriber
 
@@ -37,6 +39,10 @@ _RUNTIME_LOCK = threading.RLock()
 _ABORTED = {"failed": True, "turn_exit_reason": "system_aborted"}
 # The store latch allows one snapshot per 24h; re-reading it hourly keeps task starts cheap.
 _SNAPSHOT_RECHECK_NS = 3_600 * 1_000_000_000
+
+# How long a caller waits for its own marks to reach the store: past a cold store's 5s schema busy
+# timeout, well inside the Desktop backend's 30s request timeout.
+_SAVED_WAIT_TIMEOUT = 10.0
 
 
 def _text(event: dict[str, Any], key: str) -> str:
@@ -139,6 +145,9 @@ class _ModelCall:
     error_class: str = "none"
     ttft_bucket: str = "unknown"
     started_ns: int = field(default_factory=monotonic_ns)
+    # The physical attempt in flight: its own route (incl. route_class/provider_kind) and error.
+    route: dict[str, str] = field(default_factory=dict)
+    attempt_error: str = "none"
 
 
 @dataclass
@@ -196,6 +205,8 @@ class _MetricsSession:
     api_calls: int = 0
     tool_call_total: int = 0
     replies: int = 0
+    # Finished tasks whose scope sat under a sibling's: popped (with their terminal fields) once on top.
+    deferred_pops: dict[Any, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -268,7 +279,11 @@ class _Runtime:
         self.relay.subscribers.register(self._subscriber_name, self.subscriber)
         self.host.retain_managed_execution(self._subscriber_name)
         self._registered = True
+        # Open task runs, on disk while any are open, so a later start can count a SIGKILL's leftovers.
+        self.task_ledger = tasks_.TaskLedger(self.host.profile_key)
         atexit.register(self.shutdown)
+        # Every opted-in profile recovers its own dead ledgers once, not only the launch profile.
+        tasks_.start_ledger_recovery(self.host.profile_key)
 
     def ensure_session(self, event: dict[str, Any]) -> _MetricsSession | None:
         session_id = _text(event, "session_id")
@@ -307,10 +322,13 @@ class _Runtime:
         self._snapshot_checked_ns = now
         if not self.subscriber.store.install_snapshot_due():
             return
+        from .shared_metrics_config_off_default import off_default_settings
         from .shared_metrics_snapshot import collect_install_snapshot
 
-        fields = collect_install_snapshot(_raw_config())
-        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, fields)
+        config = _raw_config()
+        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, collect_install_snapshot(config))
+        for row in off_default_settings(config):
+            self._mark(session, None, contract.CONFIG_OFF_DEFAULT_MARK, row)
 
     def _mark(
         self, session: _MetricsSession, task: _TaskRun | None, name: str, data: dict[str, str]
@@ -351,7 +369,7 @@ class _Runtime:
                     return None
                 self._emit_client_active(session)
                 task_context = session.relay_session.context.copy()
-                start_fields = contract.task_start_fields(_with_launch_entrypoint(event))
+                start_fields = contract.task_start_fields(_with_launch_entrypoint(self._with_parent_surface(event)))
                 handle = task_context.run(
                     self._with_scope_stack, self.relay.scope.push,
                     TASK_SCOPE, self.relay.ScopeType.Function,
@@ -367,10 +385,28 @@ class _Runtime:
                     retired_turn_ids=frozenset(session.retired_turn_ids),
                 )
                 session.tasks[task_id] = task
+                self.task_ledger.opened(start_fields)
                 with self._task_sessions_lock:
                     self._task_sessions[task_key] = session
                 self._remember_turn(session, task, event)
                 return task
+
+    def _with_parent_surface(self, event: dict[str, Any]) -> dict[str, Any]:
+        """A spawned delegate (platform ``subagent``) runs on its parent turn's surface: take the
+        parent's bounded start fields when this runtime holds that session, else leave it ``other``."""
+        parent_id = _text(event, "parent_session_id")
+        if _text(event, "platform") != "subagent" or not parent_id or event.get("execution_surface"):
+            return event
+        with self._sessions_lock:
+            parent = self._sessions.get(parent_id)
+        # No parent lock: a read-only snapshot, and the parent's turn may hold it while it delegates.
+        if parent is None:
+            return event
+        fields = parent.start_fields or next((t.start_fields for t in list(parent.tasks.values())), None)
+        if not fields or fields.get("execution_surface") in (None, "other", "unknown"):
+            return event
+        surface, platform = fields["execution_surface"], fields.get("platform", "none")
+        return {**event, "execution_surface": surface, "platform": platform if platform != "none" else surface}
 
     def start_user_turn(self, event: dict[str, Any]) -> None:
         """pre_llm_call: a user message started this task (Hermes-owned forks never fire it)."""
@@ -406,8 +442,12 @@ class _Runtime:
             if task is not None and not self._admits(session, task, event, current=True):
                 return
             existing = session.model_calls.get(model_call_key)
+            route = route_.call_route(event)
             if existing is not None:
-                existing.fields = fields
+                # The previous physical attempt ended without a response: score it on ITS route.
+                # The logical row keeps the error it recovered from; the attempt row owns it per route.
+                self._emit_attempt(session, task, existing, "failed", existing.attempt_error)
+                existing.fields, existing.route, existing.attempt_error = fields, route, "none"
                 if task is not None:
                     # Every repeated start for one logical request is another physical
                     # attempt. Provider fallback resets Hermes's provider-local retry
@@ -427,7 +467,7 @@ class _Runtime:
                 handle=_scope_handle(session, task), metadata=self._event_metadata(),
                 model_name=contract.MODEL_CALL_PROFILE_MODEL,
             )
-            session.model_calls[model_call_key] = _ModelCall(handle, task_id, fields)
+            session.model_calls[model_call_key] = _ModelCall(handle, task_id, fields, route=route)
 
     def update_model_call(self, event: dict[str, Any], *, finish: bool) -> None:
         """Refresh the located model call's fields from ``event``; ``finish`` closes it.
@@ -446,6 +486,7 @@ class _Runtime:
             if model_call is None:
                 return
             model_call.fields = contract.model_call_fields(event)
+            model_call.route = route_.call_route(event)
             if finish:
                 task = session.tasks.get(model_call.task_id)
                 session.replies += task is not None and task.cost.user_turn
@@ -454,7 +495,8 @@ class _Runtime:
                 model_call.ttft_bucket = fields_.ttft_bucket(event)
                 self._finish_model_call(session, model_call_key, "success")
                 tokens = fields_.model_token_fields(
-                    event.get("usage"), call_role="primary", **model_call.fields
+                    event.get("usage"), call_role="primary", route_class=model_call.route["route_class"],
+                    **model_call.fields,
                 )
                 if tokens is not None:
                     self._guarded(
@@ -462,7 +504,7 @@ class _Runtime:
                         session, session.tasks.get(model_call.task_id), contract.MODEL_TOKENS_MARK, tokens,
                     )
             else:
-                model_call.error_class = contract.model_error_class(event)
+                model_call.error_class = model_call.attempt_error = route_.model_error_class(event)
                 session.model_state.observe_error(model_call.fields, model_call.error_class)
 
     def start_tool_call(self, event: dict[str, Any]) -> None:
@@ -634,6 +676,7 @@ class _Runtime:
         # profile's scope: this profile's own collection gate and send consent decide its exit.
         with self._owner_scope():
             if not enabled():  # revoked since its last turn: drop the data, never export it
+                self.task_ledger.discard()
                 if self._registered:
                     self.deactivate()
                 return
@@ -668,6 +711,8 @@ class _Runtime:
         self._safe(self.relay.subscribers.deregister, self._subscriber_name)
         self.host.release_managed_execution(self._subscriber_name)
         self._registered = False
+        # Shutdown deregisters without going through deactivate(); wake waiters and stop late waits.
+        self.subscriber.deactivate()
 
     def deactivate(self) -> None:
         """Stop collection without exporting locally aggregated metrics."""
@@ -790,6 +835,7 @@ class _Runtime:
             session.closing = True
             for task_id in list(session.tasks):
                 self._finish_task(session, task_id, {**base_event, "task_id": task_id})
+            self._pop_deferred(session)
             self._end_pending_model_calls(session, base_event)
         return True
 
@@ -928,9 +974,13 @@ class _Runtime:
         error_class = model_call.error_class
         if outcome == "failed" and error_class == "none":
             error_class = "unknown"
+        task = session.tasks.get(model_call.task_id)
+        self._emit_attempt(
+            session, task, model_call, outcome, model_call.attempt_error if outcome == "failed" else "none",
+        )
         fields = contract.model_route_fields(
-            model_call.fields, call_role="primary", outcome=outcome, error_class=error_class,
-            ttft_bucket=model_call.ttft_bucket,
+            {**model_call.fields, "route_class": model_call.route.get("route_class")}, call_role="primary",
+            outcome=outcome, error_class=error_class, ttft_bucket=model_call.ttft_bucket,
         )
         self._guarded(
             "Hermes shared-metrics model call close failed",
@@ -938,6 +988,15 @@ class _Runtime:
             self.relay.llm.call_end, model_call.handle, fields,
             metadata=self._event_metadata(),
         )
+
+    def _emit_attempt(
+        self, session: _MetricsSession, task: _TaskRun | None, call: _ModelCall, outcome: str, error_class: str,
+    ) -> None:
+        """One ``hermes.model_attempt`` row for the physical attempt that just ended."""
+        if not call.route:
+            return
+        data = route_.attempt_fields(call.route, call_role="primary", outcome=outcome, error_class=error_class)
+        self._guarded("Hermes shared-metrics attempt mark failed", self._mark, session, task, route_.MODEL_ATTEMPT_MARK, data)
 
     def _end_pending_model_calls(self, session: _MetricsSession, event: dict[str, Any]) -> None:
         """Close calls that never saw a successful response as failed or cancelled."""
@@ -967,33 +1026,59 @@ class _Runtime:
             return False
         self._end_pending_tool_calls(session, task, event)
         self._end_pending_model_calls(session, {**event, "task_id": task_id})
-        fields = contract.task_terminal_fields(
-            {**task.start_fields, **event},
-            duration_ms=_elapsed_ms(task.started_ns),
-            model_call_count=len(task.model_call_ids),
-            tool_call_count=len(task.tool_call_ids) + task.unidentified_tool_calls,
-            retry_count=task.retry_count,
-        )
+        fields = {
+            **contract.task_terminal_fields(
+                {**task.start_fields, **event},
+                duration_ms=_elapsed_ms(task.started_ns),
+                model_call_count=len(task.model_call_ids),
+                tool_call_count=len(task.tool_call_ids) + task.unidentified_tool_calls,
+                retry_count=task.retry_count,
+            ),
+            # The task's identity is fixed at start: a delegate's raw ``platform="subagent"`` on its
+            # finish must not re-derive the inherited (already normalized) surface and platform.
+            **task.start_fields,
+        }
         if task.cost.user_turn:  # background review forks share the session id and never fire pre_llm_call
             self._count_session_turn(session, task, fields["outcome"])
         if not session.closing:
             self._observe_model_turn(session, task, fields)
         try:
-            popped = self._guarded(
-                "Hermes shared-metrics task close failed",
-                self._run_in_task, task, relay_runtime.pop_relay_scope_if_top, self.relay, task.handle,
-                output=fields, metadata=self._event_metadata(),
-            )
-            if popped is False:
-                logger.debug("Left shared-metrics task scope %s under a concurrent turn's scope; session close drains it", task_id)
+            if self._pop_task_scope(task, fields) is False:
+                # The session-close drain would pop it with an empty output no counter reads: keep the
+                # terminal fields and pop it as soon as the sibling above it leaves.
+                logger.debug("Deferred shared-metrics task scope %s under a concurrent turn's scope", task_id)
+                session.deferred_pops[getattr(task.handle, "uuid", id(task.handle))] = fields
+            else:
+                self._pop_deferred(session)
         finally:
             session.tasks.pop(task_id, None)
+            self.task_ledger.closed(task.start_fields)
             session.retired_turn_ids.extend(task.turn_ids)
             with self._task_sessions_lock:
                 _forget(self._task_sessions, (session.session_id, task_id), session)
                 for turn_id in task.turn_ids:
                     _forget(self._turn_sessions, (session.session_id, turn_id), session)
         return True
+
+    def _pop_task_scope(self, task: _TaskRun, fields: dict[str, str]) -> bool | None:
+        return self._guarded(
+            "Hermes shared-metrics task close failed",
+            self._run_in_task, task, relay_runtime.pop_relay_scope_if_top, self.relay, task.handle,
+            output=fields, metadata=self._event_metadata(),
+        )
+
+    def _pop_deferred(self, session: _MetricsSession) -> None:
+        """Pop each deferred task scope now on top, newest first (LIFO), each exactly once."""
+        while session.deferred_pops:
+            top = self.host.run_in_session(session.relay_session, relay_runtime._current_top, self.relay)
+            key = getattr(top, "uuid", id(top))
+            fields = session.deferred_pops.get(key)
+            if fields is None or not self.host.run_in_session(
+                session.relay_session, relay_runtime.pop_relay_scope_if_top, self.relay, top,
+                output=fields, metadata=self._event_metadata(),
+            ):
+                return
+            del session.deferred_pops[key]
 
     @staticmethod
     def _count_session_turn(session: _MetricsSession, task: _TaskRun, outcome: str) -> None:
@@ -1046,9 +1131,10 @@ class _Runtime:
         route, usage = model_call.fields, event.get("usage")
         task.cost.add_call(route, usage)
         expected = self._consume_cold(self._cold_key(session.session_id))
+        diverged_at = session.efficiency.answer_prefix()
         cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(), expected=expected)
         if cause is not None:
-            self._emit_rows(session, [eff.cache_break_row(cause, route)])
+            self._emit_rows(session, [eff.cache_break_row(cause, route, diverged_at)])
 
     @staticmethod
     def _cold_key(session_id: str) -> str:
@@ -1074,6 +1160,14 @@ class _Runtime:
         Several causes before one cold read are one break (the first cause names it)."""
         if self._announce_cold(self._cold_key(session_id)):
             self._emit_rows(None, [eff.cache_break_row(cause, route)])
+
+    def record_request_prefix(self, session_id: str, pieces: tuple) -> None:
+        session = self._session({"session_id": session_id}) if session_id else None
+        if session is None:
+            return
+        with session.lock:
+            if not session.closing:
+                session.efficiency.prefix_in_flight = pieces
 
     def record_session_tools(self, session_id: str, agent: Any, tools_for_api: list) -> None:
         session = self._session({"session_id": session_id}) if session_id else None
@@ -1249,18 +1343,42 @@ class _Runtime:
         self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=self._event_metadata())
 
     def record_process_marks_saved(self, marks: list[tuple[str, dict[str, Any]]]) -> int:
-        """Emit ``marks`` and wait for the store; how many settled without a store error."""
+        """Emit ``marks`` and wait for the store; how many settled without a store error.
+
+        Waits for these marks only: ``subscribers.flush()`` would also wait for every managed
+        tool/LLM call in flight in ANY session, stalling an OAuth start behind someone's long tool."""
+        if not marks:
+            return 0
         ticket = uuid.uuid4().hex
         metadata = {**self._event_metadata(), contract.COMMIT_TICKET_KEY: ticket}
-        for mark, data in marks:
-            self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
-        self.relay.subscribers.flush()
-        return self.subscriber.take_saved(ticket)
+        # Tracked before the first emit: delivery may land on Relay's thread before emit returns.
+        with self.subscriber.awaiting(ticket, len(marks)) as wait:
+            for mark, data in marks:
+                self._with_scope_stack(self.relay.scope.event, mark, data=data, metadata=metadata)
+            return wait(_SAVED_WAIT_TIMEOUT)
+
+    def record_task_reconciliation(self, identity: str, counts: list[tuple[dict[str, str], int]]) -> bool:
+        """Apply one dead ledger exactly once in a single non-deferred store transaction (raises on a
+        busy store, so the caller keeps the ledger). False once collection is revoked mid-pass."""
+        subscriber = self.subscriber
+        with subscriber._lock:  # serialized with deactivate(): a revoked runtime writes nothing
+            if not subscriber._active:
+                return False
+            return tasks_.apply_ledger_in_store(subscriber.store, subscriber._client_resource, identity, counts)
 
     def record_auxiliary_tokens(self, event: dict[str, Any]) -> None:
+        route = route_.call_route(event)
+        attempt = route_.attempt_fields(
+            route, call_role="auxiliary", outcome=_text(event, "outcome") or ("failed" if event.get("error") else "success"),
+            error_class=_text(event, "error_class") or "none",
+        )
+        self._with_scope_stack(
+            self.relay.scope.event, route_.MODEL_ATTEMPT_MARK, data=attempt, metadata=self._event_metadata(),
+        )
         tokens = fields_.model_token_fields(
             event.get("usage"), call_role="auxiliary", aux_task=event.get("aux_task"),
-            model=event.get("response_model") or event.get("model"), provider=event.get("provider"),
+            model=route["model"], provider=route["provider"],
+            route_class=route["route_class"],
         )
         if tokens is not None:
             self._with_scope_stack(
@@ -1311,7 +1429,10 @@ class _Runtime:
             resolved = _resolved_send_config()
             return resolved.send and resolved.endpoint == endpoint
 
-        sender = SharedMetricsSender(self.subscriber.store, endpoint, consent_check=still_consented)
+        sender = SharedMetricsSender(
+            self.subscriber.store, endpoint, consent_check=still_consented,
+            resource=getattr(self.subscriber, "_client_resource", None),
+        )
         self._guarded("Shared-metrics send pass failed", sender.send_pending)
 
     def _event_metadata(self) -> dict[str, str]:
@@ -1499,12 +1620,14 @@ def _prepare_core_session(host: relay_runtime.RelayRuntime, context: dict[str, A
 
 
 def start_task_run(
-    *, session_id: str, task_id: str, platform: str, parent_session_id: str = ""
+    *, session_id: str, task_id: str, platform: str, parent_session_id: str = "", entrypoint: str = "",
 ) -> None:
-    """Start task metrics at the outer Hermes execution boundary."""
+    """Start task metrics at the outer Hermes execution boundary. ``entrypoint`` declares a work kind
+    the surface cannot tell (``background_review``: a detached review fork of the user's session)."""
     _run_task_hook(
         "start_task", retry_failed=True, session_id=session_id, task_id=task_id,
         platform=platform, parent_session_id=parent_session_id,
+        **({"entrypoint": entrypoint} if entrypoint else {}),
     )
 
 
@@ -1549,6 +1672,16 @@ def finish_task_run(
     )
 
 
+def relay_turn_outcome(result: dict[str, Any] | None = None, error: BaseException | None = None) -> str:
+    """The Relay turn-scope outcome from the flags ``finish_task_run`` reports, so they cannot disagree."""
+    flags = _terminal_flags(result, error)
+    if flags["interrupted"]:
+        return "cancelled"
+    if flags["failed"]:
+        return "timed_out" if isinstance(error, TimeoutError) else "failed"
+    return "success"
+
+
 def record_process_mark(mark: str, data: dict[str, Any]) -> None:
     """Emit one process-level decision mark when shared metrics are on (never raises)."""
     if not enabled() or not _process_marks_admitted():
@@ -1568,6 +1701,21 @@ def record_process_marks_saved(marks: list[tuple[str, dict[str, Any]]]) -> int:
     return (runtime._safe(runtime.record_process_marks_saved, marks) or 0) if runtime is not None else 0
 
 
+def record_task_reconciliation_saved(identity: str, counts: list[tuple[dict[str, str], int]]) -> bool:
+    """Whether a dead task ledger is settled: applied (now or by an earlier pass) or collection is
+    off. False keeps the ledger for the next pass (busy store, runtime unavailable)."""
+    if not enabled():
+        return True
+    runtime = _get_runtime(retry_failed=True)
+    if runtime is None:
+        return False
+    try:
+        return bool(runtime.record_task_reconciliation(identity, counts))
+    except Exception:
+        logger.debug("Dead task ledger not applied", exc_info=True)
+        return False
+
+
 def record_session_friction(signal: str, session_id: str, fallback_route: dict[str, str], turns: int = 1) -> None:
     """Record one friction signal in the active profile's runtime (callers already checked enabled())."""
     if not relay_runtime.relay_instrumentation_enabled():
@@ -1582,6 +1730,13 @@ def record_session_tools(session_id: str, agent: Any, tools_for_api: list) -> No
     runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
     if isinstance(runtime, _Runtime):
         runtime._safe(runtime.record_session_tools, session_id, agent, tools_for_api)
+
+
+def record_request_prefix(session_id: str, pieces: tuple) -> None:
+    """Piece digests of the primary request about to go out (caller checked enabled()); never creates a runtime."""
+    runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+    if isinstance(runtime, _Runtime):
+        runtime._safe(runtime.record_request_prefix, session_id, pieces)
 
 
 def record_known_cache_break(cause: str, route: dict[str, str], session_id: str) -> None:
@@ -1627,12 +1782,18 @@ def _terminal_flags(result: dict[str, Any] | None, error: BaseException | None) 
             "turn_exit_reason": reason, "failure_class": "exception",
         }
     terminal = result if isinstance(result, dict) else {}
-    failed = terminal.get("failed") is True
+    completed = terminal.get("completed") is True
+    interrupted = terminal.get("interrupted") is True
+    failed_flag = terminal.get("failed")
+    # The native Codex runtime reports a failed turn as ``completed: False`` + ``error``, no ``failed``.
+    # Respect explicit ``failed=False`` (e.g. transient compression deferral with retry guidance in ``error``).
+    failed = failed_flag is True or (
+        failed_flag is not False and not completed and not interrupted and bool(terminal.get("error")))
     reason = str(terminal.get("turn_exit_reason") or terminal.get("failure_reason") or "")
     return {
-        "completed": terminal.get("completed") is True,
+        "completed": completed,
         "failed": failed,
-        "interrupted": terminal.get("interrupted") is True,
+        "interrupted": interrupted,
         "turn_exit_reason": reason or ("failed" if failed else "unknown"),
         # Classified in the contract against a closed set; the raw string never leaves.
         "failure_reason": str(terminal.get("failure_reason") or ""),
@@ -1673,3 +1834,4 @@ def _reset_for_tests() -> None:
     for runtime in runtimes:
         if isinstance(runtime, _Runtime):
             runtime.shutdown()
+    tasks_._reset_for_tests()

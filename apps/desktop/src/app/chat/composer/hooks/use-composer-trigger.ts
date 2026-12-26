@@ -1,20 +1,23 @@
 import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-ui/core'
-import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
-import { desktopSlashCommandArgumentMode } from '@/lib/desktop-slash-commands'
+import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 
 import {
   COMPLETION_ACTIONS,
+  isEmptySlashArgumentStage,
   isSkillItem,
   slashArgStage,
   slashChipKindForItem,
-  slashCommandToken
+  slashCommandToken,
+  slashMenuFinished
 } from '../composer-utils'
 import {
   appendComposerContents,
   caretOffsetInEditor,
   composerPlainText,
+  moveSelectionOutOfChip,
   placeCaretAtOffset,
   refChipElement,
   renderComposerContents,
@@ -53,6 +56,15 @@ export function triggerKeyUpHandler(consumedRef: MutableRefObject<boolean>, refr
     }
 
     window.setTimeout(refreshTrigger, 0)
+  }
+}
+
+/** The mouseup half, shared by both composers: a click on a chip leaves the caret
+ *  where typing works before the trigger is read from it. */
+export function triggerMouseUpHandler(refreshTrigger: () => void) {
+  return (event: MouseEvent<HTMLElement>) => {
+    moveSelectionOutOfChip(event.currentTarget)
+    refreshTrigger()
   }
 }
 
@@ -127,6 +139,47 @@ export function sameTriggerState(previous: TriggerState | null, detected: Trigge
  * exposed so keydown can mark a navigation/control key as handled and the
  * subsequent keyup skips its refresh.
  */
+/** True when the caret sits inside a plain prose word (no `@`, `/`, `:` in the active token and
+ *  the prompt does not start with `/`), letting `refreshTrigger` skip O(n) DOM Range work. */
+function caretInPlainProseWord(editor: HTMLDivElement): boolean {
+  const sel = window.getSelection()
+
+  if (!sel || !sel.isCollapsed || !sel.anchorNode || sel.anchorNode.nodeType !== Node.TEXT_NODE) {
+    return false
+  }
+
+  if (!editor.contains(sel.anchorNode)) {
+    return false
+  }
+
+  const nodeText = sel.anchorNode.textContent ?? ''
+  let i = Math.min(sel.anchorOffset, nodeText.length) - 1
+
+  while (i >= 0 && !/\s/.test(nodeText[i]!)) {
+    const ch = nodeText[i]
+
+    if (ch === '@' || ch === '/' || ch === ':') {
+      return false
+    }
+
+    i -= 1
+  }
+
+  if (i < 0) {
+    return false
+  }
+
+  let first = editor.firstChild
+
+  while (first && first.nodeType === Node.TEXT_NODE && !first.textContent) {
+    first = first.nextSibling
+  }
+
+  const firstText = first?.textContent ?? ''
+
+  return !firstText.trimStart().startsWith('/')
+}
+
 export function useComposerTrigger({
   at,
   draftRef,
@@ -169,7 +222,11 @@ export function useComposerTrigger({
       return
     }
 
-    // Fast-bail: if neither `@` nor `/` appears in the current draft, there's
+    if (!trigger && caretInPlainProseWord(editor)) {
+      return
+    }
+
+    // Fast-bail: if neither `@`, `/` nor `:` appears in the current draft, there's
     // nothing for `detectTrigger` to match. Use `textContent` (cheap browser-
     // native walk) for the precondition check rather than `composerPlainText`
     // (recursive child walk with chip-aware logic). Only when a trigger char
@@ -189,18 +246,7 @@ export function useComposerTrigger({
     const typed = detectTrigger(before ?? composerPlainText(editor))
     const found = slashOff && typed?.kind === '/' ? null : typed
 
-    // A text-only command has no completion screen once its prose begins. Mixed
-    // commands such as /goal stay live so their finite subcommands can still be
-    // suggested, while arbitrary goal text remains valid.
-    const argumentMode =
-      found?.kind === '/' && slashArgStage(found.query)
-        ? desktopSlashCommandArgumentMode(slashCommandToken(found.query))
-        : null
-
-    const detected =
-      found?.kind === '/' && slashArgStage(found.query) && argumentMode !== 'options' && argumentMode !== 'mixed'
-        ? null
-        : found
+    const detected = found?.kind === '/' && slashMenuFinished(found.query) ? null : found
 
     // Re-detecting the same token (the input flush, then the keyup for the same
     // keystroke; or a caret move inside an unchanged prefix) used to install a
@@ -254,7 +300,7 @@ export function useComposerTrigger({
   // Suppress the "No matches" empty state once a slash command is past its name:
   // a no-arg command has nothing to offer, and a fully-typed arg commits on
   // Space/Tab — neither should dead-end on a popover.
-  const argStageEmpty = trigger?.kind === '/' && slashArgStage(trigger.query) && !triggerLoading && !triggerItems.length
+  const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
 
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)
@@ -400,7 +446,7 @@ export function useComposerTrigger({
     // No pill while expanding — the bare command stays plain text until an arg
     // is picked, at which point a single pill is emitted for the full command.
     const slashKind = !expandsToArgs && trigger.kind === '/' ? slashChipKindForItem(item) : null
-    const keepTriggerOpen = starter || (expandsToArgs && argumentMode !== 'text')
+    const keepTriggerOpen = starter || (expandsToArgs && desktopSlashCommandPicksArgument(command))
 
     const chip = slashKind
       ? slashChipElement(serialized, slashKind)

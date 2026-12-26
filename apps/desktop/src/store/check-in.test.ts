@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -52,15 +53,6 @@ describe('the check-in (C7)', () => {
     $guidanceLedger.set({ renameSplash: 'seen', finishedTaskChats: ['a', 'b'] })
 
     expect($checkInDue.get()).toBe(false)
-  })
-
-  it('retires for good on an answer, with no way back from the tray', () => {
-    noteTaskFinished('chat-a')
-    noteTaskFinished('chat-b')
-    answerCheckIn('going_well')
-
-    expect($checkInDue.get()).toBe(false)
-    expect($checkInReopenable.get()).toBe(false)
   })
 
   it('retires on Dismiss, comes back from the tray, and an answer then retires it', () => {

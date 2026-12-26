@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
-import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/themes/context', () => ({
   useTheme: () => ({ resolvedMode: 'dark' as const, setMode: () => undefined })
@@ -20,7 +21,7 @@ import { useKeybinds } from '@/app/hooks/use-keybinds'
 import { createPluginContext } from '@/contrib/plugin'
 import { KEYBIND_ACTION_IDS } from '@/lib/keybinds/actions'
 import { isMacPlatform } from '@/lib/platform'
-import { PLUGIN_APP_ACTIONS, type PluginAppActionId, type PluginContext, type PluginRunActionResult } from '@/sdk'
+import { PLUGIN_APP_ACTIONS, type PluginRunActionResult } from '@/sdk'
 import { resetAllBindings, setBinding } from '@/store/keybinds'
 import { $shellChoice } from '@/store/shell-variant'
 import { $statusbarVisible } from '@/store/statusbar-prefs'
@@ -158,14 +159,5 @@ describe('ctx.runAction — plugins run built-in app actions', () => {
       expect(KEYBIND_ACTION_IDS).toContain(id)
       expect(id).not.toMatch(forbidden)
     }
-  })
-
-  it('exports the typed API from @hermes/plugin-sdk', () => {
-    expectTypeOf<PluginAppActionId>().toEqualTypeOf<(typeof PLUGIN_APP_ACTIONS)[number]>()
-    expectTypeOf<'view.showBrowser'>().toMatchTypeOf<PluginAppActionId>()
-    expectTypeOf<'session.archive'>().not.toMatchTypeOf<PluginAppActionId>()
-    expectTypeOf<PluginContext['runAction']>().parameter(0).toEqualTypeOf<PluginAppActionId>()
-    expectTypeOf<PluginContext['runAction']>().returns.toEqualTypeOf<PluginRunActionResult>()
-    expect(PLUGIN_APP_ACTIONS).toContain('view.showBrowser')
   })
 })

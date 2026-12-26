@@ -22,8 +22,11 @@ user message repeated 893 times).
 import contextlib
 import os
 import tempfile
+import threading
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -100,6 +103,13 @@ def _counts(db, sid):
     return total, active
 
 
+def _repeat_search(task_id):
+    from tools.builtin.files import tracking
+
+    with tracking._read_tracker_lock:
+        return tracking._bump_consecutive(tracking._task_data(task_id), ("search", "flag"))
+
+
 class TestInPlaceCommitFailureRollback:
     def test_failed_commit_does_not_reinsert_the_transcript(self):
         """The store's compaction commit raises → live list must return to the snapshot."""
@@ -125,10 +135,12 @@ class TestInPlaceCommitFailureRollback:
             def _locked(*_a, **_kw):
                 raise RuntimeError("database is locked (concurrent drain)")
 
+            assert [_repeat_search(sid) for _ in range(3)] == [1, 2, 3]
             with patch.object(type(db.messages), "compact", _locked):
                 compressed, _prompt = compress_context(
-                    agent, messages, approx_tokens=900_000, system_message="sys"
+                    agent, messages, approx_tokens=900_000, system_message="sys", task_id=sid
                 )
+            assert _repeat_search(sid) == 4  # Rollback retained the previous results.
 
             # ── Precondition: the commit genuinely did not land. Without this
             # the assertions below would pass vacuously on a path that
@@ -164,9 +176,11 @@ class TestInPlaceCommitFailureRollback:
             agent._last_flushed_db_idx = 8
 
             messages = [{"role": "user", "content": f"m{i}"} for i in range(8)]
+            assert [_repeat_search(sid) for _ in range(3)] == [1, 2, 3]
             compressed, _prompt = compress_context(
-                agent, messages, approx_tokens=900_000, system_message="sys"
+                agent, messages, approx_tokens=900_000, system_message="sys", task_id=sid
             )
+            assert _repeat_search(sid) == 1
 
             total, active = _counts(db, sid)
             assert active == len(compressed) == 4, "in-place commit must compact"
@@ -175,3 +189,200 @@ class TestInPlaceCommitFailureRollback:
 
             agent._flush_messages_to_session_db(compressed)
             assert _counts(db, sid) == (12, 4)
+
+
+_REJECT_WRITE = {
+    "handoff": "BEFORE INSERT ON messages WHEN NEW.content LIKE '%[CONTEXT COMPACTION]%'",
+    "prompt": "BEFORE UPDATE OF system_prompt_hash ON sessions",
+}
+
+
+@pytest.mark.parametrize("in_place, fault, commits", [
+    (True, None, True), (True, "handoff", False), (True, "prompt", False), (True, "after commit", True),
+    (False, None, True), (False, "handoff", False), (False, "after commit", True),
+    (True, "annotation", True), (False, "annotation", True),
+])
+def test_prompt_and_tools_follow_the_commit(monkeypatch, tmp_path, in_place, fault, commits):
+    """The running prompt, its cached prefix and the tools must be the ones stored with the transcript: the
+    previous ones after an aborted commit, the refreshed ones once the rewrite is durable."""
+    import copy
+
+    from agent import context_compressor, conversation_compression as cc
+    from agent.agent_init_session import agent_interface
+    from agent.tool_snapshot import persist_agent_tool_names
+    from tests.fixtures.storage_read import conversation, session_row
+    from tools.memory_tool import MemoryStore
+
+    with _session_db(str(tmp_path / "state")) as db:
+        sid = "20261222_commit_state"
+        _seed(db, sid, n=0)
+        agent = _make_agent(db, sid)
+        agent.compression_in_place = in_place
+        agent._memory_store, agent._memory_enabled = MemoryStore(), True
+        # What this chat has been sending: tool text and memory older than what a refresh reads now.
+        agent.tools = copy.deepcopy(agent.tools)
+        agent.tools[0]["function"]["description"] = "text already sent"
+        persist_agent_tool_names(agent)
+        prompt = agent._cached_system_prompt = agent._build_system_prompt("sys")
+        agent_interface(agent).sessions.update_system_prompt(sid, prompt)
+        other = MemoryStore()
+        other.load_from_disk()
+        assert other.add("memory", "fact saved elsewhere")["success"]
+        fields = ("_cached_system_prompt", "_cached_system_prompt_static", "_plugin_system_prompt_sections_snapshot",
+                  "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection")
+        before = {name: getattr(agent, name, None) for name in fields}
+        pin = db.sessions.get(sid).tool_pin
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(8)]
+        agent._flush_messages_to_session_db(messages)
+
+        failed = []
+        if fault in _REJECT_WRITE:
+            raw_holder(db)._conn.execute(
+                f"CREATE TEMP TRIGGER reject {_REJECT_WRITE[fault]} BEGIN SELECT RAISE(ABORT, 'store failed'); END")
+        elif fault:
+            def _fail(*_a, **_k):
+                failed.append(fault)
+                raise RuntimeError("bookkeeping failed")
+            if fault == "annotation":
+                from agent.compaction import conversation_compression_archive
+                from persistence.conversation import messages as message_store
+                target = (conversation_compression_archive if in_place else message_store, "stamp_live")
+            else:
+                target = (context_compressor, "stamp_db_persisted_markers") if in_place else (cc, "_carry_session_state_to_child")
+            monkeypatch.setattr(*target, _fail)
+        compressed, returned = cc.compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
+        if fault in _REJECT_WRITE:
+            raw_holder(db)._conn.execute("DROP TRIGGER reject")
+
+        row = session_row(db, agent.session_id)
+        stored = [m["content"] for m in conversation(db, agent.session_id)]
+        assert any("[CONTEXT COMPACTION]" in text for text in stored) is commits
+        assert returned == agent._cached_system_prompt == row["system_prompt"]
+        assert db.sessions.get(agent.session_id).tool_pin["tools"] == agent.tools
+        assert ("fact saved elsewhere" in returned) is commits
+        assert (agent.tools[0]["function"]["description"] != "text already sent") is commits
+        if not commits:
+            assert agent.session_id == sid
+            assert [m["content"] for m in compressed] == [m["content"] for m in messages]
+            for name in fields:
+                assert getattr(agent, name, None) is before[name], name
+            assert db.sessions.get(sid).tool_pin == pin
+        if fault == "annotation":
+            assert failed == [fault]
+            assert (agent.session_id == sid) is in_place
+            assert agent._last_compaction_in_place is in_place
+            assert [m["content"] for m in compressed] == stored
+            agent._flush_messages_to_session_db([*compressed, {"role": "user", "content": "next question"}])
+
+    if fault == "annotation":
+        with _session_db(str(tmp_path / "state")) as resumed:
+            assert resumed.sessions.get(agent.session_id).system_prompt == returned
+            assert [m["content"] for m in conversation(resumed, agent.session_id)] == [*stored, "next question"]
+
+
+def _in_thread(work):
+    """Run ``work`` on another thread, as a gateway ``/reload mcp`` does, and wait for it; a hang fails."""
+    failed = []
+
+    def _run():
+        try:
+            work()
+        except BaseException as exc:  # health: allow BLE001 -- re-raised on the test's thread below
+            failed.append(exc)
+
+    thread = threading.Thread(target=_run, daemon=True)
+    thread.start()
+    thread.join(20)
+    assert not thread.is_alive(), "the reload is blocked"
+    if failed:
+        raise failed[0]
+
+
+@pytest.fixture
+def register_tool():
+    from tools.registry import registry
+    names = []
+
+    def _register(name):
+        names.append(name)
+        registry.register(name=name, toolset="memory", handler=lambda *_a, **_k: "{}", schema={
+            "name": name, "description": name, "parameters": {"type": "object", "properties": {}}})
+
+    yield _register
+    for name in names:
+        registry.deregister(name)
+
+
+@pytest.mark.parametrize("reload", ["none", "tools", "same tools", "selection", "backend", "before refresh", "during pin"])
+def test_aborted_compaction_keeps_a_concurrent_tool_reload(monkeypatch, tmp_path, register_tool, reload):
+    """An aborted compaction undoes its own tool refresh only: whatever another thread's reload settled on
+    meanwhile stays, in memory and in the saved pin, as does what a reload published before the refresh."""
+    from agent import delegation_backends
+    from agent.conversation_compression import compress_context
+    from agent.tool_snapshot import agent_tool_names, persist_agent_tool_names, refresh_agent_mcp_tools
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text('tools: {tool_search: {enabled: "off"}}\n', encoding="utf-8")
+    with _session_db(str(tmp_path / "state")) as db:
+        sid = "20261222_reload_race"
+        _seed(db, sid, n=0)
+        backend = ["default"]
+        monkeypatch.setattr(delegation_backends, "saved_backend", lambda: backend[0])
+        agent = _make_agent(db, sid)
+        refresh_agent_mcp_tools(agent, enabled_override=["memory"])
+        persist_agent_tool_names(agent)
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i} " * 50} for i in range(8)]
+        agent._flush_messages_to_session_db(messages)
+        original = agent_tool_names(agent)
+        register_tool("compaction_tool")  # what the compaction's own refresh adds
+        settled = {}
+
+        def _reload():
+            selection = None
+            if reload in ("tools", "before refresh", "during pin"):
+                register_tool("late_mcp")
+            elif reload == "selection":
+                selection = ["memory", "context_engine"]  # an empty toolset: same tools
+            elif reload == "backend":
+                backend[0] = "elsewhere"
+            refresh_agent_mcp_tools(agent, enabled_override=selection)
+            settled.update({name: getattr(agent, name) for name in (
+                "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection",
+                "_delegation_backend", "enabled_toolsets")})
+
+        if reload == "during pin":
+            sessions, write = type(db.sessions), type(db.sessions).update_tool_pin
+
+            def _slow_write(self, session_id, pin):
+                if not settled and "compaction_tool" not in str(pin):  # the rollback's own pin, still in flight
+                    _in_thread(_reload)
+                write(self, session_id, pin)
+
+            monkeypatch.setattr(sessions, "update_tool_pin", _slow_write)
+        elif reload != "none":
+            step = "_invalidate_system_prompt" if reload == "before refresh" else "_build_system_prompt"
+            run_step = getattr(agent, step)
+
+            def _step(*args, **kwargs):
+                if not settled:
+                    _in_thread(_reload)
+                return run_step(*args, **kwargs)
+
+            monkeypatch.setattr(agent, step, _step)
+
+        raw_holder(db)._conn.execute(
+            f"CREATE TEMP TRIGGER reject {_REJECT_WRITE['handoff']} BEGIN SELECT RAISE(ABORT, 'store failed'); END")
+        compress_context(agent, messages, approx_tokens=900_000, system_message="sys")
+        raw_holder(db)._conn.execute("DROP TRIGGER reject")
+
+        assert bool(settled) is (reload != "none")
+        for name, value in settled.items():
+            assert getattr(agent, name) == value, name
+        expected = {"none": [], "tools": ["compaction_tool", "late_mcp"], "during pin": ["compaction_tool", "late_mcp"],
+                    "before refresh": ["compaction_tool", "late_mcp"]}.get(reload, ["compaction_tool"])
+        assert sorted(agent_tool_names(agent)) == sorted([*original, *expected])
+        live = agent.tools, agent._delegation_backend
+
+    with _session_db(str(tmp_path / "state")) as reopened:
+        pin = reopened.sessions.get(sid).tool_pin
+        assert (pin["tools"], pin["delegation_backend"]) == live

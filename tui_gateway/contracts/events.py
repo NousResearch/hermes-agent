@@ -20,8 +20,9 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import MessageReaction, PlanGauge, PromptCacheMiss, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
+from .provider_auth import ProviderAuthChangedPayload
 from .registry import event
 
 
@@ -48,6 +49,8 @@ class SkinPayload(OpenPayload):
     banner_hero: str = ""
     tool_prefix: str = ""
     help_header: str = ""
+    #: Owning profile name stamped on multiplexed host-scoped broadcasts.
+    profile: str | None = None
 
 
 class GatewayReadyPayload(Payload):
@@ -60,6 +63,26 @@ class GatewayReadyPayload(Payload):
     # WebSocket transport bound to a session authority: session verbs speak the canonical wire
     # (``runtime.describe`` / ``session.create source=…``), so an explicit attach must negotiate it.
     session_authority: bool | None = None
+    # Accepts ordinary reply formats as well as HUD/live voice on canonical submissions.
+    reply_surface: bool | None = None
+    # Local owner accepts an explicit first-turn desktop observation request.
+    observe_computer: bool | None = None
+    #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
+    #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
+    #: exists for; a first connect has no cache either way.
+    skin_etag: str = ""
+    #: Owning profile of ``skin`` on host-scoped multiplexed connections (e.g. ``'default'``).
+    skin_profile: str | None = None
+    #: Active non-default skins for served sibling profiles on host-scoped multiplexed connections:
+    #: the complete set, so a sibling missing here is on the stock skin.
+    profile_skins: dict[str, SkinPayload] | None = None
+    #: This connection serves ``client.hello``: the client may fold its first frame into ONE
+    #: round trip (capabilities + every session's replay + ``open_requests``) instead of a
+    #: ``client.capabilities`` call plus one ``session.events.since`` per session. False/absent on a
+    #: backend (or transport) that does not, and the client keeps the legacy sequence on the same
+    #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
+    #: no session authority does not advertise it.
+    resumed_handshake: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -114,9 +137,11 @@ event("free_tier.challenge", FreeTierChallengePayload,
 
 
 class ErrorPayload(Payload):
-    """Every ``_emit("error", …)`` site sets exactly ``message``."""
+    """Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals)."""
 
     message: str
+    code: str | None = None
+    error_surface: ErrorSurface | None = None
 
 
 event("error", ErrorPayload, doc="A session-level failure outside a turn (agent init, model switch, compression, resume).")
@@ -135,10 +160,10 @@ event("notice", NoticePayload, doc="Informational one-liner for the session (cap
 
 
 class MessageStartPayload(Payload):
-    """``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;
-    ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card
-    (``session_automation.admission_display``: a background-process completion) and its model
-    text, so a viewer that did not submit the turn paints the same header the submitter would."""
+    """``message.start``. Automation admissions carry their async-result card
+    (``session_automation.admission_display``); visible human admissions carry their public
+    prompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an
+    open session render messages sent from another client (e.g. Mobile → Desktop) live."""
 
     display_kind: str | None = None
     display_text: str | None = None
@@ -147,11 +172,22 @@ class MessageStartPayload(Payload):
     #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
     #: looking at a re-sent frame of the turn it already has, not a new turn.
     turn_id: str | None = None
+    #: Public human prompt text for peer viewers that did not submit this turn.
+    user_text: str | None = None
+    #: Local ``@image:`` / ``@file:`` attachment refs for peer viewers.
+    user_attachment_refs: list[str] | None = None
+    #: Originating client's submission id so the submitter skips duplicating its optimistic bubble.
+    user_submission_id: str | None = None
+    #: True when the stored prompt says more than ``user_text`` (a quote header, a queue batch) or it is
+    #: absent (over the inline cap): the client re-reads the stored row at settle.
+    user_prompt_deferred: bool | None = None
+    #: True when the deferred prompt is a compiled queue batch: its single stored row joins several
+    #: sends, so a client showing only some of them must hydrate at settle.
+    user_prompt_batch: bool | None = None
 
 
 event("message.start", MessageStartPayload,
-      doc="A turn began streaming; an automation turn carries its async-result card.")
-
+      doc="A turn began streaming; carries either an automation card or public human prompt fields for peer viewers.")
 
 class StreamDeltaPayload(Payload):
     """``prompt_turn._invoke_agent._stream`` (message.delta: ``text`` + optional ``rendered``),
@@ -252,6 +288,9 @@ class ErrorSurface(Payload):
     model_config = Payload.model_config | {"extra": "allow"}
 
 
+ErrorPayload.model_rebuild()
+
+
 class BillingBlock(Payload):
     """``agent/billing_links.py::BillingBlock.to_dict`` (+ ``unverified`` from conversation_loop)."""
 
@@ -306,6 +345,9 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    #: The session store did not take this turn's reply (``storage_errors.classify_persistence_error``
+    #: cause, e.g. ``disk``); ``warning`` says so. A viewer offers no resume for it.
+    unsaved: str | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -356,6 +398,7 @@ class SessionUsagePayload(Payload):
     fallback_model: str | None = None
     plan_gauge: PlanGauge | None = None
     prompt_cache_warm_until: float | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -640,6 +683,18 @@ event("btw.complete", SideAgentCompletePayload, doc="A /btw side question was an
 event("preview.restart.complete", SideAgentCompletePayload, doc="The hidden preview-restart agent finished.")
 
 
+class PromptSuggestionPayload(Payload):
+    """``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the
+    turn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it."""
+
+    text: str
+    turn_id: str
+
+
+event("prompt.suggestion", PromptSuggestionPayload,
+      doc="Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.")
+
+
 class PreviewRestartProgressPayload(Payload):
     """``methods_prompt`` restart body + ``agent_callbacks._preview_restart_callbacks``."""
 
@@ -885,17 +940,54 @@ event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing
 
 
 class ChangeSignalPayload(OpenPayload):
-    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed."""
+    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects."""
+
+
+class ProfileSessionsChangePayload(Payload):
+    """Per-profile delta inside a ``sessions.changed`` broadcast."""
+
+    profile: str
+    seq: int
+    session_ids: list[str] | None = None
+    deleted_ids: list[str] | None = None
+    full_refresh: bool = False
+    tree_changed: bool = False
+
+
+class SessionsChangedPayload(OpenPayload):
+    """``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic
+    per-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when
+    rows cannot be attributed individually). All fields are optional so legacy empty ``{}``
+    payloads remain valid in both directions."""
+
+    profiles: list[str] | None = None
+    changes: list[ProfileSessionsChangePayload] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
+
+
+class ProjectsChangedPayload(OpenPayload):
+    """``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic
+    per-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways."""
+
+    profiles: list[str] | None = None
+    profile_seqs: dict[str, int] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
 
 
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
-event("sessions.changed", ChangeSignalPayload, doc="state.db moved; refetch the session list.")
+event("sessions.changed", SessionsChangedPayload,
+      doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
-event("projects.changed", ChangeSignalPayload, doc="projects.db moved; refetch the project list + tree.")
+event("projects.changed", ProjectsChangedPayload,
+      doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")
 event("skills.changed", ChangeSignalPayload,
       doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
+event("model_catalog.changed", ChangeSignalPayload,
+      doc="A profile's cached model catalog manifest was replaced; an open model picker re-reads model.options.")
 
 
 # ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────
@@ -912,6 +1004,8 @@ class GroupsChangedPayload(OpenPayload):
 
 event("groups.changed", GroupsChangedPayload,
       doc="A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state.")
+event("provider.auth.changed", ProviderAuthChangedPayload,
+      doc="An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).")
 
 
 __all__ = [
@@ -921,9 +1015,11 @@ __all__ = [
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
-    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ReactionPayload", "ResumePhaseStatus",
+    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
+    "ProjectsChangedPayload", "ProviderAuthChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
-    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload", "SessionUsagePayload",
+    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
+    "SessionUsagePayload", "SessionsChangedPayload",
     "SetupReadyPayload", "SideAgentCompletePayload", "SkinPayload", "StatusUpdatePayload",
     "StreamDeltaPayload", "SubagentEventPayload", "SubagentOutputTailEntry", "TerminalClosePayload",
     "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolCompletePayload",

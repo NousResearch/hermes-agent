@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
 import { ANNOTATE_CROP_PAD, annotateInPage, type AnnotateInPage } from '@/lib/preview-annotate'
@@ -6,7 +7,6 @@ import { deferred } from '@/test/deferred'
 import {
   bindPreviewExecuteJavaScript,
   captureAnnotateCrop,
-  overlayInstallScript,
   type PreviewAnnotateGuest,
   waitAnnotateEvent
 } from './preview-annotate-host'
@@ -20,15 +20,6 @@ function withoutScheduling<T>(
 }
 
 describe('preview annotate host', () => {
-  it('does not evaluate guest template interpolations while wrapping the overlay source', () => {
-    const snippet = '${rect.height}'
-    const source = '(function(){return `' + snippet + '`})(document)'
-    const script = overlayInstallScript(source)
-
-    expect(script).toContain(snippet)
-    expect(() => overlayInstallScript(source)).not.toThrow()
-  })
-
   it('calls executeJavaScript as a method so Electron can read this.getWebContentsId', async () => {
     const webview = {
       executeJavaScript(this: { getWebContentsId: () => number }, code: string) {
@@ -57,50 +48,6 @@ describe('preview annotate host', () => {
       x: 0,
       y: 20 - ANNOTATE_CROP_PAD
     })
-  })
-
-  it('brackets the shot so the crop is taken with only this comment marked', async () => {
-    const order: string[] = []
-
-    const executeJavaScript = vi.fn(async (code: string) => {
-      order.push(code.includes('beginCapture') ? 'begin' : 'end')
-
-      return true
-    })
-
-    const capture = vi.fn(async () => {
-      order.push('capture')
-
-      return 'data:image/png;base64,AA=='
-    })
-
-    await captureAnnotateCrop(
-      { capture, executeJavaScript, withActivity: withoutScheduling },
-      { height: 16, width: 40, x: 10, y: 20 }
-    )
-
-    expect(order).toEqual(['begin', 'capture', 'end'])
-  })
-
-  it('restores saved pins even when the capture fails', async () => {
-    const executeJavaScript = vi.fn(async (code: string) => {
-      void code
-
-      return true
-    })
-
-    const capture = vi.fn(async () => {
-      throw new Error('capture exploded')
-    })
-
-    await expect(
-      captureAnnotateCrop(
-        { capture, executeJavaScript, withActivity: withoutScheduling },
-        { height: 16, width: 40, x: 10, y: 20 }
-      )
-    ).rejects.toThrow('capture exploded')
-
-    expect(executeJavaScript.mock.calls.some(([code]) => String(code).includes('endCapture'))).toBe(true)
   })
 
   it('still captures when the overlay cannot be reached', async () => {

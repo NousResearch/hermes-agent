@@ -15,7 +15,11 @@ from __future__ import annotations
 import time
 from typing import Any, Dict, Iterable, Optional, TYPE_CHECKING
 
+from agent.credential_pool_errors import (
+    COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_TRANSIENT, COOLDOWN_KIND_WINDOW, COOLDOWN_KINDS, bench_fields,
+)
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
+from agent.credential_sources import claude_code_row_off
 from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S
 
 if TYPE_CHECKING:
@@ -61,21 +65,28 @@ def usage_allowance_spent(error_context: Optional[dict[str, Any]]) -> bool:
         t in reason for t in _USAGE_LIMIT_REASON_TOKENS) or any(t in message for t in _USAGE_LIMIT_MESSAGE_TOKENS)
 
 
-def first_429_rotates(error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str]) -> bool:
+def first_429_rotates(
+    error_context: Optional[dict[str, Any]], pool: Any, failed: Any, model: Optional[str], base_url: Optional[str],
+) -> bool:
     """Rotate on the first 429 instead of retrying the same credential: the allowance is spent, or the
     provider's reset outlasts a live wait AND an idle sibling can take over. A sole credential keeps its
     one retry for the long wait: benching it first would leave the next selection with nothing (#147070)."""
     return usage_allowance_spent(error_context) or (
-        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model))
+        _reset_outlasts_live_wait(error_context) and _idle_sibling(pool, failed, model, base_url))
 
 
-def _idle_sibling(pool: Any, failed: Any, model: Optional[str]) -> bool:
-    """Another entry, on a different key, that is neither benched nor cooling down for *model*."""
-    from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED
+def _idle_sibling(pool: Any, failed: Any, model: Optional[str], base_url: Optional[str]) -> bool:
+    """Check the swap's endpoint constraint before rotation benches the failed key."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, STATUS_DEAD, STATUS_EXHAUSTED, credential_pool_entry_serves_endpoint
     failed_id, failed_key = getattr(failed, "id", None), getattr(failed, "runtime_api_key", None)
+    # Selection can resync logins and persist pruned rows. This retry decision only needs a snapshot.
     return any(
-        e.id != failed_id and e.runtime_api_key != failed_key
-        and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED) and model_cooldown_until(e, model) is None
+        e.id != failed_id and e.last_status not in (STATUS_DEAD, STATUS_EXHAUSTED)
+        and model_cooldown_until(e, model) is None
+        and (key := e.runtime_api_key) and key != failed_key
+        and (e.auth_type != AUTH_TYPE_OAUTH or (e.access_token or "").strip())
+        and not claude_code_row_off(pool.provider, e)
+        and credential_pool_entry_serves_endpoint(e, base_url)
         for e in pool.entries())
 
 
@@ -98,9 +109,8 @@ MODEL_USAGE_WINDOW_CAP_SECONDS = 32 * 24 * 60 * 60
 # A usage-window plan limit: this model is refused until the allowance resets; every other model
 # (a Free one, or any while another allowance has room) stays usable on the same credential.
 FAILURE_REASON_USAGE_WINDOW = "usage_window"
-# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399).
-COOLDOWN_KIND_ENTITLEMENT = "entitlement"
-COOLDOWN_KIND_WINDOW = "window"
+# Kind of a per-model cooldown, stored beside it in ``model_cooldown_kinds`` (#156399): the
+# ``credential_pool_errors`` kinds, the same vocabulary a credential-wide bench records (#18697).
 
 
 def pool_failure_reason(reason: Any, error_context: Optional[dict[str, Any]], billing_unverified: bool) -> str:
@@ -123,7 +133,7 @@ def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now:
     recorded) falls back to that reading: further out than any rate window resets.
     """
     kind = (entry.model_cooldown_kinds or {}).get(model)
-    if kind in (COOLDOWN_KIND_ENTITLEMENT, COOLDOWN_KIND_WINDOW):
+    if kind in COOLDOWN_KINDS:
         return kind == COOLDOWN_KIND_ENTITLEMENT
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
 
@@ -253,7 +263,8 @@ class CredentialPoolModelCooldownMixin:
         """Record a cooldown for *model* on *entry* and every sibling sharing its key.
 
         Same TTL policy as a credential-wide 429 (provider ``reset_at`` wins, capped at
-        the longest real window; a sole credential keeps its short bench), except a ``model_entitlement``
+        the longest real window; a throttle naming no reset backs off briefly per repeat on the
+        key; a sole credential keeps its short bench), except a ``model_entitlement``
         rejection, which stays benched until the explicit reset path clears it.
         Siblings matter because a ``model_config`` twin seeded from the same key
         would otherwise be re-selected for the very model that just failed.
@@ -262,21 +273,25 @@ class CredentialPoolModelCooldownMixin:
         from agent.credential_pool import _exhausted_ttl, _normalize_error_context
 
         now = time.time()
-        kind = COOLDOWN_KIND_ENTITLEMENT if failure_reason == "model_entitlement" else COOLDOWN_KIND_WINDOW
-        if kind == COOLDOWN_KIND_ENTITLEMENT:
-            until = now + MODEL_ENTITLEMENT_BENCH_SECONDS
-        else:
+        strike = None
+        if failure_reason == "model_entitlement":
+            kind, until = COOLDOWN_KIND_ENTITLEMENT, now + MODEL_ENTITLEMENT_BENCH_SECONDS
+        else:  # the credential-wide bench's kind and reset, then the model caps
+            kind, reset_at, extra = bench_fields(entry.extra, 429, _normalize_error_context(error_context), failure_reason)
+            kind = kind or COOLDOWN_KIND_WINDOW
+            strike = extra.get("transient_strikes") if kind == COOLDOWN_KIND_TRANSIENT else None
             cap = MODEL_USAGE_WINDOW_CAP_SECONDS if failure_reason == FAILURE_REASON_USAGE_WINDOW else (
                 MODEL_WINDOW_COOLDOWN_CAP_SECONDS)
-            until = min(now + cap, _normalize_error_context(error_context).get("reset_at") or (
-                now + _exhausted_ttl(429, sole_credential=self._is_sole_credential())))
+            until = min(now + cap, reset_at or (now + _exhausted_ttl(
+                429, sole_credential=self._is_sole_credential(), cooldown_kind=kind, transient_strikes=strike)))
         failed_key = entry.runtime_api_key
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
             cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
             kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
-            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds)
+            extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
+            self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
         self._persist()
 
     def limit_state(self, models: Iterable[str]) -> Optional[dict[str, Any]]:

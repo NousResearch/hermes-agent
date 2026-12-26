@@ -7,8 +7,10 @@ import {
   $heldRoutine,
   commitAbandonedRoutineDeletes,
   commitHeldRoutine,
+  commitHeldRoutineOnClose,
   type HeldDeleteBackend,
   holdRoutineDelete,
+  releaseHeldRoutine,
   ROUTINE_BACKEND,
   undoHeldRoutine
 } from './routine-held-delete'
@@ -51,11 +53,14 @@ export function useHeldDelete(source: RoutineSource, backend: HeldDeleteBackend 
     void commitAbandonedRoutineDeletes(backend)
 
     // The window closing: start the delete now; the marker finishes it on the next launch if the
-    // request does not land first (nothing is left on screen to report to).
-    const close = () => void commitHeldRoutine(backend).catch(() => undefined)
+    // request does not land first (nothing is left on screen to report to). It is released on
+    // beforeunload because Electron can tear the renderer down before a pagehide write lands.
+    const close = () => void commitHeldRoutineOnClose(backend)
+    window.addEventListener('beforeunload', releaseHeldRoutine)
     window.addEventListener('pagehide', close)
 
     return () => {
+      window.removeEventListener('beforeunload', releaseHeldRoutine)
       window.removeEventListener('pagehide', close)
       // Leaving Routines is leaving the banner: the delete is final, and a failure still says so.
       void commitOnLeave.current()

@@ -95,7 +95,7 @@ def offload_cold_history(agent: Any, messages: list[dict[str, Any]], task_id: An
     back. Returns the history to keep (the input object when nothing committed)."""
     if not messages or not agent.compression_enabled or not prompt_cache_is_cold(agent):
         return messages
-    from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.conversation_compression_manual import estimate_request_tokens
 
     pruned = run_proactive_prune(agent, messages, estimate_request_tokens(agent, messages),
                                  task_id or getattr(agent, "session_id", None) or "default")

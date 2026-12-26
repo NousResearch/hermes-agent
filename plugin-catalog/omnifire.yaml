@@ -1,0 +1,13 @@
+name: omnifire
+title: OmniFire
+repo: https://github.com/EasyJoy-Technologies/omnifire-agent-plugin
+sha: 28afb92d7d4c5f181f87152e1b4ca4d5ee8ec583
+version: "1.0.4"
+requires_hermes: ">=0.23.6"
+maintainer: EasyJoy-Technologies
+tier: community
+category: tools
+description: "Draft, preview, schedule and publish social posts, manage replies, and read analytics in your OmniFire workspace. Disclosure — connects to OmniFire's hosted MCP server (mcp.omnifire.app, sign-in at id.nicematrix.com) whose tools can publish, schedule, edit and delete posts and send replies and DMs on your connected social accounts, and can permanently delete files from your OmniFire media library (workspace owners and admins only, after you confirm the file list); each call asks for Hermes approval (the server is marked untrusted); files you choose to upload go to OmniFire's Cloudflare R2 storage; prompts and tool results about your workspace go to OmniFire. An automatic sync rule keeps publishing until you stop it."
+docs_url: https://github.com/EasyJoy-Technologies/omnifire-agent-plugin/blob/28afb92d7d4c5f181f87152e1b4ca4d5ee8ec583/README.md#hermes-agent-0236-or-later
+known_issues:
+  - First-time sign-in requires the same-name OAuth profile entry documented in the README; enabling the plugin alone does not connect your account.

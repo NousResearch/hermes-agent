@@ -49,7 +49,7 @@ import {
   validateDraft
 } from './routine-draft'
 import { DeliveryField, ScheduleField } from './routine-fields'
-import { routineTitle } from './routine-model'
+import { routineSpent, routineTitle } from './routine-model'
 import { AdvancedFields, AgentField, type StartFrom, StartFromField, useHasAgentChoice } from './routine-sheet-fields'
 import { ROUTINE_FORM_ID, RoutineSheetFooter } from './routine-sheet-footer'
 import type { RoutineSource } from './routine-source'
@@ -340,7 +340,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           }}
         >
           {agentChoice && (
-            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ profile })} profile={draft.profile} />
+            <AgentField locked={Boolean(job || staged)} onChange={profile => set({ pick: draft.pick && { ...draft.pick, afterId: '' }, profile })} profile={draft.profile} />
           )}
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
@@ -442,7 +442,12 @@ function RoutineFields({ developer, draft, error, job, set, source }: FieldsProp
           )}
         </Field>
       )}
-      <ScheduleField invalid={error === 'schedule'} onChange={pick => set({ pick })} pick={draft.pick} />
+      <ScheduleField
+        invalid={error === 'schedule'}
+        onChange={pick => set({ pick })}
+        others={source.jobs.filter(other => other.profile === draft.profile && other.id !== job?.id && !routineSpent(other))}
+        pick={draft.pick}
+      />
       <DeliveryField onChange={deliver => set({ deliver })} profile={draft.profile} source={source} value={draft.deliver} />
       <AdvancedFields draft={draft} routineId={developer && job ? job.id : undefined} scriptOnly={scriptOnly} set={set} />
     </>

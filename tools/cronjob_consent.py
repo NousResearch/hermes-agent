@@ -615,6 +615,7 @@ def schedule_key(schedule: Any) -> tuple:
     schedule = schedule if isinstance(schedule, dict) else {}
     run_at = cron_jobs._parse_aware(schedule["run_at"]) if schedule.get("run_at") else None
     return (schedule.get("kind"), schedule.get("minutes"), schedule.get("expr"),
+            schedule.get("job_id"), schedule.get("on"),
             run_at.timestamp() if run_at is not None else None)
 
 

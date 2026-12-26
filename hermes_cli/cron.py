@@ -150,6 +150,11 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
+    # A stored record holds the schedule as a dict, the job API's as its display text.
+    schedule = job.get("schedule")
+    display = str(schedule.get("display", "") if isinstance(schedule, dict) else schedule or "")
+    if stamp is None and display.startswith("after ") and job.get("enabled", True):
+        return ("Next run", display)
     overdue_s = _effective_overdue_seconds(job, stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
@@ -753,6 +758,7 @@ def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None)
 
 
 def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
+    from cron.after_trigger import is_after
     issues: list[str] = []
     last_status = str(job.get("last_status") or "").strip().lower()
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
@@ -775,7 +781,9 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
+        waits = is_after(job)  # due only when another job ends
+        issue = (_next_run_overdue_issue(next_run, job=job) if next_run
+                 else None if waits else "active job has no next_run_at")
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()
@@ -880,7 +888,7 @@ def cron_create(args):
     if not result.get("job", {}).get("enabled", True):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
-        print(f"  Next run: {result['next_run_at']}")
+        print(f"  Next run: {_next_run_row(result.get('job') or result)[1]}")
     _warn_if_gateway_not_running()
     return 0
 
@@ -951,7 +959,7 @@ def _job_action(action: str, job_id: str, success_verb: str) -> int:
     job = result.get("job") or result.get("removed_job") or {}
     print(color(f"{success_verb} job: {job.get('name', job_id)} ({job_id})", Colors.GREEN))
     if action in {"resume", "run"} and result.get("job", {}).get("next_run_at"):
-        print(f"  Next run: {result['job']['next_run_at']}")
+        print(f"  Next run: {_next_run_row(result['job'])[1]}")
     if action == "run":
         print(f"  {_run_outcome(result.get('job', {}))}")
         if (job.get('executed') and job.get('execution_success') is False
@@ -997,7 +1005,7 @@ def cron_resume(args) -> int:
         print(color(f"Job not found: {args.job_id}", Colors.RED))
         return 1
     print(color(f"Re-armed job: {job.get('name', args.job_id)} ({args.job_id})", Colors.GREEN)
-          + f"\n  Next run: {job.get('next_run_at')}")
+          + f"\n  Next run: {_next_run_row(job)[1]}")
     return 0
 
 

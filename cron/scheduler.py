@@ -2875,6 +2875,7 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    output_file: Optional[str] = None  # the saved run document's name
 
 
 def _save_compose_deliver(
@@ -2891,8 +2892,10 @@ def _save_compose_deliver(
         output_file = (
             None if self_removal_delivery_allowed(job["id"])
             else save_job_output(job["id"], output))
-    if verbose and output_file is not None:
-        logger.info("Output saved to: %s", output_file)
+    if output_file is not None:
+        d.output_file = Path(output_file).name
+        if verbose:
+            logger.info("Output saved to: %s", output_file)
 
     # A shutdown-killed tool subprocess can leave a plausible final_response from truncated
     # output; force the honest "interrupted" failure path. Peek-only (consumed later).

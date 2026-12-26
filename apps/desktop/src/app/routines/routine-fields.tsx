@@ -5,14 +5,22 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { FieldHint } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { getOwnerCronDeliveryTargets } from '@/hermes'
+import { type CronJob, getOwnerCronDeliveryTargets } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $interfaceMode } from '@/store/interface-mode'
 import { $profiles } from '@/store/profile'
 
-import { agentChatTarget, deliveryTargets, toggleDelivery } from './routine-model'
+import { agentChatTarget, deliveryTargets, routineTitle, toggleDelivery } from './routine-model'
 import { useAgentLabel } from './routine-parts'
-import { defaultPick, describePick, FREQUENCIES, type Frequency, type SchedulePick } from './routine-schedule'
+import {
+  AFTER_ENDINGS,
+  type AfterEnding,
+  defaultPick,
+  describePick,
+  FREQUENCIES,
+  type Frequency,
+  type SchedulePick
+} from './routine-schedule'
 import type { RoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 
@@ -55,18 +63,24 @@ interface ScheduleFieldProps {
   onChange: (pick: SchedulePick) => void
   /** The form asked for a schedule and this one would not save. */
   invalid?: boolean
+  /** The agent's other routines, which this one can follow. */
+  others: readonly CronJob[]
 }
 
 /** Frequency (rev 1394:21355): a frequency "at" a time, then only the detail it needs, and the
  *  schedule read back in words under it once a frequency is set. Custom takes plain words ("every 2
  *  hours"); developer mode also documents cron expressions there. */
-export function ScheduleField({ invalid = false, onChange, pick }: ScheduleFieldProps) {
+export function ScheduleField({ invalid = false, onChange, others, pick }: ScheduleFieldProps) {
   const { locale, t } = useI18n()
   const copy = useRoutinesCopy()
   const developer = useStore($interfaceMode) === 'advanced'
   const set = (patch: Partial<SchedulePick>) => onChange({ ...(pick ?? defaultPick()), ...patch })
   const words = { copy, dayName: (day: string) => t.cron.days[day] ?? day, locale }
   const readBack = pick ? describePick(pick, words) : null
+  // Following another routine needs one to follow; a saved one keeps its choice.
+  const offered = FREQUENCIES.filter(
+    frequency => frequency !== 'after' || others.length > 0 || pick?.frequency === 'after'
+  )
 
   return (
     <fieldset aria-invalid={invalid || undefined} className="routines-field" data-sheet-reveal="children" id="routine-frequency">
@@ -77,13 +91,14 @@ export function ScheduleField({ invalid = false, onChange, pick }: ScheduleField
             <SelectValue placeholder={copy.selectFrequency} />
           </SelectTrigger>
           <SelectContent>
-            {FREQUENCIES.map(frequency => (
+            {offered.map(frequency => (
               <SelectItem key={frequency} value={frequency}>
                 {copy.frequencies[frequency]}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        {pick?.frequency === 'after' && <AfterDetail others={others} pick={pick} set={set} />}
         {pick && <ScheduleDetail pick={pick} set={set} />}
       </div>
       {readBack && (
@@ -106,6 +121,57 @@ export function ScheduleField({ invalid = false, onChange, pick }: ScheduleField
       )}
       {invalid && <FieldHint error>{copy.scheduleRequired}</FieldHint>}
     </fieldset>
+  )
+}
+
+/** The routine to follow and which of its endings count. */
+function AfterDetail({
+  others,
+  pick,
+  set
+}: {
+  others: readonly CronJob[]
+  pick: SchedulePick
+  set: (patch: Partial<SchedulePick>) => void
+}) {
+  const copy = useRoutinesCopy()
+  const choices = others.map(job => ({ id: job.id, name: routineTitle(job) }))
+
+  // The followed routine may be finished or not loaded: it still shows by its name.
+  if (pick.afterId && !choices.some(choice => choice.id === pick.afterId)) {
+    choices.unshift({ id: pick.afterId, name: pick.afterName })
+  }
+
+  return (
+    <>
+      <Select
+        onValueChange={afterId => set({ afterId, afterName: choices.find(({ id }) => id === afterId)?.name ?? afterId })}
+        value={pick.afterId}
+      >
+        <SelectTrigger aria-label={copy.chooseRoutine} className="routines-when-routine">
+          <SelectValue placeholder={copy.chooseRoutine} />
+        </SelectTrigger>
+        <SelectContent>
+          {choices.map(({ id, name }) => (
+            <SelectItem key={id} value={id}>
+              {name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select onValueChange={afterOn => set({ afterOn: afterOn as AfterEnding })} value={pick.afterOn}>
+        <SelectTrigger aria-label={copy.afterEndings[pick.afterOn]} className="routines-when-day">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {AFTER_ENDINGS.map(ending => (
+            <SelectItem key={ending} value={ending}>
+              {copy.afterEndings[ending]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </>
   )
 }
 

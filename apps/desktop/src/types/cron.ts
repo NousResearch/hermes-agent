@@ -77,6 +77,10 @@ export interface CronJobSchedule {
   display?: string
   expr?: string
   kind?: string
+  /** `after` schedules: the job this one follows, its name, and which of its endings start this one. */
+  job_id?: string
+  job_name?: string
+  on?: 'any' | 'error' | 'ok'
   /** `interval` schedules. */
   minutes?: number
   /** `once` schedules: the ISO instant, in the scheduler's zone. */

@@ -1267,6 +1267,10 @@ See the [Script-Only Cron Jobs guide](../../guides/cron-script-only.md) for work
 
 ## Chaining jobs with `context_from`
 
+:::tip
+To also *start* a job when another one ends, use an [`after <job>` schedule](#after-another-job-recurring). `context_from` only passes the output along.
+:::
+
 Cron jobs run in isolated sessions with no memory of previous runs. But sometimes one job's output is exactly what the next job needs. The `context_from` parameter wires that connection automatically — Job B's prompt gets Job A's most recent output prepended as context at runtime.
 
 ```python
@@ -1489,6 +1493,30 @@ Times accept `9am`, `9:30pm`, `14:00`, bare 24-hour hours (`at 7`), `noon`, and 
 ```text
 2026-03-15T09:00:00    → One-time at March 15, 2026 9:00 AM
 ```
+
+### After another job (recurring)
+
+```text
+after Morning fetch            → Each time "Morning fetch" succeeds and has something to report
+after Morning fetch fails      → Each time it fails
+after Morning fetch finishes   → Each time it ends, whatever the result
+```
+
+Name the other job by its name or ID. The job starts on the scheduler's next tick after the other one ends, and its prompt already holds what that run reported (or its error), so you don't also need `context_from`. In Desktop, pick **After another routine** under Frequency.
+
+```bash
+hermes cron create "0 7 * * *" "Collect today's AI news" --name "Morning fetch"
+hermes cron create "after Morning fetch" "Pick the three stories that matter and explain why" --deliver telegram
+hermes cron create "after Morning fetch fails" "Say what broke and how to fix it" --deliver telegram
+```
+
+- A run that stays silent (`[SILENT]`, a monitor with no change) has nothing to hand on, so plain `after` skips it. The same goes for a [script-only job](#no-agent-mode-script-only-jobs) that prints nothing: use `finishes` for a script that works quietly, such as a backup.
+- If the first job ends again before the second one starts, the second runs once, with the newest result.
+- **Run now** on the second job is a test run: it does not use up its `repeat` count.
+- A failure that Hermes is about to retry by itself, and a run you stopped, start nothing.
+- Pausing the second job wins: a paused job is never started by the first.
+- Jobs that would start each other in a loop are refused. Removing the first job pauses the ones that ran after it; resuming one asks for a new schedule.
+- Both jobs must belong to the same agent (profile).
 
 ## Repeat behavior
 

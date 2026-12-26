@@ -21,12 +21,65 @@ scipy/ffmpeg per frame.
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
+import json
+import os
+from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
 from plugins.platforms.discord.voice_mixer import StreamSpeechChild, _require_numpy
 
 # 3 stereo int16 frames (L,R × 3) collapse into one mono output sample.
 _DOWNSAMPLE_GROUP_BYTES = 12
+_DOWNSAMPLE_BLOCK_GROUPS = 160
+_DOWNSAMPLE_BLOCK_BYTES = _DOWNSAMPLE_BLOCK_GROUPS * _DOWNSAMPLE_GROUP_BYTES
+_DOWNSAMPLE_BLOCK_OUT_BYTES = _DOWNSAMPLE_BLOCK_GROUPS * 2
+
+_NYTRO_PCM_FN: Optional[Any] = None
+_NYTRO_PCM_LOADED = False
+
+
+def _load_nytro_pcm() -> Optional[Any]:
+    """Optionally load a verified Nytro native PCM downsampler library.
+
+    Enabled only when ``HERMES_NYTRO_PCM_DIR`` points to a directory containing
+    ``pcm.native-manifest.json``, ``pcm.pyvir``, ``pcm.pyrcert``, and the
+    manifest-declared shared library whose SHA-256 digests match.
+    """
+    global _NYTRO_PCM_FN, _NYTRO_PCM_LOADED
+    if _NYTRO_PCM_LOADED:
+        return _NYTRO_PCM_FN
+    _NYTRO_PCM_LOADED = True
+    raw_dir = os.environ.get("HERMES_NYTRO_PCM_DIR", "").strip()
+    if not raw_dir:
+        return None
+    try:
+        d = Path(raw_dir)
+        manifest = json.loads((d / "pcm.native-manifest.json").read_text(encoding="utf-8"))
+        for field, filename in (
+            ("pyvir", "pcm.pyvir"),
+            ("pyrcert", "pcm.pyrcert"),
+            ("shared_lib", manifest["shared_lib"]),
+        ):
+            digest = hashlib.sha256((d / filename).read_bytes()).hexdigest()
+            if digest != manifest[f"{field}_sha256"]:
+                return None
+        lib = ctypes.CDLL(str(d / manifest["shared_lib"]))
+        fn = lib.pcm_pcm_rt
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_void_p,
+            ctypes.c_size_t,
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_int64),
+        ]
+        fn.restype = ctypes.c_int
+        _NYTRO_PCM_FN = fn
+    except Exception:
+        _NYTRO_PCM_FN = None
+    return _NYTRO_PCM_FN
 
 
 def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
@@ -64,12 +117,43 @@ def downsample_48k_stereo_to_16k_mono(pcm: bytes) -> tuple[bytes, bytes]:
     if usable <= 0:
         return b"", pcm
     remainder = pcm[usable:]
+    groups = usable // _DOWNSAMPLE_GROUP_BYTES
+    nytro_fn = _load_nytro_pcm()
+    if nytro_fn is not None and groups >= _DOWNSAMPLE_BLOCK_GROUPS:
+        blocks = groups // _DOWNSAMPLE_BLOCK_GROUPS
+        out_buf = ctypes.create_string_buffer(blocks * _DOWNSAMPLE_BLOCK_OUT_BYTES)
+        src_ptr = ctypes.cast(ctypes.c_char_p(pcm), ctypes.c_void_p).value
+        dst_ptr = ctypes.addressof(out_buf)
+        ret = ctypes.c_int64()
+        ok = True
+        for i in range(blocks):
+            rc = nytro_fn(
+                src_ptr + i * _DOWNSAMPLE_BLOCK_BYTES,
+                _DOWNSAMPLE_BLOCK_BYTES,
+                dst_ptr + i * _DOWNSAMPLE_BLOCK_OUT_BYTES,
+                _DOWNSAMPLE_BLOCK_OUT_BYTES,
+                _DOWNSAMPLE_BLOCK_GROUPS,
+                ctypes.byref(ret),
+            )
+            if rc != 0 or ret.value != _DOWNSAMPLE_BLOCK_GROUPS:
+                ok = False
+                break
+        if ok:
+            tail_groups = groups - blocks * _DOWNSAMPLE_BLOCK_GROUPS
+            if tail_groups == 0:
+                return out_buf.raw, remainder
+            np = _require_numpy()
+            tail = np.frombuffer(
+                pcm,
+                dtype=np.int16,
+                count=tail_groups * 6,
+                offset=blocks * _DOWNSAMPLE_BLOCK_BYTES,
+            ).reshape(-1, 6)
+            return out_buf.raw + tail.mean(axis=1, dtype=np.float32).astype(np.int16).tobytes(), remainder
     np = _require_numpy()
-    stereo = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
-    # Mix L/R to 48 kHz mono, then average each 3 samples to 16 kHz.
-    mono_48k = stereo.reshape(-1, 2).mean(axis=1)
-    out = mono_48k.reshape(-1, 3).mean(axis=1)
-    return out.astype(np.int16).tobytes(), remainder
+    # Fused 6-sample mean: mix L/R stereo and 3:1 decimate in one pass.
+    packed = np.frombuffer(pcm, dtype=np.int16, count=groups * 6).reshape(-1, 6)
+    return packed.mean(axis=1, dtype=np.float32).astype(np.int16).tobytes(), remainder
 
 
 def upsample_24k_mono_to_48k_stereo(pcm: bytes) -> bytes:

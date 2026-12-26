@@ -71,7 +71,9 @@ The existing `release-signing` environment supplies:
 - `CLOUDFLARE_R2_BUCKET`, `CLOUDFLARE_R2_PUBLIC_URL`: repository/environment vars.
 
 Publishing requires the Apple credentials. The `afterSign` hook owns `.app`
-notarization (so electron-builder's second notarization path is disabled), and
+notarization (so electron-builder's second notarization path is disabled) and
+dates the app's files by their contents, so a differential update skips the ones
+that did not change (`scripts/content-dates.mjs`), and
 `artifactBuildCompleted` (`scripts/notarize-dmg.mjs`) signs the outer `.dmg`
 with `--timestamp`, notarizes and staples it, verifies `codesign`, `stapler`,
 and `spctl -t open --context context:primary-signature`, and refreshes

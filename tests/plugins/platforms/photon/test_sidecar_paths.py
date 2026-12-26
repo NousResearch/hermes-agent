@@ -88,6 +88,25 @@ def test_mirror_refresh_updates_changed_files_and_keeps_node_modules(
     assert (mirror / "node_modules" / "installed.txt").exists()
 
 
+def test_mirrored_lockfile_change_is_newer_than_the_last_install(tmp_path, monkeypatch) -> None:
+    """The desktop app dates its files by content, so an updated lockfile can carry any date."""
+    monkeypatch.delenv("PHOTON_SIDECAR_DIR", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    source = tmp_path / "src"
+    _seed_source(source)
+    _freeze_writability(monkeypatch, writable=False)
+    mirror = sidecar_paths.resolve_sidecar_dir(source)
+    marker = mirror / "node_modules" / ".package-lock.json"
+    marker.parent.mkdir()
+    marker.write_text("{}", encoding="utf-8")
+    os.utime(marker, (1_700_000_000.0, 1_700_000_000.0))
+
+    (source / "package-lock.json").write_text("// updated\n", encoding="utf-8")
+    os.utime(source / "package-lock.json", (1_000_000_000.0, 1_000_000_000.0))
+
+    assert sidecar_paths._lock_newer_than_install(sidecar_paths.resolve_sidecar_dir(source))
+
+
 @pytest.mark.platforms("linux")
 def test_dir_writable_probe(tmp_path) -> None:
     assert sidecar_paths.dir_writable(tmp_path) is True

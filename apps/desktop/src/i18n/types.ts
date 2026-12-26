@@ -3017,6 +3017,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     openInBrowserFailed: string
     missingTitle: string
     missingBody: string
+    comment: string
+    commentTip: string
+    commentHint: string
+    commentPlaceholder: string
+    commentSave: string
+    commentLabel: (number: number) => string
+    commentOnVersion: (version: number) => string
+    removeComment: (number: number) => string
+    discardComments: string
+    addCommentsToChat: (count: number) => string
   }
 
   sidebar: {

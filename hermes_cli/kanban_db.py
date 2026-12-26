@@ -2604,10 +2604,9 @@ def complete_task(
     ``created_cards`` are verified first — a phantom id raises
     :class:`HallucinatedCardsError` after an auditable event; afterwards the
     prose is scanned for unresolvable ``t_<hex>`` refs (advisory event only).
-    Completions from non-review statuses need evidence: a stripped ``result``
-    or ``summary``, or a stripped result already stored on the card. Empty or
-    whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    Non-review completions need evidence (stripped ``result``/``summary`` or a
+    stored result), else :class:`EmptyCompletionError`. A swarm verifier also
+    needs a current verdict (:mod:`hermes_cli.kanban_swarm_gate`).
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2616,18 +2615,17 @@ def complete_task(
     from hermes_cli.kanban_pr_acceptance_store import prepare_acceptance, record_acceptance
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
-    metadata = _merge_completion_prose_artifacts(
-        conn, task_id, metadata, summary=summary, result=result,
-    )
+    metadata = _merge_completion_prose_artifacts(conn, task_id, metadata, summary=summary, result=result)
+    metadata = _swarm_gate.settle_verdict(conn, task_id, metadata, expected_run_id)
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
         return False
     with write_txn(conn):
-        # Hard invariant even for human review approval: a parent may have
-        # reopened while this task waited.
+        # Hard invariant even for review approval: a parent may have reopened.
         if not _parents_satisfied(conn, task_id):
             return False
+        _swarm_gate.assert_current(conn, task_id)
         if acceptance is not None and not record_acceptance(conn, task_id, acceptance):
             return False
         trow = conn.execute(
@@ -4126,6 +4124,8 @@ from hermes_cli.kanban_db_workspace import (
     _scratch_workspace,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled
+from hermes_cli import kanban_swarm_gate as _swarm_gate
+from hermes_cli.kanban_swarm_gate import SwarmGateError, SwarmRepairRouted
 from hermes_cli.kanban_db_dispatch import (
     DEFAULT_FAILURE_LIMIT,
     DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,

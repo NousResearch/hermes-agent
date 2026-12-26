@@ -399,19 +399,23 @@ def _cmd_swarm(args: argparse.Namespace) -> int:
         return _err(f"kanban swarm: {exc}", 2)
     if not workers:
         return _err("kanban swarm: at least one --worker is required", 2)
-    with kbc.connect_closing() as conn:
-        created = ks.create_swarm(
-            conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
-            synthesizer_assignee=args.synthesizer, tenant=args.tenant,
-            created_by=args.created_by or _profile_author(), priority=args.priority,
-            idempotency_key=getattr(args, "idempotency_key", None),
-        )
+    try:
+        with kbc.connect_closing() as conn:
+            created = ks.create_swarm(
+                conn, goal=args.goal, workers=workers, verifier_assignee=args.verifier,
+                synthesizer_assignee=args.synthesizer, tenant=args.tenant,
+                created_by=args.created_by or _profile_author(), priority=args.priority,
+                idempotency_key=getattr(args, "idempotency_key", None),
+                repair_rounds=getattr(args, "repair_rounds", 2),
+            )
+    except ValueError as exc:
+        return _err(f"kanban swarm: {exc}", 2)
     if getattr(args, "json", False):
         _print_json(created.as_dict())
     else:
         print(f"Swarm root: {created.root_id}\n"
               "Workers: " + ", ".join(created.worker_ids) + "\n"
-              f"Verifier: {created.verifier_id}\n"
+              "Verifier: " + ", ".join(created.verifier_ids) + "\n"
               f"Synthesizer: {created.synthesizer_id}")
     return 0
 
@@ -908,6 +912,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
     if rc:
         return rc
     fail_msg: dict[str, str] = {}
+    ok_msg: dict[str, str] = {}
     with kbc.connect_closing() as conn:
         def op(tid):
             gate_err = _goal_gate_error(
@@ -931,6 +936,12 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                 fail_msg[tid] = (f"cannot complete {tid}: {empty_err}. Pass --result/--summary "
                                  f"describing what was done (an empty completion is not evidence).")
                 return False
+            except kb.SwarmRepairRouted as routed:
+                ok_msg[tid] = f"{tid}: {routed}"
+                return True
+            except kb.SwarmGateError as gate_err:
+                fail_msg[tid] = f"cannot complete {tid}: {gate_err}"
+                return False
             if not done:
                 # complete_task returns bare False for a dependency refusal too;
                 # name the open parents instead of claiming the id is unknown.
@@ -941,7 +952,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
                                      f"complete the parents first, or `hermes kanban unlink <parent> {tid}`.")
             return done
 
-        return _bulk_apply(ids, op, lambda tid: f"Completed {tid}", fail_msg.__getitem__)
+        return _bulk_apply(ids, op, lambda tid: ok_msg.get(tid, f"Completed {tid}"), fail_msg.__getitem__)
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:

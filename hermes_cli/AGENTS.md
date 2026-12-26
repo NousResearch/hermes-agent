@@ -182,7 +182,7 @@ tool registry overlays) key on `hermes_constants.hermes_home_key()`, never a sin
 `gateway_multiplex_mode.resolve_multiplex_mode` settles it once per boot (called from
 `load_gateway_config_for_runner`): >= 2 profiles, no secondary still running its own gateway,
 no preflight blocker, migratable host → `True`; else `False` + a logged reason. Explicit `true` passes
-through; explicit `false` is retired and settles like unset. CLI/dashboard readers use `default_gateway_multiplexes` (live `served_profiles` record, then
+through unless the launching profile is standalone; explicit `false` is retired and settles like unset. CLI/dashboard readers use `default_gateway_multiplexes` (live `served_profiles` record, then
 the explicit flag) — never the merged default, which would guess a verdict only the gateway makes.
 Migration from per-profile gateways: `hermes_cli/gateway_migrate.py` (`hermes gateway migrate
 --multiplex`, the only mode — `--standalone` is deleted and a per-profile fleet is not a supported

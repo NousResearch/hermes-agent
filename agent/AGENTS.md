@@ -21,8 +21,8 @@ conversation_history=None, task_id=None) -> dict` returns `final_response` + `me
 
 Entirely synchronous. `run_conversation` runs one iteration's phases in order while
 `iteration_budget.py::allows_another_model_call` holds (under `max_iterations` with budget left, or
-the one grace call), and ends the turn when a response carries no tool calls and no stop gate asks
-for more.
+the one grace call), and ends the turn when a response carries no tool calls and neither a recovery
+path in `turn_final_response.py` nor a stop gate asks for more.
 
 Each phase is its own `agent/turn_*.py` module; read the calls in `run_conversation` for the order.
 Find one with `search_files` for `def X`, `file_glob="turn_*.py"`, in `agent/` (it covers
@@ -46,12 +46,14 @@ Adding one: add an entry to `_RAW_INLINE_TOOL_EXECUTORS` there (no `if name == .
   commands (`agent/skill_commands.py`) inject as a user message; subdirectory `AGENTS.md` hints
   (`agent/subdirectory_hints.py`) append to the tool result (head+tail truncated past `_MAX_HINT_CHARS = 32_000`;
   the truncation is logged, never queued as a chat status warning — `context_file_max_chars` does not raise that cap).
-- **Strict role alternation.** Never two user or two assistant messages in a row. The loop adds a user
-  row only where alternation holds: after an assistant row (stop gates, truncation continuation), or
+- **Strict role alternation.** Never send two user or two assistant messages in a row. Stop gates and
+  truncation continuation add a user row after the assistant row; a thinking-only truncation has no
+  assistant row (strict providers reject an empty one), so its nudge can follow a user row and relies on
+  the consecutive-user merge. Deliver
   `/steer` as a standalone user row after a tool result (`assistant(tool_calls) → tool → user` is
   legal on every provider path) — never smeared onto the already-persisted tool row, which
   append-only persistence would leave divergent from the live request. Cron runs have their own
-  session; an opted-in mirror of a delivery is written at a turn boundary.
+  session; an opted-in mirror of a delivery is appended at once and relies on the same merge.
 - **Context files** (`agent/prompt_builder.py`) load at startup (`AGENTS.md` files merge from the git root
   down to the CWD) and are capped
   (`CONTEXT_FILE_MAX_CHARS` / dynamic cap from the context window / `context_file_max_chars`).

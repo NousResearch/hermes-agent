@@ -14,7 +14,7 @@ injected into the prompt; `no_agent=True` makes the script the whole job; always
 `HERMES_HOME/scripts/`, never a command line — `script='echo hi'` is refused at creation), `context_from` (chain job
 A's last output into job B's prompt), `workdir` (run with that directory's `AGENTS.md`/`CLAUDE.md`
 loaded), `timezone` (pin the cron expression's wall clock to an IANA zone; absent = the profile's
-zone), `grace_minutes` (override the catch-up window; `0` = never catch up, cron only),
+zone), `grace_minutes` (override the catch-up window; `0` = never catch up unless `catch_up` is true, cron only),
 `catch_up` (missed-run policy), multi-platform delivery.
 
 A new per-job option is wired through every surface meant to set it: `hermes_cli/subcommands/cron.py`,
@@ -29,10 +29,12 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   session is hard-interrupted so it cannot monopolise the scheduler, while a long-but-active job
   is never cut off. Attached scripts (pre-run or `no_agent`) are bounded separately by the script
   timeout (`_DEFAULT_SCRIPT_TIMEOUT`, 3600s).
-- Grace window = half the period, clamped to 120s–2h, or the job's `grace_minutes`. Past it a recurring
+- Grace window = half the period, clamped to 120s–2h, or the job's `grace_minutes` (floor 120s). Past it a recurring
   job runs ONE catch-up by default; `catch_up` on the job decides first, then an explicit
   `grace_minutes` skips, then `cron.catch_up_missed` (`missed_runs.py::job_catches_up`). `0` = never
-  catch up, a real value, never "unset" (`0 == False`). One-shots: 120s, then skipped unless `catch_up`.
+  catch up, a real value, never "unset" (`0 == False`). One-shots: 120s, then skipped
+  unless `catch_up`; a gateway drain extends that grace, and one due during a store outage fires once on
+  recovery (`missed_runs.py::retire_expired_oneshot`).
 - **A pinned `timezone` owns the whole path, not just the compute.** `compute_next_run` resolves
   *job pin → profile zone*, and every `next_run_at` write site must pass the pin (`cron/jobs.py`
   call sites, `quota_hold.plan_hold`, `unreachable_retry.will_retry`, `extra_fire.settle`); one missed site is a burst
@@ -53,7 +55,7 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   that profile's store; never a `~/.hermes/...` literal.
 - **Headless ticks refuse, never spawn.** `hermes cron tick` (system crontab / external scheduler)
   calls `tick(headless=True)`; `cron/scheduler_gateway_gate.py` skips agent jobs unless a
-  gateway answers `ready` for the home (`last_fire_error` stamped, one warning per tick, due instant
+  gateway answers `ready` for the home or `HERMES_TUI_GATEWAY_URL` names one (`last_fire_error` stamped, one warning per tick, due instant
   untouched) instead of letting `run_canonical_job → connect_gateway → ensure_gateway_runtime`
   spawn an unmanaged daemon. Same policy as approvals (headless/cron = refuse). The in-process
   ticker and `hermes cron run` are not headless.
@@ -126,7 +128,7 @@ Hardening invariants — each guards a real failure; don't weaken without answer
 - Cron execution has its own session. Eligible continuable deliveries may mirror or seed the
   reply-facing conversation: origin, origin-less home fallback, user-written bare-platform home,
   or opted-in explicit targets. `all` expansions do not gain home mirror eligibility. Mirrored
-  briefs are labelled user turns appended at a turn boundary, preserving role alternation.
+  briefs are labelled user rows appended at once; the consecutive-user merge keeps roles valid.
 - The gateway's ticker covers local Desktop. Only a Desktop-owned `serve` backend
   (`process_identity.is_desktop_owned_backend`: the SSH remote spawn) runs its own, and it skips homes a
   gateway ticks. `HERMES_DESKTOP=1` alone proves nothing: child shells inherit it.

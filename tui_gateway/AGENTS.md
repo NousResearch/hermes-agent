@@ -44,7 +44,9 @@ via `apps/shared` (`JsonRpcGatewayClient`, `onRequest`). New RPC = a new `method
 in an existing topical sibling, registered in the table. The gateway's socket answers `-32601` for a
 `session.*`, `prompt.*` or `message.*` name registered only here (`ws_legacy_fallback.py` lists the exceptions), so those also need a handler in
 `gateway/session_controls.py::AuthorityConnection.handlers`. A handler that can block (subprocess,
-network, model call) joins `_LONG_HANDLERS`, or it holds up later requests on that connection.
+network, model call) must not hold up later requests on its connection: one registered here joins
+`_LONG_HANDLERS`; an `AuthorityConnection` one is awaited on the socket's serial lane, so run the work
+off the loop and use a lane in `ws.py` or a `DeferredReply` (`gateway/session_llm_oneshot.py`).
 Then run `scripts/gen_gateway_contracts.py` and `scripts/gen_serve_handler_ledger.py` and commit the output.
 
 **The wire is declared in Python and generated for TypeScript** (`tui_gateway/contracts/`). Every method
@@ -179,7 +181,8 @@ caller-supplied source, routing, credentials, or platform fields are rejected.
 `command_verdict` over that file's tables decides what a registry command may do: reads need
 `session:read`, `/approve` and `/deny` `session:approve`, the rest `session:control`; a command in no
 table is refused. After changing one run `scripts/dump_slash_exec_verdicts.py`. Registry aliases are
-accepted; existing busy rejection and mid-turn dispatch policies apply. Results are
+accepted; busy policies apply, except that `/toolsets`, `/platforms` and `/cron` run mid-turn.
+`_refuse_unsupported` also refuses cron writes on a connection subscribed to the session. Results are
 `{type: "exec", output}`, or `{type: "send", message}` for a turn the client submits.
 
 Profile skills and configured quick-command aliases to these commands/skills are

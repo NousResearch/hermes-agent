@@ -72,6 +72,8 @@ def _scrub_local_state(conn: sqlite3.Connection) -> None:
     gateway chat ids subscribed to task events). Caller owns the transaction.
     Run on export and again on import (an archive is untrusted input)."""
     conn.execute("DELETE FROM kanban_notify_subs")
+    conn.execute("UPDATE task_events SET payload = json_remove(payload, '$.writer') "
+                 "WHERE kind = 'commented' AND json_valid(payload)")
     conn.execute(
         """
         UPDATE tasks
@@ -140,7 +142,10 @@ def export_board(
         # The snapshot is a private file with no other writers, so plain
         # commit/close is enough — no need for the board DB's WAL dance.
         with contextlib.closing(sqlite3.connect(str(staged / "kanban.db"))) as snapshot:
+            snapshot.execute("PRAGMA secure_delete=ON")  # else what the scrub removes stays in free pages
             _scrub_local_state(snapshot)
+            # Here, not in the scrub: an import scrubs the new board, which needs the table.
+            snapshot.execute("DROP TABLE IF EXISTS kanban_comment_wakes")
             snapshot.commit()
             counts = _count_rows(snapshot)
 

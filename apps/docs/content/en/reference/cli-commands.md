@@ -901,7 +901,7 @@ Multi-agent, multi-project collaboration board. Each install can host many board
 | `watch` / `stats` / `diagnostics` / `assignees` | Live-stream task events; per-status and per-assignee counts; active diagnostics on the board; known agents with task counts. |
 | `runs <id>` / `log <id>` | A task's attempt history (one row per run), or its worker log. |
 | `heartbeat <id>` | Emit a worker liveness event for a running task. |
-| `notify-subscribe <id>` / `notify-list [id]` / `notify-unsubscribe <id>` | Manage which chat is told when a task finishes. `--notifier-profile` names the agent whose gateway delivers the message (default: the active agent); it is independent of the task's assignee. `--delivery-mode notify\|notify+wake\|wake` chooses a passive message, a message plus waking that agent, or only the wake. |
+| `notify-subscribe <id>` / `notify-list [id]` / `notify-unsubscribe <id>` | Manage which chat is told when a task finishes. `--notifier-profile` names the agent whose gateway delivers the message (default: the active agent); it is independent of the task's assignee. `--delivery-mode notify\|notify+wake\|wake` chooses a passive message, a message plus waking that agent, or only the wake. `--comments` also delivers new comments on the task. |
 
 Examples:
 

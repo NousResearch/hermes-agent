@@ -7,6 +7,7 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -24,6 +25,13 @@ if TYPE_CHECKING:
 from hermes_cli.kanban_constants import NOTIFY_DELIVERY_MODES as _NOTIFY_DELIVERY_MODES
 
 _SCALAR_TYPES = (str, int, float, bool)
+
+# Comment wakes one chat (or thread) can have waiting: it starts with this many, and gets one back per
+# refill period. Only the clock refills them, and they belong to the chat, so no second card or
+# re-subscribe adds any. Two sessions answering each other's comments, or one whose own comments cannot
+# be told apart (a remote terminal backend passes no session variables), therefore stay bounded.
+COMMENT_WAKE_BURST = 4
+COMMENT_WAKE_REFILL_SECONDS = 1800
 
 # Subscription primary key predicate; every per-row statement below binds
 # ``(task_id, platform, chat_id, thread_id or "")`` against it.
@@ -62,6 +70,62 @@ def _decode_notify_delivery_metadata(raw: Any) -> dict[str, Any]:
     return {str(key): value for key, value in data.items() if isinstance(value, _SCALAR_TYPES)}
 
 
+def _chat_digest(profile: Any, platform: Any, chat_id: Any, thread_id: Any) -> str:
+    """One profile's conversation as a short id, so events shown and streamed do not name the chat. It can
+    be guessed from a known chat id, which is why ``kanban_transfer`` leaves it out of an export."""
+    chat = [str(profile or "default"), str(platform or "").lower(), str(chat_id or ""), str(thread_id or "")]
+    return hashlib.sha256(json.dumps(chat).encode()).hexdigest()[:16]
+
+
+def sub_chat(sub: Mapping[str, Any]) -> str:
+    return _chat_digest(sub.get("notifier_profile"), sub["platform"], sub["chat_id"], sub.get("thread_id"))
+
+
+def comment_writer() -> dict[str, str]:
+    """``{"writer": digest}`` of the conversation whose turn is writing, for the tool and for a CLI run
+    from that session's terminal alike; ``{}`` for any other writer (a person, a worker, cron)."""
+    from gateway.session_context import bound_session_env, get_session_env, session_context_engaged
+    from hermes_cli.profiles import current_profile_name
+    # A process that hosts sessions may hold another session's values in its environment.
+    read = bound_session_env if session_context_engaged() else get_session_env
+    platform, chat_id = read("HERMES_SESSION_PLATFORM"), read("HERMES_SESSION_CHAT_ID")
+    if not platform or not chat_id:
+        return {}
+    profile = read("HERMES_SESSION_PROFILE") or current_profile_name()
+    return {"writer": _chat_digest(profile, platform, chat_id, read("HERMES_SESSION_THREAD_ID"))}
+
+
+def wanted_comment(sub: Mapping[str, Any], event: Event) -> bool:
+    """Whether ``sub``, which has comments on, asked for this one: written after it opted in, by someone else."""
+    return event.id > sub["comments_after"] and (event.payload or {}).get("writer") != sub_chat(sub)
+
+
+def comment_wake_wait(conn: sqlite3.Connection, sub: Mapping[str, Any]) -> int:
+    """Seconds until comments alone may wake this chat again; 0 when they may now."""
+    row = conn.execute("SELECT full_at FROM kanban_comment_wakes WHERE chat = ?", (sub_chat(sub),)).fetchone()
+    spent_ahead = int(row["full_at"]) - int(time.time()) if row else 0
+    return max(0, spent_ahead - (COMMENT_WAKE_BURST - 1) * COMMENT_WAKE_REFILL_SECONDS)
+
+
+def record_comment_wake(
+    conn: sqlite3.Connection, *, task_id: str, platform: str, chat_id: str, thread_id: Optional[str] = None,
+    notifier_profile: Optional[str] = None,
+) -> None:
+    """Spend one of the chat's comment wakes; the log names the card when none is left."""
+    now = int(time.time())
+    sub = {"notifier_profile": notifier_profile, "platform": platform, "chat_id": chat_id, "thread_id": thread_id}
+    with _kb.write_txn(conn):
+        conn.execute("DELETE FROM kanban_comment_wakes WHERE full_at <= ?", (now,))
+        conn.execute(
+            "INSERT INTO kanban_comment_wakes (chat, full_at) VALUES (?, ?) "
+            "ON CONFLICT(chat) DO UPDATE SET full_at = full_at + ?",
+            (sub_chat(sub), now + COMMENT_WAKE_REFILL_SECONDS, COMMENT_WAKE_REFILL_SECONDS),
+        )
+    if wait := comment_wake_wait(conn, sub):
+        _kb._log.warning("kanban notifier: comment wakes of a %s chat are used up (last card %s); new comments "
+                         "wait %d minutes", platform, task_id, -(-wait // 60))
+
+
 def add_notify_sub(
     conn: sqlite3.Connection,
     *,
@@ -75,6 +139,7 @@ def add_notify_sub(
     notifier_profile: Optional[str] = None,
     delivery_mode: Optional[str] = None,
     delivery_metadata: Optional[Mapping[str, Any]] = None,
+    comments: Optional[bool] = None,
 ) -> None:
     """Register a gateway source wanting terminal-state notifications for
     ``task_id``; idempotent on (task, platform, chat, thread).
@@ -88,6 +153,7 @@ def add_notify_sub(
     into an existing row so re-subscribing never discards them. New subs start
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
+    ``comments`` turns delivery of later comments on or off; ``None`` leaves it (off for a new row).
     """
     valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
     # api_server is stateless: the adapter has no send(), the wake self-post IS
@@ -140,6 +206,13 @@ def add_notify_sub(
             conn.execute(
                 f"UPDATE kanban_notify_subs SET {column} = ? " + _SUB_KEY_WHERE + guard,
                 (value, *key),
+            )
+        if comments is not None:
+            # Already on: keep the old mark, or a re-subscribe would skip comments still waiting.
+            conn.execute(
+                "UPDATE kanban_notify_subs SET comments_after = CASE WHEN ? THEN COALESCE(comments_after, "
+                "(SELECT MAX(id) FROM task_events WHERE task_id = ?), 0) END " + _SUB_KEY_WHERE,
+                (comments, task_id, *key),
             )
 
 

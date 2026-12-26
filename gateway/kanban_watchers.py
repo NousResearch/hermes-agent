@@ -59,8 +59,9 @@ class GatewayKanbanWatchersMixin:
         """Poll ``kanban_notify_subs`` and deliver terminal events to users.
 
         Per subscription, claims ``task_events`` newer than the stored cursor
-        (kinds in TERMINAL_KINDS), sends one message per event, then advances
-        the cursor. The subscription is removed only when the task is
+        (kinds in TERMINAL_KINDS, plus ``commented`` for a row with comments on),
+        sends one message per event, then advances the cursor. The
+        subscription is removed only when the task is
         ``archived``: ``done`` is reversible, so the cursor — not unsubscribing
         — is the dedup mechanism (unsub-on-terminal dropped users when the
         dispatcher respawned a crashed task). All SQLite work runs in a thread;

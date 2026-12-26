@@ -17,18 +17,16 @@ from agent.compaction.context_compressor_budget import (
     _pending_tool_round,
     resolve_model_threshold,
 )
-from agent.compaction.context_compressor_salvage import (
-    _fresh_compaction_message_copy,
-    _strip_persistence_markers,
-    drop_shadowed_checkpoints,
-    salvage_grown_transcript,
-    stamp_db_persisted_markers,
-)
-from agent.compaction.context_compressor_summary_errors import (
+from agent.compaction.context_compressor_handoff import _fresh_compaction_message_copy
+from agent.compaction.summary import (
     _TIMEOUT_COOLDOWN_LADDER,
     _is_summary_refusal,
     _next_timeout_cooldown,
     _short_error_text,
+    _strip_persistence_markers,
+    drop_shadowed_checkpoints,
+    salvage_grown_transcript,
+    stamp_db_persisted_markers,
 )
 from session_rules.turns import _DB_PERSISTED_MARKER
 

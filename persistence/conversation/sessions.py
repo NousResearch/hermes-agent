@@ -181,6 +181,10 @@ YOLO_KEY = "yolo_mode"
 #: The ``model_config`` key holding a chat's first-run onboarding run (``session_rules.onboarding_flow``'s record).
 ONBOARDING_RUN_KEY = "onboarding_run"
 
+#: The ``model_config`` key of the teammate-messaging grant. Only the gateway writes it, when it creates a
+#: one-to-one messaging session; compression carries it, a branch or ``/new`` child does not inherit it.
+TEAMMATE_MESSAGING_KEY = "_teammate_messaging"
+
 #: Finish reasons of a last transcript row that classify the session ``ERROR``.
 ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "content_filter"})
 

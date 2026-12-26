@@ -3,6 +3,7 @@
 
 import json
 import time
+from persistence.conversation.sessions import TEAMMATE_MESSAGING_KEY
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
@@ -53,20 +54,15 @@ def insert_session_row_in_transaction(
                model = COALESCE(sessions.model, excluded.model),
                model_config = CASE
                    WHEN excluded.model_config IS NOT NULL
-                        AND json_type(
-                            sessions.model_config, '$._reset_from'
-                        ) IS NOT NULL
+                        AND sessions.model_config != '{}'
                         AND json_remove(
-                            sessions.model_config, '$._reset_from'
+                            sessions.model_config, '$._reset_from', '$.""" + TEAMMATE_MESSAGING_KEY + """'
                         ) = '{}'
-                   THEN json_set(
-                       -- a reset row is the chat itself: a delegate marker riding the incoming
-                       -- config would hide it from every list while it keeps the route (#109073)
+                   THEN json_patch(
+                       -- a row the gateway seeded is the chat itself: a delegate marker riding the
+                       -- incoming config would hide it from every list while it keeps the route (#109073)
                        json_remove(excluded.model_config, '$._delegate_from'),
-                       '$._reset_from',
-                       json_extract(
-                           sessions.model_config, '$._reset_from'
-                       )
+                       sessions.model_config
                    )
                    ELSE COALESCE(
                        sessions.model_config, excluded.model_config

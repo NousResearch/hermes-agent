@@ -10,10 +10,12 @@ import math
 import threading
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 from gateway.config import Platform
 from gateway.session_lifecycle import CHAT_ADOPTED_MARKER, is_delegate_child_row
 from gateway.session_persistence import OWNER_HAND_BACK_RESET
 from gateway.session_routing_state import SessionStoreHost
+from persistence.conversation.sessions import TEAMMATE_MESSAGING_KEY
 from typing import TYPE_CHECKING, Any, Dict, Optional
 
 if TYPE_CHECKING:
@@ -31,6 +33,23 @@ def _origin_json(source) -> Optional[str]:
         return json.dumps(source.to_dict())
     except Exception:
         return None
+
+
+def _grants_teammate_messaging(origin, store) -> bool:
+    """Whether a session created now for *origin* gets the teammate-messaging grant: a one-to-one
+    messaging chat of a profile whose config sets ``agent.bot_mode_messaging_dms: true``. Sessions are
+    only created for admitted senders, so the platform allowlist already applied. Fails closed."""
+    from gateway.session_route_recovery import _messaging_platform
+    from gateway.slash_access import is_private_chat
+    if origin is None or not is_private_chat(origin) or _messaging_platform(origin.platform.value) is None:
+        return False
+    from hermes_cli.config_effective import load_user_config_effective
+    try:
+        config = load_user_config_effective(Path(store.scope.profile_dir) / "config.yaml", fail_closed=True, backup=False)
+        return (config.get("agent") or {}).get("bot_mode_messaging_dms") is True
+    except Exception:
+        logger.warning("Teammate messaging not granted: the profile config could not be read", exc_info=True)
+        return False
 
 
 class SessionRecoveryMixin(SessionStoreHost):
@@ -530,7 +549,10 @@ class SessionRecoveryMixin(SessionStoreHost):
             from persistence.conversation.sessions import NewSession
             spec = dict(db_create_kwargs)
             origin_json = spec.pop("origin_json")
-            self._persistence_for_key(session_key).sessions.create(
+            store = self._persistence_for_key(session_key)
+            if _grants_teammate_messaging(origin, store):
+                spec["model_config"] = {**(spec["model_config"] or {}), TEAMMATE_MESSAGING_KEY: True}
+            store.sessions.create(
                 NewSession(**spec, origin=None if origin_json is None else json.loads(origin_json)))
             self._record_gateway_session_peer(
                 db_create_kwargs["session_id"], session_key, origin, display_name=display_name)

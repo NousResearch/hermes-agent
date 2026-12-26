@@ -8,6 +8,7 @@ import sqlite3
 import time
 from collections.abc import Collection
 from typing import Any, Optional
+from persistence.conversation.sessions import TEAMMATE_MESSAGING_KEY
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
@@ -75,7 +76,9 @@ _CONVERSATION_MODEL_CONFIG_KEYS = ("onboarding_run", "prompt_refresh_epoch", "_c
                                    "cron_inbox", "cron_inbox_continued",
                                    # The checkouts the conversation's lanes worked in (agent/session_worktrees.py):
                                    # without it a rotation empties the composer's branch list.
-                                   "_worktrees")
+                                   "_worktrees",
+                                   # The gateway's teammate-messaging grant is fixed for the conversation's life.
+                                   TEAMMATE_MESSAGING_KEY)
 
 
 def _walk_compression_chain(session_id: str, step) -> list[str]:

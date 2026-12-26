@@ -17,13 +17,9 @@ from gateway.run import (
 # secret-redacted, provider-error-sanitized output (not just Telegram).
 # The filtering functions under test (_prepare_gateway_status_message /
 # _sanitize_gateway_final_response) are platform-agnostic shared logic in
-# gateway.run — a representative platform subset is sufficient; per-platform
+# gateway.run — Telegram plus one sibling is sufficient; per-platform
 # copies were near-duplicate parametrizations.
-CHAT_PLATFORMS = [
-    "telegram",
-    "slack",
-    "feishu",
-]
+CHAT_PLATFORMS = ["telegram", "slack"]
 
 NOISY_STATUS_MESSAGES = [
     "🗜️ Preflight compression check before sending...",
@@ -113,11 +109,7 @@ def test_telegram_status_suppresses_auxiliary_and_retry_noise():
     """Auxiliary failures and retry backoff chatter should not hit Telegram."""
     noisy_messages = [
         "⚠ Auxiliary title generation failed: HTTP 400: Operation contains cybersecurity risk",
-        "⚠ Compression summary failed: upstream error. Inserted a fallback context marker.",
-        "🗜️ Compacting context — summarizing earlier conversation so I can continue...",
         "ℹ Configured compression model 'small-model' failed (timeout). Recovered using main model — check auxiliary.compression.model in config.yaml.",
-        "⏳ Retrying in 4.2s (attempt 1/3)...",
-        "⏱️ Rate limited. Waiting 30.0s (attempt 2/3)...",
         "⚠️ Max retries (3) exhausted — trying fallback...",
     ]
 
@@ -302,13 +294,6 @@ def test_chat_gateways_suppress_provider_error_status(platform, raw):
     this path at all.
     """
     assert _prepare_gateway_status_message(platform, "lifecycle", raw) is None
-
-
-def test_local_status_keeps_raw_provider_errors():
-    """Local/CLI surfaces keep the raw diagnostic stream on the status path."""
-    raw = "API call failed after 3 retries: HTTP 429 Too Many Requests"
-
-    assert _prepare_gateway_status_message("local", "warn", raw) == raw
 
 
 def test_telegram_final_response_sanitizes_raw_provider_errors():

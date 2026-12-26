@@ -30,7 +30,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.media_cache import ext_for_mime
 from gateway.platforms.helpers import compile_mention_patterns, spoken_mention_clips, strip_markdown
-from gateway.platforms.helpers import voice_mention_gate_enabled
+from gateway.platforms.helpers import voice_mention_gate_enabled, authorization_ready
 from utils import TRUTHY_STRINGS
 
 # Historical BlueBubbles mime→ext maps, preserved verbatim as overrides for the shared dispatch in
@@ -690,7 +690,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         # True permits it. The message still dispatches so the runner applies denial/pairing.
         has_attachments = bool(record.get("attachments"))
         media_urls, media_types, msg_type, voice_paths = [], [], MessageType.TEXT, []
-        if has_attachments and self._is_sender_authorized(sender, chat_type, session_chat_id) is True:
+        if has_attachments and await authorization_ready(self) and self._is_sender_authorized(sender, chat_type, session_chat_id) is True:
             media_urls, media_types, msg_type, voice_paths = await self._collect_attachments(record)
         # Only the memo's audio enters gate STT; a rejected envelope's other files are deleted with it.
         if spoken and not await spoken_mention_clips(

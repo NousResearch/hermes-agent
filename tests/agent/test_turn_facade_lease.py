@@ -67,6 +67,7 @@ def _wired(db, kind, **overrides):
 def _agent(db, **overrides):
     agent = SimpleNamespace(
         _session_db=db,
+        _adopted_turn=None,
         session_id="s1",
         _persist_disabled=False,
         _interrupt_requested=False,
@@ -156,6 +157,22 @@ def test_timeout_and_interrupt_early_results(monkeypatch, kind):
     admission = _admit(agent)
     assert admission.early_result["interrupted"] is True
     assert admission.early_result["interrupt_message"] == "stop"
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_unadmitted_retry_preserves_original_row(monkeypatch, interrupted):
+    from agent.session_persistence import adopt_unanswered_turn
+
+    monkeypatch.setattr("agent.turn_facade_lease.LEASE_WAIT_SECONDS", 0.0)
+    agent = _wired(_Db(acquired=False), "owner", _interrupt_requested=interrupted)
+    row = {"role": "user", "content": "question", "message_uid": "original"}
+    history = [row]
+    assert adopt_unanswered_turn(history, "question", agent)
+    admission = _admit(agent, history)
+    assert admission.input_already_stored
+    assert admission.early_result["messages"] == [row]
+    assert not admission.early_result.get("failure_retryable")
+    assert agent._pending_cli_user_message is None and agent._adopted_turn is None
 
 
 def test_interrupt_before_any_wait_does_not_blame_another_process():

@@ -58,6 +58,7 @@ vi.mock('@/store/session', async () => {
     $currentCwd: atom(''),
     $currentModel: atom(''),
     $gatewayState: atom('open'),
+    $markAllReadVersion: atom(0),
     $messages: atom([]),
     $messagingSessions: atom([]),
     $selectedStoredSessionId: atom(null),

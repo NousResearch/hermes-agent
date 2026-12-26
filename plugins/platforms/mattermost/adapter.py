@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
@@ -642,7 +642,7 @@ class MattermostAdapter(BasePlatformAdapter):
         bot_hint = isinstance(props, dict) and str(props.get("from_bot", "")).lower() == "true"
         bot_admission = str(mode).strip().lower() in {"all", "mentions"}
         if not source.is_bot and not source.profile_route_rejected and (bot_hint or bot_admission):
-            admitted = self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
+            admitted = await authorization_ready(self) and self._is_sender_authorized(sender_id, chat_type, channel_id, thread_id=thread_id) is True
             if (admitted and bot_hint) or (not admitted and bot_admission):
                 source.is_bot = await self._sender_is_bot(sender_id)
         # The fetch spends the bot's token and disk on a sender-chosen file: only the gateway's explicit

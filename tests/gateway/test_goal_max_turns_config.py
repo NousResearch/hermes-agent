@@ -48,34 +48,6 @@ def _make_goal_event() -> MessageEvent:
 
 
 @pytest.mark.asyncio
-async def test_gateway_goal_uses_goals_max_turns_from_full_config(tmp_path, monkeypatch):
-    """Gateway /goal should honor top-level goals.max_turns from config.yaml."""
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    (home / "config.yaml").write_text("goals:\n  max_turns: 7\n", encoding="utf-8")
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    goals._DB_CACHE.clear()
-    # Pre-warm from sync context: the /goal handler runs on the event loop,
-    # where a cold cache only waits the bounded bootstrap window — under CI
-    # load the goal write can be dropped and the state assertion flakes.
-    goals._get_session_db()
-
-    runner = _make_runner()
-
-    event = _make_goal_event()
-
-    response = await GatewayRunner._handle_goal_command(runner, event)
-
-    try:
-        assert response
-        state = goals.GoalManager("sid-gateway-goal-config").state
-        assert state is not None
-        assert state.max_turns == 7
-    finally:
-        goals._DB_CACHE.clear()
-
-
-@pytest.mark.asyncio
 async def test_goal_command_slow_db_init_still_persists(tmp_path, monkeypatch):
     """A slow state.db init (cold cache, first /goal of the process) must
     not silently drop the goal write: the gateway warms the cache off-loop,

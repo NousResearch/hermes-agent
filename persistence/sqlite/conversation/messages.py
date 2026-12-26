@@ -36,19 +36,19 @@ from ._store.display_writes import merge_message_display_metadata
 from ._store.identity import _restore_row_identity, _uid_map
 from ._store.messages import (
     _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
-    _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
+    _needs_tail_seed, _row_to_message_dict, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
-    get_messages_around, get_messages_as_conversation, get_resume_conversations, gateway_input_owner_row, has_gateway_input_owner,
+    get_messages_around, get_messages_as_conversation, resume_projections, gateway_input_owner_row, has_gateway_input_owner,
     has_platform_message_id, latest_conversation_boundary, latest_conversation_role, latest_message_row_id,
     message_count, purge_stale_tool_call_markers, replace_messages, resolve_active_row_id,
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
 )
 from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
-from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
+from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
@@ -334,19 +334,20 @@ class SQLiteMessageRepository:
                      chunk_rows: Optional[int] = None, turn_lease_ttl_seconds: float = 300.0) -> BatchAppendResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in messages]
-        chunks = [dicts]
-        if chunk_rows is not None and len(dicts) > chunk_rows:
-            tool_uid_index: dict[str, str] = {}
-            for msg in dicts:  # each chunk indexes only its own rows: pair results across chunk boundaries
-                _stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
-            chunks = [dicts[start:start + chunk_rows] for start in range(0, len(dicts), chunk_rows)]
+        chunks = (
+            [dicts[start:start + chunk_rows] for start in range(0, len(dicts), chunk_rows)]
+            if chunk_rows is not None and len(dicts) > chunk_rows else [dicts]
+        )
         committed: list[RowOutcome] = []
+        shared_index = {} if len(chunks) > 1 else None
+        needs_seed = _needs_tail_seed(dicts) if len(chunks) > 1 else None
         try:
             with _refusals(holder, session_id):
-                for chunk in chunks:  # one write transaction each
+                for idx_c, chunk in enumerate(chunks):  # one write transaction each
                     inserted = _append_chunk(holder,
                         session_id, chunk,
-                        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+                        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+                        batch_index=shared_index, seed_tail=(idx_c == 0 and bool(needs_seed)) if shared_index is not None else None)
                     committed.extend(_row_outcomes(chunk, inserted))
         except BaseException as exc:
             exc.batch_progress = BatchAppendProgress(  # ty: ignore[missing-attribute]  # dynamic attachment read by batch_progress()
@@ -447,7 +448,8 @@ class SQLiteMessageRepository:
                 watermark: Optional[Watermark] = None, carried_tail_count: int = 0,
                 lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None,
+                system_prompt: Optional[str] = None) -> CompactionResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in replacement]
         with _refusals(holder, session_id):
@@ -458,7 +460,8 @@ class SQLiteMessageRepository:
                 carried_messages=[_held_dict(m) for m in carried] or None,
                 covered_ids=None if coverage is None else [int(i) for i in coverage.covered_ids],
                 unresolved_held=None if coverage is None else [_held_dict(m) for m in coverage.unresolved],
-                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas])
+                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
+                system_prompt=system_prompt)
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,
@@ -642,28 +645,46 @@ class SQLiteMessageRepository:
         return _conversation(messages)
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            model, display = get_resume_conversations(holder, session_id)
-        return ResumeConversations(model=_conversation(model), display=_conversation(display))
+            model, display, prefix = resume_projections(holder, session_id, with_ancestor_prefix=with_ancestor_prefix)
+        return ResumeConversations(model=_conversation(model), display=_conversation(display),
+                                   ancestor_prefix=_conversation(prefix) if prefix is not None else None)
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             return assert_resume_safe(holder, session_id, max_messages, tip_only=tip_only)
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id), holder._read_ctx() as conn:
+            of_session = f"SELECT id FROM messages m WHERE session_id = ? AND {recall_visible_sql(conn)}"
+            row = conn.execute(f"{of_session} AND id > ? ORDER BY id LIMIT 1", (session_id, anchor)).fetchone() or conn.execute(
+                f"{of_session} ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+            return MessageId(row[0]) if row else None
+
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            around = get_messages_around(holder, session_id, anchor, window=window)
+            around = get_messages_around(holder, session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         return AnchoredWindow(window=tuple(_message_record(r) for r in around["window"]),
                               before=around["messages_before"], after=around["messages_after"])
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles)
+            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles,
+                                     exclude_rewound=exclude_rewound)
         return AnchoredView(
             window=tuple(_message_record(r) for r in view["window"]), before=view["messages_before"],
             after=view["messages_after"], bookend_start=tuple(_message_record(r) for r in view["bookend_start"]),
@@ -691,6 +712,11 @@ class SQLiteMessageRepository:
                           for e in result["entries"]),
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return tuple(_message_record(row) for row in timeline.get_later_prompts(holder, session_id, message_id, limit=limit))
 
     def read_prompt_page(
         self,
@@ -873,8 +899,8 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from ((content, api_content) for content, api_content in rows)
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._store.holder().transcript_read_snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._store.holder().transcript_read_snapshot(pinned_only=pinned_only)
 
     def display_index_complete(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

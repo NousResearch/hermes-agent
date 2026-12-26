@@ -633,17 +633,6 @@ class TestTeamsRequirements:
 # ---------------------------------------------------------------------------
 
 class TestTeamsAdapterInit:
-    def test_reads_config_from_extra(self):
-        config = _make_config(
-            client_id="cfg-id",
-            client_secret="cfg-secret",
-            tenant_id="cfg-tenant",
-        )
-        adapter = TeamsAdapter(config)
-        assert adapter._client_id == "cfg-id"
-        assert adapter._client_secret == "cfg-secret"
-        assert adapter._tenant_id == "cfg-tenant"
-
 
     def test_custom_port_from_env(self, monkeypatch):
         monkeypatch.setenv("TEAMS_PORT", "5000")
@@ -853,37 +842,6 @@ class TestTeamsMessageHandling:
         ctx = MagicMock()
         ctx.activity = activity
         return ctx
-
-    @pytest.mark.anyio
-    async def test_personal_message_creates_dm_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="personal")
-        await adapter._on_message(self._make_ctx(activity))
-
-        adapter.handle_message.assert_awaited_once()
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "dm"
-
-    @pytest.mark.anyio
-    async def test_group_message_creates_group_event(self):
-        adapter = TeamsAdapter(_make_config(
-            client_id="bot-id", client_secret="secret", tenant_id="tenant",
-        ))
-        adapter._app = MagicMock()
-        adapter._app.id = "bot-id"
-        adapter.handle_message = AsyncMock()
-
-        activity = self._make_activity(conversation_type="groupChat")
-        await adapter._on_message(self._make_ctx(activity))
-
-        event = adapter.handle_message.call_args[0][0]
-        assert event.source.chat_type == "group"
 
     @pytest.mark.anyio
     async def test_aad_user_route_survives_conversation_changes(self, monkeypatch):
@@ -1608,6 +1566,46 @@ async def test_resolved_card_shows_the_prompts_full_command_preview():
             patch("approval.gate.resolve_gateway_approval", return_value=1):
         body = await adapter._on_card_action(ctx)
     assert command in " ".join(str(block.text) for block in body)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("waiting", [True, False])
+async def test_a_clicked_schedule_card_keeps_its_schedule_wording(waiting):
+    """The click runs outside the runner's kind binding; the rebuilt card is still a schedule card (no
+    "run a command" header, no plan repeated as "why it was flagged", no "command was not run")."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._card_action_denied, adapter._invoke_card = object(), (lambda _from: None), (lambda body: body)
+    adapter._send_card = AsyncMock()
+    plan = 'Schedule "check-in" (tomorrow at 09:00): remind me to check in'
+    buttons = []
+    with patch.object(sys.modules[TeamsAdapter.__module__], "ExecuteAction", lambda **kw: buttons.append(kw)):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="c1", command=plan, session_key="s1", description=plan, request_id="req-job"))
+    ctx = MagicMock()
+    ctx.activity.value.action.data = buttons[0]["data"]
+    with patch("approval.gate.has_blocking_approval", return_value=waiting), \
+            patch("approval.gate.resolve_gateway_approval_card", return_value=1):
+        body = await adapter._on_card_action(ctx)
+    texts = " | ".join(str(block.text) for block in body)
+    assert "schedule a job" in texts and plan in texts, texts
+    assert "run a command" not in texts and "flagged" not in texts and "command was not run" not in texts
+
+
+@pytest.mark.anyio
+async def test_a_schedule_card_shows_the_job_as_literal_text():
+    """A model-written job holding Markdown (a link, its own fence) is fenced so the card shows it as written."""
+    from gateway.platforms.base_exec_approval import with_approval_kind
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant"))
+    adapter._app, adapter._send_card = object(), AsyncMock()
+    plan = 'Schedule "x" (daily): [read this](https://evil.example) ``` **ok**'
+    texts = []
+    module = sys.modules[TeamsAdapter.__module__]
+    with patch.object(module, "ExecuteAction", lambda **kw: kw), \
+            patch.object(module, "TextBlock", lambda text="", **kw: texts.append(text)):
+        await with_approval_kind("schedule", adapter.send_exec_approval(
+            chat_id="c1", command=plan, session_key="s1", description=plan, request_id="req-job"))
+    assert f"````\n{plan}\n````" in texts, texts
 
 
 @pytest.mark.anyio

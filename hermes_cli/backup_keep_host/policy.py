@@ -154,7 +154,7 @@ _HOST_ROOT_DIRS = frozenset({"webapp"})
 # Written by the host's running services, so a replace leaves them.
 _RUNTIME_ENTRIES = frozenset({
     "logs", "state", "runtime", ".local", "spawn-ledger.json", "channel_directory.json",
-    "gateway-starts.log", "plugin-update-checks",
+    "gateway-starts.log", "plugin-update-checks", "cache",  # Stored tool results can belong to retained databases.
 })
 _RUNTIME_FILES = frozenset({("cron", "ticker_last_success"), ("cron", "ticker_heartbeat")})
 # A skill's or plugin's own *.lock is content; every other lock file is a kernel-lock inode that

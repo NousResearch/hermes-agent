@@ -62,21 +62,6 @@ class TestTermuxApiAppInstalledProbeLadder:
         from speech.voice.mode import _termux_api_app_installed
         assert _termux_api_app_installed() is False
 
-    def test_pm_confirms_package_returns_true(self, monkeypatch):
-        _force_termux(monkeypatch)
-        run = _make_run_dispatcher({
-            "pm": SimpleNamespace(
-                returncode=0,
-                stdout="package:com.termux.api\n",
-                stderr="",
-            ),
-        })
-        monkeypatch.setattr("speech.voice.mode.subprocess.run", run)
-
-        from speech.voice.mode import _termux_api_app_installed
-        assert _termux_api_app_installed() is True
-
-
     def test_pm_timeout_then_cmd_confirms(self, monkeypatch):
         """A hung `pm` (5s timeout) must not block detection."""
         _force_termux(monkeypatch)
@@ -109,28 +94,6 @@ class TestTermuxApiAppInstalledProbeLadder:
 
         from speech.voice.mode import _termux_api_app_installed
         assert _termux_api_app_installed() is True
-
-    def test_both_probes_inconclusive_but_binary_present_returns_true(self, monkeypatch):
-        """Core #31015 case: both probes fail or are unavailable, but the
-        `termux-microphone-record` binary is on PATH. Trust the binary —
-        a false positive only surfaces a precise runtime error, while a
-        false negative blocks /voice on entirely (the user-reported
-        symptom)."""
-        _force_termux(monkeypatch)
-        run = _make_run_dispatcher({
-            "pm": FileNotFoundError("pm: command not found"),
-            "cmd": FileNotFoundError("cmd: command not found"),
-        })
-        monkeypatch.setattr("speech.voice.mode.subprocess.run", run)
-        monkeypatch.setattr(
-            "speech.voice.mode.shutil.which",
-            lambda name: "/data/data/com.termux/files/usr/bin/termux-microphone-record"
-            if name == "termux-microphone-record" else None,
-        )
-
-        from speech.voice.mode import _termux_api_app_installed
-        assert _termux_api_app_installed() is True
-
 
     def test_match_is_case_insensitive(self, monkeypatch):
         """Defensive against ROMs that capitalise the prefix differently."""

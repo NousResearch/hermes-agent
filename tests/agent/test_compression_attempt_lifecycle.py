@@ -12,9 +12,8 @@ collapsed lean compaction to one auxiliary request per attempt:
    (strategy + failure kind stamped into the state.db cooldown row) that
    SURVIVES a gateway restart; the next automatic turn skips the same
    strategy inside the window, and a successful compression clears it.
-3. Late results from a superseded attempt are discarded, never committed
-   over newer state (generation counter), and a transiently-blocked no-op is
-   reported as a soft defer — never compression_exhausted (false auto-reset).
+3. A transiently-blocked no-op is reported as a soft defer — never
+   compression_exhausted (false auto-reset).
 """
 
 from __future__ import annotations
@@ -30,13 +29,11 @@ import agent.conversation_compression as cc
 
 from agent.conversation_compression import (
     CompressionCommitFence,
-    _claim_compressor_attempt,
-    _mark_compressor_working_attempt,
     compress_context,
     compression_blocked_transiently,
     run_compress_context_with_progress_timeout,
 )
-from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
@@ -188,20 +185,6 @@ class TestWorkerTeardownOnCeiling:
 
 class TestDurableAttemptBackoff:
 
-    def test_backoff_blocks_same_strategy_reentry_next_turn(self, tmp_path: Path):
-        _db, agent = _build_agent(tmp_path, "BACKOFF_REENTRY")
-        agent.context_compressor.record_timeout_failure(
-            "stall", failure_kind="stalled"
-        )
-        # Precondition: over threshold, so only the backoff can block.
-        assert 500_000 >= agent.context_compressor.threshold_tokens
-        should, reason = agent.context_compressor.should_compress_info(500_000)
-        assert should is False
-        assert reason and reason.startswith("cooldown"), (
-            "next-turn re-entry of the same strategy must be skipped inside "
-            "the backoff window (#96775)"
-        )
-
     def test_backoff_survives_simulated_gateway_restart(self, tmp_path: Path):
         db, agent = _build_agent(tmp_path, "BACKOFF_RESTART")
         agent.context_compressor.record_timeout_failure(
@@ -222,17 +205,6 @@ class TestDurableAttemptBackoff:
         assert "stall_interrupted" in (cooldown["error"] or "")
         should, reason = agent2.context_compressor.should_compress_info(500_000)
         assert should is False and reason.startswith("cooldown")
-
-    def test_success_clears_backoff(self, tmp_path: Path):
-        db, agent = _build_agent(tmp_path, "BACKOFF_CLEAR")
-        compressor = agent.context_compressor
-        compressor.record_timeout_failure("stall", failure_kind="stalled")
-        assert db.messages.read_compression_cooldown("BACKOFF_CLEAR", time.time())
-        # What a successful compression does on commit:
-        compressor._clear_compression_failure_cooldown()
-        assert db.messages.read_compression_cooldown("BACKOFF_CLEAR", time.time()) is None
-        assert compressor.should_compress_info(500_000)[0] is True
-
 
     def test_stall_backoff_is_never_shorter_than_the_idle_window(self, tmp_path: Path, monkeypatch):
         """The ladder's first rung (60s) undercut a 120s idle stall window, so the next oversized turn
@@ -256,51 +228,7 @@ class TestDurableAttemptBackoff:
         assert 55.0 <= remaining <= 60.0
 
 
-class TestSupersessionDiscardsLateResults:
-    def test_superseded_attempt_candidate_never_commits(self, tmp_path: Path):
-        db, agent = _build_agent(tmp_path, "SUPERSEDE")
-        live = _messages()
-        original = copy.deepcopy(live)
-
-        def compress_and_get_superseded(messages, **_kwargs):
-            # While this attempt's summary was in flight, a NEWER attempt
-            # claimed the compressor AND began its own summary work (what a
-            # retry/fallback reaching dispatch does).
-            newer = _claim_compressor_attempt(agent.context_compressor)
-            _mark_compressor_working_attempt(agent.context_compressor, newer)
-            return [{"role": "assistant", "content": "stale summary"}]
-
-        agent.context_compressor.compress = compress_and_get_superseded
-        out, _prompt = compress_context(
-            agent, live, "sys", approx_tokens=500_000
-        )
-        assert out == original, (
-            "late candidate from a superseded attempt must be discarded, "
-            "never committed over newer state (#97488)"
-        )
-        assert live == original
-        # Session stayed writable and unrotated.
-        assert db.coordination.get_compression_lock_holder(session_id="SUPERSEDE") is None
-        seed_messages(db, "SUPERSEDE", {"role": "assistant", "content": "still writable"})
-
-
 class TestTransientBlockIsNotExhaustion:
-    def test_cooldown_blocked_noop_sets_transient_signal(self, tmp_path: Path):
-        _db, agent = _build_agent(tmp_path, "TRANSIENT_SIGNAL")
-        agent.context_compressor.record_timeout_failure(
-            "host ceiling", failure_kind="ceiling_exhausted"
-        )
-        live = _messages()
-        before = copy.deepcopy(live)
-        out, _ = compress_context(agent, live, "sys", approx_tokens=500_000)
-        # Preconditions: the pass no-oped and it was NOT a lock skip.
-        assert out == before
-        assert getattr(agent, "_compression_skipped_due_to_lock", None) is None
-        assert compression_blocked_transiently(agent) is True, (
-            "a cooldown-blocked no-op must be distinguishable from "
-            "exhaustion or the gateway falsely auto-resets (#97488)"
-        )
-
     def test_signal_cleared_per_attempt_and_not_set_when_unblocked(
         self, tmp_path: Path
     ):

@@ -15,7 +15,11 @@ import subprocess
 import sys
 import time
 
-from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from agent.managed_worker import (
+    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, CACHE_MISS_FIELD, UNWATCHED_WITHDRAW, accept_result, activity_interval,
+    encode_frame, read_frame,
+)
+from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -82,7 +86,7 @@ def _automation_kind(row):
 
 def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.session_ingress import row_turn_author
-    from gateway.session_policy import route_launch_key
+    from gateway.session_policy import profile_read_scope, route_launch_key
     from gateway.session_policy_credentials import recover_config_secrets
     terminal = json.loads(policy.terminal_json)
     if policy.config_secret_ref:
@@ -97,22 +101,31 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
     card = policy.kanban_json is not None
     automation_kind = _automation_kind(row)
-    request = dict(json.loads(policy.request_json), turn_v1={
+    request: dict[str, object] = dict(json.loads(policy.request_json), turn_v1={
         **({'automation_kind': automation_kind} if automation_kind else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
+        # The chat's /approvals preapproved lives in this process: the child refuses as the owner would.
+        **({'preapproved': True} if preapproved.is_active(live.route) else {}),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),
         **({'surface_v1': row['payload']['surface_v1']} if row['payload'].get('surface_v1') else {}),
         **({'display_v1': row['payload']['display_v1']} if row['payload'].get('display_v1') else {})})
     from gateway.session_worker_construct import construct_inputs
-    request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     # This owner stores the worker's tool.dispatch receipts; the worker records one before each handler.
     request['tool_dispatch_v1'] = {'before_handler': True}
-    config = _worker_config(authority, policy)
-    hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
+    # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
+    request['schedule_outcome_v1'] = True
+    # This owner holds the chat's prompt-cache miss ledger between workers (``_hold_cache_miss``).
+    from agent.prompt_cache_lifecycle.miss import held_state
+    request[CACHE_MISS_FIELD] = held_state(authority.profile_id, scope['session_id'])
+    # One read of a following session's profile: its model, endpoint, key and fallbacks never come from two configs.
+    with profile_read_scope(policy, authority, for_turn=True):
+        request['construct_v1'] = construct_inputs(authority, policy, live.source.chat_id, live.source)
+        config, model = _worker_config(authority, policy), policy.current_model(authority)
+    hydrated = replace(policy, model=model, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
                        credential_ref=None, config_secret_ref=None)
     return {'version': 1, 'home': authority.profile_id, 'scope': scope,
@@ -171,9 +184,10 @@ def worker_turn_scope(frame):
     if (isinstance(turn, dict) and 'automation_kind' in turn
             and (not isinstance(turn['automation_kind'], str) or turn['automation_kind'] not in MACHINERY_DISPLAY_KINDS)):
         raise ValueError('invalid_managed_worker_bootstrap')
-    if (flags is None or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched'}
+    if (flags is None
+            or not {'finite', 'unattended', 'yolo'} <= set(flags) <= {'finite', 'unattended', 'yolo', 'hermes_launched', 'preapproved'}
             or any(type(v) is not bool for v in flags.values()) or (turn['unattended'] and not turn['finite'])
-            or flags.get('hermes_launched') is False):
+            or flags.get('hermes_launched') is False or flags.get('preapproved') is False):
         raise ValueError('invalid_managed_worker_bootstrap')
     try:
         surface = restore_surface(turn['surface_v1']) if 'surface_v1' in turn else None
@@ -183,6 +197,8 @@ def worker_turn_scope(frame):
     if turn['yolo']:
         from approval.gate import enable_session_yolo
         enable_session_yolo(frame['route'])
+    if turn.get('preapproved'):
+        preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
             display_turn_scope(frame['scope']['execution_id'], display):
@@ -347,11 +363,12 @@ class ManagedWorker:
             raise AuthorityRefusal('runtime_draining')
         self.control({'type': 'stop'})
 
-    def respond(self, kind, prompt_id, value):
+    def respond(self, kind, prompt_id, value, include=None):
         # A handed-off worker reads its next owner's controls: the prompt stays pending for that owner.
         if self.handed_off:
             raise AuthorityRefusal('runtime_draining')
-        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})
+        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value,
+                      **({'include': include} if include is not None else {})})
 
     def send(self, frame):
         with self.write_lock:
@@ -466,6 +483,21 @@ def interrupt_managed(authority, actor, ref, generation):
     return True
 
 
+def _unwatched_job_card(live, row, data) -> bool:
+    """A worker's job card (``kind`` schedule/schedule_edit) for a LOCAL turn its viewer did not submit (a
+    teammate bot's message, a relayed or background delivery), with no attached subscriber holding
+    ``session:approve``: the owner-side form of ``approval.context.is_unwatched_local_turn``."""
+    from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
+    from gateway.platforms.base_exec_approval import SCHEDULE_KINDS  # health: allow PLC0415 -- platform base loads late
+    from gateway.session_operator import is_viewer_input  # health: allow PLC0415 -- operator imports this module
+    if data.get('kind') not in SCHEDULE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
+        return False
+    if is_viewer_input(row):
+        return False
+    with live.event_stream.lock:
+        return not any('session:approve' in member.capabilities for member in live.subscribers.values())
+
+
 def _prompt_frame(authority, ref, row, worker, frame):
     live = authority.sessions[ref.session_id]
     controls = live.controls
@@ -485,9 +517,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
         data = frame.get('data')
-        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
+        if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - APPROVAL_FRAME_FIELDS:
             raise AuthorityRefusal('invalid_worker_frame')
         prompt_id = data.get('request_id')
     else:
@@ -498,6 +529,14 @@ def _prompt_frame(authority, ref, row, worker, frame):
         prompt_id = frame['prompt_id']
     if not isinstance(prompt_id, str) or not prompt_id or prompt_id in controls.pending:
         raise AuthorityRefusal('invalid_worker_frame')
+    if kind == 'approval' and _unwatched_job_card(live, row, data):
+        # The worker cannot see who is watching (its turn runs outside this process's admission), so the
+        # owner decides at receipt: a job card in a local chat whose turn nobody there sent, with nobody
+        # able to answer, is withdrawn at once. Never an approval and never a user deny: the worker's
+        # tool hears that nobody could answer, and the chat is not held for the approval timeout.
+        logger.info('managed worker job card %s withdrawn: nobody in session %s can answer it', prompt_id, ref.session_id)
+        worker.control({'type': 'approval', 'prompt_id': prompt_id, 'value': UNWATCHED_WITHDRAW})
+        return True
     controls.remote_responders[prompt_id] = worker.respond
     if kind == 'approval':
         authority.register_approval(ref.session_id, row['generation'], live.route, data)
@@ -505,6 +544,23 @@ def _prompt_frame(authority, ref, row, worker, frame):
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
                                 multi_select=frame['multi_select'], event=threading.Event())
         authority.register_clarify(ref.session_id, row['generation'], entry)
+    return True
+
+
+def _schedule_outcome_frame(authority, ref, row, frame):
+    """What a worker's turn-end job card saved or left out, published to this chat's own viewers as an
+    in-process turn publishes it: ``status.update`` (Desktop's transcript line) and ``agent.print`` (the
+    classic CLI). A messaging chat's answer already gets a reply. False for any other frame."""
+    if frame.get('type') != 'schedule_outcome' or set(frame) != {'type', 'text'} or not isinstance(frame['text'], str):
+        return False
+    from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
+    from gateway.session_detached import detached_route_of  # health: allow PLC0415 -- loads with the gateway
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- tools load late
+    source = authority.sessions[ref.session_id].source
+    if getattr(source, 'platform', None) == Platform.LOCAL or detached_route_of(source) is not None:
+        for event, payload in (('agent.print', {'text': frame['text']}),
+                               ('status.update', {'kind': OUTCOME_STATUS_KIND, 'text': frame['text']})):
+            authority.publish_execution(ref.session_id, row['generation'], event, payload)
     return True
 
 
@@ -607,6 +663,22 @@ def _settled_session_usage(authority, session_id, accepted, execution_id=None):
 
 
 
+def _hold_cache_miss(authority, scope, carried):
+    """Keep the finished worker's prompt-cache miss ledger as this chat's, under the reservation's session and the
+    compression tip the turn ended on (the next worker runs there); the ``prompt_cache_miss`` payload, or None.
+    Display-only: a malformed state or an unreadable tip never touches settlement."""
+    from agent.prompt_cache_lifecycle.miss import held_payload, hold_state
+    from gateway.session_persistence import authority_persistence
+    from persistence.core.errors import STORE_FAILURES
+    if not isinstance(carried, dict):
+        return None
+    tip = None
+    with suppress(*STORE_FAILURES):
+        tip = authority_persistence(authority).worker_executions.execution_session(execution_id=scope['execution_id'])
+    hold_state(authority.profile_id, (scope['session_id'], tip), carried)
+    return held_payload(authority.profile_id, tip or scope['session_id'])
+
+
 def _continuation_path(store, start, tip):
     """Ids from *start* to *tip* when *tip* reaches *start* through compression continuations only, else None."""
     path, current = [tip], tip
@@ -683,20 +755,30 @@ async def _settle_lost(authority, row, scope, recording):
     from gateway.session_runtime_workers import tracked_write
     from gateway.session_detached_workers import read_hold_slots, schedule_unverified_checks
 
-    loop = asyncio.get_running_loop()
+    # The hold is durable but the Stop latch is not (the failing drain clears it next): an accepted Stop
+    # rides the hold, so its reattach, in this owner or after a restart (``read_resume_slots``), delivers it.
+    sid = row['target_session_id'] if scope.get('require_exit') else None
+    generation, pending = scope['generation'], None
+    if sid is not None:
+        # Registered before the snapshot below: a Stop accepted while the write is in flight waits on it.
+        pending = _hold_writes(authority)[sid, generation] = _HoldWrite(asyncio.get_running_loop().create_future())
+    release = partial(_release_hold_write, authority, (sid, generation), pending)
 
     def settle():
         lose_admission_worker(authority, row, scope)
-        # A worker this owner could not inspect is held, not lost: its hold gets the bounded re-checks.
-        # Posted from the write itself, so a caller cancelled mid-commit still schedules them.
-        loop.call_soon_threadsafe(recheck, read_hold_slots(authority).get(scope['execution_id']))
+        return read_hold_slots(authority).get(scope['execution_id'])
 
-    def recheck(hold):
+    async def settled(hold):
+        # In the tracked write's own task: a caller cancelled mid-commit, or a retiring owner, still runs it.
+        error = None
+        try:
+            if hold is not None and pending is not None and hold.get('stop_generation') != generation and (
+                    pending.stopped or authority.pending_stops.get(sid) == generation):
+                hold, error = dict(hold, stop_generation=generation), await _carry_late_stop(authority, scope)
+        finally:
+            release(error)
+        # A worker this owner could not inspect is held, not lost: its hold gets the bounded re-checks.
         if hold is not None and not authority.retiring and not getattr(authority.runner, '_draining', False):
-            # The failing drain clears its Stop latch next: a Stop the user already had accepted
-            # rides this local hold, so the same generation's reattach still delivers it.
-            if scope.get('require_exit') and authority.pending_stops.get(hold['target_session_id']) == hold['generation']:
-                hold = dict(hold, stop_generation=hold['generation'])
             authority.detached_hold_slots[hold['execution_id']] = hold
             schedule_unverified_checks(authority)
 
@@ -704,7 +786,68 @@ async def _settle_lost(authority, row, scope, recording):
         if recording is not None:
             await asyncio.wait({recording}, timeout=LOSS_RECORD_WAIT_S)
     finally:
-        await tracked_write(authority, settle)
+        if sid is not None and authority.pending_stops.get(sid) == generation:
+            scope['stop_generation'] = generation
+        task = asyncio.current_task()
+        cancels = task.cancelling() if task is not None else 0
+        try:
+            await tracked_write(authority, settle, settled, refused=lambda _exc: release())
+        except asyncio.CancelledError:
+            if task is not None and task.cancelling() == cancels:  # the write itself was cancelled, not this caller
+                release()
+            raise
+
+
+class _HoldWrite:
+    """A hold write in flight (``_settle_lost``) and whether a Stop accepted meanwhile waits on it."""
+
+    __slots__ = ('done', 'stopped')
+
+    def __init__(self, done):
+        self.done, self.stopped = done, False
+
+
+def _hold_writes(authority):
+    writes = getattr(authority, '_hold_writes', None)
+    if writes is None:
+        writes = authority._hold_writes = {}
+    return writes
+
+
+def _release_hold_write(authority, key, pending, error=None):
+    """Answer the Stops waiting on this hold write (``wait_for_hold_stop``); idempotent."""
+    if pending is None:
+        return
+    writes = _hold_writes(authority)
+    if writes.get(key) is pending:
+        del writes[key]
+    if not pending.done.done():
+        pending.done.set_result(error)
+
+
+async def _carry_late_stop(authority, scope):
+    """Write a Stop accepted after the hold write's snapshot onto that exact hold; the refusal, or None."""
+    from gateway.session_persistence import authority_persistence
+    executions = authority_persistence(authority).worker_executions
+    try:
+        await asyncio.to_thread(partial(executions.record_hold_stop, epoch=scope['epoch'],
+                                        execution_id=scope['execution_id'], generation=scope['generation']))
+    except AuthorityRefusal as exc:
+        logger.warning('A Stop for held worker %s was not stored (%s): a restart before it reattaches drops it',
+                       scope['execution_id'], exc.reason)
+        return exc
+    return None
+
+
+async def wait_for_hold_stop(authority, session_id, generation):
+    """A Stop latched while this generation's hold write is in flight is acknowledged once the hold
+    carries it (``_settle_lost``); acknowledged earlier, a restart before the reattach would drop it."""
+    pending = getattr(authority, '_hold_writes', {}).get((session_id, generation))
+    if pending is not None and authority.pending_stops.get(session_id) == generation:
+        pending.stopped = True  # carried even when the drain clears its latch before the write returns
+        error = await asyncio.shield(pending.done)
+        if error is not None:
+            raise error
 
 
 def _worker_launch(authority, row, policy):
@@ -821,6 +964,12 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
     later message (the "stuck session" report; #149708 review). No cached owner agent to evict (the
     subprocess is gone), so session_key is None. Best-effort: a refusal must never crash settlement.
     """
+    if accepted.get('turn_exit_reason') == 'context_compression_timeout':
+        # Refused before any request: its input was saved only to survive a crash during the summary (#7100).
+        if row_id := accepted.pop('refused_turn_boundary_row_id', None):
+            with suppress(Exception):
+                await asyncio.to_thread(authority.persistence.messages.deactivate_message, session_id, row_id)
+        return
     if accepted.get('failure_reason') != 'content_policy_blocked':
         return
     with suppress(Exception):
@@ -942,7 +1091,7 @@ async def resume_managed(authority, ref, row, record):
 async def _pump(authority, ref, row, worker, process, scope):
     """Consume frames; expose the pending result only after execution.finish returns."""
     from gateway.run_turn_progress import publish_worker_tool_event
-    accepted = usage = None
+    accepted = usage = carried_miss = None
     while True:
         frame = await worker.next_frame(None, ack=STOP_ACK_SECONDS)
         # The claim's execution stamp, not a ledger read per frame (publish_execution fences the same way).
@@ -961,12 +1110,20 @@ async def _pump(authority, ref, row, worker, process, scope):
             continue
         if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
             continue
+        if _schedule_outcome_frame(authority, ref, row, frame):
+            continue
         if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
             try:
                 accepted, usage = accept_result(frame['result'])
             except ValueError as exc:
                 raise AuthorityRefusal('invalid_worker_result') from exc
-            authority.sessions[ref.session_id].controls.snapshot(ref.session_id, None)
+            live = authority.sessions[ref.session_id]
+            # What the child skipped joins this chat's report, which /approvals reads here.
+            skipped_report = accepted.pop('preapproved_skipped', None)
+            carried_miss = accepted.pop(CACHE_MISS_FIELD, None)  # this owner holds it (``_hold_cache_miss``)
+            if route := getattr(live, 'route', None):
+                preapproved.absorb(route, skipped_report)
+            live.controls.snapshot(ref.session_id, None)
             await asyncio.to_thread(worker.send, {'type': 'finish'})
             continue
         if frame == {'type': 'finished'} and accepted is not None:
@@ -980,9 +1137,12 @@ async def _pump(authority, ref, row, worker, process, scope):
             response = await asyncio.to_thread(settle_managed_reply, authority.persistence, accepted, _automation_kind(row),
                                                session_id=authority.physical_target(ref))
             # Like in-process execution, settlement belongs to the drain's stream lock.
+            settled = await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])
+            miss = await asyncio.to_thread(_hold_cache_miss, authority, scope, carried_miss)
+            if miss is not None and isinstance(settled.get('session_usage'), dict):
+                settled['session_usage']['prompt_cache_miss'] = miss
             authority.pending_results[row['admission_id']] = {
-                'result': {**accepted, 'local_viewer': True}, 'usage': usage,
-                **await asyncio.to_thread(_settled_session_usage, authority, scope['session_id'], accepted, scope['execution_id'])}
+                'result': {**accepted, 'local_viewer': True}, 'usage': usage, **settled}
             return response
         raise AuthorityRefusal('invalid_worker_frame')
 

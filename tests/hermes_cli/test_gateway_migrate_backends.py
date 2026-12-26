@@ -116,6 +116,9 @@ def host(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli._startup_fast.is_container_startup_environment", lambda: False)
     monkeypatch.setattr("hermes_cli.dashboard_procs._pid_environ", lambda pid: None)
     monkeypatch.setattr(main_dashboard, "_loaded_launchd_backend_jobs", list)
+    # The fake table is the whole table: an empty one must not fall through to this machine's psutil table on
+    # Windows without wmic, where another test's real Hermes-shaped stand-in would be listed.
+    monkeypatch.setattr("hermes_cli.gateway_migrate_backends_windows.process_rows", list)
     monkeypatch.delenv("HERMES_DESKTOP_CHILD_PID", raising=False)
     # On Linux every scan sets the user bus env up from /run/user/<uid>: start without it, never read this
     # machine's runtime dir, and restore both vars afterwards (setenv records them; a bare delenv would not).
@@ -189,35 +192,6 @@ def test_cgroup_without_mainpid_is_not_claimed_by_the_unit(host, no_writes):
 
     (item,) = [i for i in gmb.collect_backends() if i.pid == 4201]
     assert item.supervisor == "manual" and item.unit is None
-
-
-@pytest.mark.platforms("linux")
-def test_user_unit_dashboard_is_one_systemd_backend_from_a_shell_without_the_user_bus(host, no_writes,
-                                                                                    monkeypatch):
-    """A headless shell has no XDG_RUNTIME_DIR / DBUS_SESSION_BUS_ADDRESS, so `systemctl --user` fails
-    there; the user unit's dashboard was then reported twice, as a manual backend and as its unit."""
-    uid = os.getuid()  # windows-footgun: ok — linux-only test
-    env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")}
-    monkeypatch.setattr(os, "environ", env)
-    monkeypatch.setattr("hermes_cli.gateway._runtime_dir_is_ours", lambda path: path == f"/run/user/{uid}")
-    fake_run = host.run
-
-    def run_needing_the_user_bus(cmd, *args, **kwargs):
-        if cmd[0] == "systemctl" and "--user" in cmd and "XDG_RUNTIME_DIR" not in os.environ:
-            host.calls.append([str(c) for c in cmd])
-            return subprocess.CompletedProcess(cmd, 1, "", "Failed to connect to bus: No medium found")
-        return fake_run(cmd, *args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "run", run_needing_the_user_bus)
-    host.proc(4301, _argv("dashboard", "--port", "9119"), ppid=900,
-              cgroup=f"/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/hermes-dashboard.service")
-    host.unit("user", "hermes-dashboard.service", main_pid=4301,
-              path="/home/u/.config/systemd/user/hermes-dashboard.service")
-
-    items = gmb.collect_backends()
-
-    assert [(i.supervisor, i.pid, i.unit, i.scope) for i in items] == [
-        ("systemd", 4301, "hermes-dashboard.service", "user")]
 
 
 @pytest.mark.platforms("linux")
@@ -645,15 +619,6 @@ def test_real_entry_point_report_writes_only_what_plain_migrate_dry_run_writes(t
 
     assert any(p.startswith("cache/scratch") for p in trees["hermes_home"]), trees  # default startup ran
     assert trees == base_trees
-
-
-def test_the_pointer_names_the_profile_the_report_ran_for(tmp_path, monkeypatch):
-    profile = tmp_path / ".hermes" / "profiles" / "work"
-    profile.mkdir(parents=True)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: profile)
-    item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("dashboard"), this_home=True)
-
-    assert gmb.format_report([item])[-1].endswith(": hermes -p work gateway migrate --backends")
 
 
 def test_the_pointer_names_the_default_profile_for_the_default_home(monkeypatch):

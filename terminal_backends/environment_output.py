@@ -8,16 +8,19 @@ stdout drain thread used by ``BaseEnvironment._wait_for_process``.
 import codecs
 import os
 import re
+import secrets
 import subprocess
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Callable, Protocol
+from typing import IO, Callable
 
 from agent.redaction.exact_stream import ExactValueStreamScrubber
+from agent.terminal_env_provider import ProcessHandle
 from hermes_constants import get_hermes_home
+from terminal_backends.environment_session_env import _cwd_fallback_path
 from terminal_backends.fd_wait import open_fd_waiter
 from tools.results import head_tail_split, truncation_notice
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -148,11 +151,12 @@ class _BoundedOutputCollector:
         pending, opener = self._pending or "", "\n" + self._control_marker
         if not pending.startswith(opener):
             return final or not opener.startswith(pending)
-        close = pending.find(self._control_marker, len(opener))
-        line_end = pending.find("\n", close + len(self._control_marker)) if close != -1 else -1
+        line_end = pending.find("\n", len(opener))
         if line_end == -1:
             return final or len(pending) > self._CONTROL_SCAN_CHARS
-        self.control_value = pending[len(opener):close] or None  # a directory name may end in a space
+        self.control_value = _cwd_fallback_path(pending[1:line_end], self._control_marker)
+        if self.control_value is None:
+            return True
         self._pending = pending[line_end + 1:]
         return True
 
@@ -374,7 +378,7 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
                                        trailing_markers=trailing_markers, watch=watch)
     try:
         spill_dir = get_hermes_home() / "cache" / "terminal-output"
-        spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{id(proc) & 0xffff:x}.log"
+        spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{secrets.token_hex(8)}.log"
         unlink_files_older_than(spill_dir, "out-*.log", _SPILL_MAX_AGE_S)
     except Exception:
         spill_path = None
@@ -453,22 +457,6 @@ def _popen_bash(cmd: list[str], stdin_data: str | None = None, **kwargs) -> subp
     if stdin_data is not None:
         _pipe_stdin(proc, stdin_data)
     return proc
-
-
-# --- ProcessHandle protocol ---
-class ProcessHandle(Protocol):
-    """Duck type every backend's _run_bash() must return. subprocess.Popen satisfies this
-    natively; SDK backends (Modal, Daytona) return _ThreadedProcessHandle."""
-
-    def poll(self) -> int | None: ...
-    def kill(self) -> None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
-
-    @property
-    def stdout(self) -> IO[str] | None: ...
-
-    @property
-    def returncode(self) -> int | None: ...
 
 
 class _ThreadedProcessHandle:

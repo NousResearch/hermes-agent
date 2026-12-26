@@ -37,6 +37,9 @@ export const zhHantBoot = {
       gatewaySignInRequired: '需要閘道登入',
       ipcBridgeUnavailable: '桌面 IPC 橋接器不可用。'
     },
+    causes: {
+      savedState: '此版本的 Hermes 無法讀取你儲存的部分工作，因此沒有啟動。'
+    },
     failure: {
       title: 'Hermes 無法啟動',
       description: '背景閘道未啟動。請嘗試下面的復原步驟。這裡的操作不會刪除您的聊天或設定。',
@@ -49,6 +52,8 @@ export const zhHantBoot = {
       back: '返回',
       openLogs: '開啟記錄',
       repairHint: '修復會重新執行安裝程式，在新機器上可能需要幾分鐘。',
+      savedStateGuide: '開啟復原指南',
+      savedStateHint: '如果你最近換回了舊版 Hermes，請重新安裝較新的版本。否則，請依照指南還原更新前的對話。',
       remoteSignInHint: signInLabel =>
         `先登出已儲存的遠端瀏覽器工作階段，然後開啟${signInLabel}。使用本機閘道可切換至內建後端。`,
       signOutAndSignIn: '登出並重新登入',
@@ -246,6 +251,11 @@ export const zhHantBoot = {
     viewDocs: '檢視安裝文件',
     installTo: '將安裝至',
     retryAfterRun: '我已執行 -- 重試',
+    chooseCloudAgents: '選擇要連線的代理程式。將開啟您最先選取的代理程式。',
+    runLocally: '在本機執行 Hermes',
+    fullDesktopDownload: '開啟完整桌面應用程式的下載頁面。',
+    remoteAccessOff: '遠端代理程式預設無法存取這台電腦。',
+    changeCloudAccount: '使用其他帳號或團隊',
     setupChoiceTitle: '設定 Hermes Desktop',
     setupChoiceDesc: '將此應用程式連線到您已執行的 Hermes 閘道，或在這台電腦上本機安裝 Hermes。',
     connectExistingTitle: '連線到現有 Hermes',
@@ -364,6 +374,8 @@ export const zhHantBoot = {
     reopenVerification: '重新開啟驗證頁面',
     copy: '複製',
     defaultModel: '預設模型',
+    defaultReadyDesc: '你現在可以變更預設模型，也可以隨時從輸入列修改。',
+    defaultUnchangedDesc: '你的預設模型未被變更。新模型已在模型選擇器中就緒。',
     freeTier: '免費層',
     pro: 'Pro',
     free: '免費',

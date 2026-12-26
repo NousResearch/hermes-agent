@@ -159,7 +159,8 @@ def _has_reply_target(display_metadata: object) -> bool:
 
 def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[str] | None = None,
                     turn_author: dict | None = None,
-                    display_metadata: dict | None = None) -> dict | None:
+                    display_metadata: dict | None = None, automatic: bool = False,
+                    goal_resume: str | None = None) -> dict | None:
     """Queue a message for the next turn. Text-only arrivals share a slot and merge losslessly (like the
     consecutive-user merge in ``repair_message_sequence``); image-bearing, authored and quote-reply ones stay
     separate envelopes so attachment chronology, the sender and the reply target survive. ``transport`` is
@@ -173,14 +174,18 @@ def _enqueue_prompt(session: dict, text: Any, transport: Any, image_paths: list[
     _drop_queued_duplicates_of_inflight_user(session)
     text_only = not image_paths and isinstance(text, str)
     # A text-only self-copy of the live prompt would restart it on drain; an authored copy is another sender's message.
-    if (text_only and not turn_author and not _has_reply_target(display_metadata)
+    if (text_only and not turn_author and not goal_resume and not _has_reply_target(display_metadata)
             and text.strip() == _ac_inflight_original(session) != ""):
         return None
     queued = {"text": text, "transport": transport, **({"image_paths": image_paths} if image_paths else {}),
+              **({"_automatic": True} if automatic else {}),
+              **({"goal_resume": goal_resume} if goal_resume else {}),
               **({"turn_author": turn_author} if turn_author else {}),
               **({"_queued_display_metadata": dict(display_metadata)} if display_metadata else {})}
     existing = session.get("queued_prompt")
     if (existing and text_only and not turn_author and not display_metadata
+            and not goal_resume and not existing.get("goal_resume")
+            and bool(existing.get("_automatic")) == automatic
             and not existing.get("_queued_display_metadata")
             and isinstance(existing.get("text"), str)
             and not existing.get("image_paths") and not existing.get("turn_author")
@@ -208,12 +213,21 @@ def _sanitize_queued_entry_vs_inflight_user(entry: Any, original: str) -> dict |
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
-    if (not original or entry.get("image_paths") or entry.get("turn_author")
+    if (not original or entry.get("image_paths") or entry.get("turn_author") or entry.get("goal_resume")
             or _has_reply_target(entry.get("_queued_display_metadata")) or not isinstance(text, str)):
         return entry
     # A lossless text-merge may have glued the live original onto a later follow-up: keep the remainder.
     rest = next((text[len(original + sep):] for sep in ("\n\n", "\n") if text.startswith(original + sep)), text).strip()
-    return None if not rest or rest == original else (entry if rest == text.strip() else {**entry, "text": rest})
+    if not rest or rest == original:
+        return None
+    if rest == text.strip():
+        return entry
+    # Never let the removed self-copy survive in the independent answer projection.
+    cleaned = {**entry, "text": rest}
+    if "_goal_replies" in entry:
+        replies = entry["_goal_replies"]
+        cleaned["_goal_replies"] = replies[1:] if replies and replies[0][1] == original else []
+    return cleaned
 
 
 def _drop_queued_duplicates_of_inflight_user(session: dict) -> None:
@@ -444,6 +458,36 @@ def _ac_claim_batch(session: dict) -> list[dict]:
     return batch
 
 
+def _resolved_resume_text(session: dict, text: Any, token: str | None, *, media: bool = False) -> Any:
+    """Resolve a locally parked Desktop resume here, including a drain that raced another turn."""
+    if not token or not isinstance(text, str):
+        return text
+    from hermes_cli.goal_command import refresh_resume
+    from hermes_cli.goals import GoalManager
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # server globals
+        return refresh_resume(GoalManager(session["session_key"]), text, token, media=media)
+
+
+def _ac_resolve_batch(session, batch):
+    """Retire stale generated rows without combining them with adjacent user submissions."""
+    kept, texts = [], []
+    for envelope in batch:
+        text = _resolved_resume_text(session, envelope.get("text"), envelope.get("goal_resume"),
+                                     media=bool(envelope.get("image_paths")))
+        if text is None and envelope.get("goal_resume"):
+            early = envelope.get("_submit_user_row")
+            if isinstance(early, dict) and isinstance(early.get("_row_id"), int):
+                with session["history_lock"]:
+                    _deactivate_accept_time_row(session, early)
+            continue
+        if envelope.get("goal_resume") and text != envelope.get("text"):
+            # An edited resume or leftover attachment must not replay stale text as a goal reply.
+            envelope.pop("_goal_replies", None)
+        kept.append(envelope)
+        texts.append(text)
+    return kept, texts
+
+
 def _ac_batch_text(texts: list) -> Any:
     """Join batched prompts in arrival order. Plain strings join with a blank line (the same shape as
     ``_enqueue_prompt``'s text merge); any structured payload turns the whole batch into one parts list."""
@@ -483,13 +527,14 @@ def _replace_batch_user_rows(session: dict, batch: list[dict], text: Any, displa
 
 def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any, queued: bool = False,
                         turn_author: dict | None = None, display_kind: str | None = None,
-                        display_metadata: dict | None = None) -> dict | None:
+                        display_metadata: dict | None = None, goal_resume: str | None = None) -> dict | None:
     """Apply ``display.busy_input_mode`` to a mid-turn prompt instead of rejecting it (rejection made clients busy-retry
     and drop sends): ``interrupt`` (default) → redirect, falling back to hard interrupt + queue; ``queue`` → queue only;
     ``steer`` → inject after the current atomic action. ``queued=True`` (client queue drain) forces queue mode: a "run
     after" message must NEVER become a live correction."""
     from agent.reply_quote import REPLY_METADATA_KEY
-    mode = "queue" if queued else _load_busy_input_mode()
+    submitted_at = time.time()  # ty: ignore[unresolved-reference]  # server globals
+    mode = "queue" if queued or goal_resume else _load_busy_input_mode()
     # A quote reply cannot ride a correction: the steer/redirect path carries no display metadata,
     # so queue it as the next turn instead of silently dropping its reply target.
     if mode in ("steer", "interrupt") and (display_metadata or {}).get(REPLY_METADATA_KEY):
@@ -535,10 +580,13 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
                 session["attached_media"] = claimed_media + list(session.get("attached_media") or [])
             return None
         envelope = _enqueue_prompt(session, text, transport, image_paths=image_paths, turn_author=turn_author,
-                                   display_metadata=display_metadata)
+                                   display_metadata=display_metadata, automatic=bool(display_kind), goal_resume=goal_resume)
         # Durable AT ACCEPT (not when the turn runs): a cold resume sees the queued message and a
         # backend restart cannot lose it. Lives on the envelope, never the shared session slot.
         if envelope is not None:
+            if not (turn_author or display_kind):
+                # One merged text slot can straddle a question. Keep its original submissions.
+                envelope.setdefault("_goal_replies", []).append((submitted_at, text))
             _persist_queued_user_row(session, envelope, display_kind)
         session["last_active"] = time.time()
     # Attachments need their own model invocation: queue without cancelling so the user gets both results in order.
@@ -582,7 +630,12 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
             _ac_set_queue(session, [*batch, *([advanced] if advanced else []), *(session.get("queued_prompts") or [])])
             session["running"] = False
             return True
-    text = _ac_batch_text([e.get("text") for e in batch])
+    batch, texts = _ac_resolve_batch(session, batch)
+    if not batch:
+        _notif_release_claim(session, claim)  # ty: ignore[unresolved-reference]  # server globals
+        return _drain_queued_prompt(rid, sid, session)  # a different sender may still be queued
+    text = _ac_batch_text(texts)
+    human_text = text
     # Results that arrived while the user waited ride the same turn, labelled as the messaging gateway labels a
     # mixed batch. Not into a bot sender's turn (``turn_author``) nor a compute host (its registry is remote).
     notes, settle_notes = (None, None) if use_compute_host or batch[0].get("turn_author") else _notif_take_for_turn(
@@ -593,11 +646,15 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     kinds = {e.get("_queued_display_kind") for e in batch}
     display_kind = kinds.pop() if len(kinds) == 1 else None
     kwargs: dict = {"queued_prompt_generation": queue_generation}
+    if display_kind:
+        kwargs["display_kind"] = display_kind
+    # Mixed batches keep every item in the model input, but only user text can answer a paused goal.
+    kwargs["goal_reply"] = tuple(part for e in batch for part in e.get("_goal_replies", ()))
     if image_paths := [p for e in batch for p in (e.get("image_paths") or [])]:
         kwargs["image_paths"] = image_paths
-    metadata = [e["_queued_display_metadata"] for e in batch if e.get("_queued_display_metadata")]
-    if metadata and all(entry == metadata[0] for entry in metadata):
-        kwargs["display_metadata"] = metadata[0]
+    from session_rules.voice_transcripts import merged_batch_display_metadata
+    if metadata := merged_batch_display_metadata([e.get("_queued_display_metadata") for e in batch]):
+        kwargs["display_metadata"] = metadata
     # Re-place the accept-time rows (if any) at the transcript END before the turn's rows follow
     # them, and slot the dispatching batch's fresh row for adoption. EVERY still-queued envelope is
     # re-placed in acceptance order: a later-accepted prompt's row must never sit behind while an
@@ -622,7 +679,12 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     dispatch_failed = accepted = False
     try:
         if not use_compute_host:
-            accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+            if notes is not None:
+                session["_start_user_text"] = human_text
+            try:
+                accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
+            finally:
+                session.pop("_start_user_text", None)
         elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):
             with session["history_lock"]:
                 session["running"] = False
@@ -655,7 +717,8 @@ def _inflight_snapshot(session: dict) -> dict | None:
     if isinstance(display_kind := turn.get("display_kind"), str) and display_kind:
         snapshot["display_kind"] = display_kind
     if isinstance(display_metadata := turn.get("display_metadata"), dict):
-        snapshot["display_metadata"] = dict(display_metadata)
+        from tui_gateway.display_bounds import bounded_display_metadata  # model-only speech stays off resume
+        snapshot["display_metadata"] = bounded_display_metadata(display_metadata)
     raw_offsets = turn.get("correction_offsets") or []
     correction_pairs = [(str(c), raw_offsets[i] if i < len(raw_offsets) else None)
                         for i, c in enumerate(turn.get("corrections") or []) if str(c).strip()]

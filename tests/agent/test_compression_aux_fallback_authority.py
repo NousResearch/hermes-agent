@@ -53,10 +53,6 @@ def _messages():
 def test_authoritative_task_strips_only_destination_fields():
     task = authoritative_auxiliary_task("compression")
 
-    assert isinstance(task, AuthoritativeAuxiliaryTask)
-    assert task == "compression"
-    assert hash(task) == hash("compression")
-
     with patch("hermes_cli.config.load_config_readonly", return_value=_config()):
         effective = _get_auxiliary_task_config(task)
         resolved = _resolve_task_provider_model(

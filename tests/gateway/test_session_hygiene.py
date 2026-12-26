@@ -481,9 +481,9 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
     helper-agent session rotation to shrink a live gateway transcript.
 
     The hygiene pass runs before the user turn and already owns the gateway
-    session binding, so it should force in-place compaction and bind the
-    compressor to the gateway's store. Otherwise a helper can return a
-    summary without rotating/compacting, the guard preserves the original
+    session binding, so it must bind the compressor to the gateway's store
+    (compaction always runs in place). Otherwise a helper can return a
+    summary without compacting, the guard preserves the original
     transcript, and the same oversized session is reloaded on every turn.
     """
     fake_dotenv = types.ModuleType("dotenv")
@@ -509,7 +509,6 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
             self.session_id = kwargs.get("session_id", "fake-session")
             self.persistence = kwargs.get("persistence")
             self._cached_system_prompt = None
-            self.compression_in_place = False
             self._last_compaction_in_place = False
             self.context_compressor = SimpleNamespace(
                 bind_session_state=MagicMock(),
@@ -522,7 +521,6 @@ async def test_session_hygiene_forces_in_place_compaction_with_bound_session_db(
             type(self).last_instance = self
 
         def _compress_context(self, messages, *_args, **_kwargs):
-            assert self.compression_in_place is True
             assert self.persistence is handle
             assert self.platform == "gateway_hygiene"
             assert self._cached_system_prompt == stored_system_prompt
@@ -1048,8 +1046,9 @@ async def test_hygiene_fence_cancel_records_cooldown_without_abort_flag(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, None])
 async def test_hygiene_skips_when_compression_already_in_flight(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, active
 ):
     """Do not spawn a sibling hygiene compressor while a lock is already held."""
     session_id = "sess-in-flight"
@@ -1076,7 +1075,8 @@ async def test_hygiene_skips_when_compression_already_in_flight(
         runner, _adapter, event = _make_cooldown_runner(
             monkeypatch, tmp_path, ShouldNotRunAgent, db, session_id
         )
-        runner._session_has_compression_in_flight = AsyncMock(return_value=True)
+        monkeypatch.setattr("gateway.run_turn_hygiene.compression_active_for_decision", AsyncMock(return_value=active))
+        runner._session_has_compression_in_flight = AsyncMock(return_value=False)
         assert await runner._handle_message(event) == "ok"
         assert ShouldNotRunAgent.instances == 0
         assert runner._run_agent.await_count == 1
@@ -1133,7 +1133,7 @@ def _make_bound_runner(monkeypatch, tmp_path, agent_cls, cfg_text, transcript):
 
 
 class _LandedCompressAgent:
-    """Rotating hygiene compressor that SUCCEEDS with a transcript longer than the hard limit."""
+    """In-place hygiene compressor that SUCCEEDS with a transcript longer than the hard limit."""
 
     last_instance = None
 
@@ -1155,7 +1155,7 @@ class _LandedCompressAgent:
         # adopted (landed) transcript must reach the model untouched.
         compressed = [{"role": "assistant", "content": f"summary {i}"} for i in range(25)]
         type(self).last_compressed = compressed
-        self.session_id = f"{self.session_id}_compressed"
+        self._last_compaction_in_place = True
         return (compressed, None)
 
 

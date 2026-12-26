@@ -562,7 +562,7 @@ wheels = [
 
 [[package]]
 name = "browser-harness"
-version = "0.1.13"
+version = "0.1.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cdp-use" },
@@ -570,9 +570,9 @@ dependencies = [
     { name = "pillow" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/fe/59ab493e7cf76731a7f5aabae3821eea6ea82a628c14c30e7aed48adc362/browser_harness-0.1.13.tar.gz", hash = "sha256:284dc547a042c309feafd9a9f4a74b2a8651b7963ea3ac6cb2f2d64889f6a8f3", size = 114905, upload-time = "2026-09-04T02:53:23.133Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/49/186dcc421a30b0bcf58120c330a7cee3faa85247f44227539907528298e1/browser_harness-0.1.16.tar.gz", hash = "sha256:37c5027f0ddec2f6c4be5accacf26e38d3d676be6b813dcaff7b2f39ca96802b", size = 156318, upload-time = "2026-12-07T04:48:50.054Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/bd/f166cf9a465eff436048d25851ab28b0d798af02b56998127a4165227fc4/browser_harness-0.1.13-py3-none-any.whl", hash = "sha256:2491459e4bfc0ee8aea22dc6c4680fc0f791b7ba553446323c50d2883449d769", size = 121123, upload-time = "2026-09-04T02:53:21.841Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/d9/3aea21d0ade254dfebdc93f0200b20599fd782048d0b1fae67c99ef24409/browser_harness-0.1.16-py3-none-any.whl", hash = "sha256:60a7b4212bcb5ffaf5d269fb6a05688e53076046e1b023e1beb3873f90ede418", size = 161560, upload-time = "2026-12-07T04:48:48.566Z" },
 ]
 
 [[package]]
@@ -2120,6 +2120,7 @@ dependencies = [
     { name = "pywin32", marker = "sys_platform == 'win32'" },
     { name = "pywinpty", marker = "sys_platform == 'win32'" },
     { name = "qrcode" },
+    { name = "quickjs-ng", marker = "(implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')" },
     { name = "requests" },
     { name = "resvg-py" },
     { name = "rich" },
@@ -2413,7 +2414,7 @@ requires-dist = [
     { name = "azure-identity", marker = "extra == 'azure-identity'", specifier = "==1.27.1" },
     { name = "boto3", marker = "extra == 'bedrock'", specifier = "==1.44.23" },
     { name = "brotlicffi", marker = "extra == 'messaging'", specifier = "==1.2.1.0" },
-    { name = "browser-harness", marker = "python_full_version >= '3.14'", specifier = "==0.1.13" },
+    { name = "browser-harness", marker = "python_full_version >= '3.14'", specifier = "==0.1.16" },
     { name = "certifi", marker = "python_full_version >= '3.14'", specifier = "==2026.11.20" },
     { name = "concurrent-log-handler", marker = "python_full_version >= '3.14' and sys_platform == 'win32'", specifier = "==0.9.31" },
     { name = "croniter", marker = "python_full_version >= '3.14'", specifier = "==6.2.4" },
@@ -2477,7 +2478,7 @@ requires-dist = [
     { name = "misaki", extras = ["en"], marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'kittentts') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'kittentts') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'kittentts')", git = "https://github.com/NousResearch/misaki.git?rev=f03fd2be7346952a83d3d4845c217fc7667f322d" },
     { name = "mistralai", marker = "extra == 'mistral'", specifier = "==2.10.1" },
     { name = "modal", marker = "extra == 'modal'", specifier = "==1.7.0" },
-    { name = "nemo-relay", marker = "(python_full_version >= '3.14' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and platform_machine == 'AMD64' and sys_platform == 'win32') or (python_full_version >= '3.14' and platform_machine == 'ARM64' and sys_platform == 'win32')", specifier = ">=0.11,<0.12" },
+    { name = "nemo-relay", marker = "(python_full_version >= '3.14' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and platform_machine == 'AMD64' and sys_platform == 'win32') or (python_full_version >= '3.14' and platform_machine == 'ARM64' and sys_platform == 'win32')", specifier = ">=1.0,<2" },
     { name = "neutts", extras = ["all"], marker = "python_full_version < '3.14' and extra == 'neutts'", specifier = "==1.4.1" },
     { name = "numpy", marker = "extra == 'audio-io'", specifier = "==2.5.5" },
     { name = "numpy", marker = "extra == 'voice'", specifier = "==2.5.5" },
@@ -2523,6 +2524,7 @@ requires-dist = [
     { name = "qrcode", marker = "python_full_version >= '3.14'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'feishu'", specifier = "==7.4.2" },
     { name = "qrcode", marker = "extra == 'messaging'", specifier = "==7.4.2" },
+    { name = "quickjs-ng", marker = "(python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'aarch64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'x86_64' and 'android' not in platform_release and sys_platform == 'linux') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'arm64' and sys_platform == 'darwin') or (python_full_version >= '3.14' and implementation_name == 'cpython' and platform_machine == 'AMD64' and sys_platform == 'win32')", specifier = "==0.18.0.2" },
     { name = "reportlab", marker = "extra == 'documents'", specifier = "==5.1.3" },
     { name = "requests", marker = "python_full_version >= '3.14'", specifier = "==2.34.2" },
     { name = "resvg-py", marker = "python_full_version >= '3.14'", specifier = "==0.5.0" },
@@ -3869,17 +3871,17 @@ wheels = [
 
 [[package]]
 name = "nemo-relay"
-version = "0.11.3"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/19/3f/cac262f1c886b3e04bd65ca296334bf22eee951d848d427f847b5c228a57/nemo_relay-0.11.3.tar.gz", hash = "sha256:06d0f6b47795d0359a713b75a292952cb3573a14f6befc32bb6acc800bf61c24", size = 2394460, upload-time = "2026-12-03T15:12:33.772Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/01/d0/6ddc9ccc4029a361d1fb7b0cb0c8efe783bc64cd87909c8e0a52fd376832/nemo_relay-1.0.0.tar.gz", hash = "sha256:8c068bdadd3c7ab360f0724b012927fa87815b9f0e6d103e5ab957eaac77059b", size = 2643333, upload-time = "2026-12-15T20:48:41.695Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/79/eb/746f95f65a81cfd2d81e2a6d939ceec269b9dc218a38c7b89a105bfdc7cc/nemo_relay-0.11.3-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:7b5f0b24ad475edf063a0b49de86c257acb3be6cea00ff7ac0f339689babc6f5", size = 11653750, upload-time = "2026-12-03T15:12:02.855Z" },
-    { url = "https://files.pythonhosted.org/packages/29/b4/6005851fb8a4bd886f162c7b68f7485e00657c01a166c98e0ce3fba40c0f/nemo_relay-0.11.3-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:fd4866f0e40c7603c351fef6f4108466cc14f5e05867c85c105d3a36336b0f13", size = 10434157, upload-time = "2026-12-03T15:12:04.833Z" },
-    { url = "https://files.pythonhosted.org/packages/84/76/658407058bd413181f9666bbe745a788f2c7a0f9aeb7bec99643c5371920/nemo_relay-0.11.3-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:b7e2cf923606ea8ffd8f40b9022da196ad4d7ceb02249e35174276ae3e25df68", size = 11163232, upload-time = "2026-12-03T15:12:06.914Z" },
-    { url = "https://files.pythonhosted.org/packages/15/e2/2f613e71d487667b13951ab142768cbfd670a41699388515995cb399c744/nemo_relay-0.11.3-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:f21efc6296356bf85318891cb6b10344e4f8187a430b77b0558c999f5b89bf19", size = 12857638, upload-time = "2026-12-03T15:12:09.04Z" },
-    { url = "https://files.pythonhosted.org/packages/21/91/2385af980f3d32ef99ee41fcb55c112e558e618376ee9222bee15b9ee62e/nemo_relay-0.11.3-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:63cca660ce42f6a290cb109ae3b773758082f3572fdc790fc20fcbd55af4e242", size = 13397729, upload-time = "2026-12-03T15:12:11.114Z" },
-    { url = "https://files.pythonhosted.org/packages/81/6b/2ba67b0b66d124294bb40cefa8382c158520067f1a1c9022d1c359f5f4ae/nemo_relay-0.11.3-cp311-abi3-win_amd64.whl", hash = "sha256:200aad3e6a82319fe8d277bc98986713a18a2e0e43a461cc4ea4a653a3c96f6a", size = 11038602, upload-time = "2026-12-03T15:12:13.162Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/ef/8738d2bf22ec2acf676cb7408b618eb8488af012174f0623ababeba9e4e8/nemo_relay-0.11.3-cp311-abi3-win_arm64.whl", hash = "sha256:78e5aa56582b5428065027b0d5449407893f797b22a2db2b5b04e97436326c6d", size = 10550256, upload-time = "2026-12-03T15:12:15.068Z" },
+    { url = "https://files.pythonhosted.org/packages/44/ce/bc32369dbda07f0c88c47020672db207dc8dc6428cd05995ab5bde0ddfe7/nemo_relay-1.0.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:d47444e31347e5e5e013824b2cb102d956e03966ad1868e2a0bcfd0a276fd0f4", size = 13803058, upload-time = "2026-12-15T20:47:53.278Z" },
+    { url = "https://files.pythonhosted.org/packages/ea/a3/8863bc55b261d38591740c7887aeb02d8463bddc77f59e328d687fd3f0b1/nemo_relay-1.0.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:27cedc55f2b089d9ba5c9fe8be42bc47fc600c5cfee2623de112f2d5b6b9b64a", size = 12173893, upload-time = "2026-12-15T20:47:56.526Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/b0/9eb907dafc2003f20558bdbf2a10c5fb74065feae6392484e09ee6dedcd2/nemo_relay-1.0.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:9a0cd9d197a9b5de137d2a1d7cf69f8b92656420138591bef146f2898e74dca5", size = 12991347, upload-time = "2026-12-15T20:48:00.125Z" },
+    { url = "https://files.pythonhosted.org/packages/fa/08/329fe36037ac5af759831d094e6764ae7d11c3651276d457a2dc65667d6b/nemo_relay-1.0.0-cp311-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:7cb8951b66b79216899d07d6d8f892e8a3b8bad130c502e75078c523d86f0ff3", size = 15143311, upload-time = "2026-12-15T20:48:03.59Z" },
+    { url = "https://files.pythonhosted.org/packages/02/1d/d53e45839e188b734b9a573a6daefa198f97832bec53b0313c925822b627/nemo_relay-1.0.0-cp311-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:f337ea717ec76bfd806f8d408a947a9e2b355901624ea349dc5918e4794e4c2f", size = 15758000, upload-time = "2026-12-15T20:48:07.033Z" },
+    { url = "https://files.pythonhosted.org/packages/70/84/3abff0553677ef4ca822de8d4f32c617e87c0e5496cda56d503a2318c781/nemo_relay-1.0.0-cp311-abi3-win_amd64.whl", hash = "sha256:852e51a38a85fdab992588cb330cf2146bfec5e1a4ecbb755a5ae1b4c1023f4a", size = 12753519, upload-time = "2026-12-15T20:48:10.101Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/bd/58248f0d86d60fc2bc1460ad68a59e033b830b71fe3128beae37d52d5858/nemo_relay-1.0.0-cp311-abi3-win_arm64.whl", hash = "sha256:df43c15bb26510b69b644bfa01227d2b9e846249b79a92cfcf5539bd0372ec1b", size = 12203087, upload-time = "2026-12-15T20:48:13.073Z" },
 ]
 
 [[package]]
@@ -5573,6 +5575,24 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/30/35/ad6d4c5a547fe9a5baf85a9edbafff93fc6394b014fab30595877305fa59/qrcode-7.4.2.tar.gz", hash = "sha256:9dd969454827e127dbd93696b20747239e6d540e082937c90f14ac95b30f5845", size = 535974, upload-time = "2023-02-05T22:11:46.548Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/24/79/aaf0c1c7214f2632badb2771d770b1500d3d7cbdf2590ae62e721ec50584/qrcode-7.4.2-py3-none-any.whl", hash = "sha256:581dca7a029bcb2deef5d01068e39093e80ef00b4a61098a2182eac59d01643a", size = 46197, upload-time = "2023-02-05T22:11:43.4Z" },
+]
+
+[[package]]
+name = "quickjs-ng"
+version = "0.18.0.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a8/1d/70ad022abc62a1cdacac1c5b50947e48453d4a3af88724cc5d04a3851247/quickjs_ng-0.18.0.2.tar.gz", hash = "sha256:a1a890300a5c460d7735481bc38e8ab10e6f06b733a517f7fa9887f6d121df40", size = 557490, upload-time = "2026-11-17T02:00:58.402Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d6/90/1799736c403e8435c90734d1e2970656f093db7f2cc72cfba36ab93e6378/quickjs_ng-0.18.0.2-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:aefe7e0ecd999a6717b976ae51eeaef3dd6621811c7af4fa24d17775b2bb35a5", size = 546860, upload-time = "2026-11-17T02:00:31.087Z" },
+    { url = "https://files.pythonhosted.org/packages/b0/8c/26dbc6f07cf30cbc2636f0cc09853f246e0d969e9d5f7013fa498bf0da2b/quickjs_ng-0.18.0.2-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:a81c102d6f59e715b6119c76b41a0bd26f9d506b9438e19c5f96125cd28beacf", size = 2476495, upload-time = "2026-11-17T02:00:32.81Z" },
+    { url = "https://files.pythonhosted.org/packages/1f/46/9e38d94a42f3f257663f1d55bb795bf0b551d9ab0fd54b53bc515aeb9492/quickjs_ng-0.18.0.2-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:46f6d9e0340a00e091b07b34000ad88fcc647e39f65302b74bbfb3603e96f378", size = 2534112, upload-time = "2026-11-17T02:00:35.907Z" },
+    { url = "https://files.pythonhosted.org/packages/19/c1/fd0d800c55e7ba3d86d09064ec89814659467928ba723c450f4534556f50/quickjs_ng-0.18.0.2-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:91725e97a7109e135b223d9f1d2f071324e27ba45af17e38bd5f616fbc64f62d", size = 2460517, upload-time = "2026-11-17T02:00:37.247Z" },
+    { url = "https://files.pythonhosted.org/packages/13/36/82fe75dbfda8f7cf7ed113d77d512b993a073a82e330c4db6c9c99adcfd3/quickjs_ng-0.18.0.2-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:c65455f7339eb13e453188c299ac56a2481cf252b4af81164ed2970c87d14999", size = 2521427, upload-time = "2026-11-17T02:00:40.43Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/a4/0ae05fdc11814a2ef93a9cb18f271bd4399f2c2bf166825bb88506d10f91/quickjs_ng-0.18.0.2-cp310-abi3-win_amd64.whl", hash = "sha256:b8d7376657094402ea6c214c9017633fb015568d0242ed1cb41c19620388864d", size = 401365, upload-time = "2026-11-17T02:00:43.557Z" },
+    { url = "https://files.pythonhosted.org/packages/47/4b/8094bc84b15e9ff9ff15d1502db5393a5b8655db9de70ab5ac695ee340c9/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-macosx_11_0_arm64.whl", hash = "sha256:2c447d6d12b2820c7bde7aecb17e925e079fd3b9203fc491fd03f574a2fcfbcc", size = 489961, upload-time = "2026-11-17T02:00:51.791Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/b1/e658e2e4907f0ddc20f8d576261505529dd945982625bc3c9bdb6c4a9a0e/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:6cfdaebd49e145c013be6188c6e2267c93ca91cd8e664aeb08c229cc961b01ba", size = 523037, upload-time = "2026-11-17T02:00:53.106Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/7d/2d2ff11ff44082b8297c5438ea123ee7d7a65426b21bbd190d59b6ef63c4/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6c49181555fd0add7a5bade1fee2af1ce73a64c868a2d2d4ec7a7779502f8e9d", size = 547911, upload-time = "2026-11-17T02:00:55.818Z" },
+    { url = "https://files.pythonhosted.org/packages/8e/0b/1281ce35beb2e5296ddbc1f061e7a3e9dc0418a76be374b6488101c3b185/quickjs_ng-0.18.0.2-pp311-pypy311_pp80-win_amd64.whl", hash = "sha256:4b040d52a923a41dedaa93c12ec90b0c23b3db0fe71ac930069b4dd2dd7efabd", size = 462634, upload-time = "2026-11-17T02:00:57.138Z" },
 ]
 
 [[package]]

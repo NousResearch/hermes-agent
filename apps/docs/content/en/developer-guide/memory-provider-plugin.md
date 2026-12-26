@@ -6,6 +6,11 @@ description: "How to build a memory provider plugin for Hermes Agent"
 
 # Building a Memory Provider Plugin
 
+:::caution[Legacy native API]
+`ctx.register_memory_provider` is deprecated for new Python plugins. Use `plugin.memory(factory)` with [`MemoryProvider`](./plugins/sdk/providers.md#memory-provider) and the [memory types](./plugins/sdk/memory.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Memory provider plugins give Hermes Agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. This guide covers how to build one.
 
 :::tip
@@ -173,6 +178,18 @@ providers, change an existing Honcho session identity, or invalidate the cached
 system prompt. Provider initialization still receives the construction-time
 workspace; absent or empty cwd remains unpinned.
 
+## Session history
+
+Implement `bind_store(self, store: MemoryStore)` to receive a read-only session reader
+before `initialize` on a primary agent. Import `MemoryStore` from `agent.memory_provider`.
+`store.recent(20)` looks at the most recent 20 active rows of the current session and returns
+user and assistant text in chronological order. Each `MemoryMessage` has `role` and `text`.
+Tool output, structured content and display-only rows are excluded. The host applies the same
+redaction as for other memory callbacks. The limit must be between 1 and 100.
+
+The reader follows session switches. A missing store, a different profile or a closed
+manager yields no rows. Do not keep the reader across initializations.
+
 ## Required Methods
 
 ### Core Lifecycle
@@ -222,11 +239,28 @@ each operation's previous content reflects earlier operations in that batch.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
 
+An add whose entry is already in the store changes nothing and is not sent, so
+repeating the same write reaches your provider once. Staged (awaiting approval)
+and refused writes are never sent. `metadata["scope_version"]` is a content hash
+of the target's committed entries after the write: identical content has the
+same version in every process. A provider that consolidates in the background
+can record versions with `agent.memory_provider.CommittedScopeVersions`:
+
+```python
+self.versions.note(target, metadata["scope_version"])   # in on_memory_write
+examined = self.versions.pending()                       # before a review
+...                                                      # review those scopes
+self.versions.mark_examined(examined)                    # after it succeeds
+```
+
+`mark_examined` clears only the versions that review saw. A scope written again
+while the review ran stays pending for the next one.
+
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the
-provider's relevance-ranked recall, up to a safety ceiling of 10×
-`hooks.output_spill.max_chars` (at least 100,000 characters) above which they
+provider's relevance-ranked recall, up to a safety ceiling of 100,000 characters
+(or 10× `hooks.output_spill.max_chars` when that is set and more) above which they
 still spill. Keep your own recall budget well under that. To opt into spilling oversized results for
 the active agent, set:
 
@@ -235,8 +269,8 @@ memory:
   prefetch_spill_enabled: true  # default: false
 ```
 
-When enabled, results above the shared `hooks.output_spill.max_chars` threshold
-(default `10,000` characters) are written to a private spill file and replaced
+When enabled, results above `10,000` characters (or above
+`hooks.output_spill.max_chars` when it is set) are written to a private spill file and replaced
 with the configured head/tail preview plus its path. The default preview keeps
 only the first and last `500` characters; the model must read the file to recover
 the middle. Results at or below the threshold remain unchanged.

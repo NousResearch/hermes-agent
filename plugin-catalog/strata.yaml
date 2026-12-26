@@ -1,0 +1,22 @@
+name: strata
+repo: https://github.com/oren198/Strata
+sha: af137759e3cd1af6fc5311c3ca6833e1386b5d39
+subdir: integrations/hermes/plugin/strata
+version: "0.3.0"
+title: Strata
+description: "Judged memory for agent fleets. The provider gives each turn the Strata scope's perspective (the directives that bind the profile and the scope's own context), read from a cache, and the agent writes back only through strata_contribute: a Strata judge reviews each contribution and may decline it, and the record keeps who proposed it. Nothing from the transcript is copied into memory automatically, and MEMORY.md / USER.md are never touched. Needs an existing Strata project (strata register) whose fleet has the scope; the install prompts for the scope, the project folder, an optional skill and an optional judge key. Disclosure — the first chat downloads strata-mem, at the exact version this plugin pins, through Hermes's package manager into a side environment under the profile's Hermes home; the plugin declares no Python dependencies and installs nothing into Hermes's environment. Each chat starts the strata-mcp engine as a subprocess, stopped when the chat ends. The engine's environment is built from an allowlist, never copied from Hermes: basic runtime variables (path, home, user, shell, terminal, locale, temp folder, proxy and CA certificate settings) plus this profile's own scope, skill and judge settings; no other provider or platform credential reaches it. The engine sends each contribution to the judge model API named in the Strata project's settings, or, if the profile chooses it, to Anthropic or OpenRouter using the API key already added in Hermes with `hermes model`; Strata stores only the provider name, reads only that profile's key (ANTHROPIC_API_KEY or OPENROUTER_API_KEY, declared as optional_env in plugin.yaml) and passes it to the engine process alone. Logins (OAuth tokens, `hermes auth`) are never shared with the judge. The plugin makes no other network calls. An explicit judge key, if given, is kept in the profile's .env and passed only to the engine process; otherwise the engine reads the key in the Strata project's .env. The store stays in the project folder, never in Hermes's home. No telemetry."
+maintainer: oren198
+tier: community
+category: memory
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/oren198/Strata/tree/af137759e3cd1af6fc5311c3ca6833e1386b5d39/integrations/hermes/plugin/strata
+readme: true
+platforms: [linux]
+known_issues:
+  - "Chats served through one Hermes gateway are recorded as one Strata session."
+  - "Tested once: Hermes v0.23.3 (official installer), Linux/WSL2; hermes update was not run."
+capabilities:
+  provides_tools: [strata_read_perspective, strata_contribute, strata_session_closeout, strata_rejudge, strata_status]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [STRATA_AGENT_SCOPE, STRATA_PROJECT_DIR, STRATA_AGENT_SKILL, STRATA_JUDGE_API_KEY]

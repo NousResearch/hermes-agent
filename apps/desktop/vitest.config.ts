@@ -34,6 +34,11 @@ export function discoverJsdomTsFiles(desktopRoot = DESKTOP_ROOT): string[] {
   return jsdomFiles.sort()
 }
 
+// Vitest loads node_modules through Node, which skips vite.config.ts's
+// assistantUiPatches(). This hook applies the same edits, so tests run the code
+// the app ships.
+const uiExecArgv = ['--import', new URL('./scripts/assistant-ui-patches.register.mjs', import.meta.url).href]
+
 export function createUiTestProjects(
   desktopRoot = DESKTOP_ROOT
 ): [TestProjectInlineConfiguration, TestProjectInlineConfiguration] {
@@ -44,6 +49,7 @@ export function createUiTestProjects(
     test: {
       name: 'ui',
       environment: 'jsdom',
+      execArgv: uiExecArgv,
       isolate: false,
       sequence: { shuffle: true },
       // Keep layout and typography regressions observable instead of mocking the stylesheets away.
@@ -52,9 +58,14 @@ export function createUiTestProjects(
           /status-stack\.css$/,
           /github-pr-link\.css$/,
           /linear-issue-link\.css$/,
+          /portal-sidebar\.css$/,
+          /portal-controls\.css\?inline$/,
           /redesign\/tokens\/index\.css\?inline$/
         ]
       },
+      // Inline Radix packages and cmdk so Vite's `@radix-ui/react-focus-guards` alias
+      // applies to nested imports in Vitest (including cmdk's nested 1.1.6 copy).
+      server: { deps: { inline: [/[/\\](radix-ui|@radix-ui|cmdk)[/\\]/] } },
       setupFiles: ['./vitest.setup.ts'],
       include: ['src/**/*.test.tsx', ...jsdomTsFiles],
       globals: true,
@@ -75,6 +86,7 @@ export function createUiTestProjects(
     test: {
       name: 'ui-node',
       environment: 'node',
+      execArgv: uiExecArgv,
       // Exercise the real Tailwind output in the relational utilities test.
       css: { include: [/\/styles\.css\?inline$/] },
       isolate: false,

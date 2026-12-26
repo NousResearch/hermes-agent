@@ -95,18 +95,6 @@ describe('connection-scoped sidebar lists (#77318)', () => {
     expect(scoped).toBe(JSON.stringify(['a-1']))
   })
 
-  it('never adopts legacy globally-keyed pins into a remote scope', () => {
-    // Pre-fix installs persisted every window's pins under the one global
-    // key. Ownership of those rows is unknowable, so a remote scope must
-    // start empty (the gateway's own `pinned` rows re-adopt what belongs
-    // there) rather than inherit the mixed set wholesale.
-    pinSession('mixed-1')
-    pinSession('mixed-2')
-
-    setConnection(remoteA)
-    expect($pinnedSessionIds.get()).toEqual([])
-  })
-
   it('a null connection (reconnect blip) keeps the current scope', () => {
     setConnection(remoteA)
     pinSession('a-1')

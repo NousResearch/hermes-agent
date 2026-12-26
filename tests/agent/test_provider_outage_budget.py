@@ -182,6 +182,9 @@ class _CountingMeta:
     def replace(self, key, expected, value):
         return self.inner.replace(key, expected, value)
 
+    def set_at_admission_boundary(self, key, encode, *, expected=None):
+        return self.inner.set_at_admission_boundary(key, encode, expected=expected)
+
     def list_prefix(self, prefix):
         return self.inner.list_prefix(prefix)
 
@@ -276,6 +279,9 @@ def test_a_repository_that_does_not_answer_stored_text_is_no_store(caplog):
         def replace(self, key, expected, value):
             writes.append(key)
             return True
+
+        def set_at_admission_boundary(self, key, encode, *, expected=None):
+            raise AssertionError("unexpected boundary write")
 
         def list_prefix(self, prefix):
             return ()

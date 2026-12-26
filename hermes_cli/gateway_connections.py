@@ -21,8 +21,8 @@ Each set carries the ``baseUrl`` it was issued by: a set read for an entry that 
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
 
-The fields only the Cloud machine sync writes (:data:`SERVER_FIELDS`) never come from a client: a
-save drops them from the payload and an edit keeps the stored row's. :func:`mutate_registry` is the
+Cloud sync and native Portal identities (:data:`SERVER_FIELDS`) never come from a client save:
+an edit keeps the stored row's identity only at the same address. :func:`mutate_registry` is the
 sync's own writer.
 """
 
@@ -54,6 +54,8 @@ from hermes_cli.gateway_connections_normalize import (
     set_primary_connection,
     upsert_connection,
 )
+from hermes_cli.machine_facts import normalize_description
+from hermes_cli.machine_notes import ssh_target, update_note, with_notes
 from utils import atomic_json_write
 
 __all__ = [
@@ -75,6 +77,7 @@ __all__ = [
     "read_tokens",
     "remove_connection",
     "save_connection",
+    "save_machine_facts",
     "set_last_used",
     "set_launch_mode",
     "set_primary",
@@ -97,8 +100,10 @@ _REGISTRY_KEYS = (
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
-#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
-SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel")
+#: Written by machine sync or native Portal selection, never taken from a client's save.
+SERVER_FIELDS = (
+    "cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel", "portalAgentId",
+)
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -155,8 +160,10 @@ def _replace(path: Path, doc: dict, corrupt: bool, still_ours: Callable[[], bool
 
 def read_registry(path: Optional[Path] = None) -> dict:
     """The normalized registry, secrets included (server-internal), plus ``revision``."""
-    doc, _corrupt = _read_doc(path or store_path())
-    return {**normalize_registry(doc), "revision": _revision(doc)}
+    path = path or store_path()
+    doc, _corrupt = _read_doc(path)
+    registry = normalize_registry(doc)
+    return {**registry, "connections": with_notes(registry["connections"], path.parent), "revision": _revision(doc)}
 
 
 def find_connection(connection_id: object) -> Optional[dict]:
@@ -278,12 +285,19 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
 
 
 def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
-    """*entry* with the machine-sync fields of the row it edits: none for a new row, and none when
+    """*entry* with the Cloud identity of the row it edits: none for a new row, and none when
     the edit moves the row to another address (it is no longer that machine's: the next listing
     must not move it back)."""
     moved = existing is not None and entry.get("url") != existing.get("url")
     kept = {} if moved else {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    if entry["kind"] != "cloud":
+        kept.pop("portalAgentId", None)
     return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
+
+
+def _noted(registry: dict) -> dict:
+    """*registry* as every caller must see it: a client that edits from a list without the notes deletes them."""
+    return {**registry, "connections": with_notes(registry["connections"], store_path().parent)}
 
 
 def save_connection(payload: dict) -> tuple[dict, dict]:
@@ -312,31 +326,43 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
         return upsert_connection(registry, entry), entry
 
     registry, entry = _mutate(change)
-    return _public_connection(entry), registry
+    root = store_path().parent
+    if entry["kind"] == "ssh" and ("description" in payload or not payload.get("id")):
+        update_note(entry["id"], root, replace=not payload.get("id"),
+                    description=normalize_description(payload.get("description")))
+    return _public_connection(with_notes([entry], root)[0]), _noted(registry)
+
+
+def save_machine_facts(measured: dict, facts: dict) -> None:
+    """Record what a probe of the ssh row *measured* found, bound to the address it was reached on."""
+    if find_connection(measured["id"]) is not None:
+        update_note(measured["id"], store_path().parent, facts=facts, target=ssh_target(measured))
 
 
 def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:
     """Apply *change* (registry -> ``(registry, extra)``) to EVERY row under the store lock: the
     Cloud machine sync (``hermes_cli.cloud_agents.sync``) writes its rows through this."""
-    return _mutate(change)[0]
+    return _noted(_mutate(change)[0])
 
 
 def remove_connection(connection_id: str) -> dict:
     if find_connection(connection_id) is None:
         raise NoSuchConnection(f'No connection with id "{connection_id}".')
-    return _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
+    registry = _mutate(lambda reg: (_remove(reg, connection_id), None))[0]
+    update_note(connection_id, store_path().parent, replace=True)
+    return _noted(registry)
 
 
 def set_primary(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0]
+    return _noted(_mutate(lambda reg: (set_primary_connection(reg, connection_id), None))[0])
 
 
 def set_launch_mode(mode: str) -> dict:
-    return _mutate(lambda reg: (set_connection_launch_mode(reg, mode), None))[0]
+    return _noted(_mutate(lambda reg: (set_connection_launch_mode(reg, mode), None))[0])
 
 
 def set_last_used(connection_id: str) -> dict:
-    return _mutate(lambda reg: (set_last_used_connection(reg, connection_id), None))[0]
+    return _noted(_mutate(lambda reg: (set_last_used_connection(reg, connection_id), None))[0])
 
 
 def _entry(connection_id: str) -> dict:

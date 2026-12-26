@@ -314,6 +314,9 @@ class StreamDeliveryMixin:
 
     def _fire_streamed_codex_commentary(self, text: str) -> None:
         """Deliver a completed live Codex commentary message immediately."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_streamed_codex_commentary")
+            return
         if getattr(self, "interim_assistant_callback", None) is None or not isinstance(text, str):
             return
         visible = self._visible_commentary(text)
@@ -482,13 +485,14 @@ class StreamDeliveryMixin:
 
         ``inline`` marks text recovered from ``<think>`` blocks in content; any other call is a native
         provider reasoning delta and stops inline forwarding for the rest of this model response."""
-        if not inline:
-            self._native_reasoning_streamed = True
         if self._stream_writer_superseded():
-            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas the same way as
-            # content deltas.
+            # Single-writer guard (#65991): fence out a superseded stream's reasoning deltas BEFORE
+            # mutating ``_native_reasoning_streamed`` so a late attempt cannot silence active inline
+            # ``<think>`` forwarding.
             self._note_dropped_stream_writer("_fire_reasoning_delta")
             return
+        if not inline:
+            self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
             note_first_output(self, "reasoning")
         self._call_quietly(self.reasoning_callback, text)
@@ -509,6 +513,9 @@ class StreamDeliveryMixin:
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""
+        if self._stream_writer_superseded():
+            self._note_dropped_stream_writer("_fire_tool_gen_started")
+            return
         note_first_output(self, "tool")
         self._call_quietly(self.tool_gen_callback, tool_name)
 

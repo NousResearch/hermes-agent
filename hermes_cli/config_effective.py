@@ -85,8 +85,10 @@ def _effective_cache_hit(
     return payload[0], payload[1], payload[2]
 
 
-def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
-    """A copy of the cached effective config without taking ``_CONFIG_LOCK``, or ``None``.
+def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool,
+                            want_deepcopy: bool = True) -> Optional[dict[str, Any]]:
+    """The cached effective config (a copy unless *want_deepcopy* is False) without taking ``_CONFIG_LOCK``, or
+    ``None``.
 
     Same publication contract as ``_load_config_impl``: entries are replaced as whole tuples, so a
     warm read never waits behind another profile's rebuild or a save (#142145). A strict read of a
@@ -96,7 +98,9 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     if (hit := _effective_cache_hit(path_key, cache_sig)) is None:
         return None
     effective, _, root_is_mapping = hit
-    return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
+    if fail_closed and root_is_mapping is not True:
+        return None
+    return copy.deepcopy(effective) if want_deepcopy else effective
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
@@ -134,11 +138,13 @@ def _recover_user_raw(
 
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
-                               backup: bool = True, allow_backup: Optional[bool] = None) -> dict[str, Any]:
+                               backup: bool = True, allow_backup: Optional[bool] = None,
+                               want_deepcopy: bool = True) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
-    empty user layer (the managed layer still applies). Returns a fresh deepcopy.
+    empty user layer (the managed layer still applies). Returns a fresh deepcopy; with *want_deepcopy* False a
+    warm read returns the shared cache itself: never mutate or keep it.
 
     Broken YAML: ``fail_closed=True`` raises the parse error, including a non-mapping YAML root
     (for callers that keep their own last-good state); otherwise the last successfully parsed
@@ -161,7 +167,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
     if config_path is None:
         config_path = _config.get_config_path()
     path_key = str(config_path)
-    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed)) is not None:
+    if (warm := _unlocked_effective_hit(config_path, path_key, fail_closed, want_deepcopy)) is not None:
         return warm
     with _config._CONFIG_LOCK:
         user_sig, cache_sig = _config._load_config_cache_sig(config_path)

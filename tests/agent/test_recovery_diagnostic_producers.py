@@ -45,15 +45,14 @@ def policy(request, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("local", [False, True])
 def test_outer_loop_diagnostic_preserves_verdict_and_trace(policy, local, capsys, caplog):
-    from agent.turn_loop_errors import handle_outer_loop_error
-    import agent.conversation_loop as loop
+    from agent import turn_loop_errors
     agent = Agent()
-    # Traceback classification executes normally using a real frame filename.
-    with patch.object(loop, "_LOCAL_PROCESSING_MODULES", {"test_recovery_diagnostic_producers"} if local else set()):
+    # Traceback classification executes normally using a real frame module name.
+    with patch.object(turn_loop_errors, "_LOCAL_PROCESSING_MODULES", {__name__} if local else set()):
         try:
             raise RuntimeError("raw engine diagnostic detail")
         except RuntimeError as exc:
-            verdict = handle_outer_loop_error(agent, e=exc, _outer_error_count=0,
+            verdict = turn_loop_errors.handle_outer_loop_error(agent, e=exc, _outer_error_count=0,
                 api_call_count=1, messages=[], conversation_history=[],
                 _turn_exit_reason=None, failed=False, final_response="")
     output = capsys.readouterr().out + "\n".join(agent.printed)

@@ -261,6 +261,8 @@ Use HTTP servers when:
 - your organization exposes internal MCP endpoints
 - you do not want Hermes spawning a local subprocess for that integration
 
+A server with `headers` and no `auth: oauth` authenticates with those headers only: an OAuth authorization for it (asked of the agent, or from the Desktop/dashboard *Authorize* button) is refused and its entry is left as it is. If an older Hermes left such an entry with `auth: oauth` (the gateway then logs `non-interactive environment and no cached tokens found` at every start), delete that line and the server connects with its headers again.
+
 HTTP and SSE servers honor the standard proxy settings: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (a `socks://` alias is normalized to `socks5://`, and a value without a scheme such as `proxy.corp:3128` is read as `http://proxy.corp:3128`, as `curl` reads it), then the OS proxy (Windows registry, macOS system settings), with `NO_PROXY` hosts — including CIDR ranges and `*.example.com` patterns — connecting directly.
 
 ### OAuth-authenticated HTTP servers
@@ -705,9 +707,10 @@ mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` r
 ```
 
 In an interactive session a server that misses that window still gets its tools registered and picked up
-between turns. A one-shot run has only one turn, so it waits longer by default. These keys bound only
-that startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call
-timeouts (`timeout`).
+between turns. A one-shot run has only one turn, so it waits longer by default. A gateway starts serving
+before its MCP servers have connected. A profile's first turns after a gateway start wait, whatever these
+keys say, until that profile's servers have connected or failed (`connect_timeout` bounds each one).
+Messaging chats, the TUI and API streams say that they are waiting; Desktop does not show it yet. These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
 
 ### Lazy start
 
@@ -1039,8 +1042,8 @@ for good (access revoked, event type removed, arguments no longer valid) removes
 failures are retried with back-off. Turning the route off in the webhook dashboard lets the
 subscription lapse, and turning it back on resubscribes it. If the server ends a subscription,
 Hermes removes the route and tells the `deliver` target. Events only arrive while
-`hermes gateway run` is running. The event payload reaches the run whole, up to 32,000 characters
-of JSON, with a note when it is cut. Event payloads are external data: event runs use the same
+`hermes gateway run` is running. The event payload reaches the run whole; one
+too large for a single tool result (100,000 characters) becomes a preview plus the path of a file with all of it. Event payloads are external data: event runs use the same
 constrained webhook toolset as other webhook routes.
 The listener's per-route rate limit (`platforms.webhook.extra.rate_limit`, 30 a minute by default)
 applies to event deliveries too; raise it for a busy event type, since a server may not retry a

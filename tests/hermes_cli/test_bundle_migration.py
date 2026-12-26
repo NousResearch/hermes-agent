@@ -1013,7 +1013,7 @@ def test_desktop_rechecks_custom_checkout_before_force_stop(
 
 
 @pytest.mark.platforms("linux", "macos")
-def test_desktop_defers_when_existing_database_cannot_be_checked(
+def test_desktop_refuses_unverified_when_existing_database_cannot_be_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
@@ -1030,8 +1030,15 @@ def test_desktop_defers_when_existing_database_cannot_be_checked(
         result = migrate_from_source(
             source_root=source_root, hermes_home=hermes_home, delete_checkout=False, require_compatible=True,
         )
-        assert result.status == "deferred"
+        assert result.status == "refused"
+        assert result.stop_class == "state_compat_unverified"
         assert shim.read_text(encoding="utf-8") == command
+        # A dirty checkout still defers on checkout safety even when the database is locked.
+        (source_root / "local_note.py").touch()
+        dirty = migrate_from_source(
+            source_root=source_root, hermes_home=hermes_home, delete_checkout=False, require_compatible=True,
+        )
+        assert dirty.status == "deferred"
     finally:
         db.close()
     assert inspect_source_install(hermes_home).downgrade_risk.schema_newer

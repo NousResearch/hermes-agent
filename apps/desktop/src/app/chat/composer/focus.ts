@@ -517,9 +517,10 @@ export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDeta
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
 
 /** Pin the visible editor before a tab or session change can redirect the batch. */
-export function requestComposerFilePaste(files: DroppedFile[]): boolean {
-  const surfaceId = getVisibleComposerSurfaceId(resolveActive('insert'))
-
+export function requestComposerFilePaste(
+  files: DroppedFile[],
+  surfaceId = getVisibleComposerSurfaceId(resolveActive('insert'))
+): boolean {
   if (!surfaceId) {
     return false
   }

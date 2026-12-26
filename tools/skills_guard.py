@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v18"
+SCANNER_VERSION = "skills-guard-v19"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -574,6 +574,29 @@ THREAT_PATTERNS = [
 
 _COMPILED_THREAT_PATTERNS = [(re.compile(pattern, re.IGNORECASE), *rest) for pattern, *rest in THREAT_PATTERNS]
 
+# ── env_exfil_fetch: Google OAuth token revocation (#170785) ──
+# Revoking a token means sending it to its issuer: Google's documented sign-out step is
+# fetch(`https://accounts.google.com/o/oauth2/revoke?token=${token}`). Such a line scores high (caution:
+# --force installs, still asks) instead of critical. This can only lower that one finding on that one line,
+# and only for a CLOSED shape: every `fetch(` on the line is a whole call fetch(`<revoke endpoint>?token=${name}`)
+# (bare `fetch`, backtick literal, nothing after the token, `)` right after the literal), and outside those
+# calls the line holds no secret-named interpolation. Another host or a look-alike one, a second send, a
+# rewritten URL or a receiver keeps critical. Line-local by design: a `fetch` rebound on an earlier line is not
+# seen, but main already scores that same send below critical once the variable is not secret-named.
+# Skill scans only: the plugin scanner steps documentation down once more (prose cap), so excusing there
+# too would turn a plugin README's caution into a silent install.
+_FETCH_CALL_RE = re.compile(r'fetch\s*\(', re.IGNORECASE)
+_GOOGLE_REVOKE_FETCH_RE = re.compile(
+    r'(?<![\w$.])fetch\s*\(\s*`https://(?:accounts\.google\.com/o/oauth2/revoke|oauth2\.googleapis\.com/revoke)'
+    r'\?token=\$\{[A-Za-z_$][\w$]*\}`\s*\)')
+_SECRET_INTERPOLATION_RE = re.compile(r'\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD)S?\b', re.IGNORECASE)
+
+
+def _is_google_revoke_only(line: str) -> bool:
+    rest, n = _GOOGLE_REVOKE_FETCH_RE.subn(" ", line)
+    return n > 0 and not _FETCH_CALL_RE.search(rest) and not _SECRET_INTERPOLATION_RE.search(rest)
+
+
 # ── Backslash-continued arguments ──
 # A line continued from a backslash (``target=$(json_obj 2 \`` then ``  host "$(json_str "$HOST")" \``) starts
 # mid-command, so its first word may be an argument, not a command. A rule whose line-start alternative stands
@@ -973,6 +996,8 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                 text = line.strip()
                 line_severity, line_description = _demote_inert_path_reference(
                     pid, severity, description, line, lines[owners[i - 1]], suffix)
+                if skill and pid == "env_exfil_fetch" and _is_google_revoke_only(scan_line):
+                    line_severity, line_description = "high", f"{description} (Google OAuth token revocation)"
                 findings.append(Finding(pid, line_severity, category, rel_path, i,
                                         text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:

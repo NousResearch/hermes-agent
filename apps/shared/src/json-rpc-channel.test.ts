@@ -340,6 +340,85 @@ describe('JsonRpcRequestChannel', () => {
     expect(plain.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([{ server_requests: true }])
   })
 
+  it('allows announceClient to retry on a later gateway.ready after a failed client.capabilities call', async () => {
+    const client = { kind: 'desktop', name: 'hermes-desktop', version: '2.1.0' }
+    const channel = new JsonRpcRequestChannel({ clientIdentity: () => client, requestIdPrefix: 'r' })
+    const ready = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } })
+    const { sent, transport } = spyTransport()
+    const clientFrames = () =>
+      sent
+        .map(line => JSON.parse(line) as { id: string; method: string; params: Record<string, unknown> })
+        .filter(frame => frame.method === 'client.capabilities' && 'client' in frame.params)
+
+    channel.attach(transport)
+    channel.handleFrame(ready)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(clientFrames()).toHaveLength(1)
+
+    // Reject the first announcement (e.g. transient restart refusal): must not permanently latch announcedTo.
+    channel.handleFrame(
+      JSON.stringify({ id: clientFrames()[0].id, jsonrpc: '2.0', error: { code: 4503, message: 'restarting' } })
+    )
+    await Promise.resolve()
+    await Promise.resolve()
+
+    channel.handleFrame(ready)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(clientFrames()).toHaveLength(2)
+
+    // Once accepted, a subsequent ready on the same transport does not re-announce.
+    channel.handleFrame(JSON.stringify({ id: clientFrames()[1].id, jsonrpc: '2.0', result: {} }))
+    await Promise.resolve()
+    channel.handleFrame(ready)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(clientFrames()).toHaveLength(2)
+  })
+
+  it('invokes onCapabilitiesChange when clientActivity or clientActivityConnection flips to true', async () => {
+    const onCapabilitiesChange = vi.fn()
+    const channel = new JsonRpcRequestChannel({ onCapabilitiesChange, requestIdPrefix: 'c' })
+    const ready = () =>
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } }))
+    const first = spyTransport()
+
+    channel.attach(first.transport)
+    ready()
+    channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { server_requests: [] } }))
+    await Promise.resolve()
+    expect(onCapabilitiesChange).not.toHaveBeenCalled()
+
+    // Flipping client_activity false -> true triggers once.
+    ready()
+    channel.handleFrame(
+      JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } })
+    )
+    await Promise.resolve()
+    expect(onCapabilitiesChange).toHaveBeenCalledTimes(1)
+
+    // Same true flags do not re-fire.
+    ready()
+    channel.handleFrame(
+      JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true, server_requests: [] } })
+    )
+    await Promise.resolve()
+    expect(onCapabilitiesChange).toHaveBeenCalledTimes(1)
+
+    // Flipping client_activity_connection false -> true triggers again.
+    ready()
+    channel.handleFrame(
+      JSON.stringify({
+        id: first.last().id,
+        jsonrpc: '2.0',
+        result: { client_activity: true, client_activity_connection: true, server_requests: [] }
+      })
+    )
+    await Promise.resolve()
+    expect(onCapabilitiesChange).toHaveBeenCalledTimes(2)
+  })
+
   it('remembers client_activity from the capabilities answer for that connection only', async () => {
     const channel = new JsonRpcRequestChannel({ requestIdPrefix: 'a' })
 

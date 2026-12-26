@@ -43,6 +43,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_write_allowed_or_409, env_write_allowed_or_409,
     http_failure, is_redacted_credential_preview, redacted_credential_preview,
 )
+from hermes_cli.web_routers.save_gate import SAVE_GATE
 from hermes_cli.web_models import (
     MessagingCatalogInstall, MessagingPlatformUpdate, TelegramOnboardingApply, TelegramOnboardingStart,
     WhatsAppOnboardingApply, WhatsAppOnboardingStart,
@@ -184,12 +185,16 @@ def _platform_enablement(
             enabled, home_channel = False, None
         return enabled, configured, home_channel
     try:
-        from gateway.config import Platform, load_gateway_config
+        from gateway.config import Platform, _discovered_registry_entry, load_gateway_config
+        from gateway.config_env import seeded_platform_config
 
         gateway_config = load_gateway_config()
         platform = Platform(platform_id)
         platform_config = gateway_config.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)
+        if not enabled and (registered := _discovered_registry_entry(platform)) is not None \
+                and registered.is_connected_reads_config:
+            platform_config = seeded_platform_config(registered, platform_config)  # the load seeds only enabled ones
         configured = bool(platform_config and gateway_config._is_platform_connected(platform, platform_config))
         home_channel = platform_config.home_channel.to_dict() if platform_config and platform_config.home_channel else None
     except Exception:
@@ -966,9 +971,10 @@ async def apply_telegram_onboarding(pairing_id: str, body: TelegramOnboardingApp
             config_write_allowed_or_409("save Telegram setup")
             env_write_allowed_or_409("TELEGRAM_BOT_TOKEN", "set")
             env_write_allowed_or_409("TELEGRAM_ALLOWED_USERS", "set")
-            save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
-            save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
-            _write_platform_enabled("telegram", True)
+            with SAVE_GATE.save():
+                save_env_value("TELEGRAM_BOT_TOKEN", bot_token)
+                save_env_value("TELEGRAM_ALLOWED_USERS", ",".join(allowed_user_ids))
+                _write_platform_enabled("telegram", True)
 
     with _onboarding_save_errors("Telegram onboarding apply failed", "Failed to save Telegram setup."):
         await asyncio.to_thread(_apply)
@@ -1141,13 +1147,14 @@ async def update_messaging_platform(platform_id: str, body: MessagingPlatformUpd
             for key in updates:
                 env_write_allowed_or_409(key, "set")
 
-            for key in body.clear_env:
-                remove_env_value(key)
-            for key, value in updates.items():
-                save_env_value(key, value)
+            with SAVE_GATE.save():
+                for key in body.clear_env:
+                    remove_env_value(key)
+                for key, value in updates.items():
+                    save_env_value(key, value)
 
-            if body.enabled is not None:
-                _write_platform_enabled(platform_id, body.enabled)
+                if body.enabled is not None:
+                    _write_platform_enabled(platform_id, body.enabled)
 
     with http_failure(f"PUT /api/messaging/platforms/{platform_id} failed", 500, detail="Internal server error"):
         await asyncio.to_thread(_apply)

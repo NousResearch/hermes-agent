@@ -124,6 +124,10 @@ async function readBack(viewport: HTMLElement, container: HTMLElement, pages: nu
 
 /** Return to the live bottom the way a reader scrolls down to it. */
 async function returnToBottom(viewport: HTMLElement) {
+  // The reader's own downward scroll (#171390: only reader input releases the hold).
+  await act(async () => {
+    viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: 120 }))
+  })
   await scrollTo(viewport, Math.max(0, scrollHeightNow() - CLIENT_H - 400))
   await scrollTo(viewport, scrollHeightNow() - CLIENT_H)
 }

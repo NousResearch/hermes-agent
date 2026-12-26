@@ -87,6 +87,75 @@ async def test_stop_ends_a_turn_wedged_in_setup(monkeypatch, step):
 
 
 @pytest.mark.asyncio
+async def test_stop_during_setup_builds_no_agent_and_later_input_still_runs(monkeypatch):
+    """A /stop that lands while setup is still running (inside the grace, so setup finishes on its
+    own) ends the turn there: no agent is built for it. The next message is a new turn and runs."""
+    runner, source, key, task, entered = _wedged_turn(monkeypatch, "600", "_persist_prompt_pins")
+    release = asyncio.Event()
+
+    async def _slow_pins(*_args, **_kwargs):
+        entered.set()
+        await release.wait()
+
+    runner._persist_prompt_pins = _slow_pins
+    agent_runs: list[str] = []
+
+    async def _run_agent(**kwargs):
+        agent_runs.append(kwargs["message"])
+        return {"final_response": "answer", "messages": [], "api_calls": 1}
+
+    runner._run_agent = _run_agent
+    await asyncio.wait_for(entered.wait(), 5)
+    await runner._interrupt_and_clear_session(key, source, interrupt_reason="stop", invalidation_reason="stop_command")
+    release.set()  # setup finishes well inside the stop grace
+
+    assert await asyncio.wait_for(task, 15) is None
+    assert agent_runs == []
+
+    later = runner._begin_session_run_generation(key)
+    runner._session_state(key).turn.agent = _AGENT_PENDING_SENTINEL
+    try:
+        await asyncio.wait_for(runner._handle_message_with_agent(
+            MessageEvent(text="later", message_type=MessageType.TEXT, source=source, message_id="m2"),
+            source, key, later), 15)
+    except Exception:
+        pass  # post-run bookkeeping on the stub result is not under test; the agent run is
+    assert len(agent_runs) == 1
+
+
+@pytest.mark.asyncio
+async def test_stop_latched_for_the_claim_before_setup_builds_no_agent(monkeypatch):
+    """/stop between turns latches on the session authority for the claim the queue admits next
+    (its reply saw no active task). That turn ends in setup with the not-processed notice instead
+    of building an agent that would only obey the latch once built."""
+    import gateway.session_authorities as authorities
+    runner, _source, key, task, _entered = _wedged_turn(monkeypatch, "600", "_persist_prompt_pins")
+    task.cancel()
+    agent_runs: list[str] = []
+
+    async def _run_agent(**kwargs):
+        agent_runs.append(kwargs["message"])
+        return {"final_response": "answer", "messages": [], "api_calls": 1}
+
+    async def _pins(*_args, **_kwargs):
+        return None
+
+    runner._run_agent, runner._persist_prompt_pins = _run_agent, _pins
+    monkeypatch.setattr(authorities, "active_authority",
+                        lambda _runner: SimpleNamespace(pending_stops={"owner-sid": 7}))
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c1", chat_type="dm", user_id="u1", user_name="tester")
+    event = MessageEvent(text="queued", message_type=MessageType.TEXT, source=source, message_id="m3")
+    event._claimed_owner = ("owner-sid", 7)
+    generation = runner._begin_session_run_generation(key)
+    runner._session_state(key).turn.agent = _AGENT_PENDING_SENTINEL
+
+    reply = await asyncio.wait_for(runner._handle_message_with_agent(event, source, key, generation), 15)
+
+    assert agent_runs == []
+    assert reply == "Stopped before this turn started. Your message was not processed."
+
+
+@pytest.mark.asyncio
 async def test_setup_past_its_deadline_ends_with_a_visible_notice(monkeypatch):
     runner, _source, key, task, entered = _wedged_turn(monkeypatch, "0.2")
     await asyncio.wait_for(entered.wait(), 5)

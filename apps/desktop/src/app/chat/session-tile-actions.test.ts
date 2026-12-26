@@ -217,6 +217,21 @@ describe('useSessionTileActions sleep/wake session recovery', () => {
     expect($sessionTiles.get()[0]?.runtimeId).toBe(RECOVERED_SESSION_ID)
   })
 
+  it('sends hidden widget text to the tile as a prompt even when it resembles a command', async () => {
+    requestGatewayMock.mockResolvedValue({ status: 'started' })
+    const { result } = renderTileActions()
+
+    await act(async () => {
+      await result.current.submitText('/status', { displayKind: 'hidden' })
+    })
+
+    expect(requestGatewayMock).toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ session_id: RUNTIME_SESSION_ID, display_kind: 'hidden', text: '/status' }),
+      expect.anything()
+    )
+  })
+
   it('rebinds prompt.submit recovery to the tile without changing the foreground session', async () => {
     const calls: { method: string; params?: Record<string, unknown> }[] = []
     let submitAttempts = 0

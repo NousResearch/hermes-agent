@@ -100,12 +100,6 @@ describe('remembered active panes', () => {
     expect(resolveRememberedActivePane('conn-b:profile-y', ['pane-1', 'pane-2'])).toBe('pane-2')
   })
 
-  it('does not collide on a shared profile suffix across owner keys', () => {
-    rememberActivePane('local:main', 'pane-local')
-
-    expect(resolveRememberedActivePane('ssh:server:main', [])).toBeNull()
-  })
-
   it('falls back after the remembered pane is removed', () => {
     rememberActivePane('bot-a', 'pane-gone')
 

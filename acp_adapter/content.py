@@ -13,7 +13,7 @@ from acp.schema import (
     ResourceContentBlock, TextContentBlock, TextResourceContents,
 )
 
-logger = logging.getLogger("acp_adapter.server")
+logger = logging.getLogger(__name__)
 
 PromptBlock = (
     TextContentBlock | ImageContentBlock | AudioContentBlock | ResourceContentBlock | EmbeddedResourceContentBlock

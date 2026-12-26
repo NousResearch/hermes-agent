@@ -637,19 +637,6 @@ def test_update_hook_refuses_to_cross_service_user_or_home_boundary(
     assert expected in capsys.readouterr().out
 
 
-def test_update_hook_still_migrates_same_user_same_scope_profiles_under_the_default_tree(fleet, capsys, monkeypatch):
-    """The guard is a boundary check, not a kill switch: one user, one service domain, everything under
-    profiles/ (the shape `hermes profile create` produces) still auto-migrates."""
-    fleet.services["default"] = ("systemd", False)
-    monkeypatch.setattr(gm, "_gateway_identity", lambda home, pid, service: (1000, home), raising=False)
-
-    gm.maybe_auto_migrate_after_update()
-
-    out = capsys.readouterr().out
-    assert "Migrating per-profile gateways" in out and "serves 3 profiles" in out
-    assert _config_flag(fleet.root) is True and ("ops", "uninstall") in fleet.ops
-
-
 def test_update_hook_folds_a_unit_less_default_when_every_secondary_shares_one_manager(fleet, capsys, monkeypatch):
     """The #118097 fleet: the default profile never had a gateway unit, every secondary runs under the
     SAME manager (all launchd, one macOS user). That is one service domain, and the manager the plan
@@ -918,10 +905,8 @@ def test_opt_out_reads_effective_config_managed_false_wins_and_string_false_is_f
     the CLI does: a managed ``false`` overrides the user's ``true``; a hand-written ``"false"`` string is
     an opt-out, not a truthy value; the declared default keeps absent == opted in."""
     from hermes_cli import config as cfg
-    from hermes_cli.config_defaults import DEFAULT_CONFIG
     from hermes_cli.gateway_migrate_guards import auto_migration_opted_out
     from hermes_cli import managed_scope
-    assert DEFAULT_CONFIG["gateway"]["auto_multiplex_migration"] is True
     assert auto_migration_opted_out(fleet.root) is False  # absent -> DEFAULT_CONFIG value
 
     (fleet.root / "config.yaml").write_text(

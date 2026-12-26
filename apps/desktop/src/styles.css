@@ -90,9 +90,7 @@
     .progress-slide,
     .kanban-arc,
     .glyph-spinner__strip,
-    .decode-cursor-blink,
-    .portal-indicator-spin,
-    .portal-indicator-orbit
+    .decode-cursor-blink
   ),
 :root[data-renderer-animations-paused] .arc-border::before,
 :root[data-renderer-animations-paused]

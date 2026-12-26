@@ -1,11 +1,7 @@
 /* Portal live status indicator glyphs (shared by sidebar rows, chat wait status,
-   and #/design-system). Every color and motion period reads a redesign token. */
-
-@keyframes portal-indicator-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
+   and #/design-system). Colors and turn periods read redesign tokens; rotation
+   is driven by a shared 12 Hz clock in portal-status-glyph.tsx rather than an
+   infinite CSS animation so Chromium's compositor can sleep between ticks. */
 
 .portal-indicator-glyph {
   display: block;
@@ -16,13 +12,13 @@
 }
 
 .portal-indicator-spin {
+  --indicator-period: var(--portal-motion-spin);
   transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-spin) var(--portal-ease-indicator-spin) infinite;
 }
 
 .portal-indicator-orbit {
+  --indicator-period: var(--portal-motion-orbit);
   transform-origin: 50% 50%;
-  animation: portal-indicator-spin var(--portal-motion-orbit) var(--portal-ease-indicator-orbit) infinite;
 }
 
 .portal-indicator-done {
@@ -47,15 +43,4 @@
 
 .portal-indicator-dot--unread {
   background: var(--portal-text-primary);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .portal-indicator-spin,
-  .portal-indicator-orbit {
-    animation: none;
-  }
-}
-
-:root[data-renderer-animations-paused] :is(.portal-indicator-spin, .portal-indicator-orbit) {
-  animation: none !important;
 }

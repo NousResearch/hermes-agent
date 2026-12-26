@@ -74,6 +74,15 @@ def _execution_state(pending) -> str:
     return 'unknown' if 'unknown' in statuses else ('running' if 'started' in statuses else 'idle')
 
 
+def running_turn_started_at(pending) -> float | None:
+    """Epoch seconds the running turn of these pending rows was claimed, None unless they read ``running``. The
+    admission holds it, so it is the same for every reader and survives a reconnect or an owner handover."""
+    if _execution_state(pending) != 'running':
+        return None
+    return min((row['started_at'] for row in pending
+                if row['status'] == 'started' and row['started_at'] is not None), default=None)
+
+
 def _readable(authority, actor, session_id) -> bool:
     if session_id not in authority.sessions:
         return False  # retired since the snapshot: a listing never restores a session

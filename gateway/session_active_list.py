@@ -38,7 +38,7 @@ async def active_list(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     if 'session:read' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    from gateway.session_live_listing import live_entries
+    from gateway.session_live_listing import live_entries, running_turn_started_at
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
     authority = connection.authority
     current = str(params.get('current_session_id') or '')
@@ -61,5 +61,6 @@ async def active_list(connection, ref, params):
                      'last_active': float(row.get('ended_at') or started), 'started_at': started,
                      'message_count': int(row.get('message_count') or 0),
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
-                     'source': row.get('source'), 'status': status})
+                     'source': row.get('source'), 'status': status,
+                     'turn_started_at': running_turn_started_at(entry.pending)})
     return {'sessions': rows}

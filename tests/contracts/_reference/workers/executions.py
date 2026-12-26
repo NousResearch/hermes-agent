@@ -247,6 +247,8 @@ class InMemoryWorkerExecutionRepository(
                 refuse("admission_conflict")
             for admission in linked:
                 admission.update(owner_epoch=epoch, status="started")
+            for target in {admission["target_session_id"] for admission in linked}:
+                rows.sync_turn_clock(authority, staged.scope, target)
             row.update(owner_epoch=epoch, status="running")
             return record(row)
 

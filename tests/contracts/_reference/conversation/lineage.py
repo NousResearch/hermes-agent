@@ -330,6 +330,7 @@ class InMemoryLineageRepository:
         for name in ("git_branch", "git_repo_root", "user_id", "session_key", "chat_id", "chat_type", "thread_id", "display_name", "origin", "tool_pin"):
             row[name] = parent[name]
         row["project_id"] = parent.get("project_id") if "_reset_from" not in (child.model_config or {}) else None
+        row["turn_started_at"] = parent["turn_started_at"] if continuation else None
         sync_lineage_markers(row)
         return row
 
@@ -378,8 +379,7 @@ class InMemoryLineageRepository:
             leases[parent_id] = (compression_lock_holder, expires)
         table[str(child.session_id)] = child_row
         namespace["transcripts"].setdefault(str(child.session_id), _Transcript()).rows.extend(staged.rows)
-        parent["ended_at"] = datetime.now(UTC)
-        parent["end_reason"] = END_REASON_COMPRESSION
+        parent.update(ended_at=datetime.now(UTC), end_reason=END_REASON_COMPRESSION, turn_started_at=None)
         self._stamp_ancestors(scope, table, str(child.session_id))
         if parent["archived"]:
             self._backend.sessions._unarchive_auto_archived_lineage(table, str(child.session_id))

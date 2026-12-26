@@ -12,7 +12,7 @@ from persistence.sqlite._schema import _parse_schema_columns
 from persistence.sqlite._schema_ddl import SCHEMA_SQL
 from persistence.sqlite.conversation._store.core import _session_row_dict
 from persistence.sqlite.conversation._store.sql_common import (
-    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active,
+    _PREVIEW_ELIGIBLE_SQL, _PREVIEW_RAW_SELECT, _sql_preview_raw, _sql_session_last_active, absent_optional_columns,
 )
 from persistence.sqlite.conversation._store.local import POLICY_PREFIX
 from persistence.sqlite.conversation._store.rules import (
@@ -66,17 +66,21 @@ _CRON_EXECUTION_SQL = (
     f" WHERE target_session_id = s.id AND {_CRON_ADMISSION_SQL} LIMIT 1)")
 
 
-def _compact_session_cols(home) -> str:
+def _compact_session_cols(holder) -> str:
     """``s.``-prefixed SELECT list of every SCHEMA_SQL ``sessions`` column except
-    prompt storage internals (the compact_rows projection)."""
+    prompt storage internals (the compact_rows projection). An optional column the
+    store of a read-only ``holder`` lacks is selected as NULL."""
     from persistence.sqlite.conversation._store.sessions import _SESSION_COMPACT_EXCLUDED
     global _session_compact_cols_sql
     if _session_compact_cols_sql is None:
-        declared = _parse_schema_columns(SCHEMA_SQL, home)["sessions"]
+        declared = _parse_schema_columns(SCHEMA_SQL, holder.db_path.parent)["sessions"]
         _session_compact_cols_sql = ", ".join(
             f"s.{name}" for name in declared if name not in _SESSION_COMPACT_EXCLUDED
         )
-    return _session_compact_cols_sql
+    missing = absent_optional_columns(holder, "sessions")
+    if not missing:
+        return _session_compact_cols_sql
+    return ", ".join(f"NULL AS {col[2:]}" if col[2:] in missing else col for col in _session_compact_cols_sql.split(", "))
 
 
 def _rich_row(row) -> dict[str, Any]:
@@ -211,7 +215,7 @@ def _get_session_rich_rows_batch(
     # Same read-your-writes guarantee as list_sessions_rich.
     holder.flush_token_counts()
     query = _rich_select(
-        _compact_session_cols(holder.db_path.parent) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
+        _compact_session_cols(holder) if compact_rows else "s.*", f"s.id IN ({','.join('?' for _ in ids)})",
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )

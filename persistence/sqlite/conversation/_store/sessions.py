@@ -8,7 +8,7 @@ import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
-from session_rules.activity import ActivityProvenance, bound_activity_description, normalize_activity_provenance
+from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -28,6 +28,7 @@ from persistence.sqlite.conversation._store.compression import (
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
+from persistence.sqlite.conversation._store.turn_clock import clear_activity, stamp_activity
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
 
 
@@ -633,7 +634,7 @@ def backfill_repo_roots(holder: StoreHolder, cwd_to_root: dict[str, str]) -> Non
 
 def touch_session_activity(
     holder: StoreHolder, session_id: str, ts: Optional[float] = None, *, description: Optional[str] = None,
-    provenance: Optional[ActivityProvenance | str] = None,
+    provenance: Optional[ActivityProvenance | str] = None, turn_started_at: Optional[float] = None,
 ) -> None:
     """Stamp durable mid-turn activity (observation-only; rate-limited by the caller) so surfaces see
     activity before any message row lands. Never moves ``last_activity_at`` backwards.
@@ -645,21 +646,14 @@ def touch_session_activity(
     if not session_id:
         return
     when = float(ts if ts is not None else time.time())
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_at = ?, "
-        "last_activity_description = ?, last_activity_provenance = ? "
-        "WHERE id = ? AND (last_activity_at IS NULL OR last_activity_at < ?)",
-        (
-            when, bound_activity_description(description),
-            normalize_activity_provenance(provenance).value, session_id, when,
-        ),
-        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(
+        lambda conn: stamp_activity(conn, session_id, when, description, provenance, turn_started_at),
+        patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
-    """Clear activity labels after a turn (``last_activity_at`` is kept so idle / watchdog clocks stay
-    continuous). A no-op clear skips the write transaction.
+    """Clear activity labels and the turn clock after a turn (``last_activity_at`` is kept so idle / watchdog
+    clocks stay continuous). A no-op clear skips the write transaction.
 
     Description and provenance are observation labels for *what was happening at* that timestamp during
     an active turn; once the turn is idle they must not keep advertising "compressing" / "executing
@@ -672,17 +666,15 @@ def clear_session_activity_labels(holder: StoreHolder, session_id: str) -> None:
         return
     try:
         row = holder._read_one(
-            "SELECT last_activity_description, last_activity_provenance FROM sessions WHERE id = ?",
+            "SELECT last_activity_description, last_activity_provenance, turn_started_at FROM sessions WHERE id = ?",
             (session_id,),
         )
     except sqlite3.Error:
         row = None
-    if row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value):
+    if (row is not None and not row[0] and (not row[1] or row[1] == ActivityProvenance.UNKNOWN.value)
+            and row[2] is None):
         return
-    holder._write_sql(
-        "UPDATE sessions SET last_activity_description = ?, last_activity_provenance = ? WHERE id = ?",
-        ("", ActivityProvenance.UNKNOWN.value, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S,
-    )
+    holder._execute_write(lambda conn: clear_activity(conn, session_id), patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
 
 
 def update_session_meta(
@@ -1342,7 +1334,7 @@ def list_sessions_rich(
     # Shared projection head of the three list queries (whitespace is part of the SQL text).
     preview_expr = _sql_preview_raw() if include_preview else "NULL AS _preview_raw"
     select_head = (
-        f"SELECT {_compact_session_cols(holder.db_path.parent) if compact_rows else 's.*'}"
+        f"SELECT {_compact_session_cols(holder) if compact_rows else 's.*'}"
         + ("" if compact_rows else ", COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved")
         + f",\n                    {preview_expr},\n                    "
     )

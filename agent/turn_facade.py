@@ -82,6 +82,7 @@ class TurnFacadeMixin:
         from agent.prompt_cache_scope import declared_conversation_scope_safe
         from agent.relay_cwd import resolve_relay_scope_cwds
         from agent.review_idle_queue import QUEUE as _review_queue
+        from agent.session_activity import start_turn_clock
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
@@ -187,6 +188,7 @@ class TurnFacadeMixin:
                   bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
+                        start_turn_clock(self)
                         lease.start()
                     result = run_conversation(
                         self, user_message, system_message, conversation_history, effective_task_id,

@@ -33,7 +33,7 @@ async def test_reserved_worker_persists_while_runtime_drains(tmp_path):
         connection = SimpleNamespace(authority=authority, actor=actor)
         identity = {k: v for k, v in scope.items() if k != 'epoch'}
         adopted = await worker_request(connection, None, identity, operation='adopt')
-        assert adopted['dispatch_receipts'] is True and adopted['compaction_prompt'] is True
+        assert adopted['dispatch_receipts'] is True and adopted['compaction_prompt'] is adopted['turn_clock'] is True
         def draining():
             raise AuthorityRefusal('runtime_draining')
         authority._require_admission_open = draining

@@ -100,6 +100,8 @@ class SubscriptionSnapshot:
     prompts: tuple[JsonObject, ...]
     # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
+    # Epoch seconds the running turn was claimed; None while the session is idle.
+    turn_started_at: float | None = None
 
 
 class SessionAuthority(Protocol):

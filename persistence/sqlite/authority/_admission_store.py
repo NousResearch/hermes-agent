@@ -11,6 +11,7 @@ from __future__ import annotations
 import heapq
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -22,6 +23,7 @@ from persistence.authority.admissions import (
 from persistence.core.errors import AuthorityRefusal
 
 from .._schema import _delete_meta, _meta_row
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._queue_hold import add_held, held_requests, inherit_hold, release_hold, resume_hold
 from ._runtime import (
@@ -244,10 +246,11 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         # branch can stop the child strictly before the running turn's first row.
         mark = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         started = []
+        started_at = time.time()
         for member in (row, *siblings):
             changed = conn.execute("UPDATE session_admissions SET status='started',owner_epoch=?,generation=?,"
-                                   "transcript_mark=? WHERE admission_id=? AND status='queued'",
-                                   (epoch, generation, mark, member['admission_id']))
+                                   "transcript_mark=?,started_at=? WHERE admission_id=? AND status='queued'",
+                                   (epoch, generation, mark, started_at, member['admission_id']))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
             claimed = _row(_admission(conn, member['admission_id']))
@@ -256,6 +259,7 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             started.append(claimed)
         # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.
         _drop_wait(conn, *(member['admission_id'] for member in started))
+        sync_turn_clock(conn, session_id)
         started[0]['batch'] = tuple(started[1:])
         return started[0]
     return holder._execute_write(write)
@@ -316,10 +320,11 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         epochs = {**(batch or {}), admission_id: queued_owner_epoch}
         for member_id in (admission_id, *(member['admission_id'] for member in others)):
             member_epoch = epochs[member_id]
-            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL "
-                         "WHERE admission_id=? AND status='started'", (member_epoch, member_id))
+            conn.execute("UPDATE session_admissions SET status='queued',owner_epoch=?,generation=NULL,transcript_mark=NULL,"
+                         "started_at=NULL WHERE admission_id=? AND status='started'", (member_epoch, member_id))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
         _drop_wait(conn, admission_id, *(member['admission_id'] for member in others))
+        sync_turn_clock(conn, row['target_session_id'])
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
 
@@ -345,6 +350,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
+        sync_turn_clock(conn, row['target_session_id'])
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
@@ -554,7 +560,12 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        lost = conn.execute("SELECT DISTINCT target_session_id FROM session_admissions "
+                            "WHERE status='started' AND owner_epoch!=?", (epoch,)).fetchall()
+        marked = conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        for (session_id,) in lost:
+            sync_turn_clock(conn, session_id)
+        return marked
     return holder._execute_write(write)
 
 

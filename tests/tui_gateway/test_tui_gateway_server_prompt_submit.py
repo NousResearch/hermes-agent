@@ -283,11 +283,39 @@ def test_session_active_list_reports_live_sessions(monkeypatch):
         "started_at": 10.0,
         "status": "idle",
         "title": "Research",
+        "turn_started_at": None,
     }
     assert rows["sid-b"]["current"] is True
     assert rows["sid-b"]["status"] == "working"
     assert rows["sid-b"]["title"] == "Implement"
     assert rows["sid-b"]["preview"] == "writing code"
+
+
+def test_session_active_list_times_the_running_turn(monkeypatch):
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    session = _session(agent=types.SimpleNamespace(model="m"), session_key="key", created_at=10.0, last_active=20.0)
+    monkeypatch.setattr(server, "_sessions", {"sid": session})
+
+    def clock():
+        [row] = server.handle_request({"id": "1", "method": "session.active_list", "params": {}})["result"]["sessions"]
+        return row["turn_started_at"]
+
+    def start():
+        session["running"] = True
+        server._start_inflight_turn(session, "hi")
+        return session["inflight_turn"]["started_at"]
+
+    assert clock() is None
+    started = start()
+    assert clock() == started
+    server._append_inflight_delta(session, "text")
+    session["last_active"] = started + 60
+    assert clock() == started
+    # A failed turn keeps its snapshot for replay; the turn itself is over.
+    session["running"] = False
+    server._fail_inflight_turn(session, "boom")
+    assert clock() is None
+    assert clock() is None and start() > started and clock() == session["inflight_turn"]["started_at"]
 
 
 def test_session_active_list_excludes_finalized_sessions(monkeypatch):

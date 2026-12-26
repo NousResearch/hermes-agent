@@ -91,6 +91,7 @@ _EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExport
 
 def _export_row(session: dict[str, Any]) -> SessionExportRow:
     """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape)."""
+    session = {"turn_started_at": None, **session}  # READER_OPTIONAL_COLUMNS: an unmigrated store's row lacks it
     return SessionExportRow(
         **{column: session[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),

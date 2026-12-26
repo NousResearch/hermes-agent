@@ -30,7 +30,8 @@ from tui_gateway import git_probe
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
-from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
+from hermes_cli.web_server_sessions import (
+    _session_count, _session_latest_descendant, _session_rows, drop_dead_turn_clock)
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 from hermes_cli.web_routers._common import (
@@ -408,6 +409,7 @@ def get_sessions(
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:
                 s["is_active"] = _is_active(s, now)
+                drop_dead_turn_clock(s)
                 s["profile"] = row_profile
                 s["is_default_profile"] = row_profile == "default"
                 # SQLite stores the flags as 0/1; expose real JSON booleans.
@@ -795,6 +797,7 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         if entry is not None:
             session = entry.as_list_row()
             session["is_active"] = _is_active(session, time.time())
+            drop_dead_turn_clock(session)
         else:
             record = store.sessions.get(sid) if sid else None
             if record is None:

@@ -763,7 +763,7 @@ class SessionListingMixin:
         wanted = set(session_ids)
         for admission_id, row in sorted(snapshot["admissions"].items(), key=lambda item: item[1]["seq"]):
             if row.get("target_session_id") in wanted and row.get("status") in ("queued", "started", "unknown"):
-                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]))
+                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]), started_at=row.get("started_at"))
                 pending.setdefault(SessionId(row["target_session_id"]), []).append(ref)
         return LiveListingFacts(rows=rows, pending={sid: tuple(refs) for sid, refs in pending.items()})
 

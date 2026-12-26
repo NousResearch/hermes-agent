@@ -269,7 +269,8 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
 
   const description = catalog.description.trim()
   const repeated = [catalog.display, target.name, copy.kind[target.kind], catalog.tier ? copy.tier[catalog.tier] : '']
-  const showDescription = description !== '' && !repeated.some(word => word && word.toLowerCase() === description.toLowerCase())
+  const showDescription =
+    description !== '' && !repeated.some(word => word && word.toLowerCase() === description.toLowerCase())
   const prerequisites = [
     ...catalog.platforms.map(platformName),
     catalog.requiresHermes ? copy.requiresHermes(catalog.requiresHermes) : ''
@@ -283,18 +284,14 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
           <span className="min-w-0 font-medium leading-4.5 break-words">{catalog.display}</span>
           <span className={TYPE_BADGE}>{copy.kind[target.kind]}</span>
           {catalog.tier ? (
-            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>
-              {copy.tier[catalog.tier]}
-            </span>
+            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>{copy.tier[catalog.tier]}</span>
           ) : null}
         </div>
         {showDescription ? (
           <p className="min-w-0 leading-4.5 break-words text-(--ui-text-secondary)">{catalog.description}</p>
         ) : null}
         {prerequisites.length > 0 ? (
-          <p className={cn(CAPTION, 'min-w-0 break-words text-(--ui-text-tertiary)')}>
-            {prerequisites.join(' · ')}
-          </p>
+          <p className={cn(CAPTION, 'min-w-0 break-words text-(--ui-text-tertiary)')}>{prerequisites.join(' · ')}</p>
         ) : null}
       </div>
 

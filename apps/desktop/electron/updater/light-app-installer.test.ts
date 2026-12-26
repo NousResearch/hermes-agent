@@ -44,9 +44,19 @@ describe('the App Installer check of a Light package', () => {
   })
 
   it.each([
-    ['installed without an .appinstaller', { version: '26.1224.6.4501', source: null }, entry(), 'No App Installer update source'],
+    [
+      'installed without an .appinstaller',
+      { version: '26.1224.6.4501', source: null },
+      entry(),
+      'No App Installer update source'
+    ],
     ['Windows cannot find', { error: 'No installed package named X' }, entry(), 'No installed package'],
-    ['bound to an insecure feed', { version: '26.1224.6.4501', source: FEED.replace('https', 'http') }, entry(), 'HTTPS'],
+    [
+      'bound to an insecure feed',
+      { version: '26.1224.6.4501', source: FEED.replace('https', 'http') },
+      entry(),
+      'HTTPS'
+    ],
     [
       'whose feed serves full Desktop',
       { version: '26.1224.6.4501', source: FEED },

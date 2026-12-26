@@ -78,9 +78,7 @@ function makeFakeMic() {
   return { getUserMedia, stream, track }
 }
 
-function installSessionApi(
-  factory?: (callIndex: number, request: Record<string, unknown>) => Record<string, unknown>
-) {
+function installSessionApi(factory?: (callIndex: number, request: Record<string, unknown>) => Record<string, unknown>) {
   let index = 0
   const api = vi.fn(async (request: Record<string, unknown>) => {
     const current = index
@@ -198,7 +196,9 @@ describe('GeminiLiveSession', () => {
     const { session, ws } = await startLiveSession()
 
     await vi.waitFor(() => expect(ws.parsedSent().some(frame => 'realtimeInput' in frame)).toBe(true))
-    const notices = ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    const notices = ws
+      .parsedSent()
+      .filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
     expect(notices).toHaveLength(1)
     expect((notices[0].realtimeInput as { text: string }).text).toContain('Hey, what can I do?')
     session.close()
@@ -209,9 +209,9 @@ describe('GeminiLiveSession', () => {
     const { session, ws } = await startLiveSession()
     await vi.advanceTimersByTimeAsync(2_000)
 
-    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual(
-      []
-    )
+    expect(
+      ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    ).toEqual([])
     session.close()
   })
 
@@ -387,11 +387,18 @@ describe('GeminiLiveSession', () => {
       {
         clientContent: {
           turnComplete: false,
-          turns: [{ parts: [{ text: '[Task status] Still working, nothing is finished yet. Now reading a web page.' }], role: 'user' }]
+          turns: [
+            {
+              parts: [{ text: '[Task status] Still working, nothing is finished yet. Now reading a web page.' }],
+              role: 'user'
+            }
+          ]
         }
       }
     ])
-    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual([])
+    expect(
+      ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    ).toEqual([])
 
     session.close()
   })
@@ -919,7 +926,12 @@ describe('Gemini Live caption filter', () => {
   })
 
   it('a word that only looks like the start of a call is spoken, one chunk later', () => {
-    expect(said(new GeminiCaptionFilter(), [['I will call', true], [' you back.', true]])).toBe('I will call you back.')
+    expect(
+      said(new GeminiCaptionFilter(), [
+        ['I will call', true],
+        [' you back.', true]
+      ])
+    ).toBe('I will call you back.')
     expect(said(new GeminiCaptionFilter(), [['Give them a call', true]])).toBe('Give them a call')
   })
 })
@@ -948,7 +960,9 @@ describe('Gemini Live captions across a reconnect', () => {
     await vi.waitFor(() => expect(session.connected).toBe(true))
     next.receive({ serverContent: { outputTranscription: { text: 'Sorry, where were we?' } } })
 
-    const assistant = handlers.onTranscript.mock.calls.map(([fragment]) => fragment).filter(f => f.speaker === 'assistant')
+    const assistant = handlers.onTranscript.mock.calls
+      .map(([fragment]) => fragment)
+      .filter(f => f.speaker === 'assistant')
     expect(assistant.map(fragment => fragment.text).join('')).toBe('Sorry, where were we?')
     session.close()
   })

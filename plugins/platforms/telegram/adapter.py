@@ -204,8 +204,8 @@ from plugins.platforms.telegram.telegram_media_group import (
     add_item_note, flush_media_group_event, inline_item_text, queue_media_group_event)
 from plugins.platforms.telegram.telegram_live_location import is_redundant_live_refresh
 from plugins.platforms.telegram.telegram_text_photo_pairing import (
-    IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, claim_pending_text, is_image_document, tracking_media_items,
-    wait_text_flush)
+    IMAGE_EXTENSIONS as _TELEGRAM_IMAGE_EXTENSIONS, absorb_claimed_text, absorb_trailing_text_before_dispatch,
+    claim_pending_text, is_image_document, tracking_media_items, wait_photo_flush, wait_text_flush)
 from plugins.platforms.telegram.telegram_media_flood import TelegramMediaFloodMixin, flood_wait_seconds
 from plugins.platforms.telegram.telegram_media_retry import unconfirmed_media_result as _unconfirmed
 from plugins.platforms.telegram import telegram_flood_window as _flood_window
@@ -6033,15 +6033,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Send a buffered photo burst/album as a single MessageEvent."""
         await self._flush_buffered(
             self._pending_photo_batches, self._pending_photo_batch_tasks, batch_key, self._media_batch_delay_seconds, "photo",
-            lambda ev: logger.info("[Telegram] Flushing photo batch %s with %d image(s)", batch_key, len(ev.media_urls)))
+            lambda ev: logger.info("[Telegram] Flushing photo batch %s with %d image(s)", batch_key, len(ev.media_urls)),
+            pause=lambda delay: wait_photo_flush(self, batch_key, delay))
 
     def _merge_into_pending(self, pending: dict, key: str, event: MessageEvent) -> str:
         """Merge ``event`` into ``pending[key]`` (media, caption, reply expectation) or seed it; return the lane used."""
         from plugins.platforms.telegram.telegram_batching import merge_batched_event, resolve_routing
+        from plugins.platforms.telegram.telegram_text_photo_pairing import is_media_reset_stale
         resolve_routing(self, event)  # routed BEFORE it may join a batch: one resolved session key per batch
         return merge_batched_event(pending, key, event, merge_caption=self._merge_caption,
                                    route_key=lambda ev: ev.source and self._event_session_key(ev),
-                                   reroute=lambda ev: resolve_routing(self, ev, unbound_again=True))
+                                   reroute=lambda ev: resolve_routing(self, ev, unbound_again=True),
+                                   is_stale=lambda ev: is_media_reset_stale(self, ev))
 
     def _enqueue_photo_event(self, batch_key: str, event: MessageEvent) -> None:
         """Merge photo events into a pending batch and schedule flush."""
@@ -6246,6 +6249,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if media_group_id:
             await self._queue_media_group_event(str(media_group_id), event)
             return
+        absorb_trailing_text_before_dispatch(self, msg, event)
         await self.handle_message(event)
 
     async def _queue_media_group_event(self, media_group_id: str, event: MessageEvent) -> None:

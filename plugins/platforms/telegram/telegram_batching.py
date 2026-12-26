@@ -17,12 +17,51 @@ def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
     return flags + [None] * (len(event.media_urls) - len(flags))
 
 
-def adopt_routing(event: MessageEvent, routed: MessageEvent) -> None:
+_GENERAL_TOPIC_IDS = frozenset({"", "1"})
+
+
+def _is_lobby_dm(source: Any) -> bool:
+    """True when ``source`` is a DM message with no explicit non-General topic (a recovery candidate)."""
+    return bool(
+        source is not None
+        and getattr(source, "chat_type", None) == "dm"
+        and getattr(source, "chat_id", None)
+        and getattr(source, "user_id", None)
+        and str(getattr(source, "thread_id", None) or "") in _GENERAL_TOPIC_IDS
+    )
+
+
+def _is_unbound_lobby(adapter: Any, event: MessageEvent, before: Optional[str]) -> bool:
+    """True only for a DM lobby event that topic recovery left untouched and could still recover
+    once a topic binds later — never explicit topics, groups, or bare adapters without recovery."""
+    return bool(
+        getattr(adapter, "_topic_recovery_fn", None) is not None
+        and _is_lobby_dm(event.source)
+        and event.source.thread_id == before
+        and not str((event.metadata or {}).get("gateway_session_key") or "").strip()
+    )
+
+
+def adopt_routing(event: MessageEvent, routed: MessageEvent, *, adapter: Any = None) -> None:
     """Give ``event`` the session routing already resolved on ``routed``: its source (identity kept)
     and the topic's prompt inputs, marked so a later merge keeps it. Every site that folds a
     question's turn into another event goes through here, so the merged turn never re-derives its
     topic from the newest binding at dispatch (a question recovered into topic 10 must not move)."""
-    event._routing_unbound = routed.source.thread_id == event.source.thread_id  # type: ignore[attr-defined]
+    before = event.source.thread_id if event.source is not None else None
+    has_explicit_key = bool(str((event.metadata or {}).get("gateway_session_key") or "").strip())
+    if has_explicit_key:
+        unbound = False
+    elif adapter is not None:
+        unbound = _is_unbound_lobby(adapter, routed, before)
+    elif getattr(routed, "_routing_pinned", False):
+        unbound = bool(getattr(routed, "_routing_unbound", False))
+    else:
+        unbound = bool(
+            _is_lobby_dm(routed.source)
+            and routed.source.thread_id == before
+            and not str((routed.metadata or {}).get("gateway_session_key") or "").strip()
+        )
+    event._routing_unbound = unbound  # type: ignore[attr-defined]
     event.source = routed.source
     event.auto_skill, event.channel_prompt = routed.auto_skill, routed.channel_prompt
     event._routing_pinned = True  # type: ignore[attr-defined]
@@ -46,11 +85,36 @@ def resolve_routing(adapter: Any, event: MessageEvent, *, unbound_again: bool = 
     before = event.source.thread_id
     if not str((event.metadata or {}).get("gateway_session_key") or "").strip():
         adapter._apply_topic_recovery(event)
-        event._routing_unbound = event.source.thread_id == before  # type: ignore[attr-defined]
+        unbound = _is_unbound_lobby(adapter, event, before)
+    else:
+        unbound = False
+    event._routing_unbound = unbound  # type: ignore[attr-defined]
     event._routing_pinned = True  # type: ignore[attr-defined]
 
 
-def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute) -> str:
+MEDIA_RANK_ATTR = "_telegram_pairing_media_seq"
+RESET_GEN_ATTR = "_telegram_pairing_reset_gen"
+RESET_BARRIER_ATTR = "_telegram_pairing_reset_barrier"
+
+
+def _lane_route(route_key, event: MessageEvent, is_stale=None) -> str:
+    base = str(route_key(event) or "")
+    stale = bool(is_stale(event)) if is_stale is not None else (getattr(event, RESET_GEN_ATTR, 0) == -1)
+    # Any stale pre-reset media must never merge into a live post-reset batch (in either merge order).
+    if stale:
+        return f"{base}|stale"
+    # While unbound, items admitted on opposite sides of any reset stay segregated so delayed
+    # topic binding can never produce a mixed pre/post-reset aggregate.
+    if getattr(event, "_routing_unbound", False):
+        barrier = getattr(event, RESET_BARRIER_ATTR, 0)
+        if barrier:
+            return f"{base}|rb:{barrier}"
+    return base
+
+
+def merge_batched_event(
+    pending: dict, key: str, event: MessageEvent, *, merge_caption, route_key, reroute, is_stale=None,
+) -> str:
     """Retain each attachment's inlining semantics when combining album items; return the lane used.
 
     Invariant: every event in one batch has the same resolved session key (``route_key``; callers
@@ -60,17 +124,28 @@ def merge_batched_event(pending: dict, key: str, event: MessageEvent, *, merge_c
     A base-lane batch whose routing found no topic is routed again first (``reroute``): a burst or album
     straddling the user's first topic binding is one turn in that topic, as dispatch would route it.
     """
-    route = route_key(event)
+    route = _lane_route(route_key, event, is_stale)
     lane = f"{key}|{route}"
-    if key in pending and route_key(pending[key]) != route:
+    if key in pending and _lane_route(route_key, pending[key], is_stale) != route:
         reroute(pending[key])
-    if lane not in pending and (key not in pending or route_key(pending[key]) == route):
+    if lane not in pending and (key not in pending or _lane_route(route_key, pending[key], is_stale) == route):
         lane = key
     key, existing = lane, pending.get(lane)
     if existing is None:
         pending[key] = event
         return key
     existing.absorb_reply_expected(event)
+    # Propagate the newest constituent's immutable media arrival rank onto the aggregate so follow-up
+    # text pairing always arbitrates against the latest item in a growing burst/album.
+    inc_rank = getattr(event, MEDIA_RANK_ATTR, None)
+    cur_rank = getattr(existing, MEDIA_RANK_ATTR, None)
+    if isinstance(inc_rank, int) and (not isinstance(cur_rank, int) or inc_rank > cur_rank):
+        setattr(existing, MEDIA_RANK_ATTR, inc_rank)
+    # Keep the earliest constituent admission epoch defensively so a stale item can never inherit fresh status.
+    inc_epoch = getattr(event, RESET_GEN_ATTR, None)
+    cur_epoch = getattr(existing, RESET_GEN_ATTR, None)
+    if isinstance(inc_epoch, int) and (not isinstance(cur_epoch, int) or inc_epoch < cur_epoch):
+        setattr(existing, RESET_GEN_ATTR, inc_epoch)
     existing.media_text_inlined = pad_inline_flags(existing) + pad_inline_flags(event)
     existing.extend_media(event)
     captions = command_first(caption_text(existing), caption_text(event), merge_caption) \

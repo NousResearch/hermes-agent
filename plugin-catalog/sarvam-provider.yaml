@@ -1,24 +1,30 @@
 name: sarvam-provider
-repo: https://github.com/Subramanyarao11/hermes-sarvam
-sha: 3d036b0d5fdaaca20597b144c2bb14c624df73a7
-subdir: sarvam-provider
+title: "Sarvam AI"
+repo: https://github.com/sarvamai/hermes-sarvam-provider
+sha: ebd01481bc5da1f45bb9b39af77a332c16ea5768
+subdir: model-providers/sarvam
 description: >-
-  Sarvam AI as a Hermes model provider (`--provider sarvam`):
-  Sarvam-105B and the open models Sarvam hosts in India, with tool calls, JSON output and reasoning
-  levels. Not affiliated with Sarvam AI. Disclosure — registers one model provider at import and nothing
-  else (no tools, hooks, commands or threads); chat requests go to https://api.sarvam.ai through Hermes's
-  own client with SARVAM_API_KEY, which Hermes reads; the plugin itself opens no connections, reads and
-  writes no files and starts no processes.
-maintainer: Subramanyarao11
+  Sarvam AI's own Hermes model provider (`--provider sarvam`): Sarvam-105B and the open models Sarvam
+  hosts in India (DeepSeek V4.1 Flash 1017 and 1214, GLM 5.3, GLM 5.3 Flash, Gemma 4, Qwen 3.8 27B),
+  all with tool calling, with the picker, context windows and each model's accepted reasoning levels
+  taken from Sarvam's live model list. Disclosure — model provider; registers one provider profile at
+  import and nothing else (no tools, hooks, middleware, commands or background work); prompts,
+  conversation history, tool schemas and results and attached images go to https://api.sarvam.ai/v2
+  (or SARVAM_BASE_URL) through Hermes's own client with SARVAM_API_KEY, which Hermes reads; usage is
+  billed to your Sarvam account; requests carry fixed Hermes Agent attribution headers (HTTP-Referer,
+  X-Title, User-Agent sarvam-provider/<version> HermesAgent/<version>); the plugin's only own network
+  call is GET https://api.sarvam.ai/v2/models with the key, through Hermes's redirect-safe opener,
+  cached for ten minutes; nothing is stored on disk and there is no telemetry.
+maintainer: sarvamai
 tier: community
 category: models
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/Subramanyarao11/hermes-sarvam
-version: "0.1.0"
+docs_url: https://github.com/sarvamai/hermes-sarvam-provider#readme
+version: "1.0.1"
 platforms: []
 capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
   requires_env:
-  - SARVAM_API_KEY
+    - SARVAM_API_KEY

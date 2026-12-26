@@ -892,13 +892,11 @@ async function runCoordinatedFileSave(options: {
 
 function useInPlaceRenameReset(
   filePath: string,
-  reloadKey: number,
   target: PreviewTarget,
   onReset: (fileChanged: boolean) => void,
   onInPlaceRename: () => void
 ) {
   const prevFilePathRef = useRef(filePath)
-  const prevReloadKeyRef = useRef(reloadKey)
   const targetRef = useRef(target)
   const onResetRef = useRef(onReset)
   const onInPlaceRenameRef = useRef(onInPlaceRename)
@@ -906,22 +904,20 @@ function useInPlaceRenameReset(
   onResetRef.current = onReset
   onInPlaceRenameRef.current = onInPlaceRename
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath/reloadKey props (not an atom) to detect in-place renames
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks previous filePath prop (not an atom) to detect in-place renames
   useEffect(() => {
     const fileChanged = prevFilePathRef.current !== filePath
-    const isInPlaceRename =
-      prevReloadKeyRef.current === reloadKey &&
-      fileChanged &&
-      isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
+    const isInPlaceRename = fileChanged && isRenamedPreviewTarget(targetRef.current, prevFilePathRef.current)
     prevFilePathRef.current = filePath
-    prevReloadKeyRef.current = reloadKey
 
     if (isInPlaceRename) {
       onInPlaceRenameRef.current()
     } else {
       onResetRef.current(fileChanged)
     }
-  }, [filePath, reloadKey])
+    // Keyed on file IDENTITY only: a reload tick re-reads the file (load effect)
+    // but must not reset an edit in progress.
+  }, [filePath])
 }
 
 /** "Show in Explorer" for the previewed file, when its chat's agent runs on this computer. */
@@ -1143,7 +1139,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
   useInPlaceRenameReset(
     filePath,
-    reloadKey,
     target,
     fileChanged => {
       if (fileChanged) {

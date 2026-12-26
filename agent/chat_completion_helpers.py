@@ -393,7 +393,7 @@ def estimate_request_context_tokens(api_payload: Any) -> int:
     """Cheap char/4 context estimate for the stale-call detectors. Handles both wire shapes so Codex turns don't
     report ~0 tokens: list -> Chat ``messages``; dict with ``messages`` (+``tools``); dict with ``input`` (Responses
     API, +``instructions``/``tools``); any other dict -> sum of its values. Images cost their learned price."""
-    from agent.image_token_cost import current_image_token_cost
+    from agent.compaction.image_token_cost import current_image_token_cost
 
     image_cost = current_image_token_cost()
 
@@ -1710,7 +1710,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
                         note_checkpoint()
                         # The response priced the pre-checkpoint input, not the next
                         # compacted request. A matching durable prefix is now stale.
-                        from agent.usage_anchor import set_usage_anchor
+                        from agent.compaction.usage_anchor import set_usage_anchor
 
                         set_usage_anchor(agent, None)
                     # The next request drops every item before this checkpoint, so a repeat

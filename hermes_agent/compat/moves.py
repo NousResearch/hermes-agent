@@ -151,4 +151,11 @@ MOVES: dict[str, str] = {
     "agent.turn_preflight": "agent.compaction.turn_preflight",
     "agent.turn_preflight_gate": "agent.compaction.turn_preflight_gate",
     "agent.turn_proactive_prune": "agent.compaction.turn_proactive_prune",
+    # Same move; agent.turn_preload names agent.context_pin in its warm-import table and
+    # processes that outlived an update import these lazily.
+    "agent.anchors": "agent.compaction.anchors",
+    "agent.image_token_cost": "agent.compaction.image_token_cost",
+    "agent.usage_anchor": "agent.compaction.usage_anchor",
+    "agent.context_pin": "agent.compaction.context_pin",
+    "agent.context_breakdown": "agent.compaction.context_breakdown",
 }

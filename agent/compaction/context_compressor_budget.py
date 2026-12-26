@@ -107,7 +107,7 @@ def _content_length_for_budget(raw_content: Any) -> int:
         return len(raw_content)
     if not isinstance(raw_content, list):
         return len(str(raw_content or ""))
-    from agent.image_token_cost import current_image_token_cost
+    from agent.compaction.image_token_cost import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
     return sum(

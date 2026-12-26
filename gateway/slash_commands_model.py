@@ -336,7 +336,7 @@ class GatewayModelCommandsMixin:
             custom_providers=ctx.custom_provs, config_context_length=config_ctx,
         )
         if ctx_len:
-            from agent.context_pin import context_window_suffix
+            from agent.compaction.context_pin import context_window_suffix
             lines.append(t("gateway.model.context_label", tokens=f"{ctx_len:,}") + context_window_suffix(
                 ctx_len, config_ctx, model=result.new_model, provider=result.target_provider, base_url=base_url))
         if mi and mi.max_output:

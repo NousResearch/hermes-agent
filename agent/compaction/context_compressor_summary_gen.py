@@ -7,7 +7,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.anchors import _LEAN_ANCHOR_HEADING
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
     AuxiliaryExplicitCancellation,
     aux_interrupt_protection,

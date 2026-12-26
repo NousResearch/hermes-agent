@@ -76,7 +76,7 @@ from agent.model_metadata import estimate_messages_tokens_rough, estimate_reques
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
-from agent.usage_anchor import set_usage_anchor
+from agent.compaction.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark

@@ -45,9 +45,9 @@ from agent.model_metadata import (
     estimate_native_anthropic_request_tokens_rough,
     estimate_request_tokens_rough,
 )
-from agent.image_token_cost import bind_image_token_cost
+from agent.compaction.image_token_cost import bind_image_token_cost
 from tools.connectors.data_use import record_data_use
-from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
+from agent.compaction.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 
 logger = logging.getLogger(__name__)
@@ -966,7 +966,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
     # optional hook.
     if agent._user_turn_count == 0:
         # A fresh process has no in-memory anchor; the persisted one is honored only while the
-        # restored transcript still carries the priced prefix (see agent/usage_anchor.py).
+        # restored transcript still carries the priced prefix (see agent/compaction/usage_anchor.py).
         restore_usage_anchor(agent, conversation_history)
         note_checkpoint = getattr(
             getattr(agent, "context_compressor", None),
@@ -985,7 +985,7 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
                     note_checkpoint()
                     # Restored usage can describe the input that produced this
                     # checkpoint rather than its compacted replay.
-                    from agent.usage_anchor import set_usage_anchor
+                    from agent.compaction.usage_anchor import set_usage_anchor
 
                     set_usage_anchor(agent, None)
             except Exception:

@@ -20,7 +20,7 @@ from agent.compaction.compression_marker import (
     elide,
     elide_middle,
 )
-from agent.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
 from agent.auxiliary_client import (
     CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
@@ -370,7 +370,7 @@ class ContextCompressor(
             self._resolved_context_length = get_model_context_length(
                 self.model, base_url=self.base_url, api_key=self.api_key, config_context_length=self._config_context_length,
                 provider=self.provider, custom_providers=self.custom_providers)
-            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.context_pin label
+            self._context_default = (self.model, self.base_url, last_defaulted_context_length())  # agent.compaction.context_pin label
             # Raise-only small-context floor; must run after context_length resolves and before threshold_tokens derives.
             self.threshold_percent = self._effective_threshold_percent(self._resolved_context_length, self._base_threshold_percent)
             self._emit_init_summary_once()

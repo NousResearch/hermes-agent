@@ -344,6 +344,8 @@ _WAITS_ON_USER = (
     "Once you approve, I'll inspect the repository files. Then I'll report back.",
     "I'll fix the path in the repo. Which branch should I use?",
     "Completed: options A and B are ready in the repo. Next, I will wait for your decision.",
+    "I'll run one read-only retrieval for the project. I'll wait for your approval before running the retrieval.",
+    "I'll check the repo once you send me the branch name.",
 )
 _STILL_ANNOUNCES = (
     "I'll inspect the files first. Once you approve the plan, I'll make the edits.",
@@ -353,6 +355,13 @@ _STILL_ANNOUNCES = (
     "Give me a go when the name is settled. In the meantime, I'll scan the repo files.",
     "I will wait for your decision. Next, I will run the project tests.",
     "I will now check the project logs and wait for your decision.",
+    # An approval that covers only a later step.
+    "I'll inspect the project now. I'll wait for your approval before making changes.",
+    "I'll check the repo first. I won't proceed with the deployment until you approve it.",
+    "I'll inspect the repo now. Let me know if you want a full write-up as well.",
+    # Quoted interface text and bug descriptions are not requests to the user.
+    "I'll check the repo for the string “Please confirm your email”.",
+    "I'll run the tests in the repo that fail when you confirm the dialog.",
 )
 
 

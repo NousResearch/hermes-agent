@@ -20,6 +20,7 @@ import path from 'node:path'
 import { type CookiesSetDetails, ipcMain, type Session, session } from 'electron'
 
 import { previewPartitionForProfile } from './preview-guest-throttle'
+import { assertBackendProfileArg } from './profile-id-guard'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 const EXPORT_TIMEOUT_MS = 90_000
@@ -443,6 +444,8 @@ export async function syncPreviewSignins(
     return empty('cleared', { cleared })
   }
 
+  // The export is a `hermes --profile <name> ...` child of this app.
+  assertBackendProfileArg(profile)
   const verdict = await deps.exportSignins(profile)
 
   if (verdict.status === 'disabled') {

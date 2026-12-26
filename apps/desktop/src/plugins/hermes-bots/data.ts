@@ -15,6 +15,7 @@ import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
+import { botRosterPollInterval, ROSTER_QUERY_RETRY } from './roster-poll'
 import {
   aliasIdentityFor,
   beginAliasRouteIndex,
@@ -41,11 +42,6 @@ import type {
 } from './types'
 
 export const ROSTER_KEY = [ID, 'roster']
-// Bounded retries. `retry: true` keeps React Query in isLoading until the
-// first success, so a stalled profiles.list (live state.db write lock, SSH
-// flap) leaves the Bots sidebar on a spinner with no error card. The 5s
-// refetchInterval and the gateway-open effect already recover drops.
-const ROSTER_QUERY_RETRY = 2
 
 export const BOT_META_V1_KEY = 'bot-meta'
 const BOT_META_V2_KEY = 'bot-meta-v2'
@@ -1143,7 +1139,8 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval: 5000,
+    refetchInterval: botRosterPollInterval,
+    refetchIntervalInBackground: false,
     staleTime: 5000,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)

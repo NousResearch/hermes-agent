@@ -60,13 +60,11 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
+from agent.payload_digest import extract_agent_context_usage
 from tools.results import (
-    result_environment,
-    maybe_persist_tool_result,
-    enforce_turn_budget,
-    extract_persisted_path,
+    BudgetConfig, DEFAULT_BUDGET, budget_for_context_window, enforce_turn_budget,
+    extract_persisted_path, maybe_persist_tool_result, result_environment,
 )
-from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -1144,7 +1142,7 @@ def _commit_tool_result(
     _status_suffix = " (error)" if is_error else ""
     agent._touch_activity(f"tool completed: {function_name} ({tool_duration:.1f}s){_status_suffix}")
 
-    persisted_result = _spill_tool_result(ref, function_result, budget)
+    persisted_result = _spill_tool_result(ref, function_result, budget, agent)
     _record_persisted_path_for_stub(agent, tool_call_id, persisted_result)
     note_tool_result(agent, function_name, tool_call_id, function_result, persisted_result)
     if not blocked:  # which checkouts the conversation works in (the composer's branch list)
@@ -1190,12 +1188,13 @@ def _commit_tool_result(
     return persisted_result, function_result, tool_message.get("_tool_output_risk")
 
 
-def _spill_tool_result(ref: _ToolCallRef, result, budget: BudgetConfig):
+def _spill_tool_result(ref: _ToolCallRef, result, budget: BudgetConfig, agent=None):
     """``result`` with its oversized text spilled to a file, a preview in its place."""
     env = result_environment(ref.task_id)
+    ctx, used = extract_agent_context_usage(agent)
     if _is_multimodal_tool_result(result):
-        return _persist_multimodal_text_parts(result, ref.name, ref.call_id, env, budget)
-    return maybe_persist_tool_result(content=result, tool_name=ref.name, tool_use_id=ref.call_id, env=env, config=budget)
+        return _persist_multimodal_text_parts(result, ref.name, ref.call_id, env, budget, context_length=ctx, used_tokens=used)
+    return maybe_persist_tool_result(content=result, tool_name=ref.name, tool_use_id=ref.call_id, env=env, config=budget, context_length=ctx, used_tokens=used)
 
 
 def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts: DispatchFacts, effect_disposition=None) -> tuple[Any, dict]:
@@ -1213,7 +1212,8 @@ def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts
     )
 
 
-def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig) -> dict:
+def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: str, env, budget: BudgetConfig,
+                                   *, context_length: int | None = None, used_tokens: int | None = None) -> dict:
     """Spill oversized TEXT parts of a multimodal envelope through the same persistence policy as
     string results (#95429). A ``browser_exec`` call that captured a screenshot bakes its full
     stdout into the envelope's text part, which used to bypass ``maybe_persist_tool_result``
@@ -1227,7 +1227,7 @@ def _persist_multimodal_text_parts(result: dict, tool_name: str, tool_call_id: s
             # One spill file per part: a second oversized part under the same id would overwrite the first's file.
             part_id = tool_call_id if not spilled else f"{tool_call_id}_part{spilled}"
             replaced = maybe_persist_tool_result(content=text, tool_name=tool_name, tool_use_id=part_id,
-                                                 env=env, config=budget)
+                                                 env=env, config=budget, context_length=context_length, used_tokens=used_tokens)
             if replaced != text:
                 part = {**part, "text": replaced}
                 first_replacement = first_replacement or replaced
@@ -1251,7 +1251,8 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
         return
     batch = messages[-num_tools:]
     contents_before = [message.get("content") for message in batch]
-    enforce_turn_budget(batch, env=result_environment(effective_task_id), config=budget)
+    ctx, used = extract_agent_context_usage(agent)
+    enforce_turn_budget(batch, env=result_environment(effective_task_id), config=budget, context_length=ctx, used_tokens=used)
     plugin_live_notes.keep_after_turn_budget(agent, batch)
     sync_rewritten_tool_rows(agent, batch, contents_before)
     record_tool_batch(agent, batch, contents_before)

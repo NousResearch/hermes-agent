@@ -45,6 +45,7 @@ from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.payload_digest import format_large_payload_guidance
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 import hermes_constants
@@ -1209,11 +1210,28 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     return False
 
 
+def _large_payload_guidance(
+    file_path: str,
+    text: str,
+    *,
+    context_length: int | None = None,
+    used_tokens: int | None = None,
+) -> str:
+    """Return optional TOC + digest guidance for massive spilled outputs; fail-open."""
+    try:
+        return format_large_payload_guidance(
+            file_path, text, context_length=context_length, used_tokens=used_tokens,
+        )
+    except Exception:  # health: allow BLE001 -- optional guidance must never break persistence
+        return ""
+
+
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
-                             file_path: str) -> str:
+                             file_path: str, *, extra_guidance: str = "") -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+    guidance_block = f"\n\n{extra_guidance}" if extra_guidance else ""
     return (
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
@@ -1223,7 +1241,8 @@ def _build_persisted_message(preview: str, has_more: bool, original_size: int,
         "process it with execute_code — do NOT re-request the same data from the "
         "remote API; the archive is kept while this session's transcript references "
         "it. If it is missing, inspect the current state before retrying — the call "
-        "that produced it may already have taken effect.\n\n"
+        "that produced it may already have taken effect."
+        f"{guidance_block}\n\n"
         f"Preview (first {len(preview)} chars):\n"
         + preview + ("\n..." if has_more else "")
         + f"\n{PERSISTED_OUTPUT_CLOSING_TAG}")
@@ -1242,7 +1261,10 @@ def extract_persisted_path(content: str) -> str | None:
 
 def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, env=None,
                               config: BudgetConfig = DEFAULT_BUDGET,
-                              threshold: float | None = None) -> str:
+                              threshold: float | None = None,
+                              *,
+                              context_length: int | None = None,
+                              used_tokens: int | None = None) -> str:
     """Layer 2: persist an oversized result, return preview + path. ``threshold`` overrides
     ``config.resolve_threshold(tool_name)``; falls back to inline truncation when no write
     location succeeds."""
@@ -1261,7 +1283,12 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
                     tool_name, tool_use_id, len(persisted_content), path, host_suffix)
-        return _build_persisted_message(preview, has_more, len(persisted_content), path)
+        guidance = _large_payload_guidance(
+            path, persisted_content, context_length=context_length, used_tokens=used_tokens,
+        )
+        return _build_persisted_message(
+            preview, has_more, len(persisted_content), path, extra_guidance=guidance,
+        )
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)
@@ -1331,22 +1358,28 @@ def _content_text_size(content) -> int:
     return len(content or "")
 
 
-def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig) -> tuple[list, int]:
+def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig,
+                             *, context_length: int | None = None,
+                             used_tokens: int | None = None) -> tuple[list, int]:
     """Persist the largest non-persisted text part of a multimodal list; ``(new parts, chars saved)``."""
     texts = [(i, p["text"]) for i, p in enumerate(parts) if isinstance(p, dict) and p.get("type") == "text"
              and isinstance(p.get("text"), str) and PERSISTED_OUTPUT_TAG not in p["text"]]
     if not texts:
         return parts, 0
     idx, text = max(texts, key=lambda t: len(t[1]))
-    replacement = maybe_persist_tool_result(content=text, tool_name=_BUDGET_TOOL_NAME,
-                                            tool_use_id=f"{tool_use_id}_part{idx}", env=env, config=config, threshold=0)
+    replacement = maybe_persist_tool_result(
+        content=text, tool_name=_BUDGET_TOOL_NAME, tool_use_id=f"{tool_use_id}_part{idx}",
+        env=env, config=config, threshold=0, context_length=context_length, used_tokens=used_tokens,
+    )
     if replacement == text:
         return parts, 0
     return [*parts[:idx], {**parts[idx], "text": replacement}, *parts[idx + 1:]], len(text) - len(replacement)
 
 
 def enforce_turn_budget(tool_messages: list[dict], env=None,
-                        config: BudgetConfig = DEFAULT_BUDGET) -> list[dict]:
+                        config: BudgetConfig = DEFAULT_BUDGET,
+                        *, context_length: int | None = None,
+                        used_tokens: int | None = None) -> list[dict]:
     """Layer 3: persist the largest non-persisted results first until the turn's aggregate is
     under budget. Mutates the list in-place and returns it. A multimodal result (part list) counts its
     text characters and spills its largest text part; its images stay inline."""
@@ -1367,7 +1400,10 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
         content = tool_messages[idx]["content"]
         tool_use_id = tool_messages[idx].get("tool_call_id", f"budget_{idx}")
         if isinstance(content, list):
-            parts, saved = _spill_largest_text_part(content, tool_use_id, env, config)
+            parts, saved = _spill_largest_text_part(
+                content, tool_use_id, env, config,
+                context_length=context_length, used_tokens=used_tokens,
+            )
             if saved:
                 total_size -= saved
                 tool_messages[idx]["content"] = parts
@@ -1375,7 +1411,9 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
             continue
         replacement = maybe_persist_tool_result(
             content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=tool_use_id,
-            env=env, config=config, threshold=0)
+            env=env, config=config, threshold=0,
+            context_length=context_length, used_tokens=used_tokens,
+        )
         if replacement != content:
             total_size += len(replacement) - size
             tool_messages[idx]["content"] = replacement

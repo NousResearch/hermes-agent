@@ -9,15 +9,40 @@ import {
   ensureGatewayAgent,
   ensureGatewayProfile,
   invalidateNewChatIntent,
+  normalizeProfileKey,
   pinLegacyNewChatProfile
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
+import {
+  $selectedStoredSessionId,
+  $sessions,
+  getSessionOwnerHint,
+  sessionMatchesStoredId
+} from '@/store/session'
 import {
   isPeerInstanceWindow,
   isProfilePinnedWindow,
   windowConnectionOverride,
   windowProfileOverride
 } from '@/store/windows'
+
+/** True when the currently selected stored chat belongs to a different
+ *  profile than the window's pinned pick. Unknown ownership (row not loaded
+ *  yet, no owner hint) returns false: the pick stands, as before, and the
+ *  next selection may resolve it. */
+const selectedSessionDiffersFromPinnedProfile = (): boolean => {
+  const selected = $selectedStoredSessionId.get() ?? null
+  const pinned = $newChatProfile.get()
+
+  if (!selected || !pinned) {
+    return false
+  }
+
+  const row = $sessions.get().find(s => sessionMatchesStoredId(s, selected))
+  const profile = row?.profile ?? getSessionOwnerHint(selected)?.profile
+
+  return Boolean(profile) && normalizeProfileKey(profile) !== normalizeProfileKey(pinned)
+}
 
 /** Only generic New Session actions consult this preference. Explicit profile,
  * agent, project and existing-session actions keep their captured owner, and
@@ -32,7 +57,11 @@ export function defaultNewSessionTarget(): { profile: string; route: AgentProfil
 
   // The window's own pick outranks both the saved default and a profile
   // window's launch profile: the user chose where this window works now.
-  if (profilePickedInWindow()) {
+  // A pick is a "work in this agent now" choice, though: opening a stored
+  // chat from a different profile means the user has moved back to that
+  // agent's view, so a stale pick must not hijack the next generic New
+  // Session. Fall through to the saved default instead.
+  if (profilePickedInWindow() && !selectedSessionDiffersFromPinnedProfile()) {
     return null
   }
 

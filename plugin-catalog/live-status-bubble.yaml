@@ -1,0 +1,24 @@
+name: live-status-bubble
+title: Live Status Bubble
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: 131692ebadfaa37196da1fa149e159b287fd916a
+subdir: live-status-bubble
+description: >-
+  A temporary Telegram status bubble: on each turn the plugin sends one message
+  ("thinking...", then the current tool name), edits it in place about twice a
+  second with a spinner, and deletes it when the reply starts streaming, the
+  turn ends or is interrupted, or the session closes. Disclosure: sends
+  sendMessage, editMessageText and deleteMessage to api.telegram.org with the
+  gateway's TELEGRAM_BOT_TOKEN read through Hermes (declared requires_env);
+  edits from one short-lived daemon thread per active bubble (exits on stop,
+  after 15 minutes at most); reads the chat and thread id from the session
+  origin; no files, shell commands, telemetry or self-update.
+maintainer: sandstorm12
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/131692ebadfaa37196da1fa149e159b287fd916a/live-status-bubble/README.md
+version: "0.2.0"
+capabilities:
+  provides_hooks: [agent_loop_stopped, on_session_end, on_session_finalize, on_stream_delta, on_tool_start, pre_llm_call]
+  requires_env: [TELEGRAM_BOT_TOKEN]

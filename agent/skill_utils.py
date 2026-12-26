@@ -1070,9 +1070,15 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 continue
             child = os.path.join(root, d)
             if _is_dir_redirect(child):
-                if real_root is None:
-                    real_root = os.path.normcase(os.path.realpath(root))
-                real_child = os.path.normcase(os.path.realpath(child))
+                try:
+                    if real_root is None:
+                        real_root = os.path.normcase(os.path.realpath(root))
+                    real_child = os.path.normcase(os.path.realpath(child))
+                except OSError:
+                    # A link this process cannot traverse (e.g. WinError 448 untrusted
+                    # mount point) must skip just that subtree, never abort the walk.
+                    logger.debug("Skipping unreadable skill link %s", child, exc_info=True)
+                    continue
                 check = chain if real_root in chain else (*chain, real_root)
                 if any(_is_ancestor_or_same(real_child, anc) for anc in check):
                     continue

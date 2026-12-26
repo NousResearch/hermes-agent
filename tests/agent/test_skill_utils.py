@@ -1,6 +1,8 @@
 """Tests for agent/skill_utils.py."""
 
 
+import os
+
 import pytest
 
 from agent.skill_utils import (
@@ -479,6 +481,37 @@ def test_iter_skill_index_files_prunes_symlink_loops_and_keeps_siblings(tmp_path
         skills / "x" / "SKILL.md",
         skills / "x" / "to_y" / "SKILL.md",
     ])
+
+
+def test_iter_skill_index_files_skips_unreadable_redirect(tmp_path, monkeypatch):
+    """A directory link the process cannot traverse (e.g. Windows WinError 448)
+    must be pruned without aborting the walk; readable siblings stay indexed."""
+    from agent import skill_utils
+
+    skills = tmp_path / "skills"
+    plain = skills / "plain"
+    plain.mkdir(parents=True)
+    (plain / "SKILL.md").write_text("---\nname: plain\n---\n", encoding="utf-8")
+    blocked = skills / "blocked"
+    blocked.mkdir()
+    (blocked / "SKILL.md").write_text("---\nname: blocked\n---\n", encoding="utf-8")
+
+    real_realpath = os.path.realpath
+    blocked_key = os.path.normcase(os.path.abspath(str(blocked)))
+
+    def fake_is_dir_redirect(path):
+        return os.path.normcase(os.path.abspath(str(path))) == blocked_key
+
+    def fake_realpath(path, *args, **kwargs):
+        if os.path.normcase(os.path.abspath(str(path))) == blocked_key:
+            raise OSError(448, "untrusted mount point", str(path))
+        return real_realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(skill_utils, "_is_dir_redirect", fake_is_dir_redirect)
+    monkeypatch.setattr(skill_utils.os.path, "realpath", fake_realpath)
+
+    found = list(iter_skill_index_files(skills, "SKILL.md"))
+    assert found == [plain / "SKILL.md"]
 
 
 class TestNormalizeSkillLookupName:

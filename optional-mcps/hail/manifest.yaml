@@ -3,7 +3,7 @@
 manifest_version: 1
 
 name: hail
-description: Give your AI a real phone number and email inbox. Run an AI receptionist or answering service.
+description: Phone and email API for AI receptionists, support agents, outbound sales, and personal assistants.
 source: https://hail.so/mcp/hermes
 
 # Hail runs a remote MCP server over Streamable HTTP with OAuth 2.1 and

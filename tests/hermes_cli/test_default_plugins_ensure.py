@@ -395,6 +395,40 @@ def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     assert _parse_single_json_line(p3.stdout)["state"] == "skipped"
 
 
+def test_same_revision_rechecks_defaults_when_the_bundle_changes(tmp_path, monkeypatch, capsys):
+    """Two packaged builds can use the same core commit and different provider bundles."""
+    home = tmp_path / "home"
+    cache = home / "cache"
+    cache.mkdir(parents=True)
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home])
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
+    monkeypatch.setattr(pc, "_in_tree_catalog_time", None)
+    entries = [dict(_entry_dict("google"), category="models"), _entry_dict("other")]
+    (cache / "plugin-catalog.json").write_text(json.dumps({
+        "generated_at": "2099-01-01T00:00:00+00:00", "entries": entries, "removed": [],
+    }), encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(lcm_migrate, "_install_into", _fake_install_into(calls))
+    bundled = tmp_path / "with-google"
+    provider = bundled / "model-providers" / "google" / "__init__.py"
+    provider.parent.mkdir(parents=True)
+    provider.touch()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["installed"] == ["other"]
+    assert default_plugins._fast_settled_hit(home, [home])
+
+    replacement = tmp_path / "without-google"
+    replacement.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(replacement))
+    assert default_plugins.main(["ensure", "--json"]) == 0
+    assert _parse_single_json_line(capsys.readouterr().out)["installed"] == ["google"]
+    assert calls == [(home, "other"), (home, "google")]
+    assert default_plugins._fast_settled_hit(home, [home])
+
+
 def test_fast_settled_hit_invalidates_when_live_cache_file_changes(tmp_path, monkeypatch, capsys):
     """Updating cache/plugin-catalog.json on disk invalidates the zero-parse fast path."""
     home = tmp_path / "home"

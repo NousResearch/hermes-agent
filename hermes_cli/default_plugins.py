@@ -46,6 +46,7 @@ from hermes_cli.default_plugins_ensure import (
     _launch_ensure_child, _pending_names, _read_child_result, _record_settled_only, _result_path,
     _run_child, _write_child_result, ensure_defaults, main,
 )
+from hermes_cli.plugin_identity import bundled_model_provider_exists
 
 logger = logging.getLogger(__name__)
 
@@ -76,10 +77,10 @@ def _runs_here(entry) -> bool:
 
 
 def _core_still_ships(entry) -> bool:
-    """A platform plugin taking over a platform this core still bundles stands down on it: its
-    ``register()`` returns early while ``plugins/platforms/<name>`` is a package here (the check below
-    is that same test), so installing it by default only costs a clone and a dependency generation.
-    It becomes a default on the core that drops the platform."""
+    """Don't shadow a bundled model provider or fetch a platform that would stand down
+    while core still ships it. Both become eligible when the bundle drops them."""
+    if entry.category == "models":
+        return bundled_model_provider_exists(entry.name)
     from hermes_cli.plugins import get_bundled_plugins_dir
     return entry.category == "platform" and (
         get_bundled_plugins_dir() / "platforms" / entry.name / "__init__.py").is_file()
@@ -576,7 +577,13 @@ def _state(root: Path, name: str) -> Path:
 def _identity() -> str:
     from hermes_cli.boot_bootstrap import current_install_identity
     from pm.paths import install_root
-    return current_install_identity(install_root()) or ""
+    revision = current_install_identity(install_root()) or ""
+    # Packagers can change the set of bundled providers without changing the core commit.
+    # A settled default set belongs to that bundle, even when the catalog is unchanged.
+    bundle = os.environ.get("HERMES_BUNDLED_PLUGINS")
+    if not bundle:
+        return revision
+    return f"{revision}:{hashlib.sha256(os.fsencode(os.path.realpath(bundle))).hexdigest()}"
 
 
 def _defaults_hash(entries: list) -> str:

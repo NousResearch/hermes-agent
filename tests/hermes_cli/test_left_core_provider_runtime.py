@@ -304,6 +304,66 @@ def test_a_provider_installed_during_resolution_resolves_in_that_same_call(tmp_p
             del sys.modules[name]
 
 
+@pytest.fixture
+def bundled_google(tmp_path, monkeypatch):
+    import hermes_cli.plugin_catalog as catalog
+
+    monkeypatch.setattr(catalog, "load_catalog_live", list)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("auxiliary:\n  vision:\n    provider: google-ai-ultra\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    bundle = tmp_path / "bundle"
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundle))
+    provider = bundle / "model-providers" / "google" / "__init__.py"
+    provider.parent.mkdir(parents=True)
+    provider.touch()
+    return home, provider
+
+
+def test_startup_does_not_report_a_bundled_provider_as_missing(bundled_google, monkeypatch):
+    import pm.install
+
+    _, provider = bundled_google
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+    said = []
+    lcm.recover_at_startup(say=said.append)
+    assert not said
+
+    # A later build can drop the bundle. Don't mark it as a permanent home install.
+    provider.unlink()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    lcm.recover_at_startup(say=said.append)
+    assert any("plugins install google" in message for message in said)
+
+
+def test_startup_installs_google_only_after_the_bundle_drops_it(bundled_google, monkeypatch, installs_ok):
+    import pm.install
+
+    _, provider = bundled_google
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    lcm.recover_at_startup()
+    assert installs_ok == []
+
+    provider.unlink()
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
+    lcm.recover_at_startup()
+    assert installs_ok == ["google"]
+
+
+def test_migrate_home_installs_google_only_after_the_bundle_drops_it(bundled_google):
+    from unittest.mock import Mock
+
+    home, provider = bundled_google
+    install = Mock(return_value={"ok": True})
+    lcm.migrate_home(home, install=install)
+    install.assert_not_called()
+
+    provider.unlink()
+    lcm.migrate_home(home, install=install)
+    install.assert_called_once_with("google")
+
+
 def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, monkeypatch, installs):
     """Env-key auto-detection (GOOGLE_API_KEY without active_provider) and native-URL custom routes
     trigger Google left-core recovery during runtime resolution; OpenAI-compat /openai routes do not."""

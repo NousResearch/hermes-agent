@@ -178,6 +178,11 @@ def bundled_plugins_dir() -> Path:
     return Path(os.getenv("HERMES_BUNDLED_PLUGINS") or Path(project_root_str()) / "plugins")
 
 
+def bundled_model_provider_exists(name: str) -> bool:
+    """Check the package without importing providers or consulting the active profile."""
+    return (bundled_plugins_dir() / "model-providers" / name / "__init__.py").is_file()
+
+
 # Set inside :func:`one_bundled_walk`: the walk that block's reads share, once one of them took it.
 _BUNDLED_WALK: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("bundled_walk", default=None)
 

@@ -317,6 +317,10 @@ class ProviderProfile:
     process_args: tuple = ()             # default argv tail, e.g. ("--mode", "acp")
     process_command_env_vars: tuple = ()  # env overrides for the binary, in priority order
     process_args_env_var: str = ""       # env override for argv (shlex-split)
+    # Whether the CLI can execute tools itself. True refuses text-only side requests and unrouted plugin
+    # session forks: Hermes cannot stop a tool the CLI runs. Set False only when the CLI is launched with
+    # its own tools disabled and Hermes executes every tool call.
+    process_runs_own_tools: bool = field(default=True, kw_only=True)
     # The CLI's own sign-in, as an argv tail after the resolved binary, e.g. ("auth", "login"). Sign-in
     # hints (error copy, cron notices, the Desktop card) show it; empty keeps ``hermes model``. Declared,
     # not probed: hints are built on the gateway's event loop, so they never run ``setup_status()``.

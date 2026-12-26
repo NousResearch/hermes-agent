@@ -462,6 +462,7 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 | `process_args` | Default argv tail, e.g. `("--mode", "acp")` |
 | `process_command_env_vars` | Env vars that override the binary, checked in order |
 | `process_args_env_var` | Env var that overrides argv (shlex-split) |
+| `process_runs_own_tools` | Whether the CLI can execute tools itself. `True` (default) refuses next-prompt suggestions, `ctx.side_question` and unrouted plugin session forks, because Hermes cannot stop a tool the CLI runs. Set `False` only when the CLI is launched with its own tools disabled and Hermes executes every tool call. `acp://` and `acp+tcp://` base URLs are refused regardless of this flag |
 | `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `hermes auth add` fills a pool and does not renew the CLI's own login); empty keeps `hermes model`, or `hermes auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
 | `login_dir_env_var` | The env var the CLI reads for a separate login directory, e.g. `"CLAUDE_CONFIG_DIR"`. Declaring it adds **Add another account** to the provider's Desktop Accounts row (below) |
 

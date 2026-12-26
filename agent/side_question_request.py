@@ -90,16 +90,21 @@ def _agent_provider_refusal(agent: Any) -> Optional[str]:
 
     MoA fans out to advisor models; an agent-as-provider (ACP CLI shim, external-process
     provider, codex app-server, a client declaring ``SUPPORTS_HERMES_TOOL_CALLS = False``)
-    runs its own tools on the remote side, which no client-side drop can stop."""
+    runs its own tools on the remote side, which no client-side drop can stop. An external
+    process whose profile declares ``process_runs_own_tools = False`` has none to run."""
     from agent.background_review import _parent_can_emit_tool_calls
     from hermes_cli.runtime_provider_backends import _is_external_process_provider
+    from providers import get_provider_profile
 
     if agent.provider == "moa":
         return "moa"
     if (
         str(agent.base_url or "").lower().startswith(("acp://", "acp+tcp://"))
         or agent.api_mode == "codex_app_server"
-        or _is_external_process_provider(agent.provider)
+        or (
+            _is_external_process_provider(agent.provider)
+            and getattr(get_provider_profile(agent.provider), "process_runs_own_tools", True)
+        )
         or not _parent_can_emit_tool_calls(agent)
     ):
         return "agent_provider"

@@ -40,19 +40,19 @@ const isBarrierMessage = (msg: Msg | undefined) => {
   return false
 }
 
-const isToolCarryingTrail = (msg: Msg | undefined) => Boolean(msg?.kind === 'trail' && !msg.text && msg.tools?.length)
-
 export const appendToolShelfMessage = (prev: readonly Msg[], msg: Msg): Msg[] => {
   if (!isToolShelfMessage(msg)) {
     return [...prev, msg]
   }
 
-  let fallbackHolder: number | null = null
-
+  // Attach to the nearest contextual holder (thinking block or tool shelf) before
+  // any barrier. Skipping past newer thinking blocks back to an earlier tool-carrying
+  // trail yanks completed tools out of chronological order and teleports them above
+  // the sticky-scrolled viewport the moment active-tools finishes.
   for (let index = prev.length - 1; index >= 0; index--) {
     const candidate = prev[index]
 
-    if (isToolCarryingTrail(candidate)) {
+    if (canHoldToolShelf(candidate)) {
       const next = [...prev]
 
       next[index] = mergeToolShelfInto(candidate!, msg)
@@ -60,21 +60,9 @@ export const appendToolShelfMessage = (prev: readonly Msg[], msg: Msg): Msg[] =>
       return next
     }
 
-    if (fallbackHolder === null && canHoldToolShelf(candidate)) {
-      fallbackHolder = index
-    }
-
     if (isBarrierMessage(candidate)) {
       break
     }
-  }
-
-  if (fallbackHolder !== null) {
-    const next = [...prev]
-
-    next[fallbackHolder] = mergeToolShelfInto(prev[fallbackHolder]!, msg)
-
-    return next
   }
 
   return [...prev, msg]

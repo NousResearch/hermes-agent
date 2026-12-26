@@ -564,6 +564,44 @@ describe('createGatewayEventHandler', () => {
     expect(toolTrails[0]?.tools).toHaveLength(2)
   })
 
+  it('keeps each reasoning step paired with its own completed tools instead of merging back into step 1', () => {
+    const appended: Msg[] = []
+    const onEvent = createGatewayEventHandler(buildCtx(appended))
+
+    onEvent({ payload: {}, type: 'message.start' } as any)
+    onEvent({ payload: { text: 'step one reasoning' }, type: 'reasoning.delta' } as any)
+    onEvent({ payload: { context: 'alpha', name: 'search_files', tool_id: 'tool-1' }, type: 'tool.start' } as any)
+    onEvent({
+      payload: { name: 'search_files', summary: 'first done', tool_id: 'tool-1' },
+      type: 'tool.complete'
+    } as any)
+
+    onEvent({ payload: { text: 'step two reasoning' }, type: 'reasoning.delta' } as any)
+    onEvent({ payload: { context: 'beta', name: 'read_file', tool_id: 'tool-2' }, type: 'tool.start' } as any)
+    onEvent({
+      payload: { name: 'read_file', summary: 'second done', tool_id: 'tool-2' },
+      type: 'tool.complete'
+    } as any)
+
+    const liveSegments = getTurnState().streamSegments
+    expect(liveSegments).toHaveLength(2)
+    expect(liveSegments[0]?.thinking).toBe('step one reasoning')
+    expect(liveSegments[0]?.tools).toHaveLength(1)
+    expect(liveSegments[0]?.tools?.[0]).toContain('alpha')
+    expect(liveSegments[1]?.thinking).toBe('step two reasoning')
+    expect(liveSegments[1]?.tools).toHaveLength(1)
+    expect(liveSegments[1]?.tools?.[0]).toContain('beta')
+
+    onEvent({ payload: { text: 'all done' }, type: 'message.complete' } as any)
+
+    const settledTrails = appended.filter(msg => msg.kind === 'trail' && msg.tools?.length)
+    expect(settledTrails).toHaveLength(2)
+    expect(settledTrails[0]?.thinking).toBe('step one reasoning')
+    expect(settledTrails[0]?.tools?.[0]).toContain('alpha')
+    expect(settledTrails[1]?.thinking).toBe('step two reasoning')
+    expect(settledTrails[1]?.tools?.[0]).toContain('beta')
+  })
+
   it('keeps tool tokens across handler recreation mid-turn', () => {
     const appended: Msg[] = []
 

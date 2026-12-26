@@ -16,6 +16,8 @@ import threading
 
 import pytest
 from fastapi import FastAPI, WebSocket
+from hypothesis import given, settings
+from hypothesis import strategies as st
 from uvicorn.protocols.websockets import auto as uvicorn_auto
 from websockets.asyncio.client import connect
 
@@ -48,6 +50,28 @@ def test_a_packed_reply_is_byte_for_byte_the_compact_json(value):
     frame = _reply({"content": value})
     assert pack_frame(frame, "test", _log) == _compact(frame)
     assert json.loads(pack_frame(frame, "test", _log)) == json.loads(serialize_frame(frame, "test", _log))
+
+
+def _json_values(floats: st.SearchStrategy[float]) -> st.SearchStrategy[object]:
+    text = st.text(st.characters(exclude_categories=["Cs"]), max_size=12)
+    return st.recursive(
+        st.none() | st.booleans() | st.integers() | floats | text,
+        lambda children: st.lists(children, max_size=4) | st.dictionaries(text, children, max_size=4), max_leaves=12)
+
+
+@settings(max_examples=100)
+@given(rows=st.lists(_json_values(st.floats() | st.floats(-1e-3, 1e-3)), min_size=1, max_size=4))
+def test_any_json_rows_are_packed_as_json_dumps_writes_them(rows):
+    frame = _reply(None)
+    frame["result"]["messages"] = rows * LONG_LIST
+    assert pack_frame(frame, "test", _log) == _compact(frame)
+
+
+@settings(max_examples=100)
+@given(value=_json_values(st.just(0.0) | st.floats(min_value=1e-4) | st.floats(max_value=-1e-4)))
+def test_the_fast_encoder_itself_writes_what_json_dumps_does(value):
+    """No fallback here: only the small floats left out above are handed to ``json.dumps``."""
+    assert transport_mod._json_encoder().to_json(value, warnings="error") == _compact(value)
 
 
 def test_packed_floats_match_across_the_whole_range():

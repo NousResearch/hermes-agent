@@ -653,6 +653,8 @@ export const jaOverrides = {
       hideThreadTimelineDesc: '各会話の右端にあるナビゲーションバーを非表示にします。',
       reasoningCollapsedTitle: '思考ブロックをデフォルトで折りたたむ',
       reasoningCollapsedDesc: 'ストリーミング中の推論を、開くまで折りたたんだまま利用できるようにします。',
+      keepReplyStartTitle: '返信の冒頭を表示したままにする',
+      keepReplyStartDesc: '長い返信は最初の行で自動スクロールが止まります。オフの場合は最新のテキストを追います。',
       uiScaleTitle: 'UI スケール',
       uiScaleDesc: (percent: number) =>
         `アプリ全体の文字と UI を拡大縮小します。Cmd/Ctrl と +、-、0 でも変更できます。現在: ${percent}%`,

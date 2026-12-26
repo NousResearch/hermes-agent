@@ -13,6 +13,7 @@ import {
 } from '@/store/thread-scroll'
 
 import { captureReadingAnchor, readingAnchorTop } from './reading-anchor'
+import { ReplyStart } from './reply-start'
 import type { ReaderHold } from './use-reader-hold'
 
 /** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
@@ -443,13 +444,51 @@ export function useThreadResizePin({
 
       if (!atEnd && (up || down)) {
         const direct = (!hold.active || hold.readerScroll) && !isTimelineJumping(el) && !isSelecting(el)
+        const { replyStart } = hold
         hold.set(true, direct)
+        hold.replyStart = replyStart
       } else if (down && atEnd) {
         hold.set(false)
         void scrollToBottom('instant')
       } else if (!atEnd) {
         scheduleReconcile()
       }
+    }
+
+    // A long reply stops the follow at its own first line when the reader asked for that. The view holds
+    // there like any reading position, so the jump button, paging and the next send all see one.
+    const replyStart = new ReplyStart(el)
+
+    const stopAtReplyStart = (top: number, metrics: ThreadScrollRestoreResizeMetrics): number => {
+      const bottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, metrics)
+
+      // Done writing and it all fits: nothing is held back any more.
+      if (hold.replyStart && !isRunningRef.current && bottom - top <= threadScrollEndTolerance()) {
+        hold.set(false)
+      }
+
+      // A smooth jump to the latest text passes over the start on its way down. An instant one is the
+      // library's own follow, which is what stops here.
+      if (!following() || (stickState.animation && stickState.animation.behavior !== 'instant')) {
+        replyStart.pause()
+
+        return top
+      }
+
+      const stop = replyStart.stopAt(isRunningRef.current)
+
+      if (stop === undefined || bottom - stop <= threadScrollEndTolerance()) {
+        return top
+      }
+
+      const held = Math.max(0, stop)
+      replyStart.stopped()
+      hold.set(true, true)
+      hold.replyStart = true
+      el.scrollTop = held
+      lastTop = held
+
+      return held
     }
 
     let previousWidth = el.clientWidth
@@ -543,7 +582,7 @@ export function useThreadResizePin({
       const settledLive = loadSettledRef.current && !isHistorical
       // The one read of the frame, taken before any write below. Every comparison and the final
       // live-state record reuse it instead of forcing a fresh layout after the pin.
-      const top = el.scrollTop
+      const top = stopAtReplyStart(el.scrollTop, nextResizeMetrics)
       let resolvedTop = top
 
       // Order A: ResizeObserver fired BEFORE the browser's clamped `scroll`

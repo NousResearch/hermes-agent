@@ -25,6 +25,7 @@ export function useReaderHold(
       set(value, readerScroll = false) {
         this.readerScroll = readerScroll
         this.fold = false
+        this.replyStart = false
         if (this.active !== value) {
           this.active = value
           setReading(value)
@@ -101,5 +102,8 @@ export interface ReaderHold {
   /** Held by opening a "Worked for" line, not scrolled since: the reader's next send follows again. */
   fold?: boolean
   readerScroll?: boolean
+  /** Held at the start of a long reply (reply-start.ts), read on from there or not: the reader's next
+   *  send follows again, from wherever in that reply they are. */
+  replyStart?: boolean
   set(value: boolean, readerScroll?: boolean): void
 }

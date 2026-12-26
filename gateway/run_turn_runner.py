@@ -1592,6 +1592,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         "completed": False, "interrupted": True, "agent_persisted": False}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
+            # Every return of a built agent says who wrote the turn. A result without the flag ended
+            # before an agent existed (signed out, unknown provider, refused at scope entry), so the
+            # gateway writes the user's message; its absent-key default would claim an agent did.
+            result.setdefault("agent_persisted", False)
             from gateway.session_results import execution_result
             captured = execution_result.get()
             if captured is not None:

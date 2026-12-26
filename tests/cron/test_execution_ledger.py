@@ -187,6 +187,88 @@ def test_recently_finished_long_running_execution_survives_retention(
     assert executions.get_execution(newer["id"]) is None
 
 
+def test_retention_keeps_unknown_executions_for_audit(monkeypatch, tmp_path):
+    """An ``unknown`` row is the only proof an attempt may have run side effects.
+
+    It must survive the shared terminal cap: a consumer that sees no unknown row
+    cannot tell "none happened" from "the unknown was pruned" (#165335). Unknown
+    rows are counted against the cap and evict ordinary history instead.
+    """
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 3)
+
+    unknown = executions.create_execution("needs-audit", source="builtin")
+    assert executions.give_up_execution(unknown["id"], reason="worker died") is True
+
+    # Overflow the shared cap with ordinary completed rows created after the
+    # unknown one, so the unknown row sorts outside the retained window.
+    for index in range(5):
+        row = executions.create_execution(f"done-{index}", source="builtin")
+        executions.finish_execution(row["id"], success=True)
+
+    kept = executions.get_execution(unknown["id"])
+    assert kept is not None
+    assert kept["status"] == "unknown"
+    assert kept["error"] == "worker died"
+
+    records = executions.list_executions(limit=100)
+    # The cap still holds, but two ordinary rows yield to the protected unknown one.
+    assert [row["status"] for row in records].count("completed") == 2
+    assert len(records) == 3
+
+
+def test_finish_survives_prune_when_unknown_rows_fill_the_cap(monkeypatch, tmp_path):
+    """A successful finish is not deleted by the prune in its own transaction.
+
+    If unknown rows are allowed to fill the cap, the ordinary row written by
+    ``finish_execution`` sorts outside the retained window and is deleted before
+    the caller can read it; ``finish_execution`` then returns None even though the
+    run succeeded. The ordinary floor keeps the just-finished row (#165335).
+    """
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 3)
+
+    for index in range(4):
+        row = executions.create_execution(f"unknown-{index}", source="builtin")
+        assert executions.give_up_execution(row["id"], reason="worker died") is True
+    assert len(executions.list_executions(limit=100)) == 3
+
+    done = executions.create_execution("finishes", source="builtin")
+    finished = executions.finish_execution(done["id"], success=True)
+
+    assert finished is not None
+    assert finished["status"] == "completed"
+    kept = executions.get_execution(done["id"])
+    assert kept is not None
+    assert kept["status"] == "completed"
+
+    records = executions.list_executions(limit=100)
+    assert len(records) == 3
+    assert [row["status"] for row in records].count("completed") == 1
+    assert [row["status"] for row in records].count("unknown") == 2
+
+
+def test_unknown_rows_do_not_evict_recent_completion_proof(monkeypatch, tmp_path):
+    """Another job finishing must not erase the proof that a slot already ran."""
+    from cron.occurrences import completed_occurrence
+
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 4)
+
+    for index in range(6):
+        row = executions.create_execution(f"unknown-{index}", source="builtin")
+        assert executions.give_up_execution(row["id"], reason="worker died") is True
+
+    slot = "2020-01-01T00:00:00+00:00"
+    first = executions.create_execution("first", source="builtin", scheduled_instant=slot)
+    executions.finish_execution(first["id"], success=True)
+    other = executions.create_execution("other", source="builtin")
+    executions.finish_execution(other["id"], success=True)
+
+    assert completed_occurrence({"id": "first"}, slot) is True
+    assert len(executions.list_executions(limit=100)) == 4
+
+
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):
     executions = _point_ledger(monkeypatch, tmp_path)
     executions.EXECUTIONS_FILE.parent.mkdir(parents=True)

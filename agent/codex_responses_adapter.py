@@ -1071,6 +1071,17 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     }
 
 
+def _preflight_configuration_update(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
+    """Trailing effort change appended by the prompt-suggestion side question
+    (``agent.side_question_request._append_effort_update``): role-less by design, so whitelist
+    ``reasoning.effort`` instead of routing it through the role-message path, which rejects it."""
+    reasoning = item.get("reasoning")
+    effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
+    if not _nonblank(effort):
+        raise ValueError(f"Codex Responses input[{idx}] configuration_update is missing reasoning.effort.")
+    return {"type": "configuration_update", "reasoning": {"effort": effort.strip()}}
+
+
 def _preflight_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
     # Only replayed assistant output (a list-content item carrying id/status) takes the strict path
     # below. Phase alone is no replay marker: the converter's plain role items carry it too, and
@@ -1132,17 +1143,6 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
                 f"Codex Responses input[{idx}].content[{part_idx}] has unsupported type {part.get('type')!r}."
             )
     return _role_message_item(role, validated, item.get("phase"))
-
-
-def _preflight_configuration_update(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
-    """Trailing effort change appended by the prompt-suggestion side question
-    (``agent.side_question_request._append_effort_update``): role-less by design, so whitelist
-    ``reasoning.effort`` instead of routing it through the role-message path, which rejects it."""
-    reasoning = item.get("reasoning")
-    effort = reasoning.get("effort") if isinstance(reasoning, dict) else None
-    if not _nonblank(effort):
-        raise ValueError(f"Codex Responses input[{idx}] configuration_update is missing reasoning.effort.")
-    return {"type": "configuration_update", "reasoning": {"effort": effort.strip()}}
 
 
 _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {

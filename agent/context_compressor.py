@@ -64,7 +64,7 @@ from agent.compaction.context_compressor_tool_summaries import (
     _is_summary_stub,
     _skill_pruned_marker,
     _skill_view_failed,
-    _str_arg,
+    _str_arg, _sum_clarify,
     _summarize_refused_tool_result,
     _summarize_tool_result,
     _summarize_tool_result_unguarded,

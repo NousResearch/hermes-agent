@@ -587,14 +587,14 @@ PLATFORM_HINTS = {
         # The cron local-only delivery caveat lives in cronjob_manage's deliver description (deferred: paid
         # only when the tool is loaded), not in every CLI/TUI prompt.
         "a raw terminal has no attachment channel and MEDIA:/path tags print as literal text — state the absolute "
-        "path or URL in plain text; when this session is viewed in the Hermes app, dashboard or mobile app, ALSO "
+        "path or URL in plain text; when this session is viewed in the Hermes app chat (desktop, web or mobile), ALSO "
         "emit a MEDIA:/absolute/path line on its own, since that client renders it as a downloadable card."
     ),
     "tui": (
         # Same file-delivery reality as the CLI: raw tui/ prints the tag; an attached app/dashboard viewer renders it.
         "You are in the Hermes terminal UI (TUI). Files: a raw terminal has no attachment channel and MEDIA:/path "
         "tags print as literal text — state the file's absolute path or URL in plain text; when this session is "
-        "viewed in the Hermes app, dashboard or mobile app, ALSO emit a MEDIA:/absolute/path line on its own, since "
+        "viewed in the Hermes app chat (desktop, web or mobile), ALSO emit a MEDIA:/absolute/path line on its own, since "
         "that client renders it as a downloadable card."
     ),
     "desktop": (

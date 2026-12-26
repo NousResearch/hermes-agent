@@ -250,7 +250,7 @@ def _deliver_fd_transcript(text: str, owner: dict) -> None:
     _fd_emit(owner, "voice.transcript", {"stop_phrase": True, "text": text} if is_stop else {"text": text})
 
 
-def _speak_text_with_barge(text: str) -> None:
+def _speak_text_with_barge(text: str, session_id: str = "") -> None:
     """speak_text registered in ``_fd_speak_pipelines`` so the listener can cut it / waits for it."""
     from hermes_cli.voice import speak_text
     stop, done = threading.Event(), threading.Event()
@@ -259,7 +259,7 @@ def _speak_text_with_barge(text: str) -> None:
 
     def _speak():
         try:
-            speak_text(text, stop)
+            speak_text(text, stop, session_id=session_id)
         except TypeError:  # older wrapper without the stop_event parameter
             speak_text(text)
         finally:

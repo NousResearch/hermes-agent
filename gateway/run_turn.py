@@ -1998,7 +1998,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Muted wakes, heartbeats and voice hand-offs must not speak over the active output.
         if not (scheduled_heartbeat or turn_ctx.mute_notification_reply or turn_ctx.voice_consult_turn):
             self._run_agent_start_streaming_tts(  # ty: ignore[missing-attribute]
-                source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
+                source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder, session_id=session_id,
             )
 
         # Progress sender drains BOTH tool-progress lines and thinking bubbles (needs_progress_queue).

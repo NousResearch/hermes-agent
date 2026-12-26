@@ -15,7 +15,7 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
 from agent.compaction.conversation_compression_lease import _CompressionLease
 from agent.compaction.conversation_compression_store import _held_rows, _read_conversation, _reopen_orphaned_parent
 from agent.compaction.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry

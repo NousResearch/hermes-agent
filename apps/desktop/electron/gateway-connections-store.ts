@@ -158,7 +158,7 @@ function tightenSecretFileOnRead(file: string): void {
   }
 }
 
-function readDoc<T>(file: string): DocRead<T> {
+export function readDoc<T>(file: string): DocRead<T> {
   let raw: string
 
   try {
@@ -247,7 +247,7 @@ export function withStoreLockSync<T>(file: string, run: (stillOurs: () => boolea
   }
 }
 
-function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () => boolean): void {
+export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () => boolean): void {
   if (!stillOurs()) {
     // Broken as stale and re-taken: replacing now could drop the other writer's save.
     throw new Error('gateway connections store is busy')

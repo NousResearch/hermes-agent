@@ -1,6 +1,7 @@
 """A provider overflow can be resolved by archiving tool output alone (#170560)."""
 
 import json
+import time
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -110,12 +111,18 @@ def test_followup_compaction_keeps_the_original_read_accessible(tmp_path, monkey
     assert "RECORDS=381" in recovered and "RECORDS=999" not in recovered
 
 
-@pytest.mark.parametrize("reason", ["archive", "checkpoint", "system", "tools", "output", "no_read", "last_attempt"])
+@pytest.mark.parametrize("reason", [
+    "archive", "checkpoint", "system", "tools", "output", "no_read", "last_attempt", "structural_backoff", "breaker",
+])
 def test_overflow_falls_back_without_committing_an_unusable_prune(overflow, reason, monkeypatch):
     st, db, _ = overflow
     st.max_compression_attempts = 1 if reason == "last_attempt" else 3
     st.agent.compression_checkpoint_required = reason == "checkpoint"
     st.agent.max_tokens = 65535 if reason == "output" else 0
+    if reason == "structural_backoff":
+        st.agent.context_compressor._structural_no_op_backoff_until = time.monotonic() + 60
+    if reason == "breaker":
+        st.agent.context_compressor._ineffective_compression_count = 2
     if reason == "archive":
         monkeypatch.setattr("tools.results.write_pruned_original", lambda *args: None)
     if reason == "system":

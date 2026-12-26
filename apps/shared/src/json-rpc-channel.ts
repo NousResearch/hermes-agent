@@ -323,6 +323,7 @@ export class JsonRpcRequestChannel {
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
   private backendDeviceAllowlist = false
+  private backendDeviceHardware = false
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -859,6 +860,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
     this.backendDeviceAllowlist = result?.device_bridge_allowlist === true
+    this.backendDeviceHardware = result?.device_bridge_hardware === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
@@ -897,9 +899,17 @@ export class JsonRpcRequestChannel {
     await this.request('client.capabilities', { device }).catch(() => undefined)
   }
 
-  /** An older backend refuses the keys it does not advertise (`off_profiles`, `connection_id`): it gets the
+  /** An older backend refuses the keys it does not advertise (`hardware`, `off_profiles`, `connection_id`): it gets the
    *  computer without them (the app still refuses those agents). */
-  private deviceForBackend(device: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
+  private deviceForBackend(declared: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
+    let device = declared
+
+    if (device && 'hardware' in device && !this.backendDeviceHardware) {
+      const { hardware: _unread, ...rest } = device
+
+      device = rest
+    }
+
     if (device && ('on_profiles' in device || (device.mode === 'off' && device.connection_id))) {
       return this.backendDeviceAllowlist ? device : null
     }

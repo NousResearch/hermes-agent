@@ -996,19 +996,19 @@ def drain_truncation_warnings() -> list:
 MCP_INSTRUCTIONS_HEADING = "# MCP Server Instructions"
 
 
-def build_mcp_instructions_prompt(valid_tool_names: "set[str] | None" = None) -> str:
+def build_mcp_instructions_prompt(reachable_tool_names: "set[str] | None" = None) -> str:
     """One ``## Instructions from MCP server "<name>"`` section per connected server that
     published ``InitializeResult.instructions`` and contributes at least one tool to
-    ``valid_tool_names`` (a server hidden by per-platform toolset filtering has no business
+    ``reachable_tool_names`` (a server hidden by per-platform toolset filtering has no business
     steering this agent). "" when nothing applies.
 
     Import-cost gate: ``tools.mcp.manager`` is only in ``sys.modules`` when something registered
     MCP servers in this process; importing it here to find nothing would cost ~0.4 s on every
     MCP-less prompt build. Built once per session with the rest of the prompt (a server that
     connects after this build surfaces on the next rebuild, never mid-conversation)."""
-    if "tools.mcp.manager" not in sys.modules or not valid_tool_names:
+    if "tools.mcp.manager" not in sys.modules or not reachable_tool_names:
         return ""
-    exposed = set(valid_tool_names)
+    reachable = set(reachable_tool_names)
     try:
         from tools.mcp.manager import get_mcp_server_instructions
         rows = get_mcp_server_instructions()
@@ -1016,7 +1016,7 @@ def build_mcp_instructions_prompt(valid_tool_names: "set[str] | None" = None) ->
         logger.debug("Failed to collect MCP server instructions", exc_info=True)
         return ""
     sections = [f'## Instructions from MCP server "{row["server"]}"\n\n{row["instructions"]}'
-                for row in rows if exposed & set(row["tool_names"])]
+                for row in rows if reachable & set(row["tool_names"])]
     if not sections:
         return ""
     header = (f"{MCP_INSTRUCTIONS_HEADING}\n\n"

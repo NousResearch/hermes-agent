@@ -2,6 +2,7 @@
 compatibility, mcp__server__tool naming, utility-tool schemas, include/exclude filters and
 description injection scanning."""
 
+import contextlib
 import logging
 import hashlib
 import html
@@ -82,6 +83,9 @@ def mcp_max_description_chars() -> int:
         logger.debug("mcp.max_description_chars unreadable; using %d", _DEFAULT_MAX_DESCRIPTION_CHARS,
                      exc_info=True)
         return _DEFAULT_MAX_DESCRIPTION_CHARS
+    if isinstance(raw, str):  # quoted or ${VAR}-expanded in config.yaml
+        with contextlib.suppress(ValueError):
+            raw = int(raw)
     if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
         logger.warning("mcp.max_description_chars=%r is not a non-negative integer; using %d",
                        raw, _DEFAULT_MAX_DESCRIPTION_CHARS)

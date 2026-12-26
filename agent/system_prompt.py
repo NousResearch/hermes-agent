@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -35,6 +36,7 @@ from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from agent.tool_snapshot import undo_tool_refresh
 from tools.skill_revocation import installed_notices, refresh_in_background
 from session_rules.media import spillover_names_in_text
+from session_rules.tool_call_entries import TOOL_CALL_NAME
 from tools.results import get_spillover_dir
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
@@ -388,11 +390,17 @@ def _skills_prompt(agent: Any) -> str:
 
 def _mcp_instructions_part(agent: Any) -> str:
     """Connected MCP servers' ``InitializeResult.instructions`` (config.yaml
-    ``mcp.server_instructions``, default on). Builder failures never block the prompt."""
+    ``mcp.server_instructions``, default on). Tool Search (on by default) hides MCP tools behind
+    ``tool_call``, so a server counts when the agent can reach a tool of its either way. Builder
+    failures never block the prompt."""
     if not getattr(agent, "_mcp_server_instructions", True):
         return ""
     try:
-        return _pb.build_mcp_instructions_prompt(agent.valid_tool_names)
+        reachable = set(agent.valid_tool_names)
+        if TOOL_CALL_NAME in reachable and "tools.mcp.manager" in sys.modules:  # no MCP: no lookup
+            from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- the executor is not a prompt-build import
+            reachable |= _tool_search_scoped_names(agent)
+        return _pb.build_mcp_instructions_prompt(reachable)
     except Exception:
         logger.debug("MCP server instructions skipped", exc_info=True)
         return ""

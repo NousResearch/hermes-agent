@@ -34,6 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.attachments import AttachmentStagingError, staged_signal_attachments
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -190,6 +191,7 @@ class SignalAdapter(BasePlatformAdapter):
         self.http_url = extra.get("http_url", "http://127.0.0.1:8080").rstrip("/")
         self.account = extra.get("account", "")
         self.ignore_stories = extra.get("ignore_stories", True)
+        self.attachment_staging_dir = extra.get("attachment_staging_dir")
         # Allowlists are per-profile (scoped reads); group policy derives from the group allowlist's
         # presence. The DM allowlist mirrors run.py's SIGNAL_ALLOWED_USERS so reaction hooks (which
         # fire before run.py's auth gate) can skip unauthorized senders; "*" = open.
@@ -706,9 +708,18 @@ class SignalAdapter(BasePlatformAdapter):
             return chunks
         return [(f"{txt} ({idx}/{len(chunks)})", st) for idx, (txt, st) in enumerate(chunks, start=1)]
 
+    async def _rpc_send_attachments(self, params: dict[str, Any], **rpc_kwargs: Any) -> Any:
+        async with staged_signal_attachments(params["attachments"], self.attachment_staging_dir) as paths:
+            return await self._rpc("send", dict(params, attachments=paths), **rpc_kwargs)
+
     async def _rpc_send(self, params: dict[str, Any], fail_error: str) -> tuple[Any, Optional[SendResult]]:
         """Run a ``send`` RPC, validate and track it; ``(result, None)`` or ``(None, failed SendResult)``."""
-        if (result := await self._rpc("send", params)) is None:
+        try:
+            result = (await self._rpc_send_attachments(params) if params.get("attachments")
+                      else await self._rpc("send", params))
+        except AttachmentStagingError as exc:
+            return None, SendResult(success=False, error=str(exc))
+        if result is None:
             return None, SendResult(success=False, error=fail_error)
         success, err_msg = self._validate_send_result(result)
         if not success:
@@ -826,9 +837,13 @@ class SignalAdapter(BasePlatformAdapter):
             logger.debug("Signal batch %d/%d: %d attachments, estimated wait=%.1fs", idx, n_batches, n, estimated)
             if estimated >= SIGNAL_BATCH_PACING_NOTICE_THRESHOLD:
                 await self._notify_batch_pacing(chat_id, idx, n_batches, estimated)
-            if await self._send_attachment_batch(scheduler, dict(base_params, attachments=att_batch), n,
-                                                 f"{idx}/{n_batches}"):
-                delivered = True
+            try:
+                if await self._send_attachment_batch(scheduler, dict(base_params, attachments=att_batch), n,
+                                                     f"{idx}/{n_batches}"):
+                    delivered = True
+            except AttachmentStagingError as exc:
+                logger.error("Signal: attachment staging failed for batch %d/%d", idx, n_batches)
+                return SendResult(success=delivered, error=str(exc))
         return SendResult(
             success=delivered,
             error=None if delivered else "all Signal attachment batches failed")
@@ -842,7 +857,7 @@ class SignalAdapter(BasePlatformAdapter):
             await scheduler.acquire(n)
             t0 = time.monotonic()
             try:
-                result = await self._rpc("send", params, raise_on_rate_limit=True, timeout=send_timeout)
+                result = await self._rpc_send_attachments(params, raise_on_rate_limit=True, timeout=send_timeout)
             except SignalRateLimitError as e:
                 scheduler.feedback(e.retry_after, n)
                 retry_after = f"{e.retry_after:.0f}s" if e.retry_after else "unknown"

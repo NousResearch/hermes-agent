@@ -273,29 +273,38 @@ def _slack_has_raw_name(entry: dict[str, Any]) -> bool:
 
 
 async def _slack_team_channels(team_id: str, client, seen_ids: set) -> list[dict[str, Any]]:
-    """``users.conversations`` for one workspace (public + private member channels), paginated."""
+    """``users.conversations`` for one workspace (public + private member channels, group DMs),
+    paginated. An app installed without ``mpim:read`` is refused the whole call, so it is asked again
+    without group DMs and keeps its channels."""
     channels: list[dict[str, Any]] = []
-    try:
-        cursor: Optional[str] = None
-        for _page in range(20):  # safety cap on pagination
+    types = "public_channel,private_channel,mpim"
+    cursor: Optional[str] = None
+    for _page in range(20):  # safety cap on pagination
+        try:
             response = await client.users_conversations(
-                types="public_channel,private_channel", exclude_archived=True, limit=200, cursor=cursor,
-            )
-            if not response.get("ok"):
-                error_code = response.get("error", "unknown")
-                _report_slack_failure(team_id, error_code, f"users.conversations not ok: {error_code}")
-                break
-            for ch in response.get("channels", []):
-                cid, name = ch.get("id"), ch.get("name")
-                if not cid or not name or cid in seen_ids:
-                    continue
-                seen_ids.add(cid)
-                channels.append({"id": cid, "name": name, "type": "private" if ch.get("is_private") else "channel"})
-            cursor = (response.get("response_metadata") or {}).get("next_cursor")
-            if not cursor:
-                break
-    except Exception as e:
-        _report_slack_failure(team_id, _slack_api_error_code(e), str(e))
+                types=types, exclude_archived=True, limit=200, cursor=cursor)
+            error_code = None if response.get("ok") else response.get("error", "unknown")
+            detail = f"users.conversations not ok: {error_code}"
+        except Exception as e:
+            response, error_code, detail = {}, _slack_api_error_code(e), str(e)
+            logger.debug("Channel directory: users.conversations raised for team %s", team_id, exc_info=True)
+        if error_code == "missing_scope" and types.endswith(",mpim"):
+            types, cursor = types.removesuffix(",mpim"), None
+            continue
+        if not response.get("ok"):
+            _report_slack_failure(team_id, error_code, detail)
+            break
+        for ch in response.get("channels", []):
+            cid, name = ch.get("id"), ch.get("name")
+            if not cid or not name or cid in seen_ids:
+                continue
+            seen_ids.add(cid)
+            # "dm", as their sessions are typed: a saved ``slack:<name> (dm)`` target keeps resolving.
+            kind = "dm" if ch.get("is_mpim") else "private" if ch.get("is_private") else "channel"
+            channels.append({"id": cid, "name": name, "type": kind})
+        cursor = (response.get("response_metadata") or {}).get("next_cursor")
+        if not cursor:
+            break
     return channels
 
 

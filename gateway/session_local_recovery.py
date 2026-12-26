@@ -1,8 +1,11 @@
 """Restore only private, profile-bound local policy into the existing authority."""
 import asyncio
 import contextlib
+import copy
 import json
 import logging
+from collections import OrderedDict
+from threading import Lock
 
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
@@ -15,6 +18,21 @@ from persistence.core.errors import AuthorityRefusal
 # whatever profile it was launched as. The suffix after this prefix is the receipt's own chat.
 _LEGACY_LOCAL_PREFIX = 'agent:main:local:'
 _LEGACY_NAMESPACE = 'agent:main'
+
+# History polls happen constantly, but the transcript changes rarely. Rebuilding the
+# display projection on every poll costs 100-350 ms on a mid-size room. The revision
+# fingerprint changes on any insert, rewrite or lineage change, so a cached entry is
+# reused exactly while nothing changed. Callers always get their own copy.
+_DISPLAY_ROWS_CACHE: OrderedDict[tuple, tuple[frozenset[str], tuple[dict, ...], bool]] = OrderedDict()
+_DISPLAY_ROWS_CACHE_LOCK = Lock()
+_DISPLAY_ROWS_CACHE_MAX = 16
+
+
+def _display_rows_cache_key(store, target, revision, max_messages: int) -> tuple:
+    scope = store.scope
+    return (str(scope.profile_dir), scope.name, str(target), revision.lineage_ids,
+            revision.active_count, revision.max_active_id, revision.transcript_revision,
+            int(max_messages))
 
 
 def local_adapter_map(authority):
@@ -395,17 +413,42 @@ def display_rows(store, target):
     (``local_history``'s fence). The display rows are the compression lineage as main's resume and the
     REST transcript show it: every live row, and the newest compaction-archived rows that fit what the
     live rows leave of ``RESUME_HISTORY_BYTES`` (``truncated`` when older ones were left out). A lineage
-    over the resume cap shows only the live rows."""
+    over the resume cap shows only the live rows.
+
+    The result is cached by the lineage revision: polling unchanged history costs one
+    revision read instead of rebuilding the whole projection.
+    """
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
+    max_messages = resolved_max_resume_messages()
+    # Key first, then read: a write racing the reads lands under a newer key, so the older
+    # entry can never serve the newer state.
+    revision = store.messages.conversation_revision(target, include_lineage=True)
+    key = _display_rows_cache_key(store, target, revision, max_messages)
+    with _DISPLAY_ROWS_CACHE_LOCK:
+        cached = _DISPLAY_ROWS_CACHE.get(key)
+        if cached is not None:
+            _DISPLAY_ROWS_CACHE.move_to_end(key)
+    if cached is not None:
+        return set(cached[0]), copy.deepcopy(list(cached[1])), cached[2]
+
     live_rows = _live_rows(store, target)
     live = {row['_row_id'] for row in live_rows}
+    result: tuple[frozenset[str], tuple[dict, ...], bool]
     try:
-        store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
+        store.messages.assert_resume_safe(target, max_messages=max_messages)
     except ResumeTooLarge:
-        return live, [], False
-    kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
-        target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+        kept, truncated = [], False
+        result = (frozenset(live), (), False)
+    else:
+        kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
+            target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
+        result = (frozenset(live), tuple(copy.deepcopy(kept)), truncated)
+    with _DISPLAY_ROWS_CACHE_LOCK:
+        _DISPLAY_ROWS_CACHE[key] = result
+        _DISPLAY_ROWS_CACHE.move_to_end(key)
+        while len(_DISPLAY_ROWS_CACHE) > _DISPLAY_ROWS_CACHE_MAX:
+            _DISPLAY_ROWS_CACHE.popitem(last=False)
     return live, kept, truncated
 
 
@@ -416,9 +459,13 @@ def _fit_archive(live_rows, display):
     kept, used, truncated = [], sum(len(json.dumps(row, default=str)) for row in live_rows), False
     for row in reversed(display):
         if row['_row_id'] not in live:
-            used += len(json.dumps(row, default=str))
-            truncated = truncated or used > RESUME_HISTORY_BYTES
             if truncated:
+                # Over budget: nothing older fits either. Skip the JSON sizing — on a long
+                # lineage that was ~300 ms of work per rebuild, all discarded.
+                continue
+            used += len(json.dumps(row, default=str))
+            if used > RESUME_HISTORY_BYTES:
+                truncated = True
                 continue
         kept.append(row)
     return kept[::-1], truncated

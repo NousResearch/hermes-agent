@@ -26,7 +26,7 @@ from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
-from tools.computer_use import observation, program
+from tools.computer_use import app_blocklist, observation, program
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
@@ -69,6 +69,8 @@ def _canon_key_combo(keys: str) -> frozenset:
 
 def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     """JSON error for hard-blocked input, else None. Runs BEFORE the approval prompt."""
+    if (err := app_blocklist.denial(args.get("app"), "explicit app= target")) is not None:
+        return err
     if action == "type" and (pat := next((p.pattern for p in _BLOCKED_TYPE_PATTERNS if p.search(args.get("text", ""))), None)):
         return json.dumps({"error": f"blocked pattern in type text: {pat!r}",
                            "hint": "Dangerous shell patterns cannot be typed via computer_use."})
@@ -182,6 +184,12 @@ def _input_target(backend: ComputerUseBackend) -> InputTarget:
     if isinstance(backend, ComputerUseBackend):
         return backend.input_target()
     return ComputerUseBackend.input_target(backend)
+
+
+def _sticky_target_denial(backend) -> Optional[str]:
+    """Input lands on the last captured/focused app even without app=, so refuse when THAT app is blocklisted
+    (an unknown target fails open; the next capture names it)."""
+    return app_blocklist.denial(_input_target(backend).get("app"), "current sticky target")
 
 
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
@@ -1175,7 +1183,9 @@ def _step_stops(payload: dict[str, Any]) -> bool:
                 and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
-    if step["action"] == "move" or "path" in step:
+    if step["action"] == "move" or "path" in step:  # these never reach _dispatch's guards
+        if (refusal := _sticky_target_denial(backend)) is not None:
+            return refusal
         target = backend._last_target
         bound = _input_target(backend) if capture_after else None
 
@@ -1317,6 +1327,8 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     if spec is None:
         return json.dumps({"error": f"unknown action {action!r}" + (f" — did you mean {hint!r}? See the action enum in the tool schema."
                                                                  if (hint := _ACTION_SUGGESTIONS.get(str(action))) else "")})
+    if spec.input and (refusal := _sticky_target_denial(backend)) is not None:
+        return refusal
     # app= guard: input goes to the sticky target from the last capture/focus_app and the backend drops app=
     # silently — refuse a clear mismatch rather than type into the wrong window while reporting ok:true.
     if (spec.input and isinstance(requested_app := args.get("app"), str) and requested_app.strip()

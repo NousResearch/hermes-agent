@@ -59,11 +59,15 @@ function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
 function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
   const selection = window.getSelection()
 
-  if (!selection?.isCollapsed || selection.rangeCount === 0) {
+  if (!selection || selection.rangeCount === 0) {
     return null
   }
 
   const range = selection.getRangeAt(0)
+
+  if (!range.collapsed || (selection.rangeCount > 1 && !selection.isCollapsed)) {
+    return null
+  }
 
   return editor.contains(range.startContainer) ? range.startContainer : null
 }

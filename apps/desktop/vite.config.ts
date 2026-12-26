@@ -36,6 +36,7 @@ import { fileURLToPath } from 'url'
 
 import tailwindcss from '@tailwindcss/vite'
 
+import { assistantUiPatches } from './scripts/assistant-ui-patches.mjs'
 import { withCompilerCache } from './scripts/compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
@@ -137,7 +138,7 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [assistantUiPatches(), react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -223,6 +224,8 @@ export default defineConfig(({ command }) => ({
   // session. It's pure ESM with no CJS deps, so serving it unoptimized is
   // free. Query and bare forms all listed — exclusion matches exact ids.
   optimizeDeps: {
+    // The dev server pre-bundles dependencies outside the plugin pipeline above.
+    rolldownOptions: { plugins: [assistantUiPatches()] },
     exclude: [
       'driver.js',
       'driver.js/dist/driver.js.iife.js',

@@ -34,6 +34,11 @@ export function discoverJsdomTsFiles(desktopRoot = DESKTOP_ROOT): string[] {
   return jsdomFiles.sort()
 }
 
+// Vitest loads node_modules through Node, which skips vite.config.ts's
+// assistantUiPatches(). This hook applies the same edits, so tests run the code
+// the app ships.
+const uiExecArgv = ['--import', new URL('./scripts/assistant-ui-patches.register.mjs', import.meta.url).href]
+
 export function createUiTestProjects(
   desktopRoot = DESKTOP_ROOT
 ): [TestProjectInlineConfiguration, TestProjectInlineConfiguration] {
@@ -44,10 +49,11 @@ export function createUiTestProjects(
     test: {
       name: 'ui',
       environment: 'jsdom',
+      execArgv: uiExecArgv,
       isolate: false,
       sequence: { shuffle: true },
       // Keep padding and wrapping regressions observable instead of mocking the stylesheets away.
-      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/, /linear-issue-link\.css$/] },
+      css: { include: [/status-stack\.css$/, /github-pr-link\.css$/, /linear-issue-link\.css$/, /portal-sidebar\.css$/] },
       setupFiles: ['./vitest.setup.ts'],
       include: ['src/**/*.test.tsx', ...jsdomTsFiles],
       globals: true,
@@ -68,6 +74,7 @@ export function createUiTestProjects(
     test: {
       name: 'ui-node',
       environment: 'node',
+      execArgv: uiExecArgv,
       // Exercise the real Tailwind output in the relational utilities test.
       css: { include: [/\/styles\.css\?inline$/] },
       isolate: false,

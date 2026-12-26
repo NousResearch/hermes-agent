@@ -45,6 +45,19 @@ class Admitted(Event):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class OutboundText(Event):
+    """Final outbound text about to be delivered by a messaging adapter."""
+
+    platform: str
+    session_id: SessionId | None = None
+    chat_id: str
+    text: str
+    mode: Literal["non_streaming", "streaming"]
+    is_edit: bool
+    finalize: bool
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class LoopStopped(Event):
     """A running turn that was interrupted."""
 

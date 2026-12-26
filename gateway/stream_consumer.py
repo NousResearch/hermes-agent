@@ -126,11 +126,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         on_new_message: Optional[callable] = None,
         on_before_finalize: Optional[Callable[[], Any]] = None,
         initial_reply_to_id: Optional[str] = None,
-        run_still_current: Optional[Callable[[], bool]] = None):
+        run_still_current: Optional[Callable[[], bool]] = None,
+        session_id: Optional[str] = None):
         self.adapter = adapter
         self.chat_id = chat_id
         self.cfg = config or StreamConsumerConfig()
         self.metadata = metadata
+        self.session_id = session_id
         # Hooks (exceptions swallowed): on_new_message per fresh content bubble (next
         # tool-progress bubble goes BELOW it); on_before_finalize once (pause typing).
         self._on_new_message = on_new_message
@@ -179,6 +181,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._in_think_block = False  # think-tag filter state (mirrors CLI _stream_delta)
         self._think_buffer = ""
         self._before_finalize_notified = False
+        self._outbound_hook_suppressed = False
+        self._outbound_hook_overrode = False
         self._reset_message_state()
 
         # Transports, resolved in run().  Draft: animated frames via adapter.send_draft;
@@ -366,6 +370,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         target = self._display_payload(final_text)
         if not target:
             return None
+        if self._outbound_hook_overrode and self._delivered_final_text is not None:
+            # pre_gateway_text_send intentionally replaced the reply; do not reconcile it back.
+            return True
         if self._delivered_final_text is not None:
             # A segment break / commentary may have delivered it under another record.
             return (self._delivered_final_text.strip() == target
@@ -610,6 +617,52 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         with reply_file_off():
             await self._run_loop()
 
+    async def _prepare_done_tick(self) -> bool:
+        """Finalize buffers, handle silence markers, and run ``pre_gateway_text_send``; False stops the turn."""
+        self._flush_think_buffer()
+        # A bare intentional-silence marker (NO_REPLY / [SILENT]): the gateway's whole-response
+        # filter runs too late for a streamed preview, so retract it here instead of finalizing.
+        if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+            await self._suppress_silence_marker()
+            return False
+        # Drop a closing marker before any overflow split: cut off on its own, it
+        # would read as a bare marker the cleaner keeps. The transcript keeps it.
+        self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+        # Fire on the final assembled text only — never on individual streaming deltas.
+        if not self._accumulated:
+            return True
+        try:
+            from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
+            _hook_text, _hook_blocked = await _apply_hooks(
+                self._accumulated,
+                platform=getattr(self.adapter, "name", ""),
+                session_id=self.session_id or "",
+                chat_id=self.chat_id,
+                mode="streaming",
+                is_edit=bool(self._message_id),
+                finalize=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
+            logger.warning(
+                "pre_gateway_text_send hook error (fail-open, chat=%s): %s",
+                self.chat_id, _hook_err,
+            )
+            _hook_text, _hook_blocked = self._accumulated, False
+        if _hook_blocked:
+            await self._suppress_blocked_text()
+            if not _hook_text:
+                self._outbound_hook_suppressed = True
+                return False
+            self._outbound_hook_overrode = True
+            self._accumulated = self._stream_ledger = _hook_text
+        elif _hook_text != self._accumulated:
+            self._outbound_hook_overrode = True
+            self._accumulated = self._stream_ledger = _hook_text
+            self._redacted_prefix = self._settled_for = ""
+        return True
+
     async def _run_loop(self) -> None:
         self._len_fn, self._safe_limit = self._resolve_length_budget()
         await self._start_transports()
@@ -630,17 +683,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._eager_reopen_seed()
                     continue
 
-                if tick.got_done:
-                    self._flush_think_buffer()
-                    # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
-                    # gateway's whole-response filter runs too late for a streamed
-                    # preview, so retract it here instead of finalizing.
-                    if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
-                        await self._suppress_silence_marker()
-                        return
-                    # Drop a closing marker before any overflow split: cut off on its own, it
-                    # would read as a bare marker the cleaner keeps. The transcript keeps it.
-                    self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+                if tick.got_done and not await self._prepare_done_tick():
+                    return
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)

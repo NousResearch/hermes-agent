@@ -116,6 +116,19 @@ handler(ctx: HookContext, event: Inbound) -> Skip | RewriteText | Allow | None
 
 See [`Hook`](./hook-types.md#hook), [`Inbound`](./hook-types.md#inbound), [`GatewayAction`](./hook-types.md#gateway-action), [`Skip`](./hook-types.md#skip), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow), [`HookContext`](./plugin.md#hook-context).
 
+### gateway.before_text_send [#gateway-before_text_send]
+
+Fires immediately before final outbound text delivery. Return `BlockText`, `RewriteText` or `Allow`.
+
+Subscribe with `@plugin.on(gateway.before_text_send)`.
+
+```python
+gateway.before_text_send: Hook[OutboundText, OutboundTextAction | None] = Hook('pre_gateway_text_send', OutboundText, (BlockText, RewriteText, Allow))
+handler(ctx: HookContext, event: OutboundText) -> BlockText | RewriteText | Allow | None
+```
+
+See [`Hook`](./hook-types.md#hook), [`OutboundText`](./hook-types.md#outbound-text), [`OutboundTextAction`](./hook-types.md#outbound-text-action), [`BlockText`](./hook-types.md#block-text), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow), [`HookContext`](./plugin.md#hook-context).
+
 ### gateway.platform_event [#gateway-platform_event]
 
 Fires for an authorized platform event other than a message, such as a reaction or an edit.

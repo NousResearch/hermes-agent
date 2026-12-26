@@ -144,6 +144,13 @@ class Allow:
 
 
 @dataclass(frozen=True, slots=True)
+class BlockText:
+    """Suppress the outbound message; deliver `text` instead when non-empty."""
+
+    text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Handled:
     """Consume the message without an agent turn. `reply` is sent when it is not empty."""
 
@@ -165,6 +172,8 @@ TurnAction: TypeAlias = BlockTurn | AddContext
 """Answers accepted by `turn.before_start`."""
 GatewayAction: TypeAlias = Skip | RewriteText | Allow
 """Answers accepted by `gateway.before_dispatch`."""
+OutboundTextAction: TypeAlias = BlockText | RewriteText | Allow
+"""Answers accepted by `gateway.before_text_send`."""
 @dataclass(frozen=True, slots=True)
 class SkipSkills:
     """Skip automatic skill review without suppressing memory review."""

@@ -96,3 +96,44 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
         )
     who = " your previous message" if own_message else ""
     return f'[Replying to{who}: "{reply_text}"]'
+
+
+def reply_pointer_for_event(event: Any, source: Any) -> Optional[str]:
+    """The pointer for *event*'s quoted message, or None when it is not a reply.
+
+    Shared by the normal inbound path and the busy steer/redirect path: a follow-up that
+    arrives mid-turn must keep *which* bubble it answers, not just its own text.
+    """
+    if not (getattr(event, "reply_to_text", None) and getattr(event, "reply_to_message_id", None)):
+        return None
+    replied_to = (
+        (source.platform, source.chat_id, event.reply_to_message_id)
+        if source is not None else None
+    )
+    return reply_pointer(
+        str(event.reply_to_text),
+        own_message=bool(getattr(event, "reply_to_is_own_message", False)),
+        replied_to=replied_to,
+    )
+
+
+def steer_text_with_reply_pointer(
+    text: str, event: Any, source: Any, *,
+    group_sessions_per_user: bool, thread_sessions_per_user: bool,
+) -> str:
+    """Attribute mid-turn steer/redirect text like a turn-opening message: sender label inside,
+    reply pointer outermost.
+
+    The busy injection path bypasses ``_prepare_inbound_message_text``. The guard reads the
+    original text before the label, since a shared-session label would hide an existing pointer.
+    """
+    from gateway.session import label_shared_sender
+    pointer = (
+        reply_pointer_for_event(event, source)
+        if not text.lstrip().startswith("[Replying to") else None
+    )
+    text = label_shared_sender(
+        source, text, group_sessions_per_user=group_sessions_per_user,
+        thread_sessions_per_user=thread_sessions_per_user,
+    )
+    return f"{pointer}\n\n{text}" if pointer else text

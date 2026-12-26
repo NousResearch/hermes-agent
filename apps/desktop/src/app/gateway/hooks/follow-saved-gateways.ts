@@ -9,6 +9,7 @@ import {
   refreshConnectionsRegistry
 } from '@/store/connections'
 import { $gateway, activeGatewayConnectionId } from '@/store/gateway'
+import { $dirtyPreviewUrls } from '@/store/preview-edit'
 import { isMainWindow, isPeerInstanceWindow, reloadWithoutLaunchRoute, restartOnConnection } from '@/store/windows'
 
 function restartOnSaved(registry: DesktopConnectionsRegistry): void {
@@ -68,7 +69,7 @@ function isGone(registry: DesktopConnectionsRegistry | null): boolean {
 /** Light: a window never stays on a gateway that is no longer saved, whoever removed it and however the
  *  window came to it. It restarts on a saved one. A switch in place would leave the removed gateway
  *  usable until the next one answers. Full Desktop falls back to its own agent instead, and a pop-out
- *  keeps its chat. */
+ *  keeps its chat. Unsaved file edits hold the restart until they are saved or discarded. */
 export function followSavedGateways(): () => void {
   if (!window.hermesDesktop?.remoteOnlyBackend || !(isMainWindow() || isPeerInstanceWindow())) {
     return () => undefined
@@ -77,7 +78,8 @@ export function followSavedGateways(): () => void {
   let checking = false
 
   const check = async () => {
-    if (checking || !isGone($connectionsRegistry.get())) {
+    // The restart asks about unsaved edits, and staying would leave this window split between two gateways.
+    if (checking || !isGone($connectionsRegistry.get()) || Object.keys($dirtyPreviewUrls.get()).length > 0) {
       return
     }
 
@@ -104,7 +106,7 @@ export function followSavedGateways(): () => void {
     $opening.set(null)
   })
 
-  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening].map(store =>
+  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening, $dirtyPreviewUrls].map(store =>
     store.listen(() => void check())
   )
   const stop = () => [offShown, ...stops].forEach(off => off())

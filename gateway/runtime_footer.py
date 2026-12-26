@@ -91,7 +91,8 @@ def format_runtime_footer(*, model: Optional[str], context_tokens: int,
     unknown field names) are skipped silently — a partial footer beats ``?%`` or empty slots."""
     def context_pct() -> str:
         if context_length and context_length > 0 and context_tokens >= 0:
-            return f"{max(0, min(100, round((context_tokens / context_length) * 100)))}%"
+            pct = max(0, min(100, round((context_tokens / context_length) * 100)))
+            return "<1%" if context_tokens > 0 and pct == 0 else f"{pct}%"
         return ""
 
     def served() -> str:

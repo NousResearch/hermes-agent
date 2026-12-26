@@ -136,6 +136,27 @@ describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
     expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
   })
 
+  it('a long-press followed by a drag-select keeps the selection (no stale tap arm)', async () => {
+    render(<Harness onEdit={vi.fn(async () => {})} />)
+    const text = await screen.findByText('edit me please')
+    const bubble = screen
+      .getAllByRole('button', { name: 'Edit message' })
+      .find(button => button.dataset.slot !== 'aui_user-touch-edit')!
+
+    // Long-press: primary-button press and release in place, no click
+    // (selection handles appear instead).
+    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
+    fireEvent.pointerUp(bubble, { clientX: 10, clientY: 10, button: 0 })
+
+    // Then drag-select and release with a live selection.
+    selectText(text)
+    fireEvent.pointerDown(bubble, { clientX: 10, clientY: 10, button: 0 })
+    fireEvent.pointerUp(bubble, { clientX: 120, clientY: 10, button: 0 })
+    fireEvent.click(bubble)
+    await settle()
+    expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
+  })
+
   it('a tap that leaves a selection behind still opens the editor', async () => {
     render(<Harness onEdit={vi.fn(async () => {})} />)
     const text = await screen.findByText('edit me please')

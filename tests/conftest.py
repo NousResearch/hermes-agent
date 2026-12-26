@@ -1652,6 +1652,27 @@ def _fenced_getaddrinfo(host, *args, **kwargs):
 
 socket.getaddrinfo = _fenced_getaddrinfo
 
+# The reverse direction does not go through getaddrinfo: ``http.server`` names its own bind
+# address with ``socket.getfqdn`` while binding, so every fixture server on 127.0.0.1 asks the
+# host's resolver for a PTR record, and a slow or broken resolver stalls the bind for minutes.
+_REAL_GETHOSTBYADDR = socket.gethostbyaddr
+
+
+def _fenced_gethostbyaddr(host):
+    name = str(host).lower()
+    try:
+        local = ipaddress.ip_address(name.split("%", 1)[0]).is_loopback
+    except ValueError:
+        local = not _is_external_host(name)
+    if local:
+        return "localhost", [], [host]
+    if not _NETWORK_ALLOWED.is_set():
+        raise socket.herror(1, f"test fence: reverse lookup of {host!r} leaves this machine")
+    return _REAL_GETHOSTBYADDR(host)
+
+
+socket.gethostbyaddr = _fenced_gethostbyaddr
+
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_protocol(item, nextitem):

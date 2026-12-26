@@ -1,0 +1,21 @@
+name: gpu-dictation
+title: GPU Dictation
+repo: https://github.com/Perwirapertama/hermes-gpu-dictation
+sha: 9557bcc984633c6ac51532c7e1722e73c5a43dbd
+version: "0.1.0"
+description: "Local Whisper speech-to-text for dictation and voice messages on NVIDIA, AMD and Intel GPUs, as a transcription provider (stt.provider: gpu-dictation). Runs transcribe.cpp with Vulkan on Windows and Linux and Metal on Apple silicon, needs no CUDA, falls back to the CPU, and keeps showing words while you speak without the 30-second limit of the built-in preview. Disclosure — setup, or the first dictation after choosing the provider, downloads about 0.9 GB: the official transcribe.cpp wheels, which contain native libraries, from files.pythonhosted.org and Whisper and Silero VAD models from huggingface.co/handy-computer, each pinned by SHA-256. The engine runs as a separate local process that ends when idle and does not receive API keys. Audio stays on the computer. No telemetry, tools, hooks or stored credentials."
+maintainer: Perwirapertama
+tier: community
+category: voice
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/Perwirapertama/hermes-gpu-dictation#readme
+readme: true
+platforms: []
+known_issues:
+  - "Tested on Windows 11 with an NVIDIA RTX 5060 and an AMD Radeon 780M. Intel GPUs, Apple GPUs and GPUs on Linux are not tested yet; CI covers Linux and macOS on the CPU only."
+  - "Intel Macs and Windows on ARM are not supported."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

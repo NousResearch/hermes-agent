@@ -734,7 +734,13 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
             // (a stale previous slice can still hold the doomed row through
             // the keep set once the tombstone prune has cleared membership).
             const merged = dropRemovalRaced(
-              mergeSessionPage(previous, incoming, sessionsToKeep(sessionProfile)),
+              // Rows saved by an earlier launch outlive the picture they came from when the first list
+              // fails or is superseded. Only a row this launch listed may stay for being pinned or open.
+              mergeSessionPage(
+                previous.filter(row => !isSidebarSnapshotRow(row)),
+                incoming,
+                sessionsToKeep(sessionProfile)
+              ),
               removalSnapshot
             )
             carriedRecents = carriedRowsFromPrevious(previous, recents.sessions, merged)

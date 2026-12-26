@@ -510,6 +510,23 @@ describe('buildToolView title actions', () => {
   })
 })
 
+// Direct, and through the tool_call bridge (gateway label as toolName, the called tool in innerToolName).
+describe.each([
+  ['direct', { toolName: 'session_search' }],
+  ['bridged', { innerToolName: 'session_search', toolName: 'Searching past sessions  recall: "tea"' }]
+])('buildToolView past-chat search (%s)', (_path, tool) => {
+  const search = (result?: unknown) => buildToolView(part({ args: { query: 'tea' }, result, ...tool }), '')
+
+  it('has its own title and icon, and reads as finished once it is', () => {
+    expect(search()).toMatchObject({ icon: 'search', title: 'Searching session history' })
+    expect(search({ success: true, results: [{}, {}], count: 2 })).toMatchObject({
+      countLabel: '2 results',
+      icon: 'search',
+      title: 'Searched session history'
+    })
+  })
+})
+
 // #85132: Windows agents write `C:\\...` / UNC paths; those must get the same
 // artifact preview tag a POSIX `/Users/...` path gets.
 describe('Windows absolute preview targets', () => {

@@ -234,9 +234,21 @@ export function rowToolName(part: Pick<ToolPart, 'innerToolName' | 'toolName'>):
 }
 
 // `cronjob_manage` is the current name of `cronjob`: one icon, subtitle and detail for both.
-const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjob' }
+// The titles, icon and count noun of `session_search` are filed under `session_search_recall`.
+const TOOL_ALIASES: Readonly<Record<string, string>> = {
+  cronjob_manage: 'cronjob',
+  session_search: 'session_search_recall'
+}
 
 const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
+
+/** The tool that gives a row its title, icon and count noun. A bridged row keeps the gateway's label, but
+ *  the label of a past-chat search has no finished form ("Searching past sessions"), so it uses its own. */
+function titledTool(part: ToolPart): string {
+  const called = canonicalTool(rowToolName(part))
+
+  return called === 'session_search_recall' ? called : canonicalTool(part.toolName)
+}
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
@@ -528,7 +540,7 @@ function toolResultCount(
     return null
   }
 
-  const fallbackNounByTool = fallbackCountNoun(part.toolName)
+  const fallbackNounByTool = fallbackCountNoun(titledTool(part))
 
   if (part.toolName === 'web_search') {
     const hits = collectResultItems(part.result)
@@ -1605,7 +1617,7 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
 export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
-  const meta = toolMeta(canonicalTool(part.toolName))
+  const meta = toolMeta(titledTool(part))
   const status = toolStatus(part, resultRecord)
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).

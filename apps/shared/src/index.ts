@@ -68,7 +68,15 @@ export { fileUrlToNativePath, pathToFileUrl } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
-export { type GatewayFailureKind, gatewayFailureKind, GatewayTransportError, requestTimedOutText } from './gateway-failure'
+export {
+  type GatewayFailureKind,
+  gatewayFailureKind,
+  GatewayTransportError,
+  isRelayGatewayCloseCode,
+  requestTimedOutText,
+  WS_CLOSE_GATEWAY_LOST,
+  WS_CLOSE_GATEWAY_UNAVAILABLE
+} from './gateway-failure'
 export {
   decideLivenessForceClose,
   LIVENESS_PROBE_FAILURE_STREAK,
@@ -115,12 +123,9 @@ export {
   type GatewayClientOptions,
   GatewayEventHub,
   isGatewayWebSocketUrl,
-  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type SocketCloseInfo,
-  type WebSocketLike,
-  WS_CLOSE_GATEWAY_LOST,
-  WS_CLOSE_GATEWAY_UNAVAILABLE
+  type WebSocketLike
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {

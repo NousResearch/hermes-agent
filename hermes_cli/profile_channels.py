@@ -431,6 +431,28 @@ def strip_channel_config(config_path: Path, index: Optional[ChannelKeyIndex] = N
     return [".".join(path) for path in paths]
 
 
+def strip_cloned_room_link_url(config_path: Path) -> bool:
+    """Remove inherited ``gateway.room_link_url`` from a cloned profile's ``config.yaml``.
+
+    A named profile carrying the source's bare URL advertises it verbatim instead of the
+    multiplexed listener's ``/p/<profile>`` mirror, causing room-grant verification to fail
+    with ``401 invalid_room_grant``. Returns True when the key was removed.
+    """
+    from hermes_cli.config_backend import config_exists
+    if not config_exists(config_path):
+        return False
+    from hermes_cli.config import atomic_config_replace, read_user_config_raw
+    raw = read_user_config_raw(config_path)
+    gateway = raw.get("gateway")
+    if not isinstance(gateway, dict) or "room_link_url" not in gateway:
+        return False
+    gateway.pop("room_link_url")
+    if not gateway:
+        raw.pop("gateway")
+    atomic_config_replace(config_path, raw)
+    return True
+
+
 def channel_state_entries(root: Path, index: Optional[ChannelKeyIndex] = None) -> list[Path]:
     """Root entries of a profile that hold per-bot runtime identity: pairing approvals and the
     WhatsApp device session (``platforms/`` + legacy dirs), the gateway's per-platform ledgers,
@@ -471,6 +493,26 @@ def strip_channel_settings(profile_dir: Path, *, include_state: bool, source_dir
         if dropped:
             stripped["state"] = dropped
     return stripped
+
+
+def strip_cloned_profile_settings(
+    profile_dir: Path,
+    profile_name: str,
+    *,
+    source_dir: Path,
+    clone_channels: bool,
+    clone_all: bool,
+) -> None:
+    """Strip settings a cloned profile must never inherit: messaging channels unless
+    ``clone_channels`` is set, and ``gateway.room_link_url`` on every clone so a multiplexed
+    named profile inherits the root listener's ``/p/<profile>`` mirror instead of failing
+    target_profile verification with ``401 invalid_room_grant`` (#168557)."""
+    if not clone_channels:
+        stripped = strip_channel_settings(profile_dir, include_state=clone_all, source_dir=source_dir)
+        if stripped:
+            logger.info("profile %s: cloned without messaging channels %s", profile_name, stripped)
+    if strip_cloned_room_link_url(profile_dir / "config.yaml"):
+        logger.info("profile %s: dropped inherited gateway.room_link_url on clone", profile_name)
 
 
 def channel_platforms_configured(profile_dir: Path) -> list[str]:

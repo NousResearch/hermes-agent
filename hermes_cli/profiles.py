@@ -1401,11 +1401,9 @@ def create_profile(
             clone_key = _clone_all_into(source_dir, staging, canon)
         else:
             _bootstrap_profile_dir(staging, source_dir, sync_imports=sync_imports, seed_model=seed_model)
-        if source_dir is not None and not clone_channels:
-            from hermes_cli.profile_channels import strip_channel_settings
-            stripped = strip_channel_settings(staging, include_state=clone_all, source_dir=source_dir)
-            if stripped:
-                logger.info("profile %s: cloned without messaging channels %s", canon, stripped)
+        if source_dir is not None:
+            from hermes_cli.profile_channels import strip_cloned_profile_settings
+            strip_cloned_profile_settings(staging, canon, source_dir=source_dir, clone_channels=clone_channels, clone_all=clone_all)
         finish_profile_layout(staging, no_skills=no_skills, clone_all=clone_all, description=description, soul=soul)
         publish_staging(staging, profile_dir, lambda: _profile_exists_error(canon))
     except BaseException:

@@ -250,7 +250,7 @@ function PreviewDraftDot({ url }: { url: string }) {
   return dirty ? (
     <span
       aria-label={translateNow('preview.unsavedChanges')}
-      className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-amber-500 dark:bg-amber-400"
+      className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-ds-warning"
       data-slot="preview-draft-dot"
       role="img"
     />

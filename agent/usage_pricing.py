@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
@@ -77,6 +77,14 @@ class CanonicalUsage:
     # Messages wire) ``cache_creation.ephemeral_5m/1h_input_tokens``, OpenAI Responses
     # ``cache_write_tokens_details.ttl_30m/12h_tokens``. ``(("1h", 4096),)``; empty = not reported.
     cache_write_by_ttl: tuple[tuple[str, int], ...] = ()
+    # The reply named a cache READ counter, zero included (``cache_usage_reported``): an explicit
+    # ``cached_tokens: 0`` is a cold read, a reply without it cannot tell a hit from a miss (a write counter
+    # alone says nothing about reads). ``cache_write_reported`` is the same for the write counter.
+    cache_reported: bool = field(default=False, compare=False)
+    cache_write_reported: bool = field(default=False, compare=False)
+    # ``prompt_tokens`` is the whole prompt as the provider counted it: the reply named its prompt total,
+    # and that total cannot leave out an unreported write (``prompt_size_reported``).
+    prompt_reported: bool = field(default=False, compare=False)
 
     @property
     def prompt_tokens(self) -> int:
@@ -98,7 +106,8 @@ class CanonicalUsage:
         })
 
 
-_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl"})
+_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported",
+                                  "prompt_reported"})
 
 
 @dataclass(frozen=True)
@@ -733,6 +742,43 @@ def cache_write_tiers(response_usage: Any) -> tuple[tuple[str, int], ...]:
     return tuple((tier, n) for tier, path in _CACHE_WRITE_TIER_PATHS if (n := _usage_field(response_usage, *path)))
 
 
+def _usage_shape(provider: Optional[str], api_mode: Optional[str]) -> tuple:
+    if (api_mode or "").strip().lower() == "anthropic_messages" or (provider or "").strip().lower() == "anthropic":
+        return _ANTHROPIC_USAGE_SHAPE
+    return _CODEX_USAGE_SHAPE if (api_mode or "").strip().lower() == "codex_responses" else _CHAT_USAGE_SHAPE
+
+
+def _field_present(obj: Any, path: tuple[str, ...]) -> bool:
+    for hop in path:
+        obj = obj.get(hop) if isinstance(obj, dict) else getattr(obj, hop, None)
+        if obj is None:
+            return False
+    return isinstance(obj, (int, float)) and not isinstance(obj, bool)
+
+
+def cache_usage_reported(response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None,
+                         writes: bool = False) -> bool:
+    """The reply names a cache read counter (``writes=True``: a write counter) at all, zero included: an
+    explicit ``cached_tokens: 0`` is a cold read, while a reply with no such field cannot tell a hit from a
+    miss."""
+    _, _, read_paths, write_paths = _usage_shape(provider, api_mode)
+    paths = write_paths if writes else read_paths
+    return bool(response_usage) and any(_field_present(response_usage, path) for path in paths)
+
+
+def prompt_size_reported(response_usage: Any, *, provider: Optional[str] = None,
+                         api_mode: Optional[str] = None) -> bool:
+    """The reply proves its whole prompt size. Chat Completions and Responses totals already include cached
+    reads and writes, so their total field is enough; Anthropic's ``input_tokens`` excludes both, so the
+    size is known only once the read and write counters are named too. An absent total is unknown, never 0."""
+    shape = _usage_shape(provider, api_mode)
+    if not response_usage or not any(_field_present(response_usage, path) for path in shape[0]):
+        return False
+    return shape is not _ANTHROPIC_USAGE_SHAPE or (
+        cache_usage_reported(response_usage, provider=provider, api_mode=api_mode)
+        and cache_usage_reported(response_usage, provider=provider, api_mode=api_mode, writes=True))
+
+
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
@@ -744,13 +790,7 @@ def normalize_usage(
     provider_name = (provider or "").strip().lower()
     mode = (api_mode or "").strip().lower()
     u = response_usage
-
-    if mode == "anthropic_messages" or provider_name == "anthropic":
-        shape = _ANTHROPIC_USAGE_SHAPE
-    elif mode == "codex_responses":
-        shape = _CODEX_USAGE_SHAPE
-    else:
-        shape = _CHAT_USAGE_SHAPE
+    shape = _usage_shape(provider, api_mode)
     prompt_total, output_tokens, cache_read_tokens, cache_write_tokens = (
         _first_nonzero(u, *paths) for paths in shape
     )
@@ -789,6 +829,9 @@ def normalize_usage(
         cache_write_tokens=cache_write_tokens, reasoning_tokens=reasoning_tokens,
         raw_usage=dict(u) if isinstance(u, dict) else (u.model_dump() if callable(getattr(u, 'model_dump', None)) else None),
         cache_write_by_ttl=cache_write_tiers(u),
+        cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
+        cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
+        prompt_reported=prompt_size_reported(u, provider=provider, api_mode=api_mode),
     )
 
 

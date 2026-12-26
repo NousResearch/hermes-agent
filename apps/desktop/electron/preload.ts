@@ -509,6 +509,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:undo-shortcut', listener)
   },
+  setPreviewSelectAllActive: active => ipcRenderer.send('hermes:previewSelectAllActive', Boolean(active)),
+  onPreviewSelectAll: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:preview-select-all', listener)
+
+    return () => ipcRenderer.removeListener('hermes:preview-select-all', listener)
+  },
   setPreviewShortcutActive: active => ipcRenderer.send('hermes:previewShortcutActive', Boolean(active)),
   setPreviewGuestHidden: (webContentsId, hidden) =>
     ipcRenderer.send('hermes:preview-guest-hidden', { webContentsId, hidden: Boolean(hidden) }),

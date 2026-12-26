@@ -48,6 +48,7 @@ from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
+from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
@@ -661,18 +662,29 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return assert_resume_safe(holder, session_id, max_messages, tip_only=tip_only)
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id), holder._read_ctx() as conn:
+            of_session = f"SELECT id FROM messages m WHERE session_id = ? AND {recall_visible_sql(conn)}"
+            row = conn.execute(f"{of_session} AND id > ? ORDER BY id LIMIT 1", (session_id, anchor)).fetchone() or conn.execute(
+                f"{of_session} ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
+            return MessageId(row[0]) if row else None
+
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            around = get_messages_around(holder, session_id, anchor, window=window)
+            around = get_messages_around(holder, session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         return AnchoredWindow(window=tuple(_message_record(r) for r in around["window"]),
                               before=around["messages_before"], after=around["messages_after"])
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles)
+            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles,
+                                     exclude_rewound=exclude_rewound)
         return AnchoredView(
             window=tuple(_message_record(r) for r in view["window"]), before=view["messages_before"],
             after=view["messages_after"], bookend_start=tuple(_message_record(r) for r in view["bookend_start"]),
@@ -700,6 +712,11 @@ class SQLiteMessageRepository:
                           for e in result["entries"]),
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return tuple(_message_record(row) for row in timeline.get_later_prompts(holder, session_id, message_id, limit=limit))
 
     def read_prompt_page(
         self,
@@ -882,8 +899,8 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from ((content, api_content) for content, api_content in rows)
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._store.holder().transcript_read_snapshot()
+    def read_snapshot(self, *, pinned_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._store.holder().transcript_read_snapshot(pinned_only=pinned_only)
 
     def display_index_complete(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

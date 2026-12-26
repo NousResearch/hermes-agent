@@ -47,6 +47,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
@@ -190,7 +191,7 @@ def _should_skip_model_call_for_reference_handoff(
     messages: list[dict[str, Any]], user_message: Any
 ) -> bool:
     """Guard post-compaction continues against sole-handoff active turns (#80622)."""
-    from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+    from agent.compaction.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
     # A restored ask is an actionable non-synthetic user row appended after the
     # handoff — by construction the handoff no longer drives.
     return reference_handoff_would_drive_next_model_call(messages) and not (
@@ -1505,6 +1506,8 @@ class _LoopState:
     pending_moa_prepared_request: Any = None
     # Failed requests on the current route this turn (on_session_end ``failure_attempts``).
     route_attempts: RouteAttemptTally = field(default_factory=RouteAttemptTally)
+    # Pauses elective in-turn compaction after repeated summaries that bought only re-reads (#163542).
+    turn_compaction_guard: TurnCompactionGuard = field(default_factory=TurnCompactionGuard)
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None

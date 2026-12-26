@@ -2730,6 +2730,7 @@ export const jaOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `1 件のメッセージに添付できる画像は ${limit} 枚までです。余分な画像を削除して、もう一度送信してください。`,
     ...portalComposerCopy.ja,
     message: 'メッセージ',
     switchingProfile: profile => `${profile} に切り替え中…`,

@@ -324,7 +324,7 @@ def _build_child_agent(
         # Children run provider-less. Under compression.checkpoint_required the child arms the same gate
         # (read inside the delegated profile scope, as the child reads it) and would die at its first
         # compaction, so it inherits the provider, scoped as a fork. Cost: one initialize() per spawn.
-        from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
 
         child_checkpoint_required = checkpoint_required_from_config()
         child_persistence = _open_child_persistence(child_session_db)
@@ -599,6 +599,7 @@ def _build_children(
             if _task_schema is not None:
                 with _quiet("Could not attach output schema to child %d", i):
                     child._delegate_output_schema = _task_schema
+                    child._delegate_resume["output_schema"] = _task_schema
             # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
             _t_images = task_images[i] if task_images and i < len(task_images) else None
             if _t_images:

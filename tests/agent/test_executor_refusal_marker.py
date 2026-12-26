@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compression_marker import elide_middle
+from agent.compaction.compression_marker import elide_middle
 from agent.context_compressor import _summarize_tool_result
 from agent.subagents import effect_fence
 from agent.subdirectory_hints import SubdirectoryHintTracker
@@ -69,7 +69,10 @@ def test_refused_call_is_marked_and_compacts_as_not_run(agent, refuse, tool, tmp
     body, line = _run(agent, tool, args, tmp_path)
     assert not target.exists()
     assert body["executed"] is False
-    assert line.startswith("[terminal] did not run `") if tool == "terminal" else " FAILED: " in line
+    if refuse is REFUSALS["interrupted"]:
+        assert line.endswith(" CANCELLED, not run")
+    else:
+        assert line.startswith("[terminal] did not run `") if tool == "terminal" else " FAILED: " in line
 
 
 @pytest.mark.parametrize("restarted", [False, True], ids=["landed", "uncertain-after-restart"])

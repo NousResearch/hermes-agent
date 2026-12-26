@@ -11,7 +11,7 @@ import os
 import queue
 import threading
 import time
-from agent.compression_lock_attestation import deferred_session, is_in_place_fenced
+from agent.compaction.compression_lock_attestation import deferred_session, is_in_place_fenced
 from agent.i18n import t
 from agent.prepared_compaction import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
@@ -280,7 +280,7 @@ class GatewayTurnHygieneMixin:
         transcript; raises ``HygieneTurnHoldExceeded`` (turn-hold budget) or
         ``asyncio.TimeoutError`` (idle/ceiling/fence cancel) for the caller's handlers. Idle timeout
         (fence ticks per streamed token) + hard ceiling (moved back by prompt reading) + turn-hold cap."""
-        from agent.conversation_compression_deadline import effective_ceiling
+        from agent.compaction.conversation_compression_deadline import effective_ceiling
         from gateway.run import HygieneTurnHoldExceeded, hygiene_wait_should_extend
         fence = attempt.commit_fence
         while True:
@@ -727,6 +727,7 @@ class GatewayTurnHygieneMixin:
             self, session_key, session_entry.session_id, auto_mode=_hyg_codex_auto, history=history,
             approx_tokens=plan.approx_tokens, timeout_seconds=hs.total_ceiling_seconds,
             failure_cooldown_seconds=hs.failure_cooldown_seconds,
+            hard_limit_reached=plan.msg_count >= hs.hard_msg_limit,
         )
         logger.info(
             "Session hygiene (codex app-server): %s (session=%s, mode=%s, ~%s tokens)",

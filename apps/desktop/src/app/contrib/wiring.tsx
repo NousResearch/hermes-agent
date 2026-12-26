@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
@@ -177,6 +178,7 @@ import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
+import { submitToFrontChat } from './front-chat'
 import {
   hydrateStoredSessionTranscript,
   profileScopeForTranscriptSession,
@@ -863,12 +865,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   })
 
   // The popped-out pet overlay's bridge back into the app.
-  usePetBridge({ requestGateway, resumeSession, submitText })
+  usePetBridge({ requestGateway, resumeSession, submitText: submitToFrontChat(submitText) })
 
   // The Quick Entry window's captured text, and a message held until sign up (held-prompt-run.ts),
   // ride the SAME submit machinery the normal composer uses (current chat / picked session / new
   // session), hearing gateway truth from this window.
-  useQuickEntryBridge({ submitText, submitTextToNewSession })
+  useQuickEntryBridge({ submitText: submitToFrontChat(submitText), submitTextToNewSession })
   useHeldPromptRun(submitTextToNewSession)
 
   // Leaving HUD mode hands this window the session back (see hud/handoff).
@@ -1047,11 +1049,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     sessions
   })
 
-  // Pin/unpin the selected session (statusbar keybind + chat header) — pinned
-  // on the durable lineage-root id so it survives auto-compression.
-  const toggleSelectedPin = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
-
+  // Pin/unpin a session (keybind: the chat in front; chat header: main's own) —
+  // pinned on the durable lineage-root id so it survives auto-compression.
+  const togglePin = useCallback((sessionId: null | string) => {
     if (!sessionId) {
       return
     }
@@ -1077,7 +1077,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     requestGateway,
     startFreshSession: startFreshSessionDraft,
     toggleCommandCenter,
-    toggleSelectedPin
+    toggleSelectedPin: () => togglePin($focusedStoredSessionId.get())
   })
 
   // Register the tab-strip "+" action (the generic renderer stays
@@ -1185,7 +1185,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onSteerHidden: injectHiddenPrompt,
     onSubmit: submitText,
     onThreadMessagesChange: handleThreadMessagesChange,
-    onToggleSelectedPin: toggleSelectedPin,
+    onToggleSelectedPin: () => togglePin($selectedStoredSessionId.get()),
     onTranscribeAudio: transcribeVoiceAudio,
     onTriggerCronJob: jobId =>
       triggerAndRefreshCronJobs(jobId, profileScope === ALL_PROFILES ? 'all' : profileScope)

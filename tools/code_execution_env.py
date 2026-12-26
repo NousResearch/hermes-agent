@@ -17,7 +17,8 @@ from agent.turn_lineage import mark_turn_child_env
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
-    _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
+    _bootstrap_token_env_now, _is_always_strip, _is_hermes_internal_secret,
+    _is_provider_env_blocklisted, _per_call_secret_env, _plugin_terminal_env_strip_folded)
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
 
@@ -81,11 +82,22 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     # Secret-source bootstrap tokens by the name the bound profile's config gives them
     # (``VAULT_SESSION``): the frozen Tier-1 set knows only the default names.
     bootstrap = _bootstrap_token_env_now()
+    # Provider/adapter/config-declared credentials and dynamic internal
+    # secrets (``AUXILIARY_*_BASE_URL``) are withheld too, passthrough
+    # registration already refuses blocklisted names, and a toolchain name
+    # must not smuggle one in (#173089). Built once for the whole env.
+    registered = _per_call_secret_env()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
     for k, v in source_env.items():
         if k.upper() in strip:
+            continue
+        # Hermes-managed credentials never pass, passthrough included:
+        # registration already refuses blocklisted names, and this keeps a
+        # stale registration or a substituted callback from re-granting one.
+        if (_is_always_strip(k) or k.upper() in bootstrap
+                or _is_hermes_internal_secret(k) or _is_provider_env_blocklisted(k, registered)):
             continue
         if is_passthrough(k):
             resolved = resolve_passthrough_value(k, v)
@@ -94,7 +106,7 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             continue
         # Tier 1 too: names with no secret-looking part (OP_SESSION, OP_CONNECT_HOST) would
         # otherwise ride in as a local session's opted-in toolchain names.
-        if is_secret_env_name(k) or _is_always_strip(k) or k.upper() in bootstrap:
+        if is_secret_env_name(k):
             continue
         if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED

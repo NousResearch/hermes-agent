@@ -450,7 +450,9 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
-        if (key.upper() in strip_folded or _is_op_vault_auth(key)
+        if (key.upper() in strip_folded
+                or _NUMBERED_SIBLING_RE.sub("", key.upper()) in strip_folded
+                or _is_op_vault_auth(key)
                 or (not inherit_credentials and _is_provider_env_blocklisted(key, registered))
                 or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
                 or _is_hermes_internal_secret(key)):

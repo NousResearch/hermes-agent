@@ -91,21 +91,6 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(openPreview).not.toHaveBeenCalled()
   })
 
-  it('opens a POSIX directory link through the native folder action', async () => {
-    const { openDir } = mountDesktopStub(() => fileTarget('/work/reports/historical', 'directory'))
-
-    render(<PreviewAttachment target="/work/reports/historical" />)
-
-    const open = await screen.findByRole('button', { name: 'Open containing folder' })
-
-    await act(async () => {
-      fireEvent.click(open)
-    })
-
-    expect(openDir).toHaveBeenCalledWith('/work/reports/historical')
-    expect(openPreview).not.toHaveBeenCalled()
-  })
-
   it('reveals an existing local file in the file manager instead of offering Download', async () => {
     const { openDir, revealPath } = mountDesktopStub(() => fileTarget('/work/report.md'))
 
@@ -137,6 +122,30 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     // The remote path is not on this machine: no native folder action fires.
     expect(openDir).not.toHaveBeenCalled()
     expect(revealPath).not.toHaveBeenCalled()
+  })
+
+  it('retries an unclassified relative path on a deliberate click', async () => {
+    const target = fileTarget('//nas/share/notes.txt')
+    mountDesktopStub(vi.fn().mockResolvedValueOnce(null).mockResolvedValue(target))
+    await act(async () => {
+      render(<PreviewAttachment target="notes.txt" />)
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    })
+    expect(openPreview).toHaveBeenCalledWith(expect.objectContaining({ path: target.path }))
+  })
+
+  it('opens a deferred share directory natively on click', async () => {
+    const target = fileTarget('//nas/share/reports', 'directory')
+    const { openDir } = mountDesktopStub(() => target)
+    render(<PreviewAttachment target="file://nas/share/reports" />)
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    })
+    expect(openDir).toHaveBeenCalledWith(target.path)
+    expect(openPreview).not.toHaveBeenCalled()
   })
 
   it('reports a missing path instead of opening a broken preview tab', async () => {

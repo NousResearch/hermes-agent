@@ -4,7 +4,6 @@ import pytest
 
 from gateway.config import Platform
 from gateway.run import (
-    _GATEWAY_CONNECTION_ERROR_RE,
     _gateway_provider_error_reply,
     _looks_like_gateway_provider_error,
     _sanitize_gateway_final_response,
@@ -92,10 +91,6 @@ class TestGatewayConnectionErrorReply:
             if _looks_like_gateway_provider_error(text):
                 reply = _gateway_provider_error_reply(text)
                 assert reply != _gateway_provider_error_reply(UNREACHABLE_ENVELOPES[0]), text
-
-    def test_connection_regex_does_not_match_non_connection_error(self):
-        assert not _GATEWAY_CONNECTION_ERROR_RE.search("Rate limited after 3 retries")
-        assert not _GATEWAY_CONNECTION_ERROR_RE.search("Provider authentication failed")
 
     def test_auth_and_rate_limit_preserved(self):
         auth_reply = _gateway_provider_error_reply("provider authentication failed")

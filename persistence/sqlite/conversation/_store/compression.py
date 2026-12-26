@@ -6,18 +6,20 @@ import json
 import logging
 import sqlite3
 import time
+from collections.abc import Collection
 from typing import Any, Optional
 from persistence.sqlite._state.common import _BOUNDARY_END_REASONS, _ended_by_compression, is_automatic_end_reason
 from persistence.sqlite._schema_ddl import _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import carried_text
 from persistence.sqlite.conversation._store.core import _session_row_dict
+from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, _stamp_compaction_summary_timestamps
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
-from persistence.sqlite.conversation._store.messages import _clone_message_rows, _execute_transcript_write, _insert_message_rows, _is_explicit_fork_child_row, _tail_rows_after_watermark
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
 )
+from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
 
@@ -192,6 +194,7 @@ def reopen_if_explicitly_closed(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL "
             "WHERE id = ? AND ended_at = ? AND end_reason = ?",
             (session_id, row["ended_at"], reason))
+        restore_turn_clock(conn, session_id)
         return str(reason)
     reason = holder._execute_write(_do, patience_s=patience_s)
     if reason is not None:
@@ -286,6 +289,7 @@ def reopen_orphaned_compression_session(holder: StoreHolder, session_id: str) ->
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL "
             "WHERE id = ? AND ended_at IS NOT NULL AND end_reason = 'compression'",
             (session_id,))
+        restore_turn_clock(conn, session_id)
         # rowcount==1 is guaranteed by the parent SELECT in this same txn. A False return added past
         # this point must raise instead: the lease DELETE above commits unless _do raises.
         return updated.rowcount == 1
@@ -318,6 +322,11 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     # Compression continuations and forks/branches carry the parent's explicit project membership;
     # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
     inherit_project = "_reset_from" not in (model_config or {})
+    # A turn that compacts mid-run goes on in the child, on the same clock. An automatic end stamp the parent
+    # took meanwhile cleared its own, so the claim still running answers then.
+    turn_started_at = parent["turn_started_at"] if continuation else None
+    if continuation and turn_started_at is None:
+        turn_started_at = _running_claim_started_at(conn, parent_session_id)
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -325,8 +334,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                    parent_session_id, cwd, git_branch, git_repo_root,
                    profile_name, user_id, session_key, chat_id, chat_type,
                    thread_id, display_name, origin_json, pinned, started_at,
-                   archived, auto_archived, project_id
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   archived, auto_archived, project_id, turn_started_at
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             child_session_id, source, created_source, model, json.dumps(model_config) if model_config else None,
             system_prompt_hash, parent["tool_names"], parent_session_id, cwd or parent["cwd"], parent["git_branch"],
@@ -340,7 +349,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
-            parent["project_id"] if inherit_project else None),
+            parent["project_id"] if inherit_project else None,
+            turn_started_at),
     )
 
 
@@ -350,28 +360,31 @@ def publish_compression_child(
     system_prompt: str | None = None, cwd: str | None = None, profile_name: str | None = None,
     compression_lock_holder: str | None = None, require_compression_lease: bool = True,
     require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0,
-    watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None) -> None:
+    watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None,
+    excluded_tail_ids: Optional[Collection[int]] = None,
+    excluded_tail_uids: Optional[Collection[str]] = None) -> None:
     """Atomically close a parent and publish its durable compression child: closure, child row, and
     handoff commit in one transaction, so readers see the live parent or a complete child, never an
     ended parent with a missing/empty child. *watermark* (the parent's highest row already represented
     in the handoff: its ``get_active_message_watermark`` at compression start, or the newest row of an
     adopted durable snapshot): parent rows with ``id > watermark`` — appends landed during the slow
-    summary — are column-cloned into the child AFTER the handoff. *watermark_ceiling* bounds the clone:
-    the rotation path flushes its OWN transcript to the parent just before publishing and those rows are
-    already in the handoff, so only ``(watermark, watermark_ceiling]`` is foreign tail (``None`` =
-    unbounded). *require_lease_refresh* +
+    summary — are column-cloned into the child AFTER the handoff. *excluded_tail_ids* and
+    *excluded_tail_uids* name exact parent rows above *watermark* belonging to this rotation's own
+    pre-publish flush (including unacknowledged flushes) so foreign concurrent appends landing up to
+    the atomic closure are still cloned without duplicating the handoff. *watermark_ceiling* optionally bounds the clone to
+    ``(watermark, watermark_ceiling]`` (``None`` = unbounded up to commit). *require_lease_refresh* +
     *compression_lock_holder* refreshes the lease on the same ``conn`` before the expiry check (no
     TOCTOU window), so a refresher that died on transient DB errors gets one last chance.
 
-    See #75316.
-    ``None`` = unbounded (no internal flush happened). See #47202.
+    See #75316, #47202.
     """
     _execute_transcript_write(holder, lambda conn: _publish_compression_child_on_conn(holder,
         conn, parent_session_id=parent_session_id, child_session_id=child_session_id, source=source,
         messages=messages, model=model, model_config=model_config, system_prompt=system_prompt,
         cwd=cwd, profile_name=profile_name, compression_lock_holder=compression_lock_holder,
         require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
-        lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling), messages)
+        lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling,
+        excluded_tail_ids=excluded_tail_ids, excluded_tail_uids=excluded_tail_uids), messages)
 
 
 def _publish_compression_child_on_conn(
@@ -380,7 +393,9 @@ def _publish_compression_child_on_conn(
         system_prompt: str | None = None, cwd: str | None = None, profile_name: str | None = None,
         compression_lock_holder: str | None = None, require_compression_lease: bool = True,
         require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0,
-        watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None) -> None:
+        watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None,
+        excluded_tail_ids: Optional[Collection[int]] = None,
+        excluded_tail_uids: Optional[Collection[str]] = None) -> None:
     """:meth:`publish_compression_child` on the caller's write transaction (never commits). The
     owner and the worker/canonical-mutation verbs share this one body so they cannot drift."""
     from persistence.sqlite._state.errors import CompressionSessionBusyError
@@ -402,7 +417,7 @@ def _publish_compression_child_on_conn(
                       user_id, session_key, chat_id, chat_type,
                       thread_id, display_name, origin_json, profile_name, tool_names,
                       archived, auto_archived, pinned, model_config, created_source,
-                      project_id
+                      project_id, turn_started_at
                FROM sessions WHERE id = ?""",
         (parent_session_id,),
     ).fetchone()
@@ -434,11 +449,15 @@ def _publish_compression_child_on_conn(
     tail_tool_calls = 0
     if watermark is not None:
         bounded = watermark_ceiling is not None
+        excl = sorted({int(i) for i in excluded_tail_ids}) if excluded_tail_ids else []
+        excl_uids = sorted({str(u) for u in excluded_tail_uids if u}) if excluded_tail_uids else []
+        exclude_clause = f" AND id NOT IN ({_placeholders(excl)})" if excl else ""
+        uid_clause = f" AND (message_uid IS NULL OR message_uid NOT IN ({_placeholders(excl_uids)}))" if excl_uids else ""
         tail_ids, tail_tool_calls = _tail_rows_after_watermark(holder,
             conn, "SELECT id, tool_calls FROM messages "
             "WHERE session_id = ? AND active = 1 AND id > ?"
-            f"{' AND id <= ?' if bounded else ''} ORDER BY id",
-            [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else [])])
+            f"{' AND id <= ?' if bounded else ''}{exclude_clause}{uid_clause} ORDER BY id",
+            [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else []), *excl, *excl_uids])
     # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
     _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
     total_messages, total_tool_calls = _insert_message_rows(
@@ -784,3 +803,21 @@ def get_tool_rotation_root(holder: ReadHolder, session_id: str) -> str:
         seen.add(parent_id)
         row = parent
     return row["id"] if row else session_id
+
+
+def get_rotation_lineage(holder: ReadHolder, session_id: str) -> list[str]:
+    """``get_compression_lineage``, with a ``--source tool`` run's rotations joined by ``get_tool_rotation_root``'s rule."""
+    from persistence.sqlite.conversation._store.sessions import get_session
+    session = get_session(holder, session_id)
+    if not session or session.get("source") != "tool":
+        return get_compression_lineage(holder, session_id)
+    current = get_session(holder, get_tool_rotation_root(holder, session_id))
+    lineage: list[str] = []
+    while current and current["id"] not in lineage:
+        lineage.append(current["id"])
+        if current.get("end_reason") != "compression":
+            break
+        rows = holder._read_all(
+            "SELECT * FROM sessions WHERE parent_session_id = ? AND source = 'tool' ORDER BY started_at ASC", (current["id"],))
+        current = next((row for row in map(dict, rows) if _is_compression_child_row(holder, {**row, "source": None})), None)
+    return lineage if session_id in lineage else [session_id]

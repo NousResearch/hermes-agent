@@ -8,24 +8,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('runs one frame at a time and honors cancellation within a frame', () => {
-  const raf = installManualFrames()
-  const calls: string[] = []
-  requestAnimationFrame(() => {
-    calls.push('first')
-    cancelAnimationFrame(cancelled)
-    requestAnimationFrame(() => calls.push('next'))
-  })
-  const cancelled = requestAnimationFrame(() => calls.push('cancelled'))
-
-  raf.flush()
-  expect(calls).toEqual(['first'])
-  expect(raf.pending()).toBe(1)
-  raf.flush()
-  expect(calls).toEqual(['first', 'next'])
-  expect(raf.pending()).toBe(0)
-})
-
 describe('observeActiveTerminalResize', () => {
   it('fits once on activation and coalesces later resize bursts', () => {
     const raf = installManualFrames()

@@ -277,6 +277,7 @@ class SessionListingMixin:
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
+            transcript_revision=tip.transcript_revision, turn_started_at=tip.turn_started_at,
         )
 
     def _entry(
@@ -421,7 +422,8 @@ class SessionListingMixin:
         record = self._listed_record(scope, row)
         return SessionListRow(
             session_id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
-            ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
+            ended_at=record.ended_at, end_reason=record.end_reason, parent_session_id=record.parent_session_id,
+            message_count=record.message_count, model=record.model, hidden=record.hidden,
             archived=record.archived,
         )
 
@@ -761,7 +763,7 @@ class SessionListingMixin:
         wanted = set(session_ids)
         for admission_id, row in sorted(snapshot["admissions"].items(), key=lambda item: item[1]["seq"]):
             if row.get("target_session_id") in wanted and row.get("status") in ("queued", "started", "unknown"):
-                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]))
+                ref = PendingAdmissionRef(admission_id=str(admission_id), seq=int(row["seq"]), status=str(row["status"]), started_at=row.get("started_at"))
                 pending.setdefault(SessionId(row["target_session_id"]), []).append(ref)
         return LiveListingFacts(rows=rows, pending={sid: tuple(refs) for sid, refs in pending.items()})
 

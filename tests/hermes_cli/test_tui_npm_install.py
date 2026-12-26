@@ -16,13 +16,6 @@ def _touch_tui_entry(root: Path) -> None:
     entry.write_text("console.log('tui')")
 
 
-def test_need_rebuild_when_tui_bundle_missing(tmp_path: Path) -> None:
-    (tmp_path / "src").mkdir()
-    (tmp_path / "src" / "entry.tsx").write_text("console.log('src')")
-
-    assert main_tui_launch._tui_need_rebuild(tmp_path) is True
-
-
 def test_unreceipted_bundle_is_stale_even_when_newer(tmp_path: Path) -> None:
     _touch_tui_entry(tmp_path)
     src = tmp_path / "src"

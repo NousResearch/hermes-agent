@@ -61,7 +61,7 @@ def test_a_pre_runtime_target_is_refused_before_the_move_with_the_snapshot_that_
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [])
     monkeypatch.setattr(update_cmd._commit, "preflight_refusal", lambda *a, **k: None)
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
     _ledgered_store(home)
@@ -83,7 +83,7 @@ def test_a_pre_runtime_target_is_refused_before_the_move_with_the_snapshot_that_
 
 
 def test_forward_updates_and_stores_without_ledger_rows_are_never_refused(repo, tmp_path, monkeypatch):
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [])
     old = _git(repo, "rev-parse", "old-release")
     plain = tmp_path / "plain"
     plain.mkdir()
@@ -108,7 +108,7 @@ def test_check_holds_a_release_that_update_would_refuse(repo, tmp_path, monkeypa
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [])
     release = _git(repo, "rev-parse", "old-release")
     if divergent:
         _git(repo, "checkout", "-q", "-b", "release-line", "old-release")
@@ -163,7 +163,7 @@ def test_a_runtime_target_whose_state_modules_moved_into_the_package_is_not_refu
 def test_a_target_whose_ledger_is_only_in_the_backend_schema_is_not_refused(repo, tmp_path, monkeypatch):
     """A checkout whose state-store modules no longer carry the ledger DDL (a stand-in ``hermes_state.py``
     without it) defines the runtime in ``persistence/sqlite/_schema_ddl.py``; the update moves to it."""
-    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h: [])
+    monkeypatch.setattr("hermes_cli.backup._sibling_profile_homes", lambda h, *, strict=False: [])
     _git(repo, "checkout", "-q", "-b", "backend-schema")
     _git(repo, "rm", "-q", "hermes_state_common.py")
     (repo / "hermes_state.py").write_text("from persistence_assembly import open_persistence\n")

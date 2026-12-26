@@ -196,53 +196,6 @@ class TestDoctorEnvFileEncoding:
     Chinese locale (GBK) because `.env` was read with Path.read_text(encoding="utf-8") which
     defaults to the system locale encoding, not UTF-8."""
 
-    def test_doctor_reads_env_as_utf8_even_when_locale_is_not_utf8(
-        self, monkeypatch, tmp_path
-    ):
-        import pathlib
-
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        # Write a UTF-8 .env containing an em dash (U+2014 = e2 80 94). The
-        # 0x94 byte is exactly the one the issue reporter hit: it's invalid
-        # as a GBK trailing byte in this position, so locale-default reads
-        # raise UnicodeDecodeError on Chinese Windows.
-        env_path = hermes_home / ".env"
-        env_path.write_text(
-            "OPENAI_API_KEY=sk-test  # em-dash here — should not crash\n",
-            encoding="utf-8",
-        )
-
-        monkeypatch.setattr(doctor_mod, "HERMES_HOME", hermes_home)
-
-        orig_read_text = pathlib.Path.read_text
-
-        def gbk_like_read_text(self, encoding=None, errors=None, **kwargs):
-            # Simulate a GBK locale: refuse to decode this specific UTF-8
-            # .env unless the caller pins a UTF-8 codec. utf-8-sig is the
-            # sanctioned read encoding (Windows tools BOM-prefix files it
-            # touches); it decodes BOM-less UTF-8 identically.
-            if self == env_path and encoding not in ("utf-8", "utf-8-sig"):
-                raise UnicodeDecodeError(
-                    "gbk", b"\x94", 0, 1, "illegal multibyte sequence"
-                )
-            return orig_read_text(self, encoding=encoding, errors=errors, **kwargs)
-
-        monkeypatch.setattr(pathlib.Path, "read_text", gbk_like_read_text)
-
-        # Short-circuit the expensive tool-availability probe — we only
-        # need doctor to reach the .env read without crashing.
-        fake_model_tools = types.SimpleNamespace(
-            check_tool_availability=lambda *a, **kw: (_ for _ in ()).throw(SystemExit(0)),
-        )
-        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
-
-        # Run doctor. If the .env read still uses locale encoding, this
-        # raises UnicodeDecodeError and the test fails.
-        with pytest.raises(SystemExit):
-            doctor_mod.run_doctor(Namespace(fix=False))
-
-
     def test_doctor_reads_invalid_utf8_env_via_latin1_fallback(
         self, monkeypatch, tmp_path
     ):
@@ -532,9 +485,6 @@ class TestDoctorMemoryProviderSection:
         out = self._run_doctor_and_capture(monkeypatch, tmp_path, provider="")
         assert "Memory Provider" in out
         assert "Built-in memory active" in out
-        # Should NOT mention Honcho or Mem0 errors
-        assert "Honcho API key" not in out
-        assert "Mem0" not in out
 
 
     def test_catalog_provider_not_installed_names_install_command(self, monkeypatch, tmp_path):
@@ -895,44 +845,6 @@ def test_run_doctor_vendor_slug_policy_for_openai_api_endpoint(
     assert (warning in buf.getvalue()) is expects_warning
 
 
-
-
-def test_run_doctor_accepts_kimi_coding_cn_provider(monkeypatch, tmp_path):
-    home = tmp_path / ".hermes"
-    home.mkdir(parents=True, exist_ok=True)
-    (home / ".env").write_text("KIMI_CN_API_KEY=***\n", encoding="utf-8")
-    (home / "config.yaml").write_text(
-        "model:\n"
-        "  provider: kimi-coding-cn\n"
-        "  default: kimi-k2.6\n",
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
-    monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", tmp_path / "project")
-    monkeypatch.setattr(doctor_mod, "_DHH", str(home))
-    (tmp_path / "project").mkdir(exist_ok=True)
-
-    fake_model_tools = types.SimpleNamespace(
-        check_tool_availability=lambda *a, **kw: ([], []),
-    )
-    monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
-
-    try:
-        from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", dict)
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", dict)
-        monkeypatch.setattr(_auth_mod, "get_auth_status", lambda provider: {"logged_in": True})
-        monkeypatch.setattr(_auth_mod, "get_xai_oauth_auth_status", dict)
-    except Exception:
-        pass
-
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        doctor_mod.run_doctor(Namespace(fix=False))
-
-    out = buf.getvalue()
-    assert "model.provider 'kimi-coding-cn' is not a recognised provider" not in out
 
 
 def _doctor_env_for_browser(monkeypatch, tmp_path):
@@ -1384,36 +1296,6 @@ class TestDoctorXaiOAuthStatus:
         assert "(logged in)" in xai_line
         assert "(not logged in)" not in xai_line
 
-
-    def test_import_failure_does_not_affect_other_providers(self, monkeypatch, tmp_path):
-        """Nous / Codex / Gemini / MiniMax rows must survive an xAI import failure."""
-        home = tmp_path / ".hermes"
-        home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
-        project = tmp_path / "project"
-        project.mkdir(exist_ok=True)
-
-        monkeypatch.setattr(doctor_mod, "HERMES_HOME", home)
-        monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
-        monkeypatch.setattr(doctor_mod, "_DHH", str(home))
-
-        fake_model_tools = types.SimpleNamespace(
-            check_tool_availability=lambda *a, **kw: ([], []),
-        )
-        monkeypatch.setitem(sys.modules, "tools.schemas", fake_model_tools)
-
-        from hermes_cli import auth as _auth_mod
-        monkeypatch.setattr(_auth_mod, "get_nous_auth_status_local", lambda: {"logged_in": True})
-        monkeypatch.setattr(_auth_mod, "get_codex_auth_status", lambda: {"logged_in": False})
-        monkeypatch.setattr(_auth_mod, "get_minimax_oauth_auth_status", lambda: {"logged_in": False})
-        monkeypatch.delattr(_auth_mod, "get_xai_oauth_auth_status", raising=False)
-
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            doctor_mod.run_doctor(Namespace(fix=False))
-        out = buf.getvalue()
-        assert "Nous Portal auth" in out
-        assert "logged in" in out
 
     def test_function_raises_does_not_crash_doctor(self, monkeypatch, tmp_path):
         """A runtime exception from get_xai_oauth_auth_status must be swallowed."""

@@ -209,6 +209,8 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+    #: *content* carries the file's own line endings: write it as is, with no newline translation.
+    exact: bool = False
 
 
 class ReportExportBody(BaseModel):
@@ -581,11 +583,13 @@ class SkillToggle(BaseModel):
     name: str
     enabled: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillLock(BaseModel):
     name: str
     locked: bool
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class SkillCreate(BaseModel):
     name: str
@@ -597,6 +601,7 @@ class SkillContentUpdate(BaseModel):
     name: str
     content: str
     profile: Optional[str] = None
+    path: Optional[str] = None
 
 class ToolsetToggle(BaseModel):
     enabled: bool

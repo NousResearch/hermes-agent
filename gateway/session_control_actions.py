@@ -24,14 +24,25 @@ _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 
 _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
 
 
+def _created_at_ok(args):
+    """``expected_created_at`` (the goal round a dialog was opened against) is optional and numeric."""
+    value = args.get('expected_created_at', 0)
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _validate(action, args):
     if action == 'goal.edit':
-        if (not isinstance(args, dict) or set(args) != {'text', 'expected_title'}
+        if (not isinstance(args, dict) or not {'text', 'expected_title'} <= set(args)
+                or set(args) - {'text', 'expected_title', 'expected_created_at'} or not _created_at_ok(args)
                 or not isinstance(args['expected_title'], str)
                 or not isinstance(args['text'], str) or not args['text'].strip()):
             raise AuthorityRefusal('invalid_params')
         return
-    if not isinstance(args, dict) or set(args) - {'text', 'index'}:
+    if not isinstance(args, dict) or set(args) - {'text', 'index', 'expected_title', 'expected_created_at'}:
+        raise AuthorityRefusal('invalid_params')
+    guards = {'expected_title', 'expected_created_at'} & set(args)
+    if guards and (action != 'subgoal.add' or not isinstance(args.get('expected_title', ''), str)
+                   or not _created_at_ok(args)):
         raise AuthorityRefusal('invalid_params')
     if action == 'subgoal.remove' and (type(args.get('index')) is not int or args['index'] < 1):
         raise AuthorityRefusal('invalid_params')
@@ -97,7 +108,8 @@ async def _goal_mutation(connection, ref, params, action, args):
                 mgr.edit(**args)
                 return {'type': 'exec'}
             if action == 'subgoal.add':
-                added = mgr.add_subgoal(args['text'].strip())
+                added = mgr.add_subgoal(args['text'].strip(), expected_title=args.get('expected_title'),
+                                        expected_created_at=args.get('expected_created_at'))
                 output = t('gateway.subgoal.added', index=len(mgr.state.subgoals), text=added)
             elif action == 'subgoal.remove':
                 removed = mgr.remove_subgoal(args['index'])

@@ -10,6 +10,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   noteChangeNoticeConnectionReady,
@@ -26,6 +27,7 @@ import {
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
+import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -50,13 +52,18 @@ function onGatewayReady(
   connectionId: null | string
 ): void {
   const activeConn = fromActiveConnection(event)
-  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const activeProfile = $focusedWindowProfile.get()
   const launchProfile = ready?.skin_profile?.trim()
     ? normalizeProfileKey(ready.skin_profile)
     : event.profile?.trim()
       ? normalizeProfileKey(event.profile)
       : null
-  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+  const launchIsActive = launchProfile ? launchProfile === activeProfile : activeSource
+
+  if (activeSource || connectionId) {
+    const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
+    void hydrateProviderAuthHealth(hydrateProfile, connectionId)
+  }
 
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.
@@ -164,15 +171,23 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
-      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      const matchesActive = wireProfile === $focusedWindowProfile.get()
       ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
     } else if (event.connectionId?.trim()) {
       // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
       ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
-    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })
+    // Older senders only identify the socket's profile, which may not be the focused agent.
+    const profile = normalizeProfileKey(event.profile ?? $activeGatewayProfile.get())
+    const background = profile !== $focusedWindowProfile.get()
+    ingestBackendSkin(skin, { apply: !background, profile, background, connectionId })
   }
+}
+
+const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
+  'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
 }
 
 /** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
@@ -213,6 +228,14 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
+  const onDirect = DIRECT_LIFECYCLE_EVENTS[event.type]
+
+  if (onDirect) {
+    onDirect(ctx)
+
+    return true
+  }
+
   if (event.type === 'setup.ready') {
     // The boot bootstrap (hermes_cli/free_tier_bootstrap.py) resolved the
     // free-tier identity and the inference route, and broadcast once. The
@@ -223,12 +246,6 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     if (fromActiveSource()) {
       notifySetupReady()
     }
-
-    return true
-  }
-
-  if (event.type === 'skin.changed') {
-    onSkinChanged(event, payload, fromActiveSource)
 
     return true
   }

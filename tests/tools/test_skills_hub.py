@@ -1919,9 +1919,8 @@ class TestParallelSearchSourcesTimeout:
 
 class TestIndexMissFallback:
     """An available hermes-index stands in for the external registries; when it
-    has no match for a query the registries it displaced must still be asked
-    (#112503: a skill live on skills.sh but not yet in the index returned zero
-    results on every surface)."""
+    has no match for a query the searched registries it displaced must still be
+    asked (#112503). skills.sh and ClawHub are never searched, so never asked."""
 
     def _meta(self, sid: str) -> SkillMeta:
         return SkillMeta(name="humanizar", description="x", source=sid,
@@ -1930,66 +1929,66 @@ class TestIndexMissFallback:
     def _sources(self, index_results):
         index = _FakeSource("hermes-index", results=index_results)
         index.is_available = True
-        skills_sh = _FakeSource("skills-sh", results=[self._meta("skills-sh")])
+        lobehub = _FakeSource("lobehub", results=[self._meta("lobehub")])
         github = _FakeSource("github", results=[self._meta("github")])
-        return index, skills_sh, github
+        return index, lobehub, github
 
     def test_index_miss_consults_displaced_registries_but_not_github(self):
-        index, skills_sh, github = self._sources([])
+        index, lobehub, github = self._sources([])
 
         results, source_counts, timed_out = parallel_search_sources(
-            [index, skills_sh, github], query="humanizar", overall_timeout=5.0)
+            [index, lobehub, github], query="humanizar", overall_timeout=5.0)
 
-        assert [r.identifier for r in results] == ["skills-sh/humanizar"]
-        assert source_counts == {"hermes-index": 0, "skills-sh": 1}
+        assert [r.identifier for r in results] == ["lobehub/humanizar"]
+        assert source_counts == {"hermes-index": 0, "lobehub": 1}
         assert timed_out == []
         assert github.calls == 0  # one miss must not spend the unauthenticated GitHub budget
 
         # A browse (empty query) with an empty index is not a miss: no fan-out.
-        index, skills_sh, github = self._sources([])
-        results, _, _ = parallel_search_sources([index, skills_sh, github], query="", overall_timeout=5.0)
-        assert results == [] and skills_sh.calls == 0
+        index, lobehub, github = self._sources([])
+        results, _, _ = parallel_search_sources([index, lobehub, github], query="", overall_timeout=5.0)
+        assert results == [] and lobehub.calls == 0
 
     def test_index_hit_leaves_registries_untouched(self):
-        index, skills_sh, github = self._sources([self._meta("hermes-index")])
+        index, lobehub, github = self._sources([self._meta("hermes-index")])
 
         results, source_counts, _ = parallel_search_sources(
-            [index, skills_sh, github], query="humanizar", overall_timeout=5.0)
+            [index, lobehub, github], query="humanizar", overall_timeout=5.0)
 
         assert [r.identifier for r in results] == ["hermes-index/humanizar"]
         assert source_counts == {"hermes-index": 1}
-        assert skills_sh.calls == 0 and github.calls == 0
+        assert lobehub.calls == 0 and github.calls == 0
 
     def test_provider_filter_miss_skips_registries_without_provider_data(self):
         # `--source nvidia` selects like "all"; the fallback registries carry no
         # extra.provider so re-asking them is guaranteed-empty and only burns budget.
-        index, skills_sh, github = self._sources([])
-        clawhub = _FakeSource("clawhub", sleep=5)
+        index, lobehub, github = self._sources([])
+        well_known = _FakeSource("well-known", sleep=5)
 
         started = time.monotonic()
         results, source_counts, timed_out = parallel_search_sources(
-            [index, skills_sh, clawhub, github], query="foo", source_filter="nvidia", overall_timeout=5.0)
+            [index, lobehub, well_known, github], query="foo", source_filter="nvidia", overall_timeout=5.0)
 
         assert time.monotonic() - started < 1.0
         assert results == [] and timed_out == []
         assert source_counts == {"hermes-index": 0}
-        assert skills_sh.calls == 0 and clawhub.calls == 0
+        assert lobehub.calls == 0 and well_known.calls == 0
 
     def test_fallback_pass_has_its_own_short_budget(self, monkeypatch):
-        # A slow registry (ClawHub takes minutes) must not stall a miss for the
+        # A slow registry must not stall a miss for the
         # callers' full 30 s overall_timeout when the index answered instantly.
         monkeypatch.setattr("tools.skills_hub_search._INDEX_MISS_FALLBACK_BUDGET", 0.3, raising=False)
-        index, skills_sh, github = self._sources([])
-        clawhub = _FakeSource("clawhub", sleep=5)
+        index, lobehub, github = self._sources([])
+        well_known = _FakeSource("well-known", sleep=5)
 
         started = time.monotonic()
         results, source_counts, timed_out = parallel_search_sources(
-            [index, skills_sh, clawhub, github], query="humanizar", overall_timeout=30.0)
+            [index, lobehub, well_known, github], query="humanizar", overall_timeout=30.0)
 
         assert time.monotonic() - started < 2.0
-        assert [r.identifier for r in results] == ["skills-sh/humanizar"]
-        assert source_counts == {"hermes-index": 0, "skills-sh": 1}
-        assert timed_out == ["clawhub"]
+        assert [r.identifier for r in results] == ["lobehub/humanizar"]
+        assert source_counts == {"hermes-index": 0, "lobehub": 1}
+        assert timed_out == ["well-known"]
 
 # ---------------------------------------------------------------------------
 # Referenced-path extraction & missing support files (regression: a prose

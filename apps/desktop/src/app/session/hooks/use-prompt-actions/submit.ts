@@ -8,6 +8,7 @@ import { sentAttachmentRefs } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import {
   isVoicePlaybackActive,
   markVoicePlaybackInterrupted,
@@ -51,6 +52,7 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -523,7 +525,30 @@ function submissionRoute(
     }
   }
 
-  return { showAcceptedInterrupt, delivery, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
+  return { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked: !serverQueue && !options?.fromQueue && busy }
+}
+
+/** The gateway already told us this profile has no usable provider (a credential warning arrived with
+ *  the session's runtime info, deferred instead of popping onboarding on the mere profile switch). The
+ *  user is now actually trying to chat: THIS is the moment to open onboarding, before a send the gateway
+ *  said will fail. The draft stays in the composer; once a provider is configured they just hit Enter. */
+function opensDeferredOnboarding(options: SubmitTextOptions | undefined): boolean {
+  const deferredCredentialWarning = options?.fromQueue ? null : consumePendingCredentialWarning()
+
+  if (!deferredCredentialWarning) {
+    return false
+  }
+
+  requestDesktopOnboarding(deferredCredentialWarning)
+
+  return true
+}
+
+/** Only a new send is checked: a retry of a retained submission replays what was already prepared. */
+function exceedsImageLimit(
+  retained: PreparedSubmission | undefined, attachments: ComposerAttachment[], serverQueue: boolean
+): boolean {
+  return !retained && warnIfTooManyPromptImages(attachments, serverQueue)
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -669,7 +694,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // not the foreground flag: an explicit target (tile, queue drain) is
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
-      const { showAcceptedInterrupt, delivery, queueAdmission, blocked } = submissionRoute(
+      const { showAcceptedInterrupt, delivery, queueAdmission, serverQueue, blocked } = submissionRoute(
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
@@ -683,21 +708,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         stopVoicePlayback()
       }
 
-      // The gateway already told us this profile has no usable provider (a
-      // credential warning arrived with the session's runtime info, deferred
-      // instead of popping onboarding on the mere profile switch). The user
-      // is now actually trying to chat — THIS is the moment to open
-      // onboarding, before a send the gateway said will fail. The draft
-      // stays in the composer; once a provider is configured they just hit
-      // Enter again.
-      if (!options?.fromQueue) {
-        const deferredCredentialWarning = consumePendingCredentialWarning()
-
-        if (deferredCredentialWarning) {
-          requestDesktopOnboarding(deferredCredentialWarning)
-
-          return false
-        }
+      if (opensDeferredOnboarding(options)) {
+        return false
       }
 
       // Barged mid-speech (here or via the voice loop's VAD)? Flag the submit
@@ -853,6 +865,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
+      if (exceedsImageLimit(retained, attachments, serverQueue)) {
+        return false
+      }
+
       let destination = retained
         ? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway, retained)
         : captured
@@ -937,6 +953,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
         attachmentRefs,
+        submissionId,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
         ...(options?.voiceAside && { voiceAside: true as const }),
         // The quote header paints immediately; the stored row carries the same metadata.
@@ -958,8 +975,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
-      const seedOptimistic = (sid: string) => {
+      const seedOptimistic = (sid: string | null, initial = false) => {
+        // Once at the user's send, including server queue admission. A pane
+        // awaiting resume registers its surface id instead of a live runtime.
+        const scrollId = options?.composerScrollSurface ?? sid
+        if (initial && scrollId && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
+          requestScrollToBottom(scrollId, 'submit')
+        }
+
         if (queueAdmission) {
+          return
+        }
+
+        if (!sid) {
+          if (targetIsCurrentView()) {
+            scope.setMessages(current => [...current, buildUserMessage()])
+            setTurnStartedAt(enteredAt)
+          }
           return
         }
 
@@ -1073,12 +1105,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      if (sessionId) {
-        seedOptimistic(sessionId)
-      } else if (!queueAdmission && targetIsCurrentView()) {
-        scope.setMessages(current => [...current, buildUserMessage()])
-        setTurnStartedAt(enteredAt)
-      }
+      seedOptimistic(sessionId, true)
 
       // The URL still names a durable conversation, but a profile
       // swap/reconnect left its volatile session binding incomplete or

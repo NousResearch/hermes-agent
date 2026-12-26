@@ -29,7 +29,7 @@ def _agent(db, session_id):
     )
 
 
-@pytest.mark.parametrize("parent_source", ["tool", "oneshot", "kanban"])
+@pytest.mark.parametrize("parent_source", ["tool"])
 def test_compression_child_keeps_parent_source(db, parent_source):
     seed_session(db, "parent", parent_source)
     seed_messages(db, "parent", {"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"})

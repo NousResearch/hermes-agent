@@ -35,7 +35,7 @@ import pytest
 
 from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import TurnLeaseLost
-from session_rules.tool_result_order import order_tool_results_by_call
+from session_rules.tool_result_order import hoist_displaced_tool_results, order_tool_results_by_call
 from session_rules.turns import _DB_PERSISTED_MARKER, repair_message_sequence
 from tools.connectors.dispatch_facts import record_untrusted
 from tools.results import extract_persisted_path, maybe_persist_tool_result
@@ -271,7 +271,7 @@ def test_a_guardrail_rewrite_the_store_refuses_leaves_the_live_row_as_stored(tmp
 
 def test_a_rebuilt_row_whose_spill_fails_leaves_the_stored_rows_spill_file_whole(tmp_path, monkeypatch):
     # B's oversized result is spilled, stored ahead of A, then noted by the guardrail once A lands. The
-    # rebuild's spill write fails after truncating its file, and the store refuses the rewrite: the file
+    # rebuild's spill write fails after opening its file, and the store refuses the rewrite: the file
     # B's stored preview points at must still hold B's result.
     calls = _calls("A", "B")
     agent, db, messages = _seeded(tmp_path, "spill-kept", calls)
@@ -283,9 +283,9 @@ def test_a_rebuilt_row_whose_spill_fails_leaves_the_stored_rows_spill_file_whole
     def refuse(session_id, *_args, **_kwargs):
         raise TurnLeaseLost(session_id)
 
-    def failing_open(path, mode="r", *args, **kwargs):  # ENOSPC after the truncate, on every later B write
+    def failing_open(path, mode="r", *args, **kwargs):  # ENOSPC after open, on every later B write
         handle = open(path, mode, *args, **kwargs)
-        if mode == "wb" and Path(path).name.startswith("call_B"):
+        if mode in ("wb", "xb") and Path(path).name.startswith("call_B"):
             b_writes.append(Path(path).name)
             if len(b_writes) > 1:
                 handle.close()
@@ -649,3 +649,65 @@ def test_replay_pass_never_moves_results_across_a_user_row():
     stored = [_assistant("a", "b"), _tool("b"), {"role": "user", "content": "steer"}, _tool("a")]
     ordered, repairs = order_tool_results_by_call(stored)
     assert repairs == 0 and ordered is stored
+
+
+# ── results displaced by an out-of-band row (cron/webhook delivery during a blocking call) ──
+
+_NOTICE = {"role": "user", "content": "[Cron delivery: daily checkpoint]"}
+
+
+def _request(messages, *, store_read):
+    """The rows the model gets: history repair, then the pre-call sanitizer, as every request runs them."""
+    from agent.agent_runtime_helpers import sanitize_api_messages
+
+    history = [dict(m) for m in messages]
+    repair_message_sequence(None, history, store_read=store_read)
+    return sanitize_api_messages([dict(m) for m in history])
+
+
+@pytest.mark.parametrize("store_read", [False, True])
+@pytest.mark.parametrize("durable", [False, True])
+def test_a_displaced_clarify_answer_reaches_the_model(store_read, durable):
+    from session_rules.turns import _DB_PERSISTED_MARKER
+
+    call = _assistant("c1")
+    call["tool_calls"][0]["function"]["name"] = "clarify"
+    stored = [{"role": "user", "content": "pick one"}, call, _NOTICE, _tool("c1", '{"user_response": "1"}')]
+    if durable:
+        stored = [{**m, _DB_PERSISTED_MARKER: True} for m in stored]
+    out = _request(stored, store_read=store_read)
+    assert [(m["role"], m.get("tool_call_id")) for m in out] == [
+        ("user", None), ("assistant", None), ("tool", "c1"), ("user", None)]
+    assert out[2]["content"] == '{"user_response": "1"}' and out[3]["content"] == _NOTICE["content"]
+
+
+@pytest.mark.parametrize("rows", [
+    [_NOTICE, _tool("b"), _tool("a")],
+    [_tool("b"), _NOTICE, _tool("a")],
+    [_NOTICE, _tool("b"), {"role": "user", "content": "[Webhook]"}, _tool("a")],
+])
+@pytest.mark.parametrize("store_read", [False, True])
+def test_displaced_parallel_results_come_back_in_call_order(rows, store_read):
+    out = _request([{"role": "user", "content": "go"}, _assistant("a", "b"), *rows], store_read=store_read)
+    assert [m.get("tool_call_id") for m in out] == [None, None, "a", "b", None]
+    assert all(m["content"] == "r" for m in out if m["role"] == "tool")
+
+
+@pytest.mark.parametrize("rows", [
+    [_tool("a"), _NOTICE],                                                     # nothing displaced
+    [_tool("a"), _NOTICE, _tool("a", "again")],                                # the call is already answered
+    [_NOTICE, {"role": "assistant", "content": "moving on"}, _tool("a")],      # past the next assistant turn
+    [_NOTICE, _tool("zzz")],                                                   # answers no call of the turn
+])
+def test_hoist_leaves_other_shapes_as_stored(rows):
+    stored = [_assistant("a"), *rows]
+    hoisted, repairs = hoist_displaced_tool_results(stored)
+    assert repairs == 0 and hoisted is stored
+
+
+def test_hoist_never_pairs_a_reused_id_with_an_earlier_turn():
+    """Some providers restart ids every turn: each result goes to the nearest call before it."""
+    stored = [_assistant("a"), _NOTICE, _tool("a", "first"), _assistant("a"), _NOTICE, _tool("a", "second")]
+    hoisted, repairs = hoist_displaced_tool_results(stored)
+    assert repairs == 2
+    assert [m["content"] for m in hoisted] == ["", "first", _NOTICE["content"], "", "second", _NOTICE["content"]]

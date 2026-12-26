@@ -1090,6 +1090,7 @@ def build_cache_parity_fork(
     if not _routed and write_origin == "background_review":
         _warn_ignored_reasoning_effort(agent, task_cfg)
     # Read once: the effort and the route verdicts that decide its wire form must come from one capture.
+    from agent.native_video import inherit_videos
     from agent.voice_turn_route import review_reasoning
     voice = None if _routed else review_reasoning(agent)
     review_agent: Any = AIAgent(**_fork_init_kwargs(agent, _rt, _routed, max_iterations, task_cfg, voice))
@@ -1142,6 +1143,7 @@ def build_cache_parity_fork(
         # the fork does not rebuild the tier and place a breakpoint the parent never sent.
         review_agent._static_rebuild_failed_for = getattr(agent, "_static_rebuild_failed_for", None)
         review_agent.session_start = agent.session_start
+        inherit_videos(review_agent, agent)
         # Cache-scope parity (#109964): the fork shares the parent's physical session_id and
         # byte-identical prefix, but is _persist_disabled (declared scope fails closed) and
         # _session_db=None (lineage walk skipped) — so BOTH cache-identity resolvers keyed it

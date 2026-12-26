@@ -35,6 +35,7 @@ class ReadResult:
     not_found: bool = False
     similar_files: list[str] = field(default_factory=list)
     _snapshot: Optional[tuple] = None
+    _tail_offset: Optional[int] = None  # set only for a completed native tail, never a fallback
     # sha256 of the exact on-disk bytes ``read_file_raw`` decoded (BOM included).
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
@@ -563,6 +564,59 @@ def directory_listing(path: str, *, structured: bool, max_chars: int | None = No
     if structured:
         result["entries"] = shown
     return result
+
+
+def skip_dense_prefix(chunk: bytes, remaining: int) -> int:
+    """Return the line count only when this entire chunk precedes the requested page."""
+    if remaining <= 0 or chunk.count(b"\n", 0, 4096) < 8:
+        return 0
+    count = chunk.count(b"\n")
+    return count if count < remaining else 0
+
+
+def page_chunks(fh, size: int, tail: int | None, sample: bytes):
+    """Yield (prefix, bytes); never cross the tail start or read past the captured tail size."""
+    # A short sample followed by an append is valid: compare only the bytes we observed.
+    prefix = tail_start_byte(fh, size, tail) if tail is not None else 0
+    fh.seek(0)
+    while tail is None or size > 0:
+        want = 1 << 20 if tail is None else min(1 << 20, prefix or size)
+        chunk = fh.read(want)
+        if not chunk:
+            if tail is not None:
+                raise EOFError("file truncated during tail read")
+            break
+        if tail is not None and sample:
+            if not chunk.startswith(sample[:len(chunk)]):
+                raise EOFError("file prefix replaced during tail read")
+            sample = sample[len(chunk):]
+        yield bool(prefix), chunk
+        size -= len(chunk)
+        if prefix:
+            prefix -= len(chunk)
+            if not prefix and not chunk.endswith(b"\n"):
+                raise EOFError("tail boundary moved during read")
+
+
+def tail_start_byte(fh, size: int, lines: int) -> int:
+    """Byte where the last ``lines`` lines of the first ``size`` bytes of ``fh`` begin, scanning backwards."""
+    pos, left = size, lines
+    while pos:
+        step = min(1 << 20, pos)
+        pos -= step
+        fh.seek(pos)
+        block = fh.read(step)
+        end = len(block)
+        if pos + step == size and block.endswith(b"\n"):
+            end -= 1  # terminates the last line, does not precede it
+        found = block.count(b"\n", 0, end)
+        if found < left:
+            left -= found
+            continue
+        for _ in range(left):
+            end = block.rfind(b"\n", 0, end)
+        return pos + end + 1
+    return 0
 
 
 def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:

@@ -6,12 +6,17 @@ import type { HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { $widthClass } from '../redesign/breakpoints'
+import { $openSheet, $shellSheet } from '../shell/shell-sheet'
+
 import { OverlayView } from './overlay-view'
 
 afterEach(() => {
   cleanup()
   $connection.set(null)
   $shellChoice.set(null)
+  $shellSheet.set(null)
+  $widthClass.set('wide')
 })
 
 const withNativeControls = (nativeOverlayWidth: number) =>
@@ -65,10 +70,10 @@ it('dismisses a nested dialog before the page and restores its trigger focus', a
   trigger.focus()
   fireEvent.click(trigger)
   expect(screen.getByRole('dialog')).toBeTruthy()
-  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  fireEvent.keyDown(globalThis.document.activeElement!, { key: 'Escape' })
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(close).not.toHaveBeenCalled()
-  await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+  await vi.waitFor(() => expect(globalThis.document.activeElement).toBe(trigger))
   fireEvent.keyDown(trigger, { key: 'Escape' })
   expect(close).toHaveBeenCalledOnce()
 })
@@ -78,16 +83,16 @@ it('moves keyboard focus into the page on mount and hands it back on close (rede
   // Stand in for the background the page covers: the chat composer and the live global-nav rail.
   const background = render(<button>Background</button>).getByRole('button')
   background.focus()
-  expect(document.activeElement).toBe(background)
+  expect(globalThis.document.activeElement).toBe(background)
 
   const { container, unmount } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
   const surface = container.querySelector('[data-overlay-surface]')!
 
-  expect(document.activeElement).toBe(surface)
+  expect(globalThis.document.activeElement).toBe(surface)
   expect(surface.getAttribute('tabindex')).toBe('-1')
 
   unmount()
-  expect(document.activeElement).toBe(background)
+  expect(globalThis.document.activeElement).toBe(background)
 })
 
 it('leaves focus on a control that autofocused itself inside the page (redesign)', () => {
@@ -98,7 +103,7 @@ it('leaves focus on a control that autofocused itself inside the page (redesign)
     </OverlayView>
   )
 
-  expect(document.activeElement).toBe(screen.getByLabelText('Search'))
+  expect(globalThis.document.activeElement).toBe(screen.getByLabelText('Search'))
 })
 
 it('never moves focus in the classic card', () => {
@@ -109,7 +114,7 @@ it('never moves focus in the classic card', () => {
   const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
   const surface = container.querySelector('[data-overlay-surface]')!
 
-  expect(document.activeElement).toBe(background)
+  expect(globalThis.document.activeElement).toBe(background)
   expect(surface.getAttribute('tabindex')).toBeNull()
 })
 
@@ -177,4 +182,44 @@ it('marks the classic titlebar as drag chrome and carves its floating badge out'
   expect(band).not.toBeNull()
   expect(badge.className).toContain('[-webkit-app-region:no-drag]')
   expect(band!.contains(badge)).toBe(false)
+})
+
+
+it('opens a compact page with one navigation row before its content, Back kept separate (HADESK-999)', () => {
+  $shellChoice.set(true)
+  $widthClass.set('compact')
+  const back = vi.fn()
+  const close = vi.fn()
+  const { container } = render(
+    <OverlayView onBack={back} onClose={close}>
+      <h1>Machines</h1>
+    </OverlayView>
+  )
+  const row = container.querySelector<HTMLElement>('[data-slot="overlay-chrome-compact"]')!
+  const toggles = row.querySelectorAll<HTMLButtonElement>('[data-slot="compact-nav-toggle"]')
+
+  expect(row).not.toBeNull()
+  expect(toggles).toHaveLength(1)
+  expect(toggles[0].getAttribute('aria-expanded')).toBe('false')
+  expect(toggles[0].getAttribute('aria-label')).toBe('Show sidebar')
+
+  // Back sits beside the menu but is its own control: it navigates and never opens nav.
+  const backButton = row.querySelector<HTMLButtonElement>('[data-slot="overlay-back"]')!
+  fireEvent.click(backButton)
+  expect(back).toHaveBeenCalledOnce()
+  expect($shellSheet.get()).toBeNull()
+
+  fireEvent.click(toggles[0])
+  expect($openSheet.get()).toBe('nav')
+  expect(toggles[0].getAttribute('aria-expanded')).toBe('true')
+  expect(close).not.toHaveBeenCalled()
+})
+
+it('draws no compact navigation row at medium and wide widths', () => {
+  $shellChoice.set(true)
+  $widthClass.set('medium')
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+
+  expect(container.querySelector('[data-slot="overlay-chrome-compact"]')).toBeNull()
+  expect(container.querySelector('[data-slot="compact-nav-toggle"]')).toBeNull()
 })

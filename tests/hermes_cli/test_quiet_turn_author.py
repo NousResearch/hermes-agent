@@ -211,8 +211,6 @@ def test_finalize_linger_skipped_after_quiet_notify_loop(monkeypatch):
                         lambda *a, **k: waited.append(1) or {"waited": [], "completed": [], "timed_out": []})
 
     cli = SimpleNamespace(_quiet_notify_linger_done=True)
-    cli._wait_for_oneshot_background_completions(cli) if hasattr(cli, "_wait_for_oneshot_background_completions") else None
-    # The real entrypoint is the module function; call it through the CLI module.
     import cli as cli_mod
 
     cli_mod._wait_for_oneshot_background_completions(cli)

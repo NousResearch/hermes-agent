@@ -74,7 +74,8 @@ export function useFreePlanLimitOwner({ messages, busy, isHistorical, sessionId,
   const profile = owner?.profile
   const target = owner?.targetProfile ?? profile
 
-  const key = owner && promptId
+  // Skip recovery binding when tools may have run so a plan refresh cannot offer or trigger blind prompt reload.
+  const key = owner && promptId && surface?.toolsMayHaveRun !== true
     ? JSON.stringify([connection, profile, target, sessionId, storedId, promptId, messageId, surface?.orgId, surface?.resetsAt])
     : null
 

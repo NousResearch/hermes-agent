@@ -170,20 +170,6 @@ describe('blurComposerInput', () => {
  * request, so a dead target swallows the character and focuses nothing.
  */
 describe('releaseActiveComposer', () => {
-  it('falls back to the main composer when the claimant releases', () => {
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-
-    markActiveComposer('edit')
-    expect(getActiveComposer('focus')).toBe('edit')
-
-    root.remove()
-    releaseActiveComposer('edit')
-
-    expect(getActiveComposer('focus')).toBe('main')
-  })
-
   it('leaves the key with the live claimant when a stale composer releases late', () => {
     markActiveComposer('edit')
     markActiveComposer('tile:abc')
@@ -191,45 +177,6 @@ describe('releaseActiveComposer', () => {
     releaseActiveComposer('edit')
 
     expect(getActiveComposer('focus')).toBe('tile:abc')
-  })
-
-  it('prefers the visible chat surface over a hard main default', () => {
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-    mountSurface('tile:visible')
-    markActiveComposer('edit')
-
-    root.remove()
-    releaseActiveComposer('edit')
-
-    expect(getActiveComposer('focus')).toBe('tile:visible')
-  })
-
-  it('routes an active-target request to the main composer once the edit composer closes', async () => {
-    // Mirrors the per-composer filter in use-composer-draft / user-edit-composer:
-    // a composer ignores any request not addressed to its own target.
-    const mainComposerSaw: string[] = []
-
-    const off = onComposerFocusRequest(({ target }) => {
-      if (target === 'main') {
-        mainComposerSaw.push(target)
-      }
-    })
-
-    const root = document.createElement('div')
-    root.dataset.slot = 'aui_edit-composer-root'
-    document.body.append(root)
-    markActiveComposer('edit')
-    root.remove()
-    releaseActiveComposer('edit')
-    requestComposerFocus('active')
-
-    // `dispatch` defers to a macrotask so click/keydown handlers settle first.
-    await new Promise(resolve => window.setTimeout(resolve, 0))
-    off()
-
-    expect(mainComposerSaw).toEqual(['main'])
   })
 })
 

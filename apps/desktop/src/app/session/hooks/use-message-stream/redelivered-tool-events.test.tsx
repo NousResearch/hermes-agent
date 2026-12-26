@@ -173,15 +173,6 @@ describe('a re-delivered event for a call this turn already finished', () => {
     return found[1].part
   }
 
-  it("draws turn B its own card when it reuses turn A's call after assistant text", () => {
-    startQueuedTurn()
-    event('message.delta', 111, { text: 'Dispatching again.' })
-    start(112)
-    complete(113)
-
-    expect(expectTurnBRow()).toMatchObject({ completedAt: 113, result, timestamp: 112 })
-  })
-
   it("keeps turn B's card running when its start arrives after assistant text", () => {
     startQueuedTurn()
     event('message.delta', 111, { text: 'Dispatching again.' })

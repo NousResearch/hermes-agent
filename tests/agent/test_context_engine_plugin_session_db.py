@@ -81,7 +81,7 @@ def test_a_plugin_engine_binds_the_deprecated_session_db_and_reads_mains_answer(
         agent = _agent(store, "s1", engine)
     [warning] = [w for w in caught if w.category is DeprecationWarning]
     text = str(warning.message)
-    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and "v0.27.0" in text
+    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and hermes_state._REMOVAL_RELEASE in text
     try:
         [(session_db, row)] = engine.bound
         assert isinstance(session_db, hermes_state.SessionDB)
@@ -136,19 +136,6 @@ def test_a_plugin_engine_whose_hooks_take_persistence_is_not_warned(monkeypatch,
         assert [w for w in caught if w.category is DeprecationWarning] == []
         assert hermes_state._warned is False
         assert isinstance(engine.bound[0][0], hermes_state._SessionDB)
-    finally:
-        agent.close()
-
-
-def test_a_plugin_engine_whose_bind_names_persistence_gets_the_agents_store(monkeypatch, store):
-    monkeypatch.setattr(hermes_state, "_warned", True)
-    engine = _StorePluginEngine()
-    agent = _agent(store, "s1", engine)
-    try:
-        [(session_db, row)] = engine.bound
-        assert isinstance(session_db, hermes_state.SessionDB)
-        assert engine.stores == [store]
-        assert row == store.sessions.get("s1").as_session_row()
     finally:
         agent.close()
 

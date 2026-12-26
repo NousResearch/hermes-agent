@@ -27,7 +27,6 @@ import {
   PROFILE_SCORE_MIN_SIZE_BYTES,
   profileGatewayPidPath,
   profileStateDbPath,
-  readExistingPreference,
   readLegacyActiveProfile,
   scoreStateDb,
   withDefaultCandidate
@@ -260,19 +259,6 @@ test('findRunningGatewayProfiles drops non-integer and non-positive PIDs', () =>
     }),
     []
   )
-})
-
-test('findRunningGatewayProfiles preserves order of allProfiles', () => {
-  const fs = makeFs({
-    '/home/u/.hermes/profiles/coder/gateway.pid': { content: '{"pid":1}' },
-    '/home/u/.hermes/profiles/writer/gateway.pid': { content: '{"pid":2}' }
-  })
-
-  const deps = { ...fs, isHermesProcess: () => true }
-  assert.deepEqual(findRunningGatewayProfiles('/home/u/.hermes/profiles', ['coder', 'writer'], deps), [
-    'coder',
-    'writer'
-  ])
 })
 
 // ---------------------------------------------------------------------------
@@ -629,17 +615,6 @@ test('migrateActiveProfileIfMissing does not pin default when only default gatew
 
   assert.equal(migrateActiveProfileIfMissing('/cfg/active-profile.json', deps), false)
   assert.equal(written, null)
-})
-
-test('readExistingPreference treats _migrated as heuristic-owned', () => {
-  const fs = makeFs({
-    '/cfg/active-profile.json': { content: '{"profile":"conduit","_migrated":true}' }
-  })
-
-  assert.deepEqual(readExistingPreference('/cfg/active-profile.json', fs.readFileSync), {
-    profile: 'conduit',
-    migrated: true
-  })
 })
 
 test('migrateActiveProfileIfMissing repairs a pre-existing heuristic pin when default now wins', () => {

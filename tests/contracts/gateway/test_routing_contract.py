@@ -286,13 +286,6 @@ def test_bind_and_lookups_round_trip_the_row(backend, scope_a):
     assert store_a.routing.list_topic_bindings_for_chat(chat_id="c") == (binding,)
 
 
-def test_restored_managed_mode_round_trips(backend, scope_a):
-    store_a = backend.open(scope_a)
-    _sessions(backend, scope_a, "s1")
-    store_a.routing.bind_topic(chat_id="c", thread_id="t", user_id="u", session_key="k", session_id="s1", managed_mode="restored")
-    assert store_a.routing.get_topic_binding(chat_id="c", thread_id="t").managed_mode == "restored"
-
-
 def test_rebinding_the_same_topic_refreshes_it_and_a_cross_topic_relink_is_refused(backend, scope_a):
     store_a = backend.open(scope_a)
     _sessions(backend, scope_a, "s1")

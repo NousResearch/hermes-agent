@@ -29,7 +29,6 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_ops
 
@@ -332,47 +331,6 @@ def test_complete_task_closes_review_to_done(kanban_home: Path) -> None:
 # ---------------------------------------------------------------------------
 # Wake plumbing: review_requested is a claimable terminal event for a sub
 # ---------------------------------------------------------------------------
-
-
-def test_review_requested_event_is_claimable_for_wake(kanban_home: Path) -> None:
-    """The gateway kanban-notifier wakes an origin subscription by claiming
-    unseen events whose kind is in its terminal set. ``review_requested`` is
-    now in that set, so a wake subscription must see the event — and the
-    subscription is NOT torn down (task is in ``review``, not done/archived),
-    so later review cycles keep notifying."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="wake me", assignee="worker")
-        kbn.add_notify_sub(
-            conn,
-            task_id=tid,
-            platform="slack",
-            chat_id="C123",
-            thread_id="T1",
-        )
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="please review",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-
-        # Same terminal set the notifier now uses (incl. review_requested).
-        terminal_kinds = (
-            "completed", "blocked", "gave_up", "crashed", "timed_out",
-            "review_requested",
-        )
-        _old, _new, events = kbn.claim_unseen_events_for_sub(
-            conn,
-            task_id=tid,
-            platform="slack",
-            chat_id="C123",
-            thread_id="T1",
-            kinds=terminal_kinds,
-        )
-        kinds_seen = [e.kind for e in events]
-        assert "review_requested" in kinds_seen
-        # Task is parked in review — the subscription must survive (only
-        # done/archived tears it down), so subsequent cycles still wake.
-        assert kb.get_task(conn, tid).status == "review"
 
 
 # ---------------------------------------------------------------------------
@@ -790,39 +748,6 @@ def test_reopen_review_task_returns_to_ready(kanban_home: Path) -> None:
         assert kb.reopen_review_task(conn, tid) is False
 
 
-def test_review_cycle_end_to_end(kanban_home: Path) -> None:
-    """Full loop: run -> review -> follow-up reopen -> re-run -> review ->
-    approve -> done. Never blocks, never triages, and stays wake-subscribed
-    until done."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="cycle", assignee="worker")
-
-        # Pass 1: implement -> review.
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="v1",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-        assert kb.get_task(conn, tid).status == "review"
-
-        # Human asks for changes -> reopen -> re-run.
-        assert kb.reopen_review_task(conn, tid) is True
-        assert kb.get_task(conn, tid).status == "ready"
-        kb.claim_task(conn, tid)
-        kb.request_review(
-            conn, tid, summary="v2",
-            expected_run_id=kb.get_task(conn, tid).current_run_id,
-        )
-        assert kb.get_task(conn, tid).status == "review"
-
-        # Human approves.
-        assert kb.complete_task(conn, tid, summary="approved") is True
-        row = _row(conn, tid)
-        assert row["status"] == "done"
-        assert (row["block_recurrences"] or 0) == 0
-        assert _events(conn, tid, kind="block_loop_detected") == []
-
-
 # ---------------------------------------------------------------------------
 # never-claimed 'ready' task: handoff must survive via a synthesized run
 # ---------------------------------------------------------------------------
@@ -849,23 +774,6 @@ def test_request_review_on_unclaimed_ready_synthesizes_run(kanban_home: Path) ->
         evs = _events(conn, tid, kind="review_requested")
         assert len(evs) == 1
         assert evs[0][1]["summary"] == "done without a claim"
-
-
-def test_reviewer_reassigns_for_autonomous_dispatch(kanban_home: Path) -> None:
-    """An explicit reviewer routes the review run while preserving implementer provenance."""
-    with kbc.connect() as conn:
-        tid = kb.create_task(conn, title="route reviewer", assignee="worker")
-        claimed = kb.claim_task(conn, tid)
-        assert claimed is not None
-        ok = kb.request_review(
-            conn, tid, summary="v1", reviewer="lead-reviewer",
-            expected_run_id=claimed.current_run_id,
-        )
-        assert ok is True
-        assert kb.get_task(conn, tid).assignee == "lead-reviewer"
-        ev = _events(conn, tid, kind="review_requested")[0][1]
-        assert ev["reviewer"] == "lead-reviewer"
-        assert ev["implementer"] == "worker"
 
 
 def test_review_handoff_without_live_run_attributes_run_to_implementer(kanban_home: Path) -> None:

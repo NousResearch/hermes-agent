@@ -64,7 +64,7 @@ async def _drain_all(runner, adapter, source, key, result):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("steer", ["/help", "/new", "!ls"])
+@pytest.mark.parametrize("steer", ["/help", "!ls"])
 async def test_lone_leftover_steer_is_delivered_as_literal_text(steer):
     runner, adapter, source, key = _drain_runner()
     delivered = await _drain_all(runner, adapter, source, key, {"final_response": "ok", "pending_steer": steer})

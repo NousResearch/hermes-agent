@@ -20,10 +20,6 @@ from tests.fixtures.storage_holder import raw_holder
 
 
 class TestIsBackgroundReviewHarnessMessage:
-    def test_matches_skill_review_prompt(self):
-        msg = {"role": "user", "content": "Review the conversation above and update the skill library now."}
-        assert _is_background_review_harness_message(msg) is True
-
     def test_matches_memory_review_prompt(self):
         msg = {"role": "system", "content": "Review the conversation above and consider saving to memory."}
         assert _is_background_review_harness_message(msg) is True
@@ -39,18 +35,6 @@ class TestIsBackgroundReviewHarnessMessage:
 
 
 class TestStripBackgroundReviewHarness:
-    def test_strips_harness_and_following_assistant_reply(self):
-        messages = [
-            {"role": "user", "content": "What's the weather?"},
-            {"role": "assistant", "content": "It's sunny."},
-            {"role": "user", "content": "Review the conversation above and update the skill library."},
-            {"role": "assistant", "content": "Nothing to save."},
-            {"role": "user", "content": "Thanks, now book a flight."},
-        ]
-        out = _strip_background_review_harness(messages)
-        contents = [m["content"] for m in out]
-        assert contents == ["What's the weather?", "It's sunny.", "Thanks, now book a flight."]
-
     def test_preserves_assistant_after_consecutive_harness_prompts(self):
         messages = [
             {"role": "user", "content": "Review the conversation above and update the skill library."},

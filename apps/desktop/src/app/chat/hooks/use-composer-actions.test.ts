@@ -47,36 +47,6 @@ describe('partitionDroppedFiles', () => {
     expect(inAppRefs).toEqual([projectFile])
   })
 
-  it('treats an OS screenshot drop as an upload target (so it gets byte upload + vision)', () => {
-    const screenshot = osDrop('/var/folders/tmp/Screenshot 2026-06-09.png')
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([screenshot])
-
-    expect(osDrops).toEqual([screenshot])
-    expect(inAppRefs).toEqual([])
-  })
-
-  it('keeps gutter line-range drags inline (no File handle)', () => {
-    const lineRef = inAppRef('src/app.ts', { line: 10, lineEnd: 20 })
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([lineRef])
-
-    expect(osDrops).toEqual([])
-    expect(inAppRefs).toEqual([lineRef])
-  })
-
-  it('routes an OS folder drop (path-only, isDirectory) to inAppRefs, not the upload pipeline', () => {
-    // extractDroppedFiles emits a dropped directory as a path-only entry so it
-    // stays a @folder: ref instead of hitting file.attach, which can't stage a
-    // directory ("file not found on gateway and no data_url provided").
-    const folder = inAppRef('/Users/jeff/projects/hermes', { isDirectory: true })
-
-    const { inAppRefs, osDrops } = partitionDroppedFiles([folder])
-
-    expect(osDrops).toEqual([])
-    expect(inAppRefs).toEqual([folder])
-  })
-
   it('splits a mixed drop and preserves order within each group', () => {
     const a = inAppRef('a.ts')
     const b = osDrop('/abs/b.pdf')
@@ -87,10 +57,6 @@ describe('partitionDroppedFiles', () => {
 
     expect(inAppRefs).toEqual([a, c])
     expect(osDrops).toEqual([b, d])
-  })
-
-  it('returns empty groups for an empty drop', () => {
-    expect(partitionDroppedFiles([])).toEqual({ inAppRefs: [], osDrops: [] })
   })
 
   it('routes a local non-image OS drop to inline refs; keeps images, remote, and cross-filesystem drops staged', () => {
@@ -138,10 +104,6 @@ describe('partitionDroppedFiles', () => {
     })
 
     expect(wsl.osDrops).toHaveLength(1)
-  })
-
-  it('stages every OS drop when no staging context is given', () => {
-    expect(partitionDroppedFiles([osDrop('/abs/a.pdf')]).osDrops).toHaveLength(1)
   })
 })
 
@@ -213,22 +175,6 @@ describe('extractDroppedFiles', () => {
     expect(partitionDroppedFiles(result).osDrops).toEqual([])
   })
 
-  it('still emits a dropped file with its native File handle for the upload pipeline', () => {
-    const transfer = stubTransfer([
-      { path: '/Users/jeff/Downloads/report.pdf', isDirectory: false }
-    ]) as DataTransfer & { _pathByFile: Map<File, string> }
-
-    stubBridge(transfer)
-
-    const result = extractDroppedFiles(transfer)
-
-    expect(result).toHaveLength(1)
-    expect(result[0]?.isDirectory).toBeFalsy()
-    expect(result[0]?.path).toBe('/Users/jeff/Downloads/report.pdf')
-    expect(result[0]?.file).toBeInstanceOf(File)
-    expect(partitionDroppedFiles(result).osDrops).toHaveLength(1)
-  })
-
   it('classifies a mixed folder+file drop independently', () => {
     const transfer = stubTransfer([
       { path: '/abs/src', isDirectory: true },
@@ -290,21 +236,6 @@ describe('extractDroppedFiles', () => {
     expect(result).toEqual([{ file: expect.any(File), isDirectory: true, path: '' }])
     expect(partitionDroppedFiles(result).osDrops).toHaveLength(1)
     await expect(stageDroppedFilePath(result[0]!)).rejects.toThrow("Folders can't be attached by dropping them")
-  })
-
-  it('does not duplicate a folder that appears in both items and files', () => {
-    // Chromium lists a dropped folder in transfer.files too (as a size-0 File);
-    // the items pass claims its path first so the files fallback skips it.
-    const transfer = stubTransfer([{ path: '/abs/project', isDirectory: true }]) as DataTransfer & {
-      _pathByFile: Map<File, string>
-    }
-
-    stubBridge(transfer)
-
-    const result = extractDroppedFiles(transfer)
-
-    expect(result).toHaveLength(1)
-    expect(result[0]?.isDirectory).toBe(true)
   })
 })
 

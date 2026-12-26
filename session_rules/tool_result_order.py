@@ -1,6 +1,7 @@
 """The tool-run passes of ``session_rules.turns.repair_message_sequence``: pair every result with a call.
 
-Each pass reads the contiguous tool run that directly follows one assistant row. A result that answers
+A result that an out-of-band row separated from its call is first moved back next to it. Each later pass
+reads the contiguous tool run that directly follows one assistant row. A result that answers
 no call of that row is dropped, a call the run does not answer is pruned, and a run whose results are
 out of call order is put back in call order.
 
@@ -19,51 +20,113 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from session_rules.recovery import immediate_results
+
+def hoist_displaced_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
+    """Pass 0: move a result that an out-of-band row cut off from its call back to that call's run.
+
+    A cron or webhook delivery, or an async notice, can be stored while a call is still open (a blocking
+    ``clarify`` above all), so it reads ``assistant(call), user(notice), tool(result)``. The later passes
+    only pair a contiguous run: they would drop the real result and prune the call, and the model would
+    never see the user's answer. The search stops at the next assistant row, so a result that shows up
+    after the model moved on stays an orphan. Runs before the batch projection, which would otherwise read
+    the call as unanswered; ``order_tool_results_by_call`` then sorts the run."""
+    from session_rules.recovery import (
+        _matching_call_indices, _run_ownership, accepted_call_hits, is_projected_orphan, tool_run_end,
+    )
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    hoisted: Optional[list[dict]] = None
+    repairs = 0
+    index = 0
+    while index < len(messages):
+        msg = messages[index]
+        index += 1
+        if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
+            continue
+        start, run_end = index, tool_run_end(messages, index)
+        index = run_end
+        while index < len(messages) and not (
+            isinstance(messages[index], dict) and messages[index].get("role") == "assistant"
+        ):
+            index += 1
+        late = [i for i in range(run_end, index)
+                if isinstance(messages[i], dict) and messages[i].get("role") == "tool"
+                and not is_projected_orphan(messages[i])]
+        if not late:
+            continue
+        calls = msg["tool_calls"]
+        variants, uids, primary_ids, names, _, owned, projected = _run_ownership(
+            calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS)), messages[start:run_end],
+        )
+        answered = owned | set(projected.values())
+        moved = []
+        for i in late:
+            row = messages[i]
+            hits = _matching_call_indices(row, variants, uids, call_primary_ids=primary_ids, call_names=names)
+            if accepted_call_hits(row, hits, variants, uids, call_names=names) and not answered.intersection(hits):
+                answered.update(hits)
+                moved.append(i)
+        if moved:
+            hoisted = list(messages) if hoisted is None else hoisted
+            # Same rows, same span: indices into ``messages`` stay valid for the turns after this one.
+            hoisted[run_end:index] = [
+                *(messages[i] for i in moved), *(messages[i] for i in range(run_end, index) if i not in moved),
+            ]
+            repairs += len(moved)
+    return (messages if hoisted is None else hoisted), repairs
 
 
 def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 1: drop tool results not following a known assistant tool call. Consumes the whole
     alias group (call_id/id/response_item_id/composite) so a duplicate keyed on a sibling
     alias is not replayed to strict providers."""
-    from session_rules.turns import _retire_dropped_row, _retire_leading_drops, tool_call_id_variants, tool_result_id_variants
+    from session_rules.recovery import (
+        _matching_call_indices, _run_ownership, accepted_call_hits, is_projected_orphan, tool_run_end,
+    )
+    from session_rules.turns import (
+        TOOL_CALL_UIDS, _retire_dropped_row, _retire_leading_drops, ordered_tool_call_uids,
+    )
 
     repairs = 0
-    known_tool_ids: dict[str, int] = {}  # alias -> group id; reset by assistant/user turns
-    # Pass 1: drop stray tool messages that don't follow a known assistant tool call. A Responses call can
-    # have several equivalent spellings (call_id, id, response_item_id, or a composite ``call|item`` id), so
-    # consume the whole alias group when one spelling is matched. Alias expansion lives in
-    # ``session_rules.turns.tool_call_id_variants`` / ``tool_result_id_variants`` (single policy
-    # owner) — which also handles SDK tool_call objects, keeping the dict-or-object tolerance.
-    matched_tool_groups: set = set()
-    next_tool_group = 0
+    group_variants: list[frozenset[str]] = []
+    group_uids: list[Optional[str]] = []
+    group_primary_ids: list[str] = []
+    group_names: list[frozenset[str]] = []
+    run_start = 0
+    proj_group_assign: dict[int, int] = {}
+    matched_tool_groups: set[int] = set()
     filtered: list[dict] = []
     leading: list[dict] = []
-    for msg in messages:
+    for msg_idx, msg in enumerate(messages):
         role = msg.get("role") if isinstance(msg, dict) else None
         if role in ("assistant", "user"):
             # An assistant turn starts a new tool-result run; a user turn closes it (later tool
-            # messages are orphans).
-            known_tool_ids = {}
+            # messages are orphans). Share _run_ownership with recovery.py so every pass uses the
+            # exact same canonical ownership groups and bipartite projected-notice assignment.
+            run_start = msg_idx + 1
             matched_tool_groups = set()
-            for tc in (msg.get("tool_calls") or []) if role == "assistant" else ():
-                variants = tool_call_id_variants(tc)
-                if variants:
-                    for tc_id in variants:
-                        known_tool_ids.setdefault(tc_id, next_tool_group)
-                    next_tool_group += 1
+            tcs = (msg.get("tool_calls") or []) if role == "assistant" else []
+            tcs_uids = ordered_tool_call_uids(tcs, msg.get(TOOL_CALL_UIDS)) if tcs else []
+            run_end = tool_run_end(messages, run_start) if tcs else run_start
+            group_variants, group_uids, group_primary_ids, group_names, _, _, proj_group_assign = (
+                _run_ownership(tcs, tcs_uids, messages[run_start:run_end])
+            )
         elif role == "tool":
-            result_variants = tool_result_id_variants(msg.get("tool_call_id"))
-            candidate_groups = {
-                known_tool_ids[tc_id] for tc_id in result_variants
-                if tc_id in known_tool_ids and known_tool_ids[tc_id] not in matched_tool_groups
-            }
-            if result_variants and not candidate_groups:
+            if is_projected_orphan(msg):
+                assigned = proj_group_assign.get(msg_idx - run_start)
+                unmatched = [assigned] if (assigned is not None and assigned not in matched_tool_groups) else []
+            else:
+                hits = _matching_call_indices(
+                    msg, group_variants, group_uids,
+                    call_primary_ids=group_primary_ids, call_names=group_names,
+                )
+                accepted = accepted_call_hits(msg, hits, group_variants, group_uids, call_names=group_names)
+                unmatched = [g for g in hits if g not in matched_tool_groups] if accepted else []
+            if not unmatched:
                 _retire_dropped_row(filtered, msg, leading)
                 repairs += 1
                 continue
-            if candidate_groups:
-                matched_tool_groups.add(min(candidate_groups))
+            matched_tool_groups.update(unmatched)
         filtered.append(msg)
     _retire_leading_drops(filtered, leading)
     return filtered, repairs
@@ -73,9 +136,10 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
     """Pass 2: prune tool_calls not answered in the IMMEDIATELY following tool run (a displaced
     result masks the per-call stub pass and strict providers 400). Payload-empty turns are
     dropped; codex interims exempt."""
+    from session_rules.recovery import answered_call_indices
     from session_rules.turns import (
-        _DB_PERSISTED_MARKER, _is_codex_interim, _msg_has_payload, _retire_dropped_row, _retire_leading_drops,
-        tool_call_id_variants,
+        TOOL_CALL_UIDS, _DB_PERSISTED_MARKER, _is_codex_interim, _msg_has_payload,
+        _retire_dropped_row, _retire_leading_drops, ordered_tool_call_uids, pack_tool_call_uids,
     )
 
     repairs = 0
@@ -88,8 +152,11 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
         ):
             pruned.append(msg)
             continue
-        answered, _ = immediate_results(messages, i + 1)
-        kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
+        tcs = msg["tool_calls"]
+        call_uids = ordered_tool_call_uids(tcs, msg.get(TOOL_CALL_UIDS))
+        matched_idx, _ = answered_call_indices(messages, i + 1, tcs, call_uids)
+        kept_indices = [idx for idx in range(len(tcs)) if idx in matched_idx]
+        kept_calls = [tcs[idx] for idx in kept_indices]
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1
             if not kept_calls and not _msg_has_payload({k: v for k, v in msg.items() if k != "tool_calls"}):
@@ -98,8 +165,15 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
                 continue
             if kept_calls:
                 msg["tool_calls"] = kept_calls
+                if isinstance(msg.get(TOOL_CALL_UIDS), dict):
+                    kept_uids = pack_tool_call_uids(kept_calls, [call_uids[idx] for idx in kept_indices])
+                    if kept_uids:
+                        msg[TOOL_CALL_UIDS] = kept_uids
+                    else:
+                        msg.pop(TOOL_CALL_UIDS, None)
             else:
                 msg.pop("tool_calls", None)
+                msg.pop(TOOL_CALL_UIDS, None)
             # tool_calls is part of the persisted row; rewriting it on a stamped dict stales the
             # marker, so pop it or the flush scan skips the dict and the DB keeps the old calls.
             msg.pop(_DB_PERSISTED_MARKER, None)
@@ -110,23 +184,28 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
 
 def _call_slots(assistant: dict, run: list[dict]) -> Optional[list[int]]:
     """Each result's call position in ``assistant``'s ``tool_calls``; None when any pairing is ambiguous."""
-    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+    from session_rules.recovery import _call_names, _matching_call_indices
+    from session_rules.turns import TOOL_CALL_UIDS, coalesce_tool_call_id, ordered_tool_call_uids, tool_call_id_variants
 
-    owners: dict[str, set[int]] = {}  # an alias two calls share pairs a result with both
-    for index, call in enumerate(assistant.get("tool_calls") or ()):
-        for variant in tool_call_id_variants(call):
-            owners.setdefault(variant, set()).add(index)
+    calls = list(assistant.get("tool_calls") or ())
+    call_variants = [frozenset(tool_call_id_variants(call)) for call in calls]
+    call_uids = ordered_tool_call_uids(calls, assistant.get(TOOL_CALL_UIDS))
+    call_names = [_call_names(call) for call in calls]
+    call_primary_ids = [coalesce_tool_call_id(call) for call in calls]
     slots: list[int] = []
     for result in run:
-        hits = set().union(*(owners.get(v, ()) for v in tool_result_id_variants(result.get("tool_call_id"))))
+        hits = _matching_call_indices(
+            result, call_variants, call_uids, call_names=call_names, call_primary_ids=call_primary_ids,
+        )
         if len(hits) != 1:
             return None
-        slots.append(hits.pop())
+        slots.append(hits[0])
     return slots if len(set(slots)) == len(slots) else None
 
 
 def order_tool_results_by_call(messages: list[Any]) -> tuple[list[Any], int]:
     """Sort each assistant's following tool run into call order; returns ``(messages, repairs)``."""
+    from session_rules.recovery import tool_run_end
     from session_rules.turns import coalesce_tool_call_id
 
     ordered: Optional[list[Any]] = None
@@ -138,13 +217,13 @@ def order_tool_results_by_call(messages: list[Any]) -> tuple[list[Any], int]:
         if not (isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("tool_calls")):
             continue
         start = index
-        while index < len(messages) and isinstance(messages[index], dict) and messages[index].get("role") == "tool":
-            index += 1
+        index = tool_run_end(messages, start)
         run = messages[start:index]
-        # This pass runs on every request and replay: a run whose ids already read as the calls' own
-        # (the common case) skips the alias pairing below.
-        if len(run) < 2 or [result.get("tool_call_id") for result in run] == [
-                coalesce_tool_call_id(call) for call in msg["tool_calls"][:len(run)]]:
+        # This pass runs on every request and replay: a run whose distinct ids already read as the calls'
+        # own (the common case) skips the ownership pairing below.
+        call_ids = [coalesce_tool_call_id(call) for call in msg["tool_calls"][:len(run)]]
+        if len(run) < 2 or (len(set(call_ids)) == len(call_ids)
+                            and [result.get("tool_call_id") for result in run] == call_ids):
             continue
         slots = _call_slots(msg, run)
         if slots is None or slots == sorted(slots):

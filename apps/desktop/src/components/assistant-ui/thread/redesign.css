@@ -45,19 +45,10 @@
   scrollbar-gutter: stable both-edges;
 }
 
-/* Chat-switch paint mask (HADESK-620). The restore loop writes the switch's
-   target scrollTop in a layout effect, but rows commit a frame or two before
-   the transcript's height settles (deferred markdown, budget backfill). The
-   rows can be painted at their pre-snap offset in that gap, which reads as a
-   visible top-to-bottom jump. Hide only the scrolling viewport for the settle
-   window; the spinner is a sibling and stays visible. holdSessionSwitching
-   releases the marker when the settle loop finds a stable height, and each
-   holder's own safety timer reveals the transcript even if that release is
-   lost, so the mask can never strand content hidden. */
-:root[data-shell='portal'] [data-chat-surface][data-session-switching] [data-slot='aui_thread-viewport']:not(
-    [data-hud-shell] *
-  ) {
-  visibility: hidden;
+/* The loading placeholder stands in the same column as the transcript it stands in for. */
+:root[data-shell='portal'] [data-slot='transcript-placeholder-column'] {
+  max-width: var(--portal-conversation-column);
+  padding-inline: var(--portal-conversation-inset);
 }
 
 :root[data-shell='portal']:not(.dark) :is([data-slot='aui_thread-content'], [data-room-transcript]) {
@@ -1747,4 +1738,43 @@
     animation: none;
     background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
   }
+}
+
+/* ── Work summary task list (HADESK-1189) ─────────────────────────────────
+   A running or settled delegation is a list of the goals the user gave. Each
+   row's status is words first (`Checking`, `Complete`, `Failed`); colour only
+   reinforces it. Activity belongs to its task alone: 8px in from the task
+   label, with no second vertical rail — the row already names its owner. */
+
+:root[data-shell='portal'] [data-slot='aui_work-task-list'] {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task'] {
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'] {
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='complete'] {
+  color: var(--portal-status-online);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='failed'] {
+  color: var(--portal-text-danger);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-activity'] {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: 0.5rem 0;
+  border-inline-start: 0;
 }

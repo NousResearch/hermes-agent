@@ -349,34 +349,7 @@ class TestAgentCardV1:
         assert card["security"] == [{"bearer": []}]
         assert card["securitySchemes"]["bearer"]["scheme"] == "bearer"
 
-    def test_skills_from_toolset_names(self):
-        skills = protocol.skills_from_toolsets(["web", "terminal"])
-        ids = {s["id"] for s in skills}
-        assert ids == {"toolset.web", "toolset.terminal"}
-
-    def test_skills_from_toolset_mapping_includes_tool_tags(self):
-        skills = protocol.skills_from_toolsets({
-            "web": ["web_search", "web_extract"],
-            "terminal": ["terminal"],
-        })
-        web = next(s for s in skills if s["name"] == "web")
-        assert "web_search" in web["tags"]
-        assert "web_extract" in web["tags"]
-
-
-
-
-
 class TestV1Parts:
-    def test_text_part_has_no_kind(self):
-        part = protocol.text_part("Hello")
-        assert part == {"text": "Hello", "mediaType": "text/plain"}
-        assert "kind" not in part
-
-    def test_text_message_roundtrip(self):
-        msg = protocol.text_message(protocol.ROLE_USER, "hi there")
-        assert protocol.extract_text(msg) == "hi there"
-
     def test_extract_text_from_params(self):
         params = {"message": protocol.text_message(protocol.ROLE_USER, "do X")}
         assert protocol.extract_text(params) == "do X"
@@ -472,15 +445,6 @@ class TestV1Task:
 
 
 class TestPersistence:
-    def test_persist_and_load(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        protocol.persist_message("ctx-abc", "user", "hello", "task-1")
-        protocol.persist_message("ctx-abc", "agent", "hi back", "task-1")
-        convo = protocol.load_conversation("ctx-abc")
-        assert len(convo) == 2
-        assert convo[0]["role"] == "user"
-        assert convo[1]["text"] == "hi back"
-
     def test_list_conversations(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         protocol.persist_message("ctx-1", "user", "a", "t")

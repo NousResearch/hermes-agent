@@ -129,6 +129,25 @@ afterEach(() => {
 })
 
 describe('useThreadResizePin layout reads', () => {
+  it('releases a reader who wheels back to the fractional end at 125% zoom', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+    vi.stubGlobal('devicePixelRatio', 1.25)
+    const { el, hold, scrollToBottom } = mountResizePin(true)
+    const move = (deltaY: number, top: number) => {
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY }))
+      el.scrollTop = top
+      el.dispatchEvent(new Event('scroll'))
+    }
+
+    move(-400, 4000)
+    move(395, 4395)
+    expect(hold.active).toBe(true)
+    // Chromium clamps to a device pixel; the two integer heights imply 4400.
+    move(400, 4398.6)
+    expect(hold.active).toBe(false)
+    expect(scrollToBottom).toHaveBeenCalledWith('instant')
+  })
+
   it('compensates a sidebar width change above a held reply, but never fights a pending scroll', () => {
     TestResizeObserver.all = []
     vi.stubGlobal('ResizeObserver', TestResizeObserver)

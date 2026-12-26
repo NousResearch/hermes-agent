@@ -126,6 +126,11 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 # store must refuse to continue instead.
 _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
+# Released only when this process refuses the entry before journaling or sending it: the owner never saw a
+# rotation it could have half-applied, and the rotation's caller rolls back to the live parent session. An owner
+# answer to a sent publish, and any unknown outcome, stays sticky.
+_UNSENT_RELEASABLE = _CAPACITY_RELEASABLE | {'compression.publish'}
+
 
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
@@ -322,7 +327,7 @@ class WorkerRPC:
             return response['result']
 
 
-from agent.runtime_session_compression import RuntimeSessionCompressionMixin
+from agent.compaction.runtime_session_compression import RuntimeSessionCompressionMixin
 
 
 from agent.runtime_session_lifecycle import RuntimeSessionLifecycleMixin
@@ -333,6 +338,18 @@ def _advertises_dispatch_receipts(adopted):
     replayable receipt; without it a split dispatch is refused locally (``unsupported_producer``) before it is
     journaled, and a journaled entry that needs the new format is not resent."""
     return isinstance(adopted, dict) and adopted.get('dispatch_receipts') is True
+
+
+def _advertises_compaction_prompt(adopted):
+    """Whether the owner's ``worker.adopt`` answer says ``compression.archive`` accepts ``system_prompt``. A
+    gateway still running older code refuses that field, and the refused entry would block every later write."""
+    return isinstance(adopted, dict) and adopted.get('compaction_prompt') is True
+
+
+def _advertises_turn_clock(adopted):
+    """Whether the owner's ``worker.adopt`` answer says ``session.activity`` accepts ``turn_started_at``. As for
+    ``system_prompt``, an older owner's refusal of the field would block every later write."""
+    return isinstance(adopted, dict) and adopted.get('turn_clock') is True
 
 
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
@@ -354,7 +371,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=None):
         self.rpc = rpc
-        self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+        self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
+        self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
         self.scope = dict(scope)
         # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
         # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
@@ -469,8 +487,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.retry_pending()
 
     def _unsupported_dispatch(self, operation, payload):
-        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
-                and ('refusal_receipt' in payload or 'siblings' in payload))
+        return ((operation == 'delegation.dispatch' and not self.dispatch_receipts and ('refusal_receipt' in payload or 'siblings' in payload))
+                or (operation == 'compression.publish' and not self.publish_excluded_tail_ids and ('excluded_tail_ids' in payload or 'excluded_tail_uids' in payload)))
 
     def _apply(self, operation, payload):
         with self.lock:
@@ -500,7 +518,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except WorkerRPCRefused:
                 raise
             except WorkerPersistenceError as exc:
-                if str(exc) == 'outbox_full' and operation in _CAPACITY_RELEASABLE:
+                if str(exc) == 'outbox_full' and operation in _UNSENT_RELEASABLE:
                     # _save refused the candidate before writing it, so self.journal,
                     # next_sequence and pending are all untouched, the owner never saw
                     # this sequence, and the gate above proved failure was None. Restore
@@ -539,7 +557,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     entry = self.journal['pending'][0]
                     if self._unsupported_dispatch(entry['operation'], entry['payload']):
                         raise WorkerPersistenceError('unsupported_producer')
-                    result = self._send_entry(entry)
+                    result = self._send_pending(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
                     self._save(candidate)
@@ -566,6 +584,24 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.failure = None
             self._failure_retryable = False
             return results
+
+    def _send_pending(self, entry):
+        """Send the journal's first entry as journaled: a receipt the previous owner committed answers only that
+        exact digest. The owner can change after a heartbeat was built, and one without ``turn_clock`` refuses its
+        ``turn_started_at``. That refusal committed nothing, so the heartbeat goes once more without the field,
+        journaled first; kept as it was, it would block every later write."""
+        try:
+            return self._send_entry(entry)
+        except Exception as exc:  # health: allow BLE001 -- re-raised unless it is that refusal
+            if (str(exc) != 'invalid_params' or entry['operation'] != 'session.activity'
+                    or 'turn_started_at' not in entry['payload'] or self.owner_takes_turn_clock()):
+                raise
+        payload = {key: value for key, value in entry['payload'].items() if key != 'turn_started_at'}
+        entry = dict(entry, payload=payload)
+        candidate = dict(self.journal, pending=[entry, *self.journal['pending'][1:]])
+        self._save(candidate)
+        self.journal = candidate
+        return self._send_entry(entry)
 
     def _send_entry(self, entry):
         """``worker.persist`` for one journal entry, resent while the owner stays silent.
@@ -668,7 +704,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
-            self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+            self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
+            self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
             self.failure = None
             self._failure_retryable = False
 

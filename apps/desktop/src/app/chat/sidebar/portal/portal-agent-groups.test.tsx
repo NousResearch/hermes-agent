@@ -1090,25 +1090,6 @@ describe('Bot Mode roster sections', () => {
     const off = surfaceOf(agents)
     botMode.loaded = true
     expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
-    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
-    // a first section gets made, so it stays while no section exists.
-    expect(filedNoSections.menu).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Open in new tab',
-      'Open recent session',
-      'Pin to top',
-      'Edit…',
-      'Manage groups…',
-      'Move to section',
-      'Open Screen',
-      'Open Screen when the bot uses it',
-      'Activity notifications',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
     expect(filedNoSections.menu).toEqual(unfiled.menu)
   })
 

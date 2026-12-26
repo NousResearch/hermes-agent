@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 
 from agent.context_compressor import ContextCompressor, _summarize_tool_result
-from agent.context_compressor_prune import tool_output_text
+from agent.compaction.context_compressor_prune import tool_output_text
 
 CTX = 200_000
 MAX_TOKENS = 32_000

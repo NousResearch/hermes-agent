@@ -49,7 +49,7 @@ def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
                             lazy_installs_allowed)
     from pm.lock import Facts
     from pm.registry import get_package
-    from pm.store import Store, current_target
+    from pm.store import Store, current_target, digest_matches
 
     package, lockfile, target = get_package(name), _lockfile(), current_target()
     location = _installed_location(package, lockfile, target)
@@ -66,6 +66,12 @@ def writable_copy(name: str, *, realize: bool = True, explicit: bool = False,
     source_digest = (location[0].get(name) or {}).get("digest")
     if copied is not None and source_digest and (copied[0].get(name) or {}).get("digest") != source_digest:
         copied = None
+    if copied is not None and name == "ripgrep":
+        # The writable files can change independently of facts.json. Check
+        # against the sealed digest before handing an external shell the path.
+        entry = copied[1].entry(copied[0].get(name)["entry"])
+        if not digest_matches(entry, source_digest):
+            copied = None
     if copied is not None and realize:
         # Another install's copy of this pin: running on it makes this checkout an owner (#149497).
         _refresh_found_env(package, copied, target, None)
@@ -100,7 +106,11 @@ def _copy_dirs(name: str) -> list[str]:
     try:
         location = writable_copy(name)
     except (InstallError, OSError) as exc:
-        LOG.debug("user-facing %s stays the packaged copy: %s", name, exc)
+        if name == "ripgrep":
+            LOG.warning("Cannot prepare ripgrep outside WindowsApps: %s. Install ripgrep on PATH or "
+                        "enable lazy installs and check the writable store permissions.", exc)
+        else:
+            LOG.debug("user-facing %s stays the packaged copy: %s", name, exc)
         return []
     return _dirs(*location, name) if location is not None else []
 
@@ -136,12 +146,12 @@ def git_path_for_children(path: str) -> str:
 
 def copies(dirs: list[str]) -> list[str]:
     """*dirs* with each packaged npm, node and python dir swapped for its writable copy on a
-    sealed Windows payload, and Git's dirs too inside an MSIX package, where they carry git, ssh,
-    scp and sftp for every program the terminal starts (#161495). A packaged dir stays when PM
-    may not copy it (lazy installs off)."""
+    sealed Windows payload. Inside MSIX, Git's bash and the ripgrep it launches must both
+    run outside the package (#161495, #173618). Omit an unavailable ripgrep
+    so command lookup can use a user install or the search tool's fallback."""
     if not applies():
         return list(dirs)
-    swap = _copy_map(dirs, COPIED + (("git",) if in_package() else ()))
+    swap = _copy_map(dirs, COPIED + (("git", "ripgrep") if in_package() else ()))
     return list(dict.fromkeys(c for d in dirs for c in swap.get(os.path.normcase(d), [d])))
 
 
@@ -152,7 +162,7 @@ def _copy_map(dirs: list[str], names: tuple[str, ...]) -> dict[str, list[str]]:
     for name in names:
         sealed = inherited.intersection(map(os.path.normcase, _sealed_dirs(name)))
         copied = _copy_dirs(name) if sealed else []
-        if copied:
+        if copied or name == "ripgrep":
             swap.update((d, copied) for d in sealed)
     return swap
 

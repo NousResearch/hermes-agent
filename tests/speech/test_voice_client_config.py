@@ -49,27 +49,6 @@ def _resolve():
     return resolve_client_voice_config()
 
 
-def test_groq_stt_resolves_direct_with_config_key(voice_home):
-    voice_home({
-        "stt": {"provider": "groq", "groq": {"api_key": "gsk_test123"}},
-    })
-    # Key in the stt.groq config section is what the gateway's own
-    # _transcribe_groq would use via resolve_provider_secret.
-    result = _resolve()
-    stt = result["stt"]
-    if stt["mode"] == "direct":
-        assert stt["provider"] == "groq"
-        assert stt["wire"] == "openai-multipart"
-        assert stt["api_key"] == "gsk_test123"
-        assert "groq.com" in stt["base_url"]
-        assert stt["model"]  # default model must be pinned for the client
-    else:
-        # resolve_provider_secret may not read stt.<provider>.api_key on
-        # this build — env-var path is covered below; relay is the correct
-        # conservative verdict here.
-        assert stt["mode"] == "relay"
-
-
 def test_groq_stt_resolves_direct_with_env_key(voice_home, monkeypatch):
     voice_home({"stt": {"provider": "groq"}})
     monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")

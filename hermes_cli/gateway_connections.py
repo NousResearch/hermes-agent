@@ -21,8 +21,8 @@ Each set carries the ``baseUrl`` it was issued by: a set read for an entry that 
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
 
-The fields only the Cloud machine sync writes (:data:`SERVER_FIELDS`) never come from a client: a
-save drops them from the payload and an edit keeps the stored row's. :func:`mutate_registry` is the
+Cloud sync and native Portal identities (:data:`SERVER_FIELDS`) never come from a client save:
+an edit keeps the stored row's identity only at the same address. :func:`mutate_registry` is the
 sync's own writer.
 """
 
@@ -97,8 +97,10 @@ _REGISTRY_KEYS = (
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
-#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
-SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel")
+#: Written by machine sync or native Portal selection, never taken from a client's save.
+SERVER_FIELDS = (
+    "cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel", "portalAgentId",
+)
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -278,11 +280,13 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
 
 
 def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
-    """*entry* with the machine-sync fields of the row it edits: none for a new row, and none when
+    """*entry* with the Cloud identity of the row it edits: none for a new row, and none when
     the edit moves the row to another address (it is no longer that machine's: the next listing
     must not move it back)."""
     moved = existing is not None and entry.get("url") != existing.get("url")
     kept = {} if moved else {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    if entry["kind"] != "cloud":
+        kept.pop("portalAgentId", None)
     return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
 
 

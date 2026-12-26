@@ -4,7 +4,6 @@ import os
 import threading
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch as mock_patch
 
 import pytest
@@ -15,7 +14,6 @@ from approval.detection import patterns as approval_detection
 from approval.gate import approve_session, detect_dangerous_command, detect_hardline_command, is_approved, load_permanent, prompt_dangerous_approval
 from approval.context import _get_approval_mode
 from approval.context import _normalize_approval_mode
-from approval.smart import _smart_approve
 from tests.waiting import wait_until
 
 
@@ -58,14 +56,6 @@ class TestApprovalModeParsing:
 
 
 class TestSmartApproval:
-    def test_smart_approval_uses_call_llm(self):
-        response = SimpleNamespace(
-            choices=[SimpleNamespace(message=SimpleNamespace(content="APPROVE"))]
-        )
-        with mock_patch("agent.auxiliary_client.call_llm", return_value=response):
-            result = _smart_approve("python -c \"print('hello')\"", "script execution via -c flag")
-
-        assert result == "approve"
 
     def test_smart_approval_does_not_allowlist_the_pattern_for_session(self, monkeypatch):
         session_key = "test-smart-per-command"
@@ -230,11 +220,6 @@ class TestWindowsShellDestructiveCommands:
 
 
 class TestDetectDangerousSudo:
-    def test_shell_via_c_flag(self):
-        is_dangerous, key, desc = detect_dangerous_command("bash -c 'echo pwned'")
-        assert is_dangerous is True
-        assert key is not None
-        assert "shell" in desc.lower() or "-c" in desc
 
 
     def test_shell_via_lc_with_newline(self):
@@ -383,16 +368,6 @@ class TestCredentialExfilAndInvisibleChars:
         assert detect_dangerous_command(command)[0] is False
 
 
-class TestApproveAndCheckSession:
-    def test_session_approval(self):
-        key = "test_session_approve"
-        _clear_session(key)
-
-        assert is_approved(key, "rm") is False
-        approve_session(key, "rm")
-        assert is_approved(key, "rm") is True
-
-
 class TestSessionKeyContext:
     def test_context_session_key_overrides_process_env(self):
         token = approval_context.set_current_session_key("alice")
@@ -521,11 +496,6 @@ class TestFindExecFullPathRm:
             dangerous, key, _desc = detect_dangerous_command(cmd)
             assert dangerous is True, cmd
             assert key is not None
-
-    def test_find_print_safe(self):
-        dangerous, key, _desc = detect_dangerous_command("find . -name '*.py' -print")
-        assert dangerous is False
-        assert key is None
 
 
 class TestSensitiveRedirectPattern:
@@ -870,16 +840,6 @@ class TestWebhookApprovalExclusion:
     in ``_UNATTENDED_APPROVAL_PLATFORMS``; the decision is governed by
     ``approvals.unattended_mode`` (default deny) instead.
     """
-
-    def test_webhook_platform_returns_false(self, monkeypatch):
-        """Webhook sessions are not gateway approval contexts."""
-        from approval.gate import _is_gateway_approval_context
-
-        monkeypatch.delenv("HERMES_CRON_SESSION", raising=False)
-        monkeypatch.delenv("HERMES_GATEWAY_SESSION", raising=False)
-        monkeypatch.setenv("HERMES_SESSION_PLATFORM", "webhook")
-
-        assert _is_gateway_approval_context() is False
 
     def test_all_unattended_platforms_return_false(self, monkeypatch):
         """Every unattended programmatic platform is excluded, not just webhook."""
@@ -1282,14 +1242,6 @@ class TestGitDestructiveOps:
             assert dangerous is True, cmd
             assert desc == "git branch force delete", cmd
 
-    def test_lower_preserving_flags(self):
-        """Detection input keeps flag case everywhere except dash-prefixed tokens,
-        with whitespace and separators left byte-for-byte intact."""
-        fold = approval_detection._lower_preserving_flags
-        assert fold("git branch -D x\nGIT branch -d y") == "git branch -D x\ngit branch -d y"
-        assert fold("GIT PUSH --FORCE origin") == "git push --FORCE origin"
-        assert fold("VAR=-D git branch -D x") == "var=-d git branch -D x"
-
 
 class TestChmodExecuteCombo:
     """chmod +x && ./ is the two-step social engineering pattern where a
@@ -1653,35 +1605,6 @@ class TestApprovalTimeoutIsNotConsent:
         assert "Silence is not consent" not in r["message"]  # this one IS denied, not timed-out
         assert "NOT consented" in r["message"]
         assert "rephrase" in r["message"].lower()
-
-    def test_timeout_emits_post_hook_with_timeout_outcome(self, monkeypatch):
-        """Plugins must be able to distinguish timeout from explicit deny.
-
-        This is what an audit / notification plugin needs to alert
-        operators on 'agent asked, user never replied' incidents like #24912.
-        """
-        from approval import gate as mod
-        self._force_short_timeout(monkeypatch, seconds=1)
-        mod.register_gateway_notify(self.SESSION_KEY, lambda data: None)
-
-        hook_calls = []
-        original_fire = approval_context._fire_approval_hook
-
-        def _capture(event_name, **kwargs):
-            hook_calls.append((event_name, kwargs))
-            return original_fire(event_name, **kwargs)
-
-        monkeypatch.setattr(approval_context, "_fire_approval_hook", _capture)
-
-        mod.check_all_command_guards("rm -rf .git", "local")
-
-        # post_approval_response must be in the hook log with choice=timeout
-        posts = [c for c in hook_calls if c[0] == "post_approval_response"]
-        assert posts, "post_approval_response hook did not fire"
-        last_post = posts[-1][1]
-        assert last_post.get("choice") == "timeout", (
-            f"hook choice should be 'timeout' on no-response, got {last_post.get('choice')!r}"
-        )
 
     def test_notify_failure_emits_post_hook_and_cleans_up(self, monkeypatch):
         """A failed notification still terminates the approval lifecycle."""

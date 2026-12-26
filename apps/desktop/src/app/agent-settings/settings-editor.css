@@ -391,7 +391,6 @@
 }
 /* Tools › Advanced (895:23456): key rows and the toolset config fields sit directly on the
    disclosure, under their group labels, not on a second card inside it. */
-.agent-settings-body .global-settings-disclosure-body .credential-keys-card,
 .agent-settings-body .global-settings-disclosure-body [data-slot='settings-content'] > div > .grid {
   padding: 0;
   border: 0;

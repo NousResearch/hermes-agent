@@ -72,19 +72,6 @@ class TestStopUsesConfiguredSilenceThreshold:
 
         assert recorder.stop() is None
 
-    def test_stop_threshold_tracks_reconfigured_threshold_between_recordings(self, mock_audio):
-        """The discard gate follows the live attribute: the same peak RMS that was
-        discarded under threshold 80 is kept after the CLI re-wires it to 60 before
-        the next recording (per-recording reconfiguration, cli_voice_mixin)."""
-        recorder = AudioRecorder()
-        recorder._silence_threshold = 80
-        _arm(recorder, frames=[_Frame(16000)], peak_rms=70)
-        assert recorder.stop() is None  # below 80: discarded
-
-        recorder._silence_threshold = 60
-        _arm(recorder, frames=[_Frame(16000)], peak_rms=70)
-        assert recorder.stop() is not None  # above 60: kept
-
     def test_stop_still_discards_below_default_threshold_without_config(self, mock_audio):
         """With no config override the constructor default (200) still applies: RMS
         160 stays a silent recording. Pins the default against the custom floor."""

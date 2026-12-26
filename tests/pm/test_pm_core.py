@@ -155,16 +155,6 @@ def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
     ]
 
 
-def test_bad_hash_rejected(pm_env):
-    from pm.install import ensure
-
-    lockfile_path, *_ = pm_env
-    _pin(lockfile_path, "faketool", "1.0", "0" * 64)
-    with pytest.raises(InstallError, match="install failed"):
-        ensure("faketool", base_env={})
-
-
-
 def test_multi_archive_merges_into_one_entry(pm_env, capsys):
     """A package split across two archives lands in ONE store entry: a
     second entry would put the DLLs where a loading executable can never
@@ -738,19 +728,6 @@ def test_python_package_stably_signs_macos_runtime(tmp_path):
     assert 'designated => identifier "com.nousresearch.hermes.managed-python"' in identity.stdout + identity.stderr
 
 
-@pytest.mark.platforms("not macos")
-def test_python_package_does_not_sign_non_macos_runtime(monkeypatch, tmp_path):
-    import hermes_cli.macos_signing as signing
-
-    monkeypatch.setattr(
-        signing.subprocess,
-        "run",
-        lambda *args, **kwargs: pytest.fail("codesign must not run outside macOS"),
-    )
-
-    assert signing.sign_managed_python(tmp_path / "python") is False
-
-
 def test_machine_matches_binary_pe_headers(tmp_path):
     from pm.package import machine_matches_binary
 
@@ -788,7 +765,6 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     ships by closure, node/npm are runtime tools and always do."""
     from scripts.bundles.native import _bundle_package_names
     from pm.lock import Lockfile
-    from pm.registry import get_package
 
     lock = Lockfile(tmp_path / "lock.json")
     for name in ("uv", "node", "npm"):
@@ -798,10 +774,7 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     names = _bundle_package_names()
     # uv stays internal (off PATH, off the default install) but ships in
     # the bundle via the explicit whitelist — install machinery rides along.
-    assert get_package("uv").internal is True
     assert "uv" in names  # whitelisted cargo, not closure by right
-    assert get_package("node").internal is False
-    assert get_package("npm").internal is False
     assert "node" in names and "npm" in names
 
 

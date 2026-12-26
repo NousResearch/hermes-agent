@@ -75,6 +75,22 @@ def _env_on_all_adapters_down_override() -> str | None:
     return None
 
 
+def _coerce_reply_to_mode(value: Any) -> Any:
+    """Normalise a legacy bool ``reply_to_mode`` before adapters read it.
+
+    ``gateway.json`` stored ``false``/``true``. ``False`` means ``"off"`` and
+    ``True`` means ``"first"``. Non-bool values, including newer string modes,
+    pass through unchanged.
+    """
+    if value is False:
+        return "off"
+    if value is True:
+        return "first"
+    if value is True:
+        return "first"
+    return value
+
+
 def _normalize_transport_token(value: Any) -> str:
     """Canonical streaming transport token. YAML 1.1 parses bare ``on``/``off`` as
     booleans (``mode: off`` → ``False`` → ``"false"`` would ENABLE streaming), so

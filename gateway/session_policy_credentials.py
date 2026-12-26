@@ -327,6 +327,31 @@ def _field(path):
     return '.'.join(str(part) for part in path if part is not None)
 
 
+def _reference_source(ref):
+    """The JSON object a stored reference *ref* decodes to, validated for the shapes the fingerprint
+    comparison and recovery read: ``entries`` and an optional ``bound`` are lists of ``[path, digest]``
+    pairs with a non-empty, scalar path and a string digest. Raises when the reference is corrupt."""
+    source = json.loads(ref[len(PREFIX):])
+    if not isinstance(source, dict):
+        raise ValueError('stored reference is not a JSON object')
+    for name in ('entries', 'bound'):
+        if name == 'bound' and name not in source:
+            continue
+        pairs = source.get(name)
+        if not isinstance(pairs, list):
+            raise ValueError(f'stored reference {name} is not a list')
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError(f'stored reference {name} entry is not a [path, digest] pair')
+            path, digest = pair
+            if not isinstance(path, list) or not path or any(
+                    part is not None and type(part) not in (str, int) for part in path):
+                raise ValueError(f'stored reference {name} path is malformed')
+            if not isinstance(digest, str):
+                raise ValueError(f'stored reference {name} digest is not a string')
+    return source
+
+
 def _check_scope(authority, source, policy, home, skip):
     """Refuse, by name, a reference from another home or profile, or a secret whose endpoint the policy
     moved without re-binding it. A change to anything else in the policy (model name, reasoning, toolsets,
@@ -352,10 +377,24 @@ def _check_scope(authority, source, policy, home, skip):
 
 def secrets_moved(ref, secrets, sections):
     """Whether *secrets* (the private values of *sections*, as the profile has them now) differ from the ones
-    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False."""
-    if ref is not None and not ref.startswith(PREFIX):
+    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False. A
+    session with no stored reference (*ref* is None) froze nothing, so refreshed secrets for its sections count
+    as moved and the refresh binds them. An unreadable stored reference freezes nothing to compare, so it
+    counts as moved too."""
+    if ref is None:
+        entries = []
+    elif not isinstance(ref, str):
+        return True
+    elif not ref.startswith(PREFIX):
         return False
-    entries = json.loads(ref[len(PREFIX):])['entries'] if ref else []
+    else:
+        try:
+            entries = _reference_source(ref)['entries']
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
+            # A corrupt stored reference cannot say what was frozen. Counting it as moved lets the refresh
+            # reach the controlled launch_credentials_unavailable refusal recover_config_secrets raises for
+            # that reference, instead of leaking JSONDecodeError out of the caller (#174804).
+            return True
     frozen = {tuple(path): fingerprint for path, fingerprint in entries if path[0] in sections}
     return frozen != {path: _fingerprint(value) for path, value in secrets.items()}
 
@@ -392,6 +431,9 @@ def recover_config_secrets(authority, policy, skip=None):
     if skip is None:
         skip = policy.followed_sections if policy.follows_profile else ()
     ref = policy.config_secret_ref
+    if not isinstance(ref, str):
+        raise AuthorityRefusal('launch_credentials_unavailable', field='config_secret_ref',
+                               detail=f'unreadable (non-string {type(ref).__name__})')
     if not ref.startswith(PREFIX):
         values = getattr(authority, '_local_config_secrets', {}).get(ref)
         if values is None:
@@ -399,7 +441,9 @@ def recover_config_secrets(authority, policy, skip=None):
         return {path: value for path, value in values.items() if path[0] not in skip}
     try:
         from gateway.session_persistence import authority_persistence
-        source = json.loads(ref[len(PREFIX):])
+        source = _reference_source(ref)
+        if not isinstance(source.get('home'), str) or not isinstance(source.get('profile'), str):
+            raise ValueError('stored reference is missing its home or profile')
         home = authority_persistence(authority).scope.profile_dir
         _check_scope(authority, source, policy, home, skip)
         cached = getattr(authority, '_local_config_secrets', {}).get(ref)
@@ -432,7 +476,7 @@ def recover_config_secrets(authority, policy, skip=None):
         return values
     except AuthorityRefusal:
         raise
-    except (KeyError, TypeError, ValueError, AttributeError, OSError) as exc:
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OSError, RecursionError) as exc:
         logger.warning('Frozen config reference unreadable: %s', type(exc).__name__)
         raise AuthorityRefusal('launch_credentials_unavailable', field='config_secret_ref',
                                detail=f'unreadable ({type(exc).__name__})') from exc

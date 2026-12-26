@@ -10,14 +10,14 @@ description: >-
   In all nine languages of Hermes; follows the language, the theme and the agent of Hermes.
   Disclosure: reads state.db (including tool results and the system prompt, to count failures and sizes; no text of a
   message or prompt is shown), cron jobs and their ledger, logs, config.yaml and its backups, SOUL.md, memory files and databases,
-  skills and plugins of the agent, and the rule files Hermes loads from its working folder; never .env or auth.json.
+  what a nightly memory review keeps in cache/ and dreaming.json, skills and plugins of the agent, the default settings of Hermes, and the rule files Hermes loads from its working folder; never .env or auth.json.
   With the Holographic memory plugin 0.61.0 or newer the page shows the texts of the facts the agent keeps; one setting turns
-  that off. The Config section shows values that look like settings, with the defaults of Hermes beside them, and hides keys, ids, people and texts.
+  that off. The Config section shows values that look like settings, with the defaults of Hermes beside them, and hides your keys, ids, people and texts.
   A failed cron job is shown with the beginning of its error. Runs
   its own build as a separate Python process when the page is opened or refreshed, and in it hermes auth list, hermes
   holographic map --json and hermes usage --json, which asks the signed-in providers for plan limits. No telemetry and no other network calls, except
-  api.anthropic.com for the real bill if you save the optional ANTHROPIC_ADMIN_KEY. Writes only to its own plugin-data
-  folder; there it keeps counters of conversations (model, tokens, money, name of the chat, names of tools, no text), also of
+  api.anthropic.com for the real bill if you save the optional ANTHROPIC_ADMIN_KEY. The plugin itself writes only to its own plugin-data
+  folder; the hermes commands it runs can write to the logs of Hermes and renew a sign-in. In that folder it keeps counters of conversations (model, tokens, money, name of the chat, names of tools, no text), also of
   those Hermes has deleted. The page is shown in the sandboxed frame with a policy that allows no request.
 maintainer: itpartypattaya
 tier: community

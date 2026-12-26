@@ -238,6 +238,11 @@ def _all_failure_reasons() -> frozenset[str]:
 
 def validate_user_payload(value: Any) -> dict[str, Any]:
     """Validate and normalize the exact ``message.user`` Discussion payload."""
+    # Older clients post {"text": ...} without a thread_id (Hermes Mobile v5.0.1's
+    # HostedRoomsSource.send). Seat such a message on the room-wide "main" thread
+    # instead of rejecting it.
+    if isinstance(value, Mapping) and "thread_id" not in value and "text" in value:
+        value = {**value, "thread_id": "main"}
     payload = _exact_fields(value, label="user payload", required=_USER_PAYLOAD_FIELDS, optional={"attachments"})
     normalized: dict[str, Any] = {"thread_id": _identifier(payload["thread_id"], label="thread_id")}
     if "attachments" in payload:
@@ -295,6 +300,20 @@ def _validate_member(raw: Any, index: int, known_profiles: set[str]) -> Discussi
     if remote_fields := frozenset(raw) & _REMOTE_MEMBER_FIELDS:
         raise DiscussionValidationError(
             f"member {index} contains cross-gateway fields: {', '.join(sorted(remote_fields))}")
+    # Older clients seat local members with only profile (+ display_name): Hermes Mobile
+    # v5.0.1's BotsViewModel.createGroupChat omits member_id/handle, which the roster
+    # requires. Fill them the way the desktop roster does (default -> "hermes", else the
+    # profile name). Remote (peer) members still must send both explicitly.
+    if "member_id" not in raw and "handle" not in raw:
+        profile_hint, target_hint = raw.get("profile"), raw.get("target")
+        local_hint = target_hint is None or (
+            isinstance(target_hint, Mapping) and target_hint.get("kind") in (None, "local"))
+        if isinstance(profile_hint, str) and profile_hint.strip() and local_hint:
+            raw = {
+                **raw,
+                "member_id": profile_hint,
+                "handle": "hermes" if profile_hint.strip() == "default" else profile_hint,
+            }
     member = _exact_fields(
         raw, label=f"member {index}", required=frozenset({"member_id", "profile", "handle"}),
         optional=frozenset({"display_name", "target"}))

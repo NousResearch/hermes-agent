@@ -759,7 +759,6 @@ def test_malformed_or_remote_roster_is_rejected(members: list[dict], match: str)
 @pytest.mark.parametrize(
     "payload",
     [
-        {"text": "hello"},
         {"text": "hello", "thread_id": "thread-1", "images": []},
         {"text": "", "thread_id": "thread-1"},
         {"text": "hello", "thread_id": "../escape"},
@@ -769,6 +768,55 @@ def test_malformed_or_remote_roster_is_rejected(members: list[dict], match: str)
 def test_user_payload_is_exact_and_text_only(payload: dict):
     with pytest.raises(discussion.DiscussionValidationError):
         discussion.validate_user_payload(payload)
+
+
+def test_user_payload_without_thread_id_defaults_to_main():
+    assert discussion.validate_user_payload({"text": "hello"}) == {
+        "thread_id": "main",
+        "text": "hello",
+    }
+
+
+def test_roster_fills_identity_fields_for_legacy_local_members():
+    roster = discussion.validate_roster(
+        [
+            {"profile": "research", "display_name": "Research"},
+            {"profile": "review", "display_name": "Review"},
+        ],
+        local_profiles=LOCAL_PROFILES,
+    )
+    assert [(m.member_id, m.profile, m.handle) for m in roster] == [
+        ("research", "research", "research"),
+        ("review", "review", "review"),
+    ]
+
+
+def test_roster_legacy_default_profile_gets_hermes_handle():
+    roster = discussion.validate_roster(
+        [{"profile": "default"}, {"profile": "review"}],
+        local_profiles=("default", "review"),
+    )
+    assert [(m.member_id, m.profile, m.handle) for m in roster] == [
+        ("default", "default", "hermes"),
+        ("review", "review", "review"),
+    ]
+
+
+def test_legacy_member_shortcut_does_not_apply_to_peer_members():
+    peer = {
+        "profile": "research",
+        "target": {
+            "kind": "peer",
+            "profile": "remote",
+            "peer_id": "peer",
+            "installation_id": "peer",
+            "capability_digest": "a" * 64,
+        },
+    }
+    with pytest.raises(discussion.DiscussionValidationError, match="missing fields"):
+        discussion.validate_roster(
+            [peer, {"profile": "review"}], local_profiles=LOCAL_PROFILES
+        )
 
 
 def test_malformed_log_and_task_reconstruction_fail_closed(

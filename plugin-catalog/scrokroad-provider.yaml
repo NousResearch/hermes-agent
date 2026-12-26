@@ -1,7 +1,7 @@
 name: scrokroad-provider
 title: Scrokroad
 repo: https://github.com/pcaarvalho/hermes-scrokroad
-sha: f1da55751c28f94ab04bc5b3d91fb171a80edad0
+sha: af6ed89aae80d8d298f03c52cdca46b03d97981d
 description: >-
   Scrokroad as a Hermes model provider: open-weight chat models, including uncensored variants
   (MiniMax M3.1 Flash, Qwen4 35B Uncensored, DeepSeek V4.1 Flash and its uncensored variants,
@@ -21,7 +21,7 @@ tier: community
 category: models
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/pcaarvalho/hermes-scrokroad#readme
-version: "1.0.4"
+version: "1.0.5"
 platforms: []
 known_issues:
   - "The picker lists twelve models, fixed per release. Any other callable Scrokroad model id works with -m."

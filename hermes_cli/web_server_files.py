@@ -524,7 +524,8 @@ def _hosted_fs_read_guard(target: Path, request: Optional[Request] = None) -> Pa
 def _managed_file_entry(
     policy: ManagedFilesPolicy, target: Path, *, skip_missing: bool = False
 ) -> dict[str, Any] | None:
-    """Describe an entry; listings may skip vanished files, while writes stay strict."""
+    """Describe an entry. ``skip_missing`` (listings) leaves out a vanished file and a link that leaves
+    the locked root, so one such entry does not hide its neighbours; writes stay strict."""
     try:
         resolved = target.resolve()
     except (OSError, RuntimeError):
@@ -559,6 +560,8 @@ def _managed_file_entry(
             pass
 
     if policy.locked_root is not None and not _path_is_under(policy.locked_root, resolved):
+        if skip_missing:
+            return None
         raise HTTPException(status_code=403, detail="Path outside managed files root")
 
     if st is None:

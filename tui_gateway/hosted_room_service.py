@@ -843,6 +843,12 @@ class HostedRoomService:
                 if decision.source_event_seq is not None and decision.source_event_seq < fence:
                     self.runtime.cancel(
                         admitted["identity"], cancel_id=f"stop-fence:{fence}", acknowledge=False)
+                if ((decision.source_event_seq is None or decision.source_event_seq >= fence)
+                        and self.runtime.deferred_retry_due(admitted, claim=True)):
+                    # No live task holds this room: wake the worker so it retries the
+                    # deferred turn now instead of waiting for an explicit Retry. The claim
+                    # keeps a pass that returns early from waking again until a delay passes.
+                    self.runtime.wakeup()
             elif decision.status in {"settled", "bounded"}:
                 self._append_room_status(room, decision)
             elif decision.status == "route":

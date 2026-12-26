@@ -25,7 +25,7 @@ from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold
-from gateway.session_live_listing import masked_pending, running_turn_started_at, shown_before_read
+from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
@@ -425,13 +425,17 @@ class SessionAuthority:
         return rows if live is None else masked_pending(live, rows, shown)
 
     def _handle(self, ref):
+        return self._handle_and_rows(ref, lambda: self._pending_rows(ref))[0]
+
+    def _handle_and_rows(self, ref, read):
+        """*ref*'s handle and the pending rows ``read()`` it was made from. A claim commits before the stream
+        watermark moves, so what is shown together (``running``, the turn's start) comes from one read."""
         row = authority_persistence(self).sessions.get(ref.session_id)
         if row is None:  # deleted after ``authorize``: the commit lands before the retirement runs
             raise AuthorityRefusal('not_found')
-        pending = self._pending_rows(ref)
-        state = 'unknown' if any(r['status'] == 'unknown' for r in pending) else (
-            'running' if any(r['status'] == 'started' for r in pending) else 'idle')
-        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation, state)
+        pending = read()
+        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation,
+                             execution_state(pending)), pending
 
     async def resolve(self, actor, ref):
         self.authorize(actor, ref, 'session:read')
@@ -493,8 +497,8 @@ class SessionAuthority:
         storage reads only, with no lock (``attach`` checks the durable fence before it uses them)."""
         from gateway.session_local_recovery import local_history, stored_transcript_target
         from gateway.session_queued_controls import pending_rows
-        handle = self._handle(ref)  # a delete committed since ``authorize`` is not_found
-        shown = pending_rows(self, ref)
+        # A delete committed since ``authorize`` is not_found.
+        handle, shown = self._handle_and_rows(ref, lambda: pending_rows(self, ref))
         pending, turn_started_at = tuple(map(self._pending_receipt, shown)), running_turn_started_at(shown)
         target = self.unless_deleted(ref, lambda: stored_transcript_target(self, ref, live))
         from gateway.session_prompt_restore import restored_prompts
@@ -610,8 +614,7 @@ class SessionAuthority:
             ticket = live.pending_ticket
         for _ in range(READ_THEN_LOCK_READS):
             fence = events.state_watermark()
-            handle = self._handle(ref)
-            rows = pending_rows(self, ref)
+            handle, rows = self._handle_and_rows(ref, lambda: pending_rows(self, ref))
             pending = [asdict(self._pending_receipt(row)) for row in rows]
             with events.lock:
                 if live.pending_published > ticket:

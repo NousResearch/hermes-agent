@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict, dataclass
 
-from gateway.session_contract import SessionHandle, SessionRef
+from gateway.session_contract import ExecutionState, SessionHandle, SessionRef
 from persistence.core.errors import AuthorityRefusal
 
 # Sessions per worker-thread read; each batch is one await, so the loop serves other work between them.
@@ -69,7 +69,7 @@ def masked_pending(live, rows, shown_before):
     return sorted((row for row in merged.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
 
-def _execution_state(pending) -> str:
+def execution_state(pending) -> ExecutionState:
     statuses = {row['status'] for row in pending}
     return 'unknown' if 'unknown' in statuses else ('running' if 'started' in statuses else 'idle')
 
@@ -77,7 +77,7 @@ def _execution_state(pending) -> str:
 def running_turn_started_at(pending) -> float | None:
     """Epoch seconds the running turn of these pending rows was claimed, None unless they read ``running``. The
     admission holds it, so it is the same for every reader and survives a reconnect or an owner handover."""
-    if _execution_state(pending) != 'running':
+    if execution_state(pending) != 'running':
         return None
     return min((row['started_at'] for row in pending
                 if row['status'] == 'started' and row['started_at'] is not None), default=None)
@@ -159,7 +159,7 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
             if live is not lives[sid] or row is None:
                 continue  # retired (or replaced again) during the read, or its row was deleted (``_handle``'s not_found)
             masked = masked_by_sid[sid]
-            state = _execution_state(masked)
+            state = execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)
             entries.append(LiveEntry(sid, live, handle, row, masked,

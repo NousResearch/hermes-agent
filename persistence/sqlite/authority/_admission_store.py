@@ -623,6 +623,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
             conn.execute("UPDATE session_admissions SET status='terminal',outcome=? WHERE admission_id=?",
                          (outcome, member['admission_id']))
         _drop_wait(conn, *(member['admission_id'] for member in members))
+        sync_turn_clock(conn, row['target_session_id'])  # its worker may have stamped a clock while it was unknown
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

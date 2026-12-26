@@ -677,11 +677,12 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
+    turn_clock: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

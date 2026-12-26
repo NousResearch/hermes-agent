@@ -332,6 +332,7 @@ class AdmissionWritesMixin:
             for member in members:
                 member.update(status="terminal", outcome=outcome)
             rows.drop_wait(authority, *(member["admission_id"] for member in members))
+            rows.sync_turn_clock(authority, staged.scope, target)
             rows.bump_revision(authority, target)
             return rows.record(row)
 

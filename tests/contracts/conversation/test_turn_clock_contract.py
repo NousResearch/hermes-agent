@@ -13,6 +13,7 @@ import pytest
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
+from persistence.workers.sessions import WorkerActivity
 from tests.fixtures.storage_seed import settle_claim
 
 SID = SessionId("clock")
@@ -113,6 +114,41 @@ def test_a_lost_turn_stops_the_clock(backend, scope_a, how):
     else:
         store.admissions.mark_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
     assert (store.admissions.get(admission_id=claimed.admission_id).status, _clock(store)) == ("unknown", None)
+
+
+@pytest.mark.parametrize("recover", [True, False])
+@pytest.mark.parametrize("kind", ["compute", "cron", "kanban"])
+def test_a_surviving_execution_adopted_by_a_successor_runs_on_its_first_clock(backend, scope_a, kind, recover):
+    store = _store(backend, scope_a)
+    epoch = store.runtime.begin_epoch(instance_id="owner")
+    claimed = _claim(store, epoch)
+    worker = dict(execution_id="survivor", session_id=SID, generation=claimed.generation, adoption_secret="private")
+    store.worker_executions.register(epoch=epoch, kind=kind, **worker)
+    successor = store.runtime.begin_epoch(instance_id="successor")
+    if recover:
+        assert store.admissions.recover(epoch=successor) == 1
+        [ref] = store.sessions.live_listing_facts([SID]).pending[SID]
+        assert (ref.status, _clock(store)) == ("unknown", None)
+    store.worker_executions.adopt(epoch=successor, **worker)
+    [ref] = store.sessions.live_listing_facts([SID]).pending[SID]
+    assert (ref.status, ref.started_at, _clock(store)) == ("started", claimed.started_at, claimed.started_at)
+    settle_claim(store, store.admissions.get(admission_id=claimed.admission_id))
+    assert _clock(store) is None
+
+
+def test_resolving_an_unknown_turn_stops_the_clock_its_worker_kept_stamping(backend, scope_a):
+    store = _store(backend, scope_a)
+    epoch = store.runtime.begin_epoch(instance_id="owner")
+    claimed = _claim(store, epoch)
+    worker = dict(execution_id="survivor", session_id=SID, generation=claimed.generation)
+    store.worker_executions.register(epoch=epoch, kind="compute", adoption_secret="private", **worker)
+    turn = dict(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+    store.admissions.mark_unknown(**turn)
+    store.worker_executions.touch_session_activity(epoch=epoch, sequence=1, activity=WorkerActivity(
+        ts=claimed.started_at + 60, description="tool", provenance=None, turn_started_at=claimed.started_at), **worker)
+    assert _clock(store) == claimed.started_at
+    store.admissions.resolve_unknown(**turn)
+    assert _clock(store) is None
 
 
 def test_a_mid_turn_compression_carries_the_clock_to_the_child(backend, scope_a):

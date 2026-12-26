@@ -1777,6 +1777,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   overscroll-behavior: contain;
 }
 
+/* The sheet's live pane body (keep-alive-panes.tsx) sits outside it and is anchored to a slot inside it.
+   Only a fixed box can anchor to a slot in a fixed sheet: an absolute one collapses to its content. */
+:root[data-shell='portal'] [data-pane-host][data-pane-overlay] {
+  position: fixed;
+  z-index: var(--portal-layer-sheet);
+}
+
 :root[data-shell='portal'] [data-narrow-overlay-side='left'] {
   inset-inline-start: var(--portal-rail-width);
 }

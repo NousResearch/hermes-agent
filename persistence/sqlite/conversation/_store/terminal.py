@@ -2,6 +2,7 @@
 
 
 import json
+from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._state.keys import admission_fingerprint
 
 
@@ -56,8 +57,13 @@ def load_result(text):
     written before it, is returned as stored."""
     # Decodes in place: safe only because each call parses its own copy. A cache in front of this
     # must hand out copies, never the decoded dict itself.
-    result = json.loads(text)
-    if not isinstance(result, dict) or not isinstance(envelope := result.get(_STORED), dict):
+    try:
+        result = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(result, dict):
+        raise AuthorityRefusal('storage_unavailable')
+    if not isinstance(envelope := result.get(_STORED), dict):
         return result
     if envelope.keys() == {'v', 'raw'} and type(envelope['v']) is int and envelope['v'] == 1:
         result[_STORED] = envelope['raw']

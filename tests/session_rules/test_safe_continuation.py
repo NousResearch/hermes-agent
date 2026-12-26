@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.message_sanitization import close_interrupted_tool_sequence
-from agent.replay_cleanup import strip_dangling_tool_call_tail
+from agent.compaction.replay_cleanup import strip_dangling_tool_call_tail
 from agent.stream_delivery import withhold_held_row
 from agent.tool_dispatch_helpers import make_tool_result_message
 from session_rules.safe_continuation import ContinuationReason, evaluate_safe_continuation

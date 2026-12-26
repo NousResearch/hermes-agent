@@ -10,7 +10,7 @@ and the turn ended as ``managed_worker_failed`` after its tools had already run.
 from contextlib import closing
 from types import SimpleNamespace
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import ContextCompressor
 from persistence.sqlite.conversation._store.sessions import get_session_model_config_value
 from tests.persistence_sqlite.workers._runtime_worker import worker as worker  # noqa: PLC0414 -- pytest fixture import

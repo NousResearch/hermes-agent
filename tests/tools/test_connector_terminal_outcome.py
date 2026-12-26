@@ -284,6 +284,7 @@ _MALFORMED_200 = _Response(200, "<html>truncated proxy page")  # a 2xx whose bod
 # transmission may have run the call: everything before it was proven never to connect, or was a 429
 # the gateway refused the request with.
 _UNRESOLVED_FINALS = {
+    "lost-409": ((lambda: fixtures._response_bearing_connection_error(409),), False, "TRANSPORT_ERROR"),
     "refused-then-lost-200": ((fixtures._refused_connect, _lost_200), False, "TRANSPORT_ERROR"),
     "connect-timeout-then-read-timeout": ((fixtures._connect_timeout, _read_timeout), False, "TRANSPORT_ERROR"),
     "connect-timeout-then-reset": ((fixtures._connect_timeout, _reset), False, "TRANSPORT_ERROR"),
@@ -398,6 +399,11 @@ _REDIRECT = _Response(307, {"error": {"code": "MOVED", "message": "retry the cal
 _LEGACY_TIMEOUT = _legacy_failure({"code": "PROVIDER_TIMEOUT", "message": "outlook did not answer, retry the call",
                                    "hint": "Retry the call."})
 _LEGACY_GATEWAY_FAILED = _legacy_failure({"code": "GATEWAY_ERROR", "message": "internal error, retry the call"})
+_WRITE_UNCONFIRMED = _Response(409, {"code": "DB_OUTCOME_UNKNOWN", "message": "may have run, retry later",
+                                     "family": "backend", "hint": "Retry the call."})
+_FEEDBACK_UNCONFIRMED = _Response(409, {"code": "FEEDBACK_NOT_CONFIRMED", "message": "not confirmed, retry later",
+                                        "family": "backend"})
+_KEY_USED = _Response(409, {"code": "IDEMPOTENCY_CONFLICT", "message": "Already ran. Retry with a new idempotency key."})
 
 
 def _answer(response):
@@ -424,6 +430,15 @@ _OUTCOME_MISSING = {
                                                                           "message": "upstream sent junk"}}))),
         False, "TRANSPORT_ERROR", None),
     "lone-whole-redirect": ((_answer(_REDIRECT),), False, "MOVED", None),
+    "unreadable-409": ((_answer(_proxy_page(409, "Retry later.")),), False, "HTTP_409", None),
+    "lone-409-write-unconfirmed": ((_answer(_WRITE_UNCONFIRMED),), False, "DB_OUTCOME_UNKNOWN", None),
+    "lone-409-feedback-unconfirmed": ((_answer(_FEEDBACK_UNCONFIRMED),), False, "FEEDBACK_NOT_CONFIRMED", None),
+    "lone-409-key-used": ((_answer(_KEY_USED),), False, "IDEMPOTENCY_CONFLICT", None),
+    "lost-200-then-409-key-used": ((_lost_200, _answer(_KEY_USED)), False, "IDEMPOTENCY_CONFLICT", None),
+    "legacy-lost-200-then-409-key-used": ((_lost_200, _answer(_KEY_USED)), True, "IDEMPOTENCY_CONFLICT", None),
+    "legacy-lone-slot-write-unconfirmed": (
+        (_answer(_legacy_failure({"code": "DB_OUTCOME_UNKNOWN", "message": "may have run, retry later"})),),
+        True, "DB_OUTCOME_UNKNOWN", None),
     "legacy-refused-then-proxy-504": ((fixtures._refused_connect, _answer(_PROXY_504)), True, "HTTP_504", None),
     "legacy-connect-timeout-then-slot-timeout": ((fixtures._connect_timeout, _answer(_LEGACY_TIMEOUT)), True,
                                                  "PROVIDER_TIMEOUT", None),
@@ -469,6 +484,10 @@ _PROVIDER_LIMITED = _Response(429, {"code": "PROVIDER_RATE_LIMITED", "message": 
                                     "family": "backend"})
 # name -> (the final answer after a proven pre-connect failure, legacy origin, the exact rendered error)
 _SETTLED = {
+    "backend-rate-limit": (_Response(429, {"code": "RATE_LIMITED", "message": "slow down", "family": "backend"}),
+                           False, {"code": "RATE_LIMITED", "message": "slow down", "family": "backend"}),
+    "backend-rejection": (_Response(422, {"code": "INVALID_INPUT", "message": "bad input", "family": "backend"}),
+                          False, {"code": "INVALID_INPUT", "message": "bad input", "family": "backend"}),
     "product-rejection": (_INVALID_ARGUMENTS, False, {
         "code": "INVALID_ARGUMENTS", "message": "to_email is not an address",
         "hint": "Fix to_email, then retry the call.", "family": "product"}),
@@ -476,6 +495,8 @@ _SETTLED = {
         "code": "POLICY_UNAVAILABLE", "message": "policy check unavailable, retry later", "family": "backend"}),
     "provider-rate-limited": (_PROVIDER_LIMITED, False, {
         "code": "PROVIDER_RATE_LIMITED", "message": "outlook is rate limiting, retry later", "family": "backend"}),
+    "backend-off": (_Response(409, {"code": "BACKEND_OFF", "message": "paused, retry later", "family": "backend"}),
+                    False, {"code": "BACKEND_OFF", "message": "paused, retry later", "family": "backend"}),
     "route-4xx-spelling-transport": (_Response(422, {"error": {"code": "TRANSPORT_ERROR", "message": "bad body"}}),
                                      False, {"code": "PROVIDER_ERROR",
                                              "message": "The connector gateway request failed: bad body"}),

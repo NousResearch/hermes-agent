@@ -325,7 +325,7 @@ def test_micro_compaction_pass_publishes_one_record(published, outcome, name, ex
 
 def _prune_after_tool_results(persist_disabled):
     """Drive the post-tool caller with the attempt budget spent, so it takes the proactive prune branch."""
-    from agent.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn_preflight import compress_after_tool_results
 
     compressor = _compressor(
         proactive_prune_tokens=48_000, proactive_prune_min_result_chars=8_000, proactive_prune_min_reclaim_tokens=4096,

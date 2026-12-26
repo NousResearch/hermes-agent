@@ -20,9 +20,11 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from agent.file_safety import (
+    get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
@@ -31,7 +33,7 @@ from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
-from tools.builtin.files import state as file_state
+from tools.builtin.files import guards as _write_guards, state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
@@ -855,7 +857,7 @@ def _resolve_or_none(filepath: str, task_id: str, *, entry: bool = False) -> str
 
 
 def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: str,
-                          cross_profile: bool) -> str | None:
+                          cross_profile: bool, preview=None) -> str | None:
     """Run the shared write/patch guards in order; return the first error string.
 
     Order matters: hard denies (sensitive path, mirror) and the corruption
@@ -871,8 +873,70 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
         err = _check_binary_document_write(p, task_id)
         if err:
             return err
-    return (_check_protected_instruction_write(paths, task_id)
-            or _check_approval_required_write(paths, task_id))
+    return (_check_protected_instruction_write(paths, task_id, preview)
+            or _check_approval_required_write(paths, task_id, preview))
+
+
+def _current_text(path: str, task_id: str) -> str | None:
+    """The file's text before a write, read through the task's own file ops (the backend the write
+    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text or is (a link
+    to) a file the agent may not read or write, whose content no prompt may show."""
+    real = os.path.realpath(path)
+    if get_read_block_error(real) or get_write_denied_error(real) or (
+            _is_secret_file_arg(real) and not write_approval_key(real)):  # a shell startup file shows its change
+        return None
+    try:
+        result = _get_file_ops(task_id).read_file_raw(path)
+        if result.not_found:
+            return ""
+        return None if result.error or result.is_binary else result.content
+    except Exception:  # boundary: any backend failure only downgrades the diff to the full content
+        logger.debug("protected-write preview: current file unreadable", exc_info=True)
+        return None
+
+
+def _preview_context(path: str) -> int:
+    """Unchanged lines shown around a change: none in a shell startup or SSH config file, where a neighbour
+    (``alias db='mysql -p...'``) can hold a password the edit never touched."""
+    return 0 if write_approval_key(path) else 3
+
+
+def _write_file_preview(path: str, content: str, task_id: str):
+    """Approval-prompt preview for a protected ``write_file`` (#101655): a diff against the current
+    file, or the whole new content when that cannot be read. Built lazily, only once the gate fires."""
+    def build() -> tuple[str, dict | None]:
+        target = _resolve_or_none(path, task_id) or path
+        old = _current_text(target, task_id)
+        if old is None:
+            return _write_guards._protected_instruction_preview(
+                "write_file", target, content, body=f"(the current file could not be read)\n{content}")
+        return _write_guards._protected_instruction_preview(
+            "write_file" if old else "write_file (new file)", target, content, old=old,
+            context=_preview_context(target))
+    return build
+
+
+def _patch_preview(path: str | None, old_string: str | None, new_string: str | None, patch: str | None,
+                   paths: list[str], task_id: str, replace_all: bool = False):
+    """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
+    find/replace as the edit engine's own matcher will apply it to the file."""
+    def build() -> tuple[str, dict | None]:
+        if patch is not None:
+            targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
+            return _write_guards._protected_instruction_preview(
+                "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
+        target = _resolve_or_none(path or "", task_id) or path or ""
+        old, new = old_string or "", new_string or ""
+        current = _current_text(target, task_id)
+        if current:
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
+            if found and not error:  # else the edit will be refused: the two strings are all there is to show
+                old, new = current, edited
+        return _write_guards._protected_instruction_preview(
+            "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
+            new_string or "", old=old, new=new, payload_label="replacement text",
+            context=_preview_context(target))
+    return build
 
 
 def _edit_warnings(
@@ -1021,10 +1085,11 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     cross-PROFILE guard it was named for no longer exists).
     """
     # write_file checks the binary-document guard before the mirror guard.
+    preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
-           or _check_protected_instruction_write([path], task_id)
-           or _check_approval_required_write([path], task_id)
+           or _check_protected_instruction_write([path], task_id, preview)
+           or _check_approval_required_write([path], task_id, preview)
            or (None if cross_profile else _check_cross_profile_path(path, task_id)))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
@@ -1141,7 +1206,10 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
         _paths_to_check += collected[0]
         _content_write_paths += collected[1]
         _entry_paths = collected[2]
-    precheck_err = _write_precheck_error(_paths_to_check, _content_write_paths, task_id, cross_profile)
+    precheck_err = _write_precheck_error(
+        _paths_to_check, _content_write_paths, task_id, cross_profile,
+        _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None, _paths_to_check,
+                       task_id, replace_all))
     if precheck_err:
         return tool_error(precheck_err)
     try:

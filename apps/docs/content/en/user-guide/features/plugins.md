@@ -527,6 +527,14 @@ never delays starting a session, and an offline check costs one warning.
 Code the scheduled check updates loads in new sessions; a running session keeps
 the code it already imported. The setting is per agent.
 
+**Desktop connected to Hermes on another computer.** A plugin's page runs in the app, so Desktop keeps
+its own copy. When the plugin is updated on the other computer, from its terminal, by auto-update or from
+Desktop, the app fetches the same commit from the plugin's repository the next time it connects, within an
+hour while connected, or right after an update you start in the app. For a private repository, Git on the
+computer running Desktop needs a stored sign-in, for example from `gh auth login` followed by
+`gh auth setup-git`. If the page cannot be fetched, the app keeps the old one and says why. Pages follow
+the agent they were installed for; another agent on a different version does not change them.
+
 The same switch and an "Update all" action are on every surface:
 
 | Surface | Update all | Auto-update |

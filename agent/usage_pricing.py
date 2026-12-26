@@ -809,6 +809,14 @@ def normalize_usage(
         ("output_tokens_details", "thinking_tokens"),
     )
 
+    # Some gateways (Portkey) send Chat ``prompt_tokens`` WITHOUT the cached tokens; only a total that
+    # is exactly prompt + cache + output proves it. Servers that add reasoning to the total alone keep the
+    # OpenAI reading, and so does a cache counter larger than the prompt (ollama-cloud's is cumulative).
+    cached = cache_read_tokens + cache_write_tokens
+    if shape is _CHAT_USAGE_SHAPE and cached and cached != reasoning_tokens and (
+            _usage_field(u, "total_tokens") == prompt_total + cached + output_tokens):
+        input_tokens = prompt_total
+
     # On MiniMax-M3's Anthropic wire, cache_read_input_tokens carries a constant
     # +128 floor and cache_creation is always 0, so cache_read is not a reliable
     # hit signal; the input_tokens drop between consecutive calls is.

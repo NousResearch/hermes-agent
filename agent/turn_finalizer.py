@@ -966,7 +966,7 @@ def finalize_turn(
     # between turns. No-op otherwise; never raises. Not after a vetoed turn (no model calls), nor after a
     # stopped one: Stop cancels the turn's pending pass and must not start a fresh summary request. ``stopped``
     # covers a Stop that landed after the loop, during cleanup, whose flags the settle step just cleared.
-    from agent.prepared_compaction import maybe_prepare
+    from agent.compaction.prepared_compaction import maybe_prepare
     if not vetoed and not interrupted and not stopped:
         maybe_prepare(agent, messages, origin="turn-end")
 

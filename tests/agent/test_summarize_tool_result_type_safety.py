@@ -6,7 +6,7 @@ AttributeError. This caused an infinite TUI crash loop in production.
 """
 import json
 from agent.context_compressor import _summarize_tool_result
-from agent.context_compressor_tool_summary import is_summary_stub
+from agent.compaction.context_compressor_tool_summaries import _is_summary_stub as is_summary_stub
 
 
 
@@ -67,7 +67,7 @@ class TestEdgeCases:
 
 
 def test_attached_skill_safety_rule_keeps_summaries_recognizable():
-    from agent.context_compressor_tail import SKILL_SAFETY_RULE
+    from agent.compaction.context_compressor_tail import SKILL_SAFETY_RULE
 
     summaries = [
         _summarize_tool_result("skill_view", '{"name":"pdf"}', "instructions " * 800),
@@ -186,7 +186,7 @@ class TestBackstopWrapper:
         """When a branch does fail, the fallback names the tool and size."""
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.context_compressor._summarize_tool_result_unguarded",
+            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", "y" * 300)
@@ -195,7 +195,7 @@ class TestBackstopWrapper:
     def test_backstop_handles_non_string_content(self):
         from unittest.mock import patch as _patch
         with _patch(
-            "agent.context_compressor._summarize_tool_result_unguarded",
+            "agent.compaction.context_compressor_tool_summaries._summarize_tool_result_unguarded",
             side_effect=TypeError("boom"),
         ):
             result = _summarize_tool_result("terminal", "{}", None)

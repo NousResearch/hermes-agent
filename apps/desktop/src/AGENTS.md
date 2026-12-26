@@ -15,8 +15,9 @@ only explicit gateway lifecycle commands stop the owner.
 Native tickets cross the private preload IPC transiently, are removed from the URL before
 WebSocket construction, and are offered as subprotocols. Electron removes Origin only for
 an unexpired one-use dial bound to the requesting window. No public dashboard token is
-scraped or added to the public connection descriptor. SSH/URL intent retains its existing
-remote resolution and exposure lifecycle; a remote failure must never start a local owner.
+scraped or added to the public connection descriptor. SSH attaches to the remote host's own gateway;
+only a remote Hermes without `gateway tickets` gets a private `serve --isolated`
+(`electron/ssh-gateway-attach.ts`). A remote failure must never start a local owner.
 
 The gateway `gateway ensure` attaches to is **one multiplexing owner per home**: `HERMES_DESKTOP=1`
 is not how the app finds it, and no per-profile `hermes serve --port 0` child is spawned. One
@@ -27,9 +28,9 @@ from one process. Every lifecycle/status/settings REST call carries `?profile=` 
 param) and every new-session tile records an owner route; a backend-side scope fix is probed twice —
 with the profile as the gateway's own launch home and as a secondary served by one process.
 
-This migration requires the runtime's canonical GUI creation policy and a private HTTP
-API credential path. Do not bypass missing runtime capabilities by relabeling GUI sessions
-as CLI, dropping launch options, or falling back to an independent local serve owner.
+Do not work around a missing runtime capability by relabeling GUI sessions as CLI, dropping launch
+options, or starting an independent local `serve`. `src/api/canonical-protocol.ts` rewrites title,
+archive, branch, rewind, compress and model calls to `session.mutate`: a new option on one must be carried there.
 
 ## Slash commands: curated client-side, dispatched to the backend
 
@@ -43,13 +44,12 @@ as CLI, dropping launch options, or falling back to an independent local serve o
   `tests/hermes_cli/test_desktop_slash_registry.py` + the vitest file fail on drift) is the offline
   fallback. Only names the Python registry has never heard of (`/density`, `/details`, `/logs`,
   `/mouse` — Ink-local; `/pets`) live in `TS_ONLY_NO_DESKTOP_SURFACE`. `isDesktopSlashCommand(name)`
-  gates **execution** (true
-  for built-ins AND any non-built-in so typed skill/quick commands run);
+  gates **execution** (false
+  only for built-ins with no desktop surface, so typed skill/quick commands run);
   `isDesktopSlashSuggestion(name)` gates **discovery** — used by BOTH completion paths in
   `app/chat/composer/hooks/use-slash-completions.ts` and by `filterDesktopCommandsCatalog`;
   `isDesktopSlashExtensionCommand(name)` is true for anything not a known built-in, and both
-  suggestion and catalog paths let extensions through (the allow-list once silently dropped every
-  skill/quick command from completions even though they executed when typed).
+  suggestion and catalog paths let extensions through.
 - Dispatch: `app/session/hooks/use-prompt-actions/slash.ts` (`runSlash`) — desktop-owned built-ins
   (`/skin`, `/help`, `/new`, ...) locally or via `commands.catalog`; everything else `slash.exec` →
   `command.dispatch` fallback; a skill command resolves to `{type: "skill", message}` and is
@@ -72,19 +72,16 @@ UNIQUE(title) index makes that pair a registry of at most one row. Clicking a bo
    resolve to the live tip). Row exists → open it. That is the whole happy path.
 2. **No row → create it**, titled `Bot Chat`, born hidden, kicked off with the bot's intro. Creation
    adopts-before-minting: it re-runs the lookup first so a concurrent/pre-existing row is opened,
-   never forked (`set_session_title` silently drops conflicting titles — returns 0 rows — which is how
-   the 2026-08 infinite fork loop started).
+   never forked. A failed lookup is an error, never "no row": it must not create a chat.
 
-**There is NO session-id pin.** The old design stored a pointer in `ui_meta['hermes-bots'].chat`;
-five hardening waves (#88690, #90732, #90751, the #91791 revert, #92042) each guarded a new way it
-dangled or was stolen (rows[0] steals, `last_session` adoptions, transient clears, a pin re-anchored
-onto a cron session). A name cannot dangle; legacy `chat` keys in ui_meta are ignored and dropped.
-**Recency must never win** (#91791 → #92042): canonical Bot Chats are unconditionally hidden from the
+**There is NO session-id pin.** Stored pointers dangled or were stolen in every variant
+tried; a name cannot dangle. Legacy `ui_meta['hermes-bots'].chat` keys are ignored and dropped.
+**Recency must never win**: canonical Bot Chats are unconditionally hidden from the
 Sessions sidebar, so the bot row is the ONLY door — "newest visible session wins" walls the whole
 relationship off behind a row that previews one session and opens another. Side-chats ("New chat
 with this agent") are not plumbing-titled, stay visible in the sidebar, and are never the row's target.
 
-Reviewer corollaries: no per-bot session browser (removed in #90732; don't add it back). Reject any
+Reviewer corollaries: no per-bot session browser. Reject any
 stored session-id pointer as canonical identity — including "as a fallback tier" or "for
 verification". Reject anything consulting recency/visibility/"where the user left off" for the row's
 target; such reports are about side-chats and the fix belongs in the Sessions sidebar hide-sweep.

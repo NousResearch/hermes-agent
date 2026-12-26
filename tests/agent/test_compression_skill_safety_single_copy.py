@@ -8,7 +8,7 @@ gets the rule too.
 from unittest.mock import MagicMock, patch
 
 from agent.context_compressor import SKILL_PRUNED_MARKER_PREFIX, ContextCompressor
-from agent.context_compressor_tail import SKILL_SAFETY_RULE
+from agent.compaction.context_compressor_tail import SKILL_SAFETY_RULE
 
 
 def _texts(messages):

@@ -38,7 +38,7 @@ from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
 from terminal_backends.local import hermes_subprocess_env
 from agent.fast_mode import STATIC_TIERS
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.replay_cleanup import canonicalize_replay_history
 from agent.reasoning_effort import session_effort_wire
 from agent.voice_turn_route import next_turn_view
 from agent.compaction.compaction_display import project_compaction_message_for_display

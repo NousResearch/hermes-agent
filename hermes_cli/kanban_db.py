@@ -2092,27 +2092,22 @@ def _claim_and_open_run(
     if cur.rowcount != 1:
         return None
     trow = conn.execute(
-        "SELECT assignee, max_runtime_seconds, current_step_key "
+        "SELECT assignee, max_runtime_seconds, current_step_key, model_override, provider_override "
         "FROM tasks WHERE id = ?", (task_id,),
     ).fetchone()
     run_cur = conn.execute(
-        """
-        INSERT INTO task_runs (
-            task_id, profile, step_key, status,
-            claim_lock, claim_expires, max_runtime_seconds,
-            started_at
-        ) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)
-        """,
-        (
-            task_id, trow["assignee"] if trow else None, trow["current_step_key"] if trow else None,
-            lock, expires, trow["max_runtime_seconds"] if trow else None, now,
-        ),
+        "INSERT INTO task_runs (task_id, profile, step_key, status, claim_lock, claim_expires, "
+        "max_runtime_seconds, started_at) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
+        (task_id, trow["assignee"] if trow else None, trow["current_step_key"] if trow else None,
+         lock, expires, trow["max_runtime_seconds"] if trow else None, now),
     )
     run_id = run_cur.lastrowid
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
+    route = ({"assignee": trow["assignee"], "model_override": trow["model_override"],
+              "provider_override": trow["provider_override"]} if trow else {})
     _append_event(
         conn, task_id, "claimed",
-        {"lock": lock, "expires": expires, "run_id": run_id, **(event_extra or {})}, run_id=run_id,
+        {"lock": lock, "expires": expires, "run_id": run_id, **route, **(event_extra or {})}, run_id=run_id,
     )
     return run_id
 

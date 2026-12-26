@@ -5,7 +5,7 @@ import json
 import pytest
 
 from agent.context_compressor import ContextCompressor, _PRUNE_MIN_CHARS, _summarize_tool_result, _is_summary_stub, _skill_view_failed
-from agent.context_compressor_prune import fallback_tool_action
+from agent.compaction.context_compressor_prune import fallback_tool_action
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import ARCHIVE_POINTER_SEP
 

@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from agent import auxiliary_client, conversation_compression, local_prompt_progress
+from agent.compaction import conversation_compression_fence
 from agent.auxiliary_client import _ChatStreamAccumulator, _current_aux_stream_deadline
 from agent.conversation_compression import CompressionCommitFence, _await_worker_within_budget
 from agent.compaction.conversation_compression_deadline import compression_deadline_scope, effective_ceiling
@@ -28,7 +29,7 @@ def clock(monkeypatch):
     """One fake monotonic clock for the stream, the reading clock and the fence."""
     now = [1000.0]
     fake = SimpleNamespace(monotonic=lambda: now[0], time=time.time)
-    for module in (auxiliary_client, local_prompt_progress, conversation_compression):
+    for module in (auxiliary_client, local_prompt_progress, conversation_compression, conversation_compression_fence):
         monkeypatch.setattr(module, "time", fake)
     return now
 

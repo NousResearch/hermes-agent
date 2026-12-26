@@ -7,6 +7,7 @@ export const zhPluginUpdate = {
   pinInspectionMismatch: pin => `尚未检查提交 ${pin}。请重新检查后再安装。`,
   updateToPin: (sha: string) => `更新到 ${sha}`,
   updateFailed: (name: string) => `无法更新 ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) => `${name} 已在 Hermes 中更新，但此应用中的页面未更新：${reason}`,
   updated: (name: string) => `${name} 已更新到当前目录固定提交。重启网关后生效。`,
   folderAccess: {
     title: '文件夹访问',

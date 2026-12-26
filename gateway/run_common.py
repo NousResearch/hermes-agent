@@ -22,6 +22,26 @@ def _csv_or_list_to_set(raw: Any) -> set[str]:
     return {part.strip() for part in str(raw).split(",") if part.strip()}
 
 
+async def interruptible_sleep(runner: Any, seconds: float) -> None:
+    """Sleep the whole interval on one timer; ``stop()`` ends it early (:func:`wake_sleeping_watchers`)."""
+    if not runner._running:
+        return
+    naps = vars(runner).setdefault("_watcher_naps", set())
+    nap = asyncio.ensure_future(asyncio.sleep(seconds))
+    naps.add(nap)
+    try:
+        await asyncio.wait({nap})
+    finally:
+        naps.discard(nap)
+        nap.cancel()
+
+
+def wake_sleeping_watchers(runner: Any) -> None:
+    """End every :func:`interruptible_sleep` now, so its watcher sees that ``_running`` flipped."""
+    for nap in vars(runner).get("_watcher_naps", ()):
+        nap.cancel()
+
+
 def startup_should_abort(runner: Any) -> bool:
     """Single predicate for whether shutdown, drain, or restart must abort startup."""
     shutdown_event = getattr(runner, "_shutdown_event", None)

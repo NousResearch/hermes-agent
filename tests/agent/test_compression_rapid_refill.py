@@ -81,7 +81,7 @@ def test_update_model_resets_rapid_refill_pause():
 
 def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     from types import SimpleNamespace
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
     cc = _compressor()
     for _ in range(3):
@@ -164,7 +164,7 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
     resumes once genuine headroom clears the watch."""
     from types import SimpleNamespace
-    from agent.prepared_compaction import PreparedCompaction
+    from agent.compaction.prepared_compaction import PreparedCompaction
 
     cc = _compressor()
     for _ in range(3):

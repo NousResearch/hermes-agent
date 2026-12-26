@@ -758,6 +758,8 @@ class AgentPluginRow(Result):
     catalog_name: str | None = None
     catalog_tier: str | None = None
     catalog_default: bool | None = None
+    # The installer's record: the repository (``url`` or ``url#subdir``) and the full commit installed now.
+    installed_source: str | None = None
     installed_sha: str | None = None
     catalog_sha: str | None = None
     catalog_version: str | None = None

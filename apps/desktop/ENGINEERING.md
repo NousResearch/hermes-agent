@@ -185,6 +185,12 @@ A unified plugin package has two halves, and each one has a single scope:
   rides on). A plugin that has to
   fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
   `gateway`.
+- **A page installed from Git for an agent on another machine follows that agent.** Its
+  package is out of reach here, so `plugins.manage list` reports the commit it is at
+  (`installed_source`, `installed_sha`) and the app moves its copy to that commit on
+  connect, hourly, and after an update (`electron/desktop-plugin-follow.ts`). It follows
+  one agent (`follows` in the marker), only within the repository it was installed from,
+  and never installs or enables anything new. Every other difference is a mismatch:
 - **A mismatch is shown, never resolved silently.** When an agent's installed package
   (its manifest's version, or the catalog commit when both name one) differs from
   the app's copy (the package marker stamps both), the plugin's detail sheet and

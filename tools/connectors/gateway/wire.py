@@ -9,6 +9,38 @@ from typing import Annotated, Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
 
+from tools.connectors.gateway.generated_wire import (
+    ConnectorConnectionStatus,
+    ConnectorSearchQuery,
+    ConnectorSearchRequest,
+    ConnectorSearchResponse as _GeneratedConnectorSearchResponse,
+    ConnectorSearchResult as _GeneratedConnectorSearchResult,
+    ConnectorToolSchema,
+    GatewaySkillFileResponse,
+    GatewaySkillGuideResponse,
+    GatewaySkillLinkedFiles,
+    GatewaySkillNotFoundResponse,
+    SearchSourceStatus,
+    SearchToolSchema,
+)
+
+
+class _Wire(BaseModel):
+    model_config = ConfigDict(extra="ignore", populate_by_name=True)
+
+
+class ConnectorSearchResult(_GeneratedConnectorSearchResult):
+    @field_validator("use_case")
+    @classmethod
+    def _reject_null_use_case(cls, value: Optional[str]) -> str:
+        if value is None:
+            raise ValueError("useCase must be a string when present")
+        return value
+
+
+class ConnectorSearchResponse(_GeneratedConnectorSearchResponse):
+    results: list[ConnectorSearchResult] = Field(default_factory=list)
+
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
 CONNECTOR_SCHEMAS_PATH = f"{CONNECTORS_PATH}/schemas"
@@ -49,6 +81,9 @@ EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
     "PROVIDER_TIMEOUT": ("backend", 504),
     "POLICY_UNAVAILABLE": ("backend", 503),
     "GATEWAY_ERROR": ("backend", 500),
+    "BACKEND_OFF": ("backend", 409),
+    "DB_OUTCOME_UNKNOWN": ("backend", 409),
+    "FEEDBACK_NOT_CONFIRMED": ("backend", 409),
 }
 
 
@@ -80,96 +115,31 @@ def execute_error_family(code: str, family: Optional[str] = None) -> Optional[st
 
 # Failures that say the gateway never learned what the upstream did with the call: the provider did
 # not answer in time, the gateway itself failed, or it says outside the contract that it does not know.
-OUTCOME_MISSING_CODES = frozenset({"PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN"})
+# IDEMPOTENCY_CONFLICT: each request mints its own key, so a key already used means a copy of this very
+# request was accepted, and the refusal does not say how that copy ended.
+OUTCOME_MISSING_CODES = frozenset({
+    "PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN", "IDEMPOTENCY_CONFLICT",
+    "DB_OUTCOME_UNKNOWN", "FEEDBACK_NOT_CONFIRMED",
+})
 # Backend failures that still settle the call: the provider answered with its own failure or rate
-# limit, or the gateway's policy check, which comes before the call runs, could not be made.
-SETTLED_BACKEND_CODES = frozenset({"PROVIDER_ERROR", "PROVIDER_RATE_LIMITED", "POLICY_UNAVAILABLE"})
+# limit, the gateway's policy check, which comes before the call runs, could not be made, or the
+# service that would run the call is switched off.
+SETTLED_BACKEND_CODES = frozenset({"PROVIDER_ERROR", "PROVIDER_RATE_LIMITED", "POLICY_UNAVAILABLE", "BACKEND_OFF"})
+
+
+def status_proves_refusal(status: int) -> bool:
+    """A 409 can mean either a refusal or a write the service could not confirm."""
+    return 400 <= status < 500 and status != 409
 
 
 def failure_settles_call(code: str, family: Optional[str], status: Optional[int]) -> bool:
-    """Whether an execute failure read whole says how the call ended, so its guidance can stand.
-
-    *status* is the HTTP status of a single-call or route failure, ``None`` for a per-call entry of a
-    2xx array envelope. A complete answer is not enough by itself: a 504 (or any 3xx/5xx) without a
-    failure the contract defines as settled says only that the gateway, or a proxy in front of it,
-    got no answer from upstream. A 4xx refuses the request itself, so the call never ran."""
+    """Whether the failure says how the call ended. Legacy result slots have no HTTP status."""
     if code in OUTCOME_MISSING_CODES:
         return False
-    if status is not None and 400 <= status < 500:
+    if status is not None and status_proves_refusal(status):
         return True
     family = execute_error_family(code, family)
-    if family == "product" or code in SETTLED_BACKEND_CODES:
-        return True
-    return status is None and family is None
-
-
-class _Wire(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-
-class ConnectorSearchQuery(_Wire):
-    use_case: str = Field(alias="useCase")
-    known_fields: Optional[str] = Field(default=None, alias="knownFields")
-
-
-class ConnectorSearchRequest(_Wire):
-    queries: list[ConnectorSearchQuery]
-
-
-class ConnectorToolSchema(_Wire):
-    connector: str
-    tool: str
-    description: str = ""
-    input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
-    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
-
-
-class SearchToolSchema(ConnectorToolSchema):
-    source: Literal["native", "composio"] = "composio"
-    search_hint: str | None = Field(default=None, alias="searchHint")
-    display_name: str | None = Field(default=None, alias="displayName")
-    skill: str | None = None
-    toolkit_complete: bool = Field(default=False, alias="toolkitComplete")
-
-
-class ConnectorSearchResult(_Wire):
-    index: int
-    use_case: Optional[str] = Field(default=None, alias="useCase")  # None: not echoed, which is not a blank echo.
-    tools: Optional[list[str]] = None  # None: the reply named no list, which is not an empty one.
-    related_tools: list[str] = Field(default_factory=list, alias="relatedTools")
-    connectors: list[str] = Field(default_factory=list)
-    guidance: Optional[str] = None
-    plan_steps: Optional[list[str]] = Field(default=None, alias="planSteps")
-    pitfalls: Optional[list[str]] = None
-    error: Optional[str] = None
-
-    @field_validator("use_case")
-    @classmethod
-    def _reject_null_echo(cls, value: Optional[str]) -> str:
-        if value is None:
-            raise ValueError("useCase must be a string when present")
-        return value
-
-
-class ConnectorConnectionStatus(_Wire):
-    connector: str
-    connected: bool | None = None
-    description: str = ""
-    display_name: str | None = Field(default=None, alias="displayName")
-
-
-class SearchSourceStatus(_Wire):
-    status: str
-    code: str | None = None
-
-
-class ConnectorSearchResponse(_Wire):
-    results: list[ConnectorSearchResult] = Field(default_factory=list)
-    schemas: dict[str, SearchToolSchema] = Field(default_factory=dict)
-    sources: dict[str, SearchSourceStatus] = Field(default_factory=dict)
-    known_connectors: list[str | ConnectorConnectionStatus] = Field(default_factory=list, alias="knownConnectors")
-    connections: list[ConnectorConnectionStatus] = Field(default_factory=list)
-    next_steps: list[str] = Field(default_factory=list, alias="nextSteps")
+    return family == "product" or code in SETTLED_BACKEND_CODES or (status is None and family is None)
 
 
 class ConnectorSchemasRequest(_Wire):
@@ -334,11 +304,13 @@ class ConnectorExecuteSingleRequest(_Wire):
 
 
 # What a model receiving this result must guarantee; absent when the connector asks nothing.
-DataUseRequirement = Literal["no_training", "zero_retention"]
+# Any string parses, so a condition this client does not know never hides that the call ran; the client
+# withholds the data of a result that asks for more than SUPPORTED_DATA_USE.
+SUPPORTED_DATA_USE = frozenset({"no_training", "zero_retention"})
 
 
 class ConnectorDataUse(_Wire):
-    requires: list[DataUseRequirement]
+    requires: list[str]
 
 
 class ConnectorExecuteSingleResult(_Wire):

@@ -735,6 +735,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   },
   probePluginRepo: payload => ipcRenderer.invoke('hermes:plugin:probe', payload),
   installDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:installDesktop', payload),
+  followDesktopHalf: payload => ipcRenderer.invoke('hermes:plugin:followDesktopHalf', payload),
   removeDesktopPlugin: payload => ipcRenderer.invoke('hermes:plugin:removeDesktop', payload),
   onWindowStateChanged: callback => {
     const listener = (_event, payload) => callback(payload)

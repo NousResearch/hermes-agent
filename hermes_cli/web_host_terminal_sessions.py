@@ -209,7 +209,8 @@ class HostTerminalRegistry(PtySessionRegistry):
         # viewers do not exempt a deleted profile.
         # One thread hop per tick keeps every shell's marker reads off the loop.
         owners = list(self.owners.items())
-        retired = await asyncio.to_thread(lambda: {token for token, owner in owners if not owner.current()})
+        retired = await asyncio.to_thread(
+            lambda: {token for token, owner in owners if not owner.current()}) if owners else set()
         now = time.monotonic() if now is None else now
         for token, owner in owners:
             session = self._sessions.get(token)

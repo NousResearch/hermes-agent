@@ -20,6 +20,8 @@ export const enPluginUpdate: PluginUpdateTranslations = {
   },
   updateToPin: (sha: string) => `Update to ${sha}`,
   updateFailed: (name: string) => `Could not update ${name}`,
+  updateDesktopHalfFailed: (name: string, reason: string) =>
+    `${name} was updated in Hermes, but its page in this app was not: ${reason}`,
   updated: (name: string) => `${name} updated to the current catalog pin. Restart the gateway to apply.`,
   updateConsentTitle: (name: string) => `${name} asks for more`,
   updateConsentBody: (name: string, sha: string) =>

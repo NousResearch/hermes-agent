@@ -17,10 +17,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from tools.results import ARCHIVE_POINTER_SEP
-from agent.prepared_compaction import PreparedCompaction
+from agent.compaction.prepared_compaction import PreparedCompaction
 from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
@@ -258,7 +258,7 @@ def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_repla
 
 
 def test_lean_tail_demotion_archives_the_demoted_originals(home):
-    from agent.context_compressor_tail import demote_stale_tail_tools
+    from agent.compaction.context_compressor_tail import demote_stale_tail_tools
 
     msgs = _transcript(n=12, chars=3_000)
     originals = _originals(msgs)

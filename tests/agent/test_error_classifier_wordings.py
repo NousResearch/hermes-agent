@@ -81,6 +81,9 @@ class TestInputLengthOverflowWordings:
         # SiliconFlow code 20015.
         (400, 'Error code: 400 - {"code":20015,"message":"length of prompt_tokens (51353) must be less than '
               'max_seq_len (32768).","data":null}'),
+        # OpenCode Go upstreams.
+        (400, 'Error code: 400 - [BadRequestError] Input too long: model context limit 1048576 tokens exceeded'),
+        (400, "Error code: 400 - This text request is too large for the model's configured input limit."),
     ])
     def test_input_length_rejection_compresses(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")

@@ -31,6 +31,7 @@ from gateway.kanban_watchers_dispatcher import (
     _log_spawn_results,
     _resolve_dispatcher_settings,
 )
+from gateway.run_common import interruptible_sleep
 
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 _VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"}
@@ -51,12 +52,8 @@ class GatewayKanbanWatchersMixin:
         _release_singleton_lock(handle)
 
     async def _sleep_between_ticks(self, interval: float) -> None:
-        """Sleep *interval* (floored to 1s) in 1s slices so stop() never waits a full interval."""
-        interval = max(interval, 1.0)
-        slept = 0.0
-        while slept < interval and self._running:
-            await asyncio.sleep(min(1.0, interval - slept))
-            slept += 1.0
+        """Sleep *interval* (floored to 1s); stop() ends it at once."""
+        await interruptible_sleep(self, max(interval, 1.0))
 
     async def _kanban_notifier_watcher(self, interval: float = 5.0) -> None:
         """Poll ``kanban_notify_subs`` and deliver terminal events to users.

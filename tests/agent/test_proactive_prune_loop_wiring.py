@@ -142,7 +142,7 @@ def _run_tool_loop(agent, n_tool_iterations: int, task_id=None):
 
 class TestProactivePruneLoopWiring:
     def test_pending_checkpoint_waits_without_warning_or_pruning(self, agent):
-        from agent.turn_preflight import compress_after_tool_results
+        from agent.compaction.turn_preflight import compress_after_tool_results
 
         compressor = agent.context_compressor
         compressor.awaiting_real_usage_after_compression = True

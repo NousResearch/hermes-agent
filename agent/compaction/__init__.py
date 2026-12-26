@@ -1,6 +1,85 @@
-"""Context compaction: one package for every compaction decision and all compaction state.
+"""Context compaction: one lazy PEP 562 public surface for policy, guard, cut planning, and row classification.
 
-Migration in progress (see plans/2026-12-25-compaction-package-move): modules move here with
-their stems unchanged; typed decision surfaces (Trigger, Guard, Window, Outcome) land with
-their first production consumer. No re-exports of old paths: import the full new path.
+Names are imported on first use: turn-loop checks read ``policy`` and ``guard`` on every turn;
+heavier summarization and commit modules load only when a compaction actually runs.
 """
+
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from agent.compaction.cut_plan import (
+        CutWindow,
+        align_boundary_backward,
+        align_boundary_forward,
+        find_last_assistant_idx,
+        find_last_user_idx,
+        is_real_user_turn,
+        real_user_indices_desc,
+        walk_tail_budget,
+    )
+    from agent.compaction.guard import (
+        GuardDecision,
+        GuardSnapshot,
+        Trigger,
+        TriggerClass,
+        block_reason,
+        evaluate_local,
+        is_tripped,
+        trigger_class,
+    )
+    from agent.compaction.policy import (
+        DEFAULT_IMAGE_COST,
+        FALLBACK_CONTEXT_LENGTH,
+        CompactionPolicy,
+        compute_tail_budget,
+        compute_threshold,
+        stated_window,
+    )
+    from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message
+
+_LAZY: dict[str, tuple[str, str]] = {
+    "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
+    "CutWindow": ("agent.compaction.cut_plan", "CutWindow"),
+    "DEFAULT_IMAGE_COST": ("agent.compaction.policy", "DEFAULT_IMAGE_COST"),
+    "FALLBACK_CONTEXT_LENGTH": ("agent.compaction.policy", "FALLBACK_CONTEXT_LENGTH"),
+    "GuardDecision": ("agent.compaction.guard", "GuardDecision"),
+    "GuardSnapshot": ("agent.compaction.guard", "GuardSnapshot"),
+    "RowKind": ("agent.compaction.row_kinds", "RowKind"),
+    "Trigger": ("agent.compaction.guard", "Trigger"),
+    "TriggerClass": ("agent.compaction.guard", "TriggerClass"),
+    "align_boundary_backward": ("agent.compaction.cut_plan", "align_boundary_backward"),
+    "align_boundary_forward": ("agent.compaction.cut_plan", "align_boundary_forward"),
+    "block_reason": ("agent.compaction.guard", "block_reason"),
+    "classify_row": ("agent.compaction.row_kinds", "classify_row"),
+    "compute_tail_budget": ("agent.compaction.policy", "compute_tail_budget"),
+    "compute_threshold": ("agent.compaction.policy", "compute_threshold"),
+    "evaluate_local": ("agent.compaction.guard", "evaluate_local"),
+    "find_last_assistant_idx": ("agent.compaction.cut_plan", "find_last_assistant_idx"),
+    "find_last_user_idx": ("agent.compaction.cut_plan", "find_last_user_idx"),
+    "is_real_user_message": ("agent.compaction.row_kinds", "is_real_user_message"),
+    "is_real_user_turn": ("agent.compaction.cut_plan", "is_real_user_turn"),
+    "is_tripped": ("agent.compaction.guard", "is_tripped"),
+    "real_user_indices_desc": ("agent.compaction.cut_plan", "real_user_indices_desc"),
+    "stated_window": ("agent.compaction.policy", "stated_window"),
+    "trigger_class": ("agent.compaction.guard", "trigger_class"),
+    "walk_tail_budget": ("agent.compaction.cut_plan", "walk_tail_budget"),
+}
+
+
+def __getattr__(name: str) -> object:
+    target = _LAZY.get(name)
+    if target is None:
+        raise AttributeError(f"module 'agent.compaction' has no attribute {name!r}")
+    value = getattr(importlib.import_module(target[0]), target[1])
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})
+
+
+__all__ = sorted(_LAZY)

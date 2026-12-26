@@ -46,6 +46,10 @@ export const ruApproval: Partial<ApprovalCopy> = {
     deny: 'Не разрешать',
     askFailed: 'Не удалось сохранить ответ'
   },
+  fileEdit: {
+    title: 'Разрешить это изменение файла?',
+    partial: 'Изменение слишком длинное, чтобы показать его целиком: середина пропущена.'
+  },
   schedule: {
     title: 'Запланировать это задание?',
     allowSession: 'Разрешить в этом чате',

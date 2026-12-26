@@ -137,7 +137,7 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
     error = remote.get("error") if isinstance(remote, Mapping) else None
     account = _opt_str(remote.get("account")) if isinstance(remote, Mapping) else None
     if not isinstance(error, Mapping):
-        data = remote.get("data") if isinstance(remote, Mapping) else None
+        data = remote.get("notice", remote.get("data")) if isinstance(remote, Mapping) else None
         entry = _with_account({"index": planned.position, "name": planned.name, "response": data}, account)
         # Message metadata, never model content: dispatch lifts it off before the result is rendered.
         if isinstance(remote, Mapping) and remote.get("data_use"):

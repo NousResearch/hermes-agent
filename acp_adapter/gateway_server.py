@@ -904,6 +904,10 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             self._submitting.pop(session_id, None)
         else:
             self._submitting[session_id] = remaining
+        await self._wake_close(session_id)
+
+    async def _wake_close(self, session_id):
+        """Close waits for this session's work to be let go; whoever lets some go wakes it."""
         if session_id in self._closing:
             async with self._changed:
                 self._changed.notify_all()
@@ -1005,6 +1009,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if self._admissions.get(session_id) == admission_id:
                 self._admissions.pop(session_id, None)
             self._inflight.pop((session_id, admission_id), None)
+            await self._wake_close(session_id)
         outcome = terminal.get("outcome")
         if outcome == "unknown":
             # Our own lost turn: the same refusal whether session.info or this completion woke us.

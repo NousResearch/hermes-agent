@@ -117,7 +117,7 @@ function approvalNotice(request: ApprovalRequest) {
 
   return {
     approveKey: 'notifications.native.approveAction',
-    body: request.command || request.description,
+    body: request.fileDiff ? withSpaceRuns(request.fileDiff.path) : request.command || request.description,
     namedTitleKey: undefined,
     rejectKey: 'notifications.native.rejectAction',
     titleKey: 'notifications.native.approvalTitle'

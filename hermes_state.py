@@ -621,7 +621,7 @@ def _first_warning() -> "bool":
 def _engine_session_db(engine: "Any", db_path: "Path", read_only: "bool") -> "_SessionDB":
     """The ``SessionDB`` Hermes hands a plugin context engine as ``session_db``. The stand-in's one warning goes to an
     engine with a session hook that cannot take ``persistence``, naming its class."""
-    from agent.context_compressor_summary import accepts_keyword_argument
+    from agent.compaction.context_compressor_summary import accepts_keyword_argument
 
     db = _SessionDB(db_path, read_only=read_only)
     hooks = [getattr(engine, name, None) for name in ("bind_session_state", "on_session_start")]

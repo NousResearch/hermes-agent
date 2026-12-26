@@ -20,7 +20,7 @@ import pytest
 from agent import turn_context as tc
 from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.compaction.turn_compaction_guard import TurnCompactionGuard
-from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
@@ -234,7 +234,7 @@ def test_projection_preserves_moa_prepared_request_on_continue():
 
 
 def test_projection_skips_kwargs_only_plugin_engine():
-    from agent.turn_preflight import _proactive_tool_result_prune
+    from agent.compaction.turn_preflight import _proactive_tool_result_prune
 
     called = []
 
@@ -400,7 +400,7 @@ def test_moa_route_leaves_the_elective_summary_untouched():
 
 
 def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
-    from agent.turn_preflight import compress_after_tool_results
+    from agent.compaction.turn_preflight import compress_after_tool_results
 
     home = Path(os.environ["HERMES_HOME"])
     db = open_persistence(profile_scope(home=home), eager=True)

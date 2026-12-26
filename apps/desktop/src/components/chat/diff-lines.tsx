@@ -136,10 +136,14 @@ export function stripDiffFileHeaders(diff: string): string {
 function parseHunks(diff: string): ParsedHunk[] {
   const hunks: ParsedHunk[] = []
   let active: null | ParsedHunk = null
+  // Lines the hunk header still promises on each side. Within them the first character is the marker, so a
+  // removed `---` rule is a removal, not a file header.
+  let oldLeft = 0
+  let newLeft = 0
 
   for (const line of stripDiffFileHeaders(diff).split('\n')) {
     if (line.startsWith('@@')) {
-      const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+      const match = /@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line)
 
       if (!match) {
         active = null
@@ -147,7 +151,9 @@ function parseHunks(diff: string): ParsedHunk[] {
         continue
       }
 
-      active = { oldStart: Number(match[1]), newStart: Number(match[2]), lines: [] }
+      active = { oldStart: Number(match[1]), newStart: Number(match[3]), lines: [] }
+      oldLeft = Number(match[2] ?? 1)
+      newLeft = Number(match[4] ?? 1)
       hunks.push(active)
 
       continue
@@ -157,7 +163,17 @@ function parseHunks(diff: string): ParsedHunk[] {
       continue
     }
 
-    active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
+    if (line.startsWith('-') && oldLeft > 0) {
+      active.lines.push({ kind: 'remove', text: line.slice(1) })
+      oldLeft -= 1
+    } else if (line.startsWith('+') && newLeft > 0) {
+      active.lines.push({ kind: 'add', text: line.slice(1) })
+      newLeft -= 1
+    } else {
+      active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
+      oldLeft -= 1
+      newLeft -= 1
+    }
   }
 
   return hunks

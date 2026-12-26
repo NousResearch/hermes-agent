@@ -145,7 +145,9 @@ _WS_AUTH_TIMEOUT = 20.0
 # The library keepalive (ping_interval/ping_timeout below) should catch a dead relay first, but a relay-side
 # close the transport never surfaces (observed as a CLOSE_WAIT socket with the loop parked on recv, #98097)
 # leaves the gateway "connected" while inbound stops; this timeout forces the normal reconnect path instead.
+# Idle alone is not death: one ping after the bound decides, so quiet channels keep their socket (#173432).
 _WS_READ_IDLE_TIMEOUT = 300.0
+_WS_PING_PROBE_TIMEOUT = 20.0
 _WS_MAX_MESSAGE_BYTES = 2_000_000
 _WS_MEMBERSHIP_KIND = 44100  # Buzz channel-membership event — live DM discovery
 _WS_MEMBERSHIP_SUB_ID = "hermes-buzz-membership"
@@ -165,6 +167,36 @@ def _consume_ws_read_task(task: asyncio.Task) -> None:
     if not task.cancelled():
         with contextlib.suppress(Exception):
             task.exception()
+
+
+async def _ws_await_frame_or_pong(websocket, read_task: asyncio.Future) -> None:
+    """Return once read_task finishes or the relay answers a ping; else raise ConnectionError.
+
+    The pending read races the probe, so a frame that lands mid-probe is handled at once, even if the ping fails.
+    """
+
+    async def round_trip() -> None:
+        pong_waiter = await websocket.ping()
+        await pong_waiter
+
+    probe = asyncio.ensure_future(round_trip())
+    try:
+        await asyncio.wait({read_task, probe}, timeout=_WS_PING_PROBE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED)
+        if read_task.done():
+            return
+        if not probe.done():
+            raise ConnectionError(
+                f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and no pong within "
+                f"{_WS_PING_PROBE_TIMEOUT:.0f}s; assuming the connection went silent"
+            )
+        if (error := probe.exception()) is not None:
+            raise ConnectionError(
+                f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s and the ping probe failed: {error!r}"
+            ) from error
+    finally:
+        # Also on cancellation. Detached like the read: a wedged transport may never acknowledge the cancel.
+        probe.cancel()
+        probe.add_done_callback(_consume_ws_read_task)
 
 
 def _effective_port(parsed) -> Optional[int]:
@@ -1155,16 +1187,14 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         while True:
             read_task = asyncio.ensure_future(frame_iter.__anext__())
             try:
-                done, _ = await asyncio.wait(
-                    {read_task}, timeout=_WS_READ_IDLE_TIMEOUT, return_when=asyncio.FIRST_COMPLETED
-                )
-                if not done:
-                    # wait_for() cancels and then waits for its awaitable to acknowledge the cancellation.
-                    # A transport receive stuck below asyncio can ignore that cancellation forever, leaving the
-                    # adapter healthy-looking. Detach the read instead so the outer loop can close and reconnect.
-                    raise ConnectionError(
-                        f"no WebSocket frame for {_WS_READ_IDLE_TIMEOUT:.0f}s; assuming the connection went silent"
-                    )
+                # wait_for() cancels and then waits for its awaitable to acknowledge the cancellation.
+                # A transport receive stuck below asyncio can ignore that cancellation forever, leaving the
+                # adapter healthy-looking. Detach the read instead so the outer loop can close and reconnect.
+                while not read_task.done():
+                    done, _ = await asyncio.wait({read_task}, timeout=_WS_READ_IDLE_TIMEOUT)
+                    if not done:
+                        # Quiet channels send no frames for hours; keep the pending read while pings come back.
+                        await _ws_await_frame_or_pong(websocket, read_task)
                 raw = read_task.result()
             except StopAsyncIteration:
                 # A clean relay close is still a disconnect: raising sends it through the same

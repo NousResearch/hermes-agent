@@ -164,6 +164,60 @@ async def test_stop_and_close_cancel_already_queued_inflight_prompt_before_inter
 
 
 @pytest.mark.asyncio
+async def test_close_returns_once_a_prompt_that_wakes_after_it_lets_its_turn_go(owner, tmp_path, monkeypatch):
+    """The turn's completion wakes Close while the prompt still lists the turn as in flight. The
+    prompt drops it afterwards, and Close must hear of that instead of waiting out its 10 s limit."""
+    monkeypatch.chdir(tmp_path)
+    agent = await _acp(owner)
+    hold, acked, closing, resume = [asyncio.Event() for _ in range(4)]
+    handle, interrupt = owner.authority.runner._handle_message, owner.authority.interrupt
+    after_ack, project, wait_for = agent._after_ack, agent._project, agent._changed.wait_for
+    completed = asyncio.Event()
+
+    async def slow(event):
+        await hold.wait()
+        return await handle(event)
+
+    async def fast(*args, **kw):
+        hold.set()
+        return await interrupt(*args, **kw)
+
+    async def held_after_ack(*args):
+        await after_ack(*args)
+        acked.set()
+        await resume.wait()
+
+    async def completion_is_last(event):
+        if completed.is_set():
+            return  # a later status event would wake Close by luck
+        await project(event)
+        if event.get('type') == 'message.complete':
+            completed.set()
+
+    async def close_is_waiting(predicate):
+        closing.set()  # the prompt is still parked in held_after_ack, so this waiter is Close
+        return await wait_for(predicate)
+
+    owner.authority.runner._handle_message = slow
+    owner.authority.interrupt = fast
+    agent._after_ack, agent._project = held_after_ack, completion_is_last
+    first = asyncio.create_task(agent.prompt([acp.text_block('A')], owner.sid))
+    try:
+        await asyncio.wait_for(acked.wait(), 5)
+        agent._changed.wait_for = close_is_waiting
+        close = asyncio.create_task(agent.close_session(owner.sid))
+        await asyncio.wait_for(asyncio.gather(closing.wait(), completed.wait()), 5)
+        resume.set()
+        await asyncio.wait_for(close, 5)
+        assert not agent._inflight
+    finally:
+        hold.set()
+        resume.set()
+        await asyncio.wait_for(asyncio.gather(first, return_exceptions=True), 5)
+        agent._event_task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_stop_cancels_acked_queued_sibling_before_interrupting_running_turn(
     owner, tmp_path, monkeypatch,
 ):

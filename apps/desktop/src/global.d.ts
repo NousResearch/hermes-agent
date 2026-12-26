@@ -525,6 +525,10 @@ declare global {
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
       onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
+      /** Tell main whether focus sits in a file preview body that owns Edit → Select All. */
+      setPreviewSelectAllActive?: (active: boolean) => void
+      /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
+      onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -832,6 +836,12 @@ declare global {
         sourceMoved?: boolean
         /** A plugin of that name is installed: Force replaces it. */
         exists?: boolean
+      }>
+      /** Move the app's copy of a plugin's page to the commit an agent on another machine has. Only a copy that
+       *  follows this `follower` (or nobody yet) and came from the same repository moves; else `skipped`. */
+      followDesktopHalf?: (payload: { package: string; source: string; sha: string; follower: string }) => Promise<{
+        status: 'current' | 'failed' | 'skipped' | 'updated'
+        error?: string
       }>
       /** Delete a STANDALONE desktop plugin folder (`<desktop-plugins root>/<name>`);
        *  Electron re-checks containment and refuses unified-package halves. */
@@ -1912,6 +1922,8 @@ export interface HermesPreviewTarget {
 export interface HermesReadFileTextResult {
   binary?: boolean
   byteSize?: number
+  /** The gateway's write-text can write text as sent (`exact`). Missing on gateways that write in text mode. */
+  exactWrites?: boolean
   language?: string
   mimeType?: string
   path: string

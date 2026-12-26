@@ -10,13 +10,20 @@ deny), ``_check_binary_document_write``, ``_check_protected_instruction_write``
 whole-file overwrite of content this task never saw or that changed since.
 """
 
+import difflib
 import fnmatch
+import hashlib
+import logging
 import os
+import re
 import unicodedata
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from approval import preapproved
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from agent.redact import redact_approval_display
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
 from tools.builtin.files.binary import (
@@ -28,7 +35,10 @@ from tools.builtin.files.binary import (
 from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
+from utils.text import sanitize_display_text
 import itertools
+
+logger = logging.getLogger(__name__)
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
 # sensitive subtrees only; a blanket "/private/var/" refuses every temp-file
@@ -272,19 +282,153 @@ _APPROVAL_UNAVAILABLE = "requires approval but the approval subsystem is unavail
 _NO_HUMAN = "requires approval but no interactive user or gateway is present to approve it."
 
 
-def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default") -> str | None:
+_PROTECTED_PREVIEW_MAX_CHARS = 1500
+_FILE_DIFF_MAX_CHARS = 40_000  # the scrollable diff a client draws, not the text prompt
+# difflib can go quadratic, worst on short repeated lines; past either bound (current + proposed) the
+# prompt shows the new content instead, so a huge file cannot stall the approval before the user is asked.
+_PROTECTED_DIFF_MAX_CHARS = 400_000
+_PROTECTED_DIFF_MAX_LINES = 4_000
+
+
+def _diff_lines(old: str, new: str, context: int) -> list[str] | None:
+    """The unified diff without its ---/+++ header, or None when it is too large to build while the user
+    waits. Only the region between the first and last change is compared, so a small edit in a huge file is
+    still a diff. Lines go in without their endings: a last line lacking one cannot run into the next."""
+    a, b = old.splitlines(), new.splitlines()
+    same = len(os.path.commonprefix([a, b]))
+    tail = len(os.path.commonprefix([a[same:][::-1], b[same:][::-1]]))
+    start = max(0, same - context)
+    a, b = (lines[start:len(lines) - max(0, tail - context)] for lines in (a, b))
+    if (sum(map(len, a)) + sum(map(len, b)) > _PROTECTED_DIFF_MAX_CHARS
+            or len(a) + len(b) > _PROTECTED_DIFF_MAX_LINES):
+        return None
+    diff = list(difflib.unified_diff(a, b, lineterm="", n=context))[2:]
+    return [re.sub(r"(?<=[-+])\d+", lambda n: str(int(n[0]) + start), line) if line.startswith("@@") else line
+            for line in diff]
+
+
+def _head_and_tail(text: str, cap: int, marker: str, joiner: str = "\n") -> str:
+    """``text``, or its two ends around ``marker`` (``{hidden}`` = characters left out)."""
+    if len(text) <= cap:
+        return text
+    half = cap // 2
+    return f"{text[:half]}\n{marker.format(hidden=len(text) - 2 * half)}{joiner}{text[-half:]}"
+
+
+# ``KEY="several words"``: the shared redactor masks a value only up to its first space.
+_QUOTED_VALUE_RE = re.compile(
+    r"""(?<![\w.-])(?P<lead>(?:export[ \t]+)?[\w.-]++["']?[ \t]*[=:][ \t]*)(?P<value>"(?:\\.|[^"\\\n])*+"|'[^'\n]*+')""")
+
+
+def _mask_quoted_phrase(match: re.Match[str]) -> str:
+    """Mask a quoted phrase whole when the redactor would mask the same key holding one word. A value that
+    runs a command stays: the person approving must see it."""
+    lead, value = match["lead"], match["value"]
+    joined = lead + "".join(value.split())
+    if len(value.split()) < 2 or "$(" in value or "`" in value or redact_approval_display(joined, force=True) == joined:
+        return match[0]
+    return f"{lead}*** ({len(value.split())} words hidden)"
+
+
+def _redact_text(text: str) -> str:
+    return redact_approval_display(_QUOTED_VALUE_RE.sub(_mask_quoted_phrase, sanitize_display_text(text)), force=True)
+
+
+def _redact_diff(diff: str) -> str:
+    """``diff`` with secrets masked. Each run of added, removed or context lines is read without its
+    markers: ``-password=...`` is not a line that starts with a key, so the redactor would let it through."""
+    out: list[str] = []
+    for marker, run in itertools.groupby(diff.split("\n"), lambda line: line[:1] if line[:1] in ("+", "-", " ") else ""):
+        out += [marker + line for line in _redact_text("\n".join(line[len(marker):] for line in run)).split("\n")]
+    return "\n".join(out)
+
+
+def _file_diff(path: str, diff: str) -> dict:
+    """The change as a client draws it (``ApprovalFileDiff``); ``diff`` is already redacted."""
+    # A tail that starts inside a line keeps that line's own marker: its first character must not pass for one.
+    cut = diff.rfind("\n", 0, len(diff) - _FILE_DIFF_MAX_CHARS // 2) + 1
+    return {"path": redact_approval_display(path, force=True), "partial": len(diff) > _FILE_DIFF_MAX_CHARS,
+            "diff": _head_and_tail(diff, _FILE_DIFF_MAX_CHARS, f" ⋯\n{diff[cut:cut + 1]}⋯", joiner="")}
+
+
+def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str | None = None,
+                                   new: str | None = None, body: str | None = None, patch: bool = False, context: int = 3,
+                                   payload_label: str = "full new content") -> tuple[str, dict | None]:
+    """What the approval prompt shows for a protected write (#101655), as ``(text, file_diff)``.
+
+    The text is the operation and path, then a bounded excerpt of what changes; a cut one is led by the
+    size and sha256 of the FULL ``payload`` the tool will apply. ``file_diff`` carries the same change for a client that draws diffs; it
+    is None when there is no real diff to draw.
+
+    ``old`` (current file text) is diffed against ``new`` (default ``payload``) with ``context``
+    unchanged lines around each change; ``body`` is shown
+    as-is (``patch``: it is a V4A patch, drawn as a diff too); otherwise ``payload`` is shown as new
+    content. A long excerpt keeps its head AND tail, so a payload cannot hide its end past the cut, and
+    says it is partial. Terminal escapes and control characters are stripped; gateway renderers size
+    their code fence from the text (``code_fence``).
+    """
+    drawable = patch
+    if body is None and old is not None:
+        new = payload if new is None else new
+        if "PRIVATE KEY-----" in old + new:  # a diff can cut a key block from the markers it is masked by
+            body = f"(the file holds a private key, hidden here: showing the new content)\n{new}"
+        elif (diff := _diff_lines(old, new, context)) is None:
+            body = f"(current file too large to diff: showing the new content)\n{payload}"
+        else:
+            body = "\n".join(diff)
+            drawable = bool(body)
+            body = body or ("(no change)" if old == new else "(only line endings change)")
+    elif body is None:
+        body = payload
+    # Redact BEFORE cutting: a secret sliced by the cut loses the prefix or ``KEY=`` that identifies it.
+    body = (_redact_diff if drawable else _redact_text)(body).rstrip("\n")
+    file_diff = None
+    if drawable:
+        lines = body.split("\n")
+        if patch:
+            # Drawn as one hunk; the patch's own header lines become context, so none can pose as a hunk
+            # header and hide a change.
+            lines = [line if line[:1] in ("+", "-", " ") else f" {line}" for line in lines
+                     if line not in ("*** Begin Patch", "*** End Patch")]
+            lines.insert(0, f"@@ -1,{len(lines)} +1,{len(lines)} @@")
+        file_diff = _file_diff(path, "\n".join(lines))
+    excerpt = _head_and_tail(body, _PROTECTED_PREVIEW_MAX_CHARS,
+                             "⚠ partial preview: {hidden:,} characters not shown, check the size and hash above")
+    if excerpt != body:
+        # Size and hash right after the operation: surfaces that shorten a long prompt cut its end.
+        raw = payload.encode("utf-8", "surrogatepass")
+        excerpt = f"{payload_label}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}\n{excerpt}"
+    return sanitize_display_text(f"{op} {path}\n{excerpt}"), file_diff
+
+
+def _write_approval_display(preview: Callable[[], tuple[str, dict | None]] | None,
+                            label: str) -> tuple[str, dict | None]:
+    """``(prompt text, file_diff)``; the bare label when there is no preview or it cannot be built."""
+    try:
+        text, file_diff = preview() if preview is not None else (label, None)
+        return redact_approval_display(text), file_diff
+    except Exception:  # a broken preview must never skip the prompt
+        logger.warning("write approval preview failed; prompting with the target label", exc_info=True)
+        return redact_approval_display(label), None
+
+
+def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default",
+                                            preview=None) -> str | None:
     """Ask the human to approve a write to protected instruction file(s); ``None`` when approved.
 
     Deliberately NOT routed through ``_run_approval_gate`` (honors --yolo and
     allowlists): this gate is one-operation approval EVERY time, no persisted
     scope, fail-closed without a human channel.
+
+    ``preview`` is a zero-argument callable built by the write tool; it runs only once a protected
+    target is found. A failing preview falls back to the target label: the prompt is never skipped.
     """
     targets = ", ".join(dict.fromkeys(reasons))
     description = (
         f"Write to protected agent-instruction file(s): {targets}. "
         "These files steer future agent behavior; approval is always "
         "required (not bypassed by auto-approve).")
-    display = f"<write to {targets}>"
+    label = f"<write to {targets}>"
     blocked = (
         f"BLOCKED: write to protected agent-instruction file(s) ({targets}) "
         "{why} The user has NOT consented to this write. Do NOT retry it or "
@@ -305,8 +449,9 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     # is registered for this session, or a background child's lease carries one
     # past its parent turn (#133514). One-operation only — no scope buttons.
     session_key = get_current_session_key()
-    if refusal := preapproved.refuse(session_key, kind="write", target=display):
+    if refusal := preapproved.refuse(session_key, kind="write", target=label):
         return refusal
+    display, file_diff = _write_approval_display(preview, label)
     notify_cb = _approval._gateway_notify_cb(session_key)
 
     if notify_cb is not None:
@@ -316,7 +461,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
             "pattern_keys": ["protected_instruction_file"],
             "description": description,
             "allow_permanent": False,
-            "allow_session": False}
+            "allow_session": False,
+            **({"file_diff": file_diff} if file_diff else {})}
         decision = _await_gateway_decision(session_key, notify_cb, approval_data, surface="gateway")
         if decision.get("notify_failed"):
             return blocked.format(why="requires approval but the approval request could not be delivered.")
@@ -357,9 +503,10 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     return timed_out if timed else denied
 
 
-def _check_protected_instruction_write(paths: list[str], task_id: str = "default") -> str | None:
+def _check_protected_instruction_write(paths: list[str], task_id: str = "default", preview=None) -> str | None:
     """Gate a write/patch touching protected instruction files. ONE protected file gates
-    the ENTIRE multi-file patch (one prompt, all-or-nothing)."""
+    the ENTIRE multi-file patch (one prompt, all-or-nothing). ``preview``: see
+    ``_request_protected_instruction_approval``."""
     enabled, extra = _protected_instruction_config()
     if not enabled:
         return None
@@ -367,7 +514,7 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
                            for p in paths) if r]
     if not reasons:
         return None
-    return _request_protected_instruction_approval(reasons, task_id)
+    return _request_protected_instruction_approval(reasons, task_id, preview)
 
 
 # Approval key -> (prompt noun, why it is gated). One key per class so an approve-always for one
@@ -379,7 +526,8 @@ _APPROVAL_WRITE_CLASSES = {
 }
 
 
-def _check_approval_required_write(paths: list[str], task_id: str = "default") -> str | None:
+def _check_approval_required_write(paths: list[str], task_id: str = "default",
+                                   preview: Callable[[], tuple[str, dict | None]] | None = None) -> str | None:
     """Gate a write/patch touching an approval-required path (``~/.ssh/config`` can steer
     execution via ``ProxyCommand``; shell rc files run at login). Routine gate: once/session/always,
     honors --yolo, fail-closed without an interactive/gateway channel. Each class is gated under
@@ -422,6 +570,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
             pattern_key=pattern_key,
             description=description,
             display_target=f"<write to {display_targets}>",
+            preview=partial(_write_approval_display, preview),
             cron_deny_message=blocked.format(why="requires approval but this cron session denies it."),
             single_query_deny_message=blocked.format(
                 why="requires approval but single-query (-q) sessions run "

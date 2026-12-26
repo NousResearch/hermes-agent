@@ -2168,7 +2168,7 @@
     },
     {
       "name": "model.options",
-      "summary": "Provider/model inventory for the picker, layered over the session's live provider when given.",
+      "summary": "Provider/model inventory with the session's selection and, during provider fallback, the serving route.",
       "params": [
         {
           "name": "params",
@@ -5440,6 +5440,18 @@
             "default": null,
             "title": "Catalog Default"
           },
+          "installed_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Source"
+          },
           "installed_sha": {
             "anyOf": [
               {
@@ -5870,6 +5882,31 @@
         "title": "ApprovalEffectAction",
         "type": "string"
       },
+      "ApprovalFileDiff": {
+        "additionalProperties": false,
+        "description": "A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a\nunified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "diff": {
+            "title": "Diff",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "diff"
+        ],
+        "title": "ApprovalFileDiff",
+        "type": "object"
+      },
       "ApprovalJob": {
         "additionalProperties": false,
         "description": "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names.",
@@ -6218,6 +6255,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
               },
               {
                 "type": "null"
@@ -10891,6 +10939,18 @@
             "default": null,
             "title": "Approval Kind"
           },
+          "optional": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Optional"
+          },
           "edit": {
             "anyOf": [
               {
@@ -11027,6 +11087,17 @@
             ],
             "default": null,
             "title": "Effect"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -14892,7 +14963,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,
@@ -28963,6 +29034,17 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "serving_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PickerFallbackRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -30251,6 +30333,17 @@
             ],
             "default": null,
             "title": "Why"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "rule_proposal": {
             "anyOf": [
@@ -31880,6 +31973,25 @@
           "slug"
         ],
         "title": "PetThumbResult",
+        "type": "object"
+      },
+      "PickerFallbackRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "provider"
+        ],
+        "title": "PickerFallbackRoute",
         "type": "object"
       },
       "PingParams": {
@@ -56124,7 +56236,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the\nwake_word setting that cannot work / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",

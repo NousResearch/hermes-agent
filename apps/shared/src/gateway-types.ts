@@ -61,6 +61,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   description?: string
   /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
   jobs?: ApprovalJob[]
+  /** A job Hermes suggested: a message typed over the card is sent instead of answering it; absent = required. */
+  optional?: boolean
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string

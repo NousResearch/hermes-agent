@@ -346,6 +346,9 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # DashScope / Model Studio: "Range of input length should be [1, 129024]" — `max_tokens` range errors
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
+    # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
+    # is too large for the model's configured input limit."
+    "input too long: model context limit", "configured input limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len",
 )
@@ -1479,7 +1482,8 @@ def _classify_402(error_msg: str, result_fn: Callable[..., Any], code: str = "",
         context: dict[str, Any] = {"usage_window": True}
         if display := _usage_window_display_message(body):
             context["display_message"] = display
-        # No fallback: another model is the user's call (the limit card offers it), never automatic.
+        # No fallback: another model is the user's call (the limit card offers it), never automatic unless
+        # they opted in with ``fallback.on_usage_window`` (read where the fallback walk starts).
         return result_fn(**{**_V_BILLING, "should_fallback": False}, error_context=context)
     transient = any(p in error_msg for p in _USAGE_LIMIT_PATTERNS) and any(
         p in error_msg for p in _USAGE_LIMIT_TRANSIENT_SIGNALS
@@ -1502,7 +1506,7 @@ def _usage_window_display_message(body: Any) -> str:
 def _has_large_inline_image(content: Any) -> bool:
     """True when a rejected ``content`` list carries a ``data:image/`` part the shrink pass would rewrite
     (over ``conversation_compression_image_shrink._IMAGE_SHRINK_TARGET_BYTES``; below it a shrink retry is a no-op)."""
-    from agent.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
+    from agent.compaction.conversation_compression_image_shrink import _IMAGE_SHRINK_TARGET_BYTES
 
     for part in content if isinstance(content, list) else ():
         image = part.get("image_url") if isinstance(part, dict) else None

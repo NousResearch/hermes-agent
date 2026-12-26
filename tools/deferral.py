@@ -781,8 +781,10 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
+    unreadable = not tools_map and any("connectors" in record.get("degraded", ()) for record in results)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
-                          outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
+                          outcome="connector_unavailable" if hosted_failure or unreadable
+                          else "hits" if tools_map else "no_hits")
     return json.dumps(payload, ensure_ascii=False)
 
 

@@ -51,7 +51,14 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
-import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerPaneOpener } from './pane-handlers'
+import {
+  $panesWithCloser,
+  paneCloser,
+  paneOpener,
+  registerPaneCloser,
+  registerPaneOpener,
+  runTabPaneClose
+} from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
@@ -552,15 +559,13 @@ export const isHideOnlyPane = (paneId: string): boolean =>
 
 /** A pane that belongs to a CHAT tab strip — the workspace or a session tile.
  *  Chat surfaces only: this gates where a session may DOCK (drops, ⌘T's "+"),
- *  not which zones the generic tab verbs serve — that's `isMainStripPane`. */
+ *  not which zones the generic tab verbs serve (`tab-zone-target.ts`). */
 export const isSessionStripPane = (paneId: string): boolean =>
   paneId === 'workspace' || paneId.startsWith('session-tile:')
 
-/** Any MAIN-placement tile's pane — a session, a page, a preview. The zones
- *  these stack into are real tab strips, so the generic tab verbs (⌘W, ⌃Tab)
- *  must serve them all; keying on the session prefix left ⌘W and ⌃Tab dead
- *  over a Browser/page zone while ⌘1…⌘9 worked. Standing side chrome (files /
- *  sessions / terminal) isn't 'main', so those zones still fall through. */
+/** Any MAIN-placement tile's pane — a session, a page, a preview. Gates which
+ *  zones may host a session drop; the keyboard tab verbs (⌘W, ⌘1…⌘9, ⌃Tab)
+ *  serve every visible zone instead (see `tab-zone-target.ts`). */
 export const isMainStripPane = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as { placement?: string } | undefined)?.placement ===
   'main'
@@ -664,22 +669,14 @@ export function reloadTreePane(paneId: string): void {
 }
 
 /** Close a tab the way its kind expects: a tool panel leaves the strip (and
- *  syncs its toggle), everything else routes through its owning Close. */
+ *  syncs its toggle), everything else routes through its owning Close. ⌘⇧T's history wraps it. */
 export function closeTabPane(paneId: string) {
-  if (isCollapsePane(paneId)) {
-    closeToolPane(paneId)
-  } else {
-    closeTreePane(paneId)
-  }
+  runTabPaneClose(paneId, () => (isCollapsePane(paneId) ? closeToolPane(paneId) : closeTreePane(paneId)))
 }
 
-export function closeOtherTreeTabs(paneId: string): void {
-  closeableTreeSiblings(paneId).others.forEach(closeTabPane)
-}
+export const closeOtherTreeTabs = (paneId: string): void => closeableTreeSiblings(paneId).others.forEach(closeTabPane)
 
-export function closeTreeTabsToRight(paneId: string): void {
-  closeableTreeSiblings(paneId).right.forEach(closeTabPane)
-}
+export const closeTreeTabsToRight = (paneId: string): void => closeableTreeSiblings(paneId).right.forEach(closeTabPane)
 
 /** Close every closeable tab in `paneId`'s strip (the uncloseable workspace stays). */
 export function closeAllTreeTabs(paneId: string): void {
@@ -779,65 +776,6 @@ export function tabStripVisibleForGroup(group: GroupNode): boolean {
     paneFor: (id: string) => registered.find(c => c.id === id),
     shown
   })
-}
-
-/** Shared target for tab-number hints and shortcut dispatch. */
-export function treeTabSlotTarget(): GroupNode | null {
-  return tabTargetGroup(candidate => shownPanesInGroup(candidate).length >= 2)
-}
-
-/** ⌘1…⌘9: activate the Nth *visible* tab of the target zone — the first of
- *  hovered / focused / workspace that is a real tab strip (≥2 shown panes).
- *  Pointing at the sidebar (or nothing) therefore still switches main's tabs
- *  instead of dead-ending. Returns the activated pane id — the caller needs to
- *  know when the slot landed on the workspace tab (a full page covering it
- *  must also route back to the chat) — or null so it falls back to its
- *  default (profile switch) when no zone qualifies. */
-export function activateTreeTabSlot(slot: number): null | string {
-  const group = treeTabSlotTarget()
-  const panes = group ? shownPanesInGroup(group) : []
-
-  if (!group || slot < 1 || slot > panes.length) {
-    return null
-  }
-
-  activateTreePane(group.id, panes[slot - 1])
-
-  return panes[slot - 1]
-}
-
-/** ⌃Tab / ⌃⇧Tab: cycle the target zone's *visible* tabs (wrapping) — the first
- *  of hovered / focused / workspace that is a tile strip with ≥2 shown tabs
- *  (any main-placement tenant: sessions, pages, previews). Returns the
- *  activated pane id (see `activateTreeTabSlot` — landing on the workspace
- *  under a full page must route back to the chat), or null so the caller
- *  falls back to the recent-session switcher when no zone qualifies. */
-export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
-  const group = tabTargetGroup(candidate => {
-    const shown = shownPanesInGroup(candidate)
-
-    return shown.length >= 2 && shown.some(isMainStripPane)
-  })
-
-  if (!group) {
-    return null
-  }
-
-  const panes = shownPanesInGroup(group)
-
-  // Active may itself be hidden (Files collapsed mid-cycle) — treat it as
-  // missing so the step starts from a real chip rather than landing on a ghost.
-  const current = Math.max(0, panes.indexOf(group.active ?? ''))
-  const idx = panes.includes(group.active ?? '') ? current : 0
-  const nextId = panes[(idx + direction + panes.length) % panes.length]
-  activateTreePane(group.id, nextId)
-
-  // No strip repair here: cycling needs two shown tabs, which is exactly when
-  // auto shows a strip anyway. The old force-show existed because a stray
-  // double-tap could leave a multi-tab zone headerless; that gesture is gone,
-  // and a zone the user deliberately set to `never` must not be argued with by
-  // a keystroke that was only asked to change tabs.
-  return nextId
 }
 
 /** Remove a pane from the tree WITHOUT a dismissal record — for surfaces

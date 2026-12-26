@@ -19,6 +19,7 @@ from contextlib import contextmanager, suppress
 from agent.i18n import t
 from agent.think_scrubber import THINK_TAG_NAMES
 from hermes_cli.banner import format_banner_version_label
+from hermes_cli.cli_stream_output import defer_paint
 from rich.console import Console
 from rich.text import Text as _RichText
 from typing import Any
@@ -746,7 +747,7 @@ def _paint_held(seq: int, paint, app=None) -> bool:
         return True
 
 
-def _cprint(text: str, *, raw: str = ""):
+def _cprint(text: str, *, raw: str = "", _recording: bool | None = None):
     """Print ANSI text through prompt_toolkit's renderer (patch_stdout swallows raw ANSI).
 
     From a background thread while an Application runs, a direct print races the input
@@ -755,9 +756,19 @@ def _cprint(text: str, *, raw: str = ""):
     *raw* is an escape sequence written verbatim right after *text* (an inline image's
     transmit): never parsed as ANSI, counted as zero cells, and kept out of the output
     history, so a resize replay repaints *text* alone and never crops or re-sends it.
+
+    While the worker of an interrupted turn still owes its reply box's footer, a line from
+    any other thread prints right after that footer, in order (``defer_paint``). Whether it
+    is recorded is decided at the request: *_recording* is that decision, passed back when
+    the deferred line paints (``_suspend_output_history`` may have ended by then).
     """
     from cli import _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
-    recording = _output_history_recording()
+    if _recording is None:
+        recording = _output_history_recording()
+        if defer_paint(lambda: _cprint(text, raw=raw, _recording=recording)):
+            return
+    else:
+        recording = _recording
     seq = next(_PAINT_SEQ)
 
     def _painted(paint):

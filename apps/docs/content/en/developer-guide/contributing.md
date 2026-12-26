@@ -32,8 +32,8 @@ edges, conservative at the waist.
 
 - **Fix real bugs, well.** Reproduce the symptom on current `main`, point to the exact line
   where it manifests, and fix the whole bug class — sibling call paths included.
-- **Expand reach at the edges.** New adapters, channels, providers, models, desktop/TUI/
-  dashboard features land routinely, including large ones — as long as they integrate with
+- **Expand reach at the edges.** New adapters, channels, providers, models, Desktop/Webapp/TUI
+  features land routinely, including large ones — as long as they integrate with
   the existing setup/config UX (`hermes tools`, `hermes setup`, auto-install) rather than
   bolting on a raw env var.
 - **Refactor god-files into clean modules.** Huge mechanical `+N/-N` extraction PRs are
@@ -76,14 +76,32 @@ edges, conservative at the waist.
 - **Outbound telemetry / usage attribution without opt-in gating.** No analytics,
   third-party identifier tagging, or attribution tags until a generic user-facing opt-in
   (config gate + setup prompt + `hermes tools` toggle) exists. Park behind a label.
+- **Working around malformed model tool calls.** No new passes that rebuild broken tool-call JSON,
+  and no aliases that accept an argument under the wrong name. Rejecting the call is correct: the
+  model reads the error and retries. (The existing wire-transport cleanup in
+  `_repair_tool_call_arguments` stays.)
+- **Dropping enabled tools.** Never strip the tools a session has enabled from agent requests, even
+  for particular models. (A user who selects no toolsets, as a cron job can, gets none.)
+- **Per-task model routing for subagents in core.** No per-task model or provider choice on
+  `delegate_task`, model tiers or complexity-based routing in core or bundled code, and nothing there
+  that relies on it. Core has the delegation provider hook; routing comes from a plugin the user
+  installs. `delegation.provider` / `delegation.model` stay the built-in settings.
+- **User-facing `max_tokens` settings,** per job, platform or provider.
+- **Unnecessary setup.** Infer defaults from what Hermes already knows; a config key is an override.
+  Credentials and service prerequisites a feature really needs are fine.
+- **Cutting the user's content to fit a limit.** Split long output or send it as a file.
+- **New UI in the web dashboard.** `hermes dashboard` is deprecated and being removed. Build in
+  Desktop; the Webapp serves the same interface in a browser.
+- **A gateway per profile.** One gateway per host serves every profile.
 - **Change-detector tests, cache-breaking mid-conversation, dead code wired in without E2E
-  proof, plugins that touch core files.** Plugins work within the ABCs/hooks we provide; if
-  one needs more, widen the generic plugin surface, never special-case it in core.
+  proof, plugins that touch core files.** Plugins work within the ABCs/hooks we provide and never
+  replace core functions at runtime; if one needs more, widen the generic plugin surface, never
+  special-case it in core.
 - **Third-party products integrated into the core tree.** Observability backends, vendor
   SaaS connectors, analytics dashboards, and other "someone else's product" plugins do NOT
   land under `plugins/` — every one becomes our burden against a fast-moving core for a
-  backend we don't own. Ship as a **standalone plugin repo** (`~/.hermes/plugins/` or pip
-  entry point), promoted in the Nous Research Discord `#plugins-skills-and-skins`. This is a
+  backend we don't own. Ship as a **standalone plugin repo** and list it with a
+  `plugin-catalog/<name>.yaml` PR ([Submitting to the plugin catalog](plugins/catalog-submission.md)). This is a
   coupling decision, not a quality bar; such PRs are closed with a pointer to publish.
 
 ### Before you call it a bug — verify the premise (and when NOT to close)
@@ -115,6 +133,16 @@ a fix.** A reproduction on current `main` plus a line-level account beats a plau
 rationale. When unsure about intent, asking is cheaper than shipping a fix that fights the
 design.
 
+### Proof and review
+
+- **Prove it live.** Run the real surface (CLI, TUI, Desktop, gateway) on `main` to show the bug and
+  on your branch to show the fix, with a temp `HERMES_HOME`. Unit tests with mocks do not count as
+  that proof. A change people can see in Desktop comes with before and after screenshots.
+- **What blocks a PR.** A problem blocks when an ordinary user will plausibly hit it *and* be hurt by
+  it: a broken feature, lost work, a leaked secret, spend they did not approve, or something that
+  worked on `main` and no longer does. Races that need several unlikely events, and style, do not.
+  A bug `main` already has is not the PR's blocker.
+
 ### The Footprint Ladder (new capability decision)
 
 Choose the highest (least-footprint) rung that correctly solves the problem:
@@ -128,8 +156,9 @@ Choose the highest (least-footprint) rung that correctly solves the problem:
    reachability/opt-in process-wide; a capability that varies per SESSION (who is watching) is
    a named toolset folded in by the toolset resolver, not a `check_fn` — see `tools/AGENTS.md` § "Surface
    capability is a property of the SESSION".
-4. **Plugin** — third-party/niche/user-specific; lives in `~/.hermes/plugins/` or a pip
-   package, discovered at runtime.
+4. **Plugin** — third-party/niche/user-specific; its own repo, listed in the plugin catalog. A
+   plugin can be just an MCP server plus skills, with no Python. Users can also connect any MCP
+   server directly with `hermes mcp add`.
 5. **New core tool** — only when fundamental, broadly useful to nearly every user, and
    unreachable via terminal + file or an MCP server (terminal, read_file, web_search,
    browser_exec).

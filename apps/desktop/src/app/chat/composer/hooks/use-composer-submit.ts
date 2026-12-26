@@ -6,6 +6,7 @@ import { translateNow, useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
 import { isSideTaskSlashCommand, queueSlashPrompt } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
@@ -187,6 +188,10 @@ export function useComposerSubmit({
   const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
   const heldEnterRef = useRef<HeldEnter | null>(null)
+  const exceedsImageLimit = () =>
+    warnIfTooManyPromptImages(attachments, serverOwnsComposerQueue(activeQueueSessionKey ?? sessionId))
+
+  const cannotSendNow = (hold: boolean) => (disabled && !hold) || exceedsImageLimit()
 
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
@@ -360,12 +365,11 @@ export function useComposerSubmit({
   //
   // Busy: a request from a card the user just clicked must not be dropped
   // because the agent is mid-sentence — that gap is exactly when they click.
-  // Steer the live turn (the same stop-and-correct a typed message gets), and
-  // if the turn has already ended, or a steer is not possible, queue it so it
-  // runs next. This holds for hidden setup notes and for visible messages a
-  // button sends on the user's behalf alike.
-  const externalSubmitRef = useRef({ busy, dispatchSubmit, onSteer, onSteerHidden })
-  externalSubmitRef.current = { busy, dispatchSubmit, onSteer, onSteerHidden }
+  // A visible message follows the user's busy-input policy exactly as a typed
+  // one does (interrupt / steer / queue); a hidden setup note is steered. If the
+  // turn has already ended, or a steer is not possible, it queues and runs next.
+  const externalSubmitRef = useRef({ busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden })
+  externalSubmitRef.current = { busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden }
 
   useLayoutEffect(
     () =>
@@ -434,13 +438,17 @@ export function useComposerSubmit({
             return
           }
 
+          // Unread policy (null): the queue neither interrupts the turn nor drops the words.
+          const mode = current.busyInputMode ?? 'queue'
+
           if (
+            mode !== 'queue' &&
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
             text.trim() &&
             !SLASH_COMMAND_RE.test(text.trim())
           ) {
-            void Promise.resolve(current.onSteer(text))
+            void Promise.resolve(current.onSteer(text, mode))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()
@@ -744,7 +752,7 @@ export function useComposerSubmit({
 
     const hold = holdsForContinuation(text, payloadPresent)
 
-    if (disabled && !hold) {
+    if (cannotSendNow(hold)) {
       return
     }
 
@@ -858,6 +866,10 @@ export function useComposerSubmit({
       return false
     }
 
+    if (exceedsImageLimit()) {
+      return true
+    }
+
     if (busy || replyPaused) {
       void queueCurrentDraft(undefined, prompt)
     } else {
@@ -968,7 +980,7 @@ export function useComposerSubmit({
     }
 
     // Nothing is queued across a backend change either (staysInComposer).
-    if (blockPendingPaste?.() || changesBackend(backendTransition)) {
+    if (blockPendingPaste?.() || changesBackend(backendTransition) || exceedsImageLimit()) {
       return
     }
 

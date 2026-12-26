@@ -44,10 +44,9 @@ orchestrator); salvage by cherry-pick so authorship survives.
 non-secret config (`.env` is secrets only, behaviour goes in `config.yaml`); a new core tool when
 terminal + file or a skill already does the job; `offset`/`limit` pagination on instructional tools;
 "fixes" that destroy the feature they secure; outbound telemetry without an opt-in gate; new repair
-passes or argument aliases for malformed model tool calls; dropping enabled tools; per-task subagent model routing in core (an
-installed plugin's job); user-facing
-`max_tokens` settings; plugins that edit core or patch it at runtime; third-party products in the
-core tree (publish a plugin repo and list it in `plugin-catalog/`).
+passes or argument aliases for malformed model tool calls; dropping enabled tools; per-task subagent
+model routing in core (an installed plugin's job); user-facing `max_tokens` settings; plugins that
+edit core or patch it at runtime; third-party products in core (list a repo in `plugin-catalog/`).
 
 **Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
 isolation is often the design (profiles are islands on purpose), an absence can be load-bearing,

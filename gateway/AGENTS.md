@@ -29,9 +29,8 @@ lifecycle.
 ## Streaming delivery contract (stream-is-the-message adapters)
 
 Adapters with `draft_stream_is_message = True` (relay Slack native streaming) keep ONE cumulative
-native stream per turn; the stream IS the final message. Four invariants, each from a live
-duplicate-final incident (NS-658 canary ledger, hermes#85796 / gateway-gateway#210); violating any
-re-creates a duplicate or frozen stream:
+native stream per turn; the stream IS the final message. Four invariants; violating any causes a
+duplicate or frozen stream:
 
 1. **Draft frames are prefix-stable.** Frame N must be a string prefix of frame N+1. Never mutate
    drafts per tick — no fence-closing (`ensure_closed_code_fences`), cursor suffix, segment-state

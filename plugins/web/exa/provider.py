@@ -43,12 +43,25 @@ class ExaWebSearchProvider(BaseWebSearchProvider):
     EXTRACT = True
     KEYLESS = True
 
-    def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+    def resolve_search_options(self, options: dict[str, str]) -> dict[str, str]:
+        if options.keys() != {"category"}:
+            return super().resolve_search_options(options)
+        key = provider_env("EXA_API_KEY")
+        if not key or use_keyless("exa", key):
+            raise ValueError("category requires Exa Paid. Select it in hermes tools and set EXA_API_KEY.")
+        return options
+
+    def search(self, query: str, limit: int = 5, *, category: str | None = None) -> dict[str, Any]:
         def _body() -> dict[str, Any]:
             if use_keyless("exa", provider_env("EXA_API_KEY")):
+                if category is not None:
+                    raise ValueError("category requires Exa Paid. Select it in hermes tools and set EXA_API_KEY.")
                 return keyless_search("Exa", "exa", query, limit, logger)
             logger.info("Exa search: '%s' (limit=%d)", query, limit)
-            response = _get_exa_client().search(query, num_results=limit, contents={"highlights": True})
+            options = {"category": category} if category is not None else {}
+            response = _get_exa_client().search(
+                query, num_results=limit, contents={"highlights": True}, **options,
+            )
             return search_ok([
                 web_hit(r.url or "", r.title or "", " ".join(r.highlights or []), i + 1)
                 for i, r in enumerate(response.results or [])

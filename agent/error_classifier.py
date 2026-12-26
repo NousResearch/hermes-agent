@@ -324,6 +324,13 @@ _MEMORY_CEILING_ERROR_CODES = frozenset({
 # (sibling 422 rules are temperature/top_p/stop), so the 422 handler checks these too.
 _TGI_OVERFLOW_PATTERNS = ("`inputs` tokens + `max_new_tokens`", "`inputs` must have less than")
 
+# A relay's 5xx can quote an earlier credit refusal. Mask only that mention of
+# max_tokens so an independent output cap or context limit still reaches recovery.
+_CREDIT_MAX_TOKENS = re.compile(
+    r"\bmore credits\W+or\s+(?:fewer|lower)\W+max_tokens\b"
+    r"|\bmax_tokens\W+(?:you )?can only afford\b"
+)
+
 # Bare "max_tokens" is load-bearing: the output-cap-retry path keys off it;
 # empty-response advisories mentioning it are intercepted earlier. Groups:
 # generic; vLLM; Ollama; llama.cpp; Chinese; Z.AI (1210); Bedrock; Together.
@@ -1452,13 +1459,26 @@ def _status_429(c: _Ctx) -> Verdict:
     return _V_RATE_LIMIT
 
 
+def _server_error_verdict(msg: str, default: Verdict) -> Verdict:
+    size_text = _RESPONSE_SIZE.sub(" ", msg)
+    masked, credit_mentions = _CREDIT_MAX_TOKENS.subn(" ", size_text)
+    if credit_mentions:
+        # Importing model_metadata discovers providers. Keep that off the classifier's import path.
+        from agent.model_metadata import parse_available_output_tokens_from_error
+
+        # The quoted max_tokens can be the only hint that routes a separate, parseable cap to the clamp.
+        if parse_available_output_tokens_from_error(msg) is None:
+            size_text = masked
+    return _first_match(size_text, _OVERFLOW_AS_5XX_RULES) or default
+
+
 def _status_5xx(c: _Ctx) -> Verdict:
     # Request-validation errors as 5xx (codex.nekos.me) fail fast instead of
     # retry-flooding — unless the parameter was injected server-side.
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
     if validation and not _is_server_injected_param_rejection(c.msg, c.provider_slug):
         return _V_FORMAT_ERROR
-    return _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_SERVER_ERROR
+    return _server_error_verdict(c.msg, _V_SERVER_ERROR)
 
 
 def _is_nous_route(c: _Ctx) -> bool:
@@ -1700,8 +1720,8 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
                     else _V_RATE_LIMIT if any(p in c.msg for p in _RATE_LIMIT_PATTERNS) else _V_PAYLOAD_TOO_LARGE),
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
-    503: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
-    529: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    503: lambda c: _server_error_verdict(c.msg, _V_OVERLOADED),
+    529: lambda c: _server_error_verdict(c.msg, _V_OVERLOADED),
 }
 
 

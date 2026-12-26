@@ -1435,7 +1435,8 @@ class AuthorityConnection:
 
     async def _stop_orphaned_oneshot(self, ref, subscription):
         """A one-shot run's only client dropped without a Stop (SIGKILL, crash): it never reattaches,
-        so stop the running turn as its Ctrl+C would. Interactive sessions keep running detached."""
+        so stop the running turn as its Ctrl+C would. Interactive sessions keep running detached, and
+        so does a turn an interactive viewer submitted after resuming a one-shot session."""
         try:
             live = self.authority.sessions.get(ref.session_id)
             source = getattr(live, 'source', None)
@@ -1457,9 +1458,15 @@ class AuthorityConnection:
             if live is None or set(live.subscribers) != {subscription}:
                 return
             handle = self.authority._handle(ref)
-            if handle.execution_state == 'running':
-                await self.interrupt(ref, {'execution_generation': handle.execution_generation})
-                logger.info('client_gone session=%s source=oneshot action=interrupt', ref.session_id)
+            if handle.execution_state != 'running':
+                return
+            # Only the run's own turn (``finite``, as ``chat -q`` / ``-z`` submit it). The session keeps its
+            # ``oneshot`` label when a GUI client resumes it later, and that client does reattach.
+            if not any(row['status'] == 'started' and row['payload'].get('finite') is True
+                       for row in self.authority._pending_rows(ref)):
+                return
+            await self.interrupt(ref, {'execution_generation': handle.execution_generation})
+            logger.info('client_gone session=%s source=oneshot action=interrupt', ref.session_id)
         except Exception:  # a failed stop must not keep this socket's sessions attached
             logger.warning('client_gone stop failed session=%s', ref.session_id, exc_info=True)
 

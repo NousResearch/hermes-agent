@@ -9,6 +9,7 @@ possibly-completed send.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -35,10 +36,29 @@ _ACTIVE_DELIVERIES: set[str] = set()
 _TERMINAL = ("delivered", "failed", "unknown", "suppressed")
 MAX_TERMINAL_DELIVERIES = 1000
 DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS = 300.0
+# Evidence that survives the terminal redaction: enough to say WHICH job sent
+# WHICH body, byte for byte, without keeping any copy of the body or its text.
+
+
+def _content_fingerprint(content: str) -> tuple[str, int]:
+    """Immutable (sha256, byte length) of a queued body.
+
+    ``content`` is the queued body exactly as the adapter would send it (the
+    ``Cronjob Response:`` wrapper is added later, at send time), so the digest
+    identifies the queued body byte-for-byte without retaining any text. No
+    plaintext (not even a redacted first line) is persisted by this fingerprint.
+    """
+    encoded = str(content).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest(), len(encoded)
 
 
 def _prune_terminal_unlocked(conn: sqlite3.Connection) -> None:
-    """Redact terminal payloads and retain only bounded outcome metadata."""
+    """Redact terminal payloads and retain only bounded outcome metadata.
+
+    ``job_id`` / ``content_sha256`` / ``content_bytes`` are deliberately NOT in the
+    SET list: they are the bounded, text-free evidence an audit keeps after the
+    body is gone.
+    """
     conn.execute(
         """UPDATE deliveries SET job_json='{}', content=''
            WHERE status IN ('delivered','failed','unknown','suppressed')
@@ -135,6 +155,14 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         conn, "deliveries", "for_failure",
         "for_failure INTEGER NOT NULL DEFAULT 0",
     )
+    # Additive: old rows keep NULLs (no invented backfill); the query contract is
+    # "fingerprints are populated from D0 onward".  Redaction never touches these.
+    for column, ddl in (
+        ("job_id", "job_id TEXT"),
+        ("content_sha256", "content_sha256 TEXT"),
+        ("content_bytes", "content_bytes INTEGER"),
+    ):
+        add_column_if_missing(conn, "deliveries", column, ddl)
 
 
 def _connect() -> sqlite3.Connection:
@@ -186,16 +214,21 @@ def enqueue(
                 "status": tombstone["terminal_status"],
                 "finished_at": tombstone["finished_at"],
             }
+        content_sha256, content_bytes = _content_fingerprint(content)
         conn.execute(
             """INSERT OR IGNORE INTO deliveries
-               (execution_id, job_json, content, for_failure, status, created_at)
-               VALUES (?, ?, ?, ?, 'pending', ?)""",
+               (execution_id, job_json, content, for_failure, status, created_at,
+                job_id, content_sha256, content_bytes)
+               VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)""",
             (
                 str(execution_id),
                 json.dumps(job, ensure_ascii=False, sort_keys=True),
                 str(content),
                 int(bool(for_failure)),
                 _hermes_now().isoformat(),
+                str(job["id"]) if job.get("id") is not None else None,
+                content_sha256,
+                content_bytes,
             ),
         )
         row = conn.execute(

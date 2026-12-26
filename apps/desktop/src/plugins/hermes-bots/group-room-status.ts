@@ -55,20 +55,38 @@ const firstLine = (text: string) => text.split('\n').map(line => line.trim()).fi
 const threadOf = (event: RoomLogEvent) => str(event.payload.thread_id)
 const isUserMessage = (event: RoomLogEvent) => event.kind === 'message.user' || event.kind === 'message'
 
-/** Each thread's current discussion: its newest user message (that event id keys every turn it started). */
+/** Each thread's current discussion: its newest user message (that event id keys every turn it started).
+ *  A bounded window can start after that message; then the newest event in the thread that names its
+ *  discussion supplies the id, so a late window keeps member outcomes and the cycle footer. */
 export function threadDiscussions(events: readonly RoomLogEvent[]): Map<string, string> {
   const discussions = new Map<string, string>()
+  const windowed = new Map<string, string>()
 
   for (const event of events) {
+    const thread = threadOf(event)
+
     if (isUserMessage(event) && event.event_id) {
-      discussions.set(threadOf(event), event.event_id)
+      discussions.set(thread, event.event_id)
+    } else {
+      const discussion = str(event.payload.discussion_event_id)
+
+      if (discussion) {
+        windowed.set(thread, discussion)
+      }
+    }
+  }
+
+  for (const [thread, discussion] of windowed) {
+    if (!discussions.has(thread)) {
+      discussions.set(thread, discussion)
     }
   }
 
   return discussions
 }
 
-/** The thread the room is read in: the one being replied in, else the newest user message's. */
+/** The thread the room is read in: the one being replied in, else the newest user message's. A
+ *  window that starts after the last user message falls back to the newest event's thread. */
 export function focusThread(events: readonly RoomLogEvent[], replyThread?: string): string | undefined {
   if (replyThread) {
     return replyThread
@@ -77,6 +95,14 @@ export function focusThread(events: readonly RoomLogEvent[], replyThread?: strin
   for (let i = events.length - 1; i >= 0; i--) {
     if (isUserMessage(events[i])) {
       return threadOf(events[i])
+    }
+  }
+
+  for (let i = events.length - 1; i >= 0; i--) {
+    const thread = threadOf(events[i])
+
+    if (thread) {
+      return thread
     }
   }
 
@@ -185,14 +211,15 @@ const ENDING: Record<string, (event: RoomLogEvent) => RoomCycle | null> = {
 }
 
 const ended = (events: readonly RoomLogEvent[], discussion: string | undefined): RoomCycle | null => {
-  const userAt = events.findIndex(event => !!discussion && event.event_id === discussion)
-  let result: RoomCycle | null = null
-
-  if (userAt < 0) {
+  if (!discussion) {
     return null
   }
 
-  for (const event of events.slice(userAt + 1)) {
+  const userAt = events.findIndex(event => event.event_id === discussion)
+  const after = userAt >= 0 ? events.slice(userAt + 1) : events
+  let result: RoomCycle | null = null
+
+  for (const event of after) {
     const ending = ENDING[event.kind]?.(event)
 
     if (ending && (event.kind === 'room.stop_requested' || str(event.payload.discussion_event_id) === discussion)) {

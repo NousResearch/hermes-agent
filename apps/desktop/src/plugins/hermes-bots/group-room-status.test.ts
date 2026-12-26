@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 
-import { busyAt, type BusyMember, memberOutcomes, memberStatus, roomCycle, roomHandoffs, type RoomLogEvent, STALL_AFTER_S } from './group-room-status'
+import { busyAt, type BusyMember, focusThread, memberOutcomes, memberStatus, roomCycle, roomHandoffs, type RoomLogEvent, STALL_AFTER_S } from './group-room-status'
 
 const user = (seq: number, id: string): RoomLogEvent => ({ seq, event_id: id, kind: 'message.user', payload: { text: 'go' } })
 
@@ -52,6 +52,20 @@ it('tracks the round while members work and says how the discussion ended', () =
   expect(roomCycle(end({ status: 'bounded', reason_code: 'max_rounds' }), [], 3)).toEqual({ kind: 'bounded' })
   expect(roomCycle([...events, { seq: 9, kind: 'room.stop_requested', payload: {} }], [], 3)).toEqual({ kind: 'stopRequested' })
   expect(roomCycle([], [], 3)).toBeNull()
+})
+
+it('keeps outcomes and the cycle when a bounded window starts after the user message', () => {
+  const windowEvents: RoomLogEvent[] = [
+    turn(41, 'turn.settled', 'ada', 'd2', 1, { thread_id: 'T' }),
+    turn(42, 'turn.failed', 'linus', 'd2', 1, { thread_id: 'T', error: 'late' }),
+    { seq: 43, kind: 'room.activity', payload: { discussion_event_id: 'd2', thread_id: 'T', status: 'bounded', reason_code: 'max_rounds' } }
+  ]
+
+  expect(focusThread(windowEvents)).toBe('T')
+  expect(memberOutcomes(windowEvents).get('ada')).toEqual({ kind: 'replied' })
+  expect(roomCycle(windowEvents, [], 3)).toEqual({ kind: 'bounded' })
+  expect(roomCycle(windowEvents.slice(0, 2), [{ member_id: 'ada', status: 'running', thread_id: 'T', round_index: 2 }], 3, 'T'))
+    .toEqual({ kind: 'working', round: 3, maxRounds: 3, members: ['ada'] })
 })
 
 it('shows a handoff only when the mentioned teammate then took a turn', () => {

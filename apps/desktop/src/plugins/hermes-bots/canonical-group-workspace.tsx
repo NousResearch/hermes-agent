@@ -26,6 +26,7 @@ import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './
 import { useRoomComposerClaim } from './room-composer-claim'
 import { useRoomEscapeStop } from './room-escape-stop'
 import { retainRouteSocket } from './route-lease'
+import { isBrowserHostedSession } from './shared'
 
 type RoomEvent = CanonicalGroupEvent
 interface Attachment { attachment_id?: string; event_id?: string; kind: string; name: string; mime: string; size?: number }
@@ -53,6 +54,9 @@ const sameGroupPayload = (payload: Record<string, unknown>, text: string, attach
 // poll is then only a backstop for a lost signal. Older backends keep the 2 s poll.
 const ROOM_POLL_MS = 2000
 const ROOM_BACKSTOP_MS = 15_000
+const WEB_HISTORY_MESSAGES = 30
+const WEB_HISTORY_PAGE = 100
+const WEB_HISTORY_BATCHES = 3
 
 
 /** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
@@ -61,7 +65,7 @@ type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boole
 
 /** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
  *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
- *  holds is skipped, and a gap is refused, so the view is always a prefix of the room log. */
+ *  holds is skipped, and a gap is refused. The browser room keeps this invariant within its loaded window. */
 export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page: readonly T[]): null | T[] {
   const fresh = page.filter(event => event.seq > cursor)
 
@@ -215,6 +219,80 @@ function useGroupOverviewBridge({
   return { detailsOpen, toggleOverview }
 }
 
+/** A windowed groups.log range for the browser room: read fixed-size blocks backwards from
+ *  `through`, validating every page before joining it, until 30 messages are loaded. */
+async function readHistoryWindow(binding: CanonicalGroupBinding, invalidLogCursor: string, through: number): Promise<RoomEvent[]> {
+  let log: RoomEvent[] = []
+  let end = through
+  let messages = 0
+
+  for (let batch = 0; batch < WEB_HISTORY_BATCHES && end > 0; batch++) {
+    const start = Math.max(0, end - WEB_HISTORY_PAGE)
+    const block: RoomEvent[] = []
+    let cursor = start
+
+    while (cursor < end) {
+      const page = await canonicalGroupRequest<{ events: RoomEvent[] }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: end - cursor })
+      const fresh = roomLogPageAfter(cursor, page.events)
+
+      if (!fresh?.length || fresh.length > end - cursor) {
+        throw new Error(invalidLogCursor)
+      }
+
+      block.push(...fresh)
+      cursor += fresh.length
+    }
+
+    log = block.concat(log)
+
+    for (let i = block.length - 1; i >= 0; i--) {
+      const kind = block[i].kind
+
+      if ((kind === 'message.user' || kind === 'message.member') && ++messages === WEB_HISTORY_MESSAGES) {
+        return log.slice(i)
+      }
+    }
+
+    end = start
+  }
+
+  return log
+}
+
+/** Merge a browser room's bounded history with the log it held before this read. */
+async function applyWebHistoryWindow(
+  binding: CanonicalGroupBinding,
+  invalidLogCursor: string,
+  webHistory: boolean,
+  log: RoomEvent[],
+  latest: number | undefined,
+  olderThrough: number | null
+): Promise<RoomEvent[]> {
+  if (!webHistory) {
+    return log
+  }
+
+  if (!log.length && typeof latest === 'number' && Number.isSafeInteger(latest) && latest > 0) {
+    return readHistoryWindow(binding, invalidLogCursor, latest)
+  }
+
+  if (log.length && olderThrough !== null && olderThrough === log[0].seq - 1) {
+    return (await readHistoryWindow(binding, invalidLogCursor, olderThrough)).concat(log)
+  }
+
+  return log
+}
+
+function WebHistoryControl({ events, label, loadingOlder, onLoadOlder, webHistory }: {
+  events: RoomEvent[]; label: string; loadingOlder: boolean; onLoadOlder: () => void; webHistory: boolean
+}) {
+  if (!webHistory || (events[0]?.seq ?? 1) <= 1) {
+    return null
+  }
+
+  return <Button className="self-center" disabled={loadingOlder} onClick={onLoadOlder} size="sm" variant="text">{label}</Button>
+}
+
 export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onReplaced, paneId }: {
   binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
@@ -244,6 +322,9 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
+  const [webHistory] = useState(isBrowserHostedSession)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const olderThrough = useRef<number | null>(null)
   const labels = useCanonicalGroupLabels()
   const methods = useGroupMethods(binding, visible)
   const [state, setState] = useState<RoomState | null>(null)
@@ -426,6 +507,19 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
   }
 
+  // groups.log is forward-only. Read small ranges backwards using the snapshot's
+  // high-water mark and validate every range before joining it to the visible log.
+  const loadOlder = () => {
+    const first = applied.current.log[0]?.seq ?? 1
+    if (first <= 1 || olderThrough.current !== null) {return}
+    olderThrough.current = first - 1
+    setLoadingOlder(true)
+    void refresh().catch(e => setReadError(readFailure(e))).finally(() => {
+      olderThrough.current = null
+      if (alive.current) {setLoadingOlder(false)}
+    })
+  }
+
   const readRoom = async (read: RoomRead) => {
     const version = ++revision.current
     const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
@@ -435,6 +529,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
     // starts it again, even when the new log is as long as the old.
     let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
+    log = await applyWebHistoryWindow(binding, labels.invalidLogCursor, webHistory, log, latest, olderThrough.current)
 
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
     // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
@@ -898,6 +993,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
+          <WebHistoryControl events={events} label={labels.loadOlder} loadingOlder={loadingOlder} onLoadOlder={loadOlder} webHistory={webHistory} />
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
             pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />

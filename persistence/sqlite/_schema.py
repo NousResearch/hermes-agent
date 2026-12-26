@@ -39,7 +39,9 @@ from ._schema_ddl import (
     SCHEMA_SQL, SCHEMA_VERSION, _FTS5_SHADOW_SUFFIXES, _non_continuation_child_sql, _FTS_TRIGGERS, _drop_orphan_fts_shadow_tables,
     SESSIONS_LIST_REVISION_SQL, create_state_meta_value_indexes,
     _ephemeral_child_sql, _first_segments_not_marked_with_their_parent, _sql_json_extract, base_index_recognised,
-    base_source_view_is_stale, fts_layout_current, fts_layout_drift, fts_trigram_session_sql,
+    base_source_view_is_stale, fts_ddl_for_store, fts_droppable_view, fts_layout_current, fts_layout_drift, fts_source_view,
+    FTS_SOURCE_VIEWS, _CLEAR_REBUILD_MARKERS_SQL, _DROP_RETIRED_TOOL_HIGH_WATER_SQL, fts_backfill_pending,
+    fts_mismatched_triggers, fts_rebuild_keys, fts_trigram_session_sql,
 )
 
 if TYPE_CHECKING:
@@ -118,8 +120,6 @@ _READ_PROBE_STATEMENTS: Optional[tuple] = None
 _FTS_TRIGRAM_TRIGGERS = tuple(n for n in _FTS_TRIGGERS if "_trigram_" in n)
 _FTS_BASE_TRIGGERS = tuple(n for n in _FTS_TRIGGERS if n not in _FTS_TRIGRAM_TRIGGERS)
 
-# (base DDL, trigram DDL) keyed by "legacy inline layout?" — v23 external-content vs pre-v23 inline.
-_FTS_DDL = {False: (FTS_SQL, FTS_TRIGRAM_SQL), True: (LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL)}
 _LEGACY_INLINE_CONCAT_SQL = (
     "COALESCE(content, '') || ' ' || COALESCE(tool_name, '') || ' ' || COALESCE(tool_calls, '') "
 )
@@ -193,10 +193,6 @@ _STALE_KEY_UPSERT_SQL = (
 _STATE_META_UPSERT_SQL = (
     "INSERT INTO state_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
 )
-_CLEAR_REBUILD_MARKERS_SQL = "DELETE FROM state_meta WHERE key IN ('fts_rebuild_high_water', 'fts_rebuild_progress')"
-# FTS_STORAGE_VERSION < 3 truncated tool rows only above a moving state_meta mark; the aligned
-# projection truncates by role alone, so the retired marker is dropped with the realign.
-_DROP_RETIRED_TOOL_HIGH_WATER_SQL = "DELETE FROM state_meta WHERE key = 'fts_tool_full_content_high_water'"
 
 
 def _legacy_inline_reinsert_sql(table: str, indent: int, *, delete_first: bool = False) -> str:
@@ -332,7 +328,7 @@ def _migrate_broad_fts_update_triggers(holder: StoreHolder, cursor: sqlite3.Curs
         cursor.execute(f"DROP TRIGGER IF EXISTS {name}")  # names from the literal allowlist above
 
     # Re-apply current DDL (legacy vs v23 as _init_schema does) so CREATE TRIGGER installs OF variants.
-    base_sql, trigram_sql = _FTS_DDL[legacy_layout]
+    base_sql, trigram_sql = fts_ddl_for_store(cursor, legacy=legacy_layout)
     _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
     _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
     logger.info("Migrated %d broad FTS UPDATE trigger(s) to AFTER UPDATE OF (no rebuild required)", len(to_drop))
@@ -346,10 +342,7 @@ def _fts_index_is_misaligned_source(cursor: sqlite3.Cursor) -> bool:
     as FULL content, a mismatch by construction. Such an index cannot be
     repaired in place — it must be 'rebuild'-filled from the aligned
     ``messages_fts_src`` view exactly once."""
-    row = cursor.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages_fts'"
-    ).fetchone()
-    return row is not None and "messages_fts_src" not in (row[0] or "")
+    return fts_source_view(cursor, "messages_fts") == "messages"
 
 
 def _mark_fts_detached(holder: StoreHolder) -> None:
@@ -445,23 +438,23 @@ def _migrate_misaligned_fts_source(holder: StoreHolder, cursor: sqlite3.Cursor, 
             has_messages = populated()
             if has_messages and not admitted:
                 return False
-            _align(has_messages, marker_only=marker_only, stale_view=base_source_view_is_stale(cursor))
+            _align(has_messages, marker_only=marker_only)
             return True
 
-    def _align(has_messages: bool, *, marker_only: bool, stale_view: bool) -> None:
+    def _align(has_messages: bool, *, marker_only: bool) -> None:
         started = time.monotonic()
         for name in _FTS_BASE_TRIGGERS:
             cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
         cursor.execute("DROP TABLE IF EXISTS messages_fts")
-        if stale_view:
-            # CREATE VIEW IF NOT EXISTS never replaces a differing view; the index is rebuilt from it below.
-            cursor.execute("DROP VIEW messages_fts_src")
-        _execute_ddl_script_transactional(cursor, FTS_SQL)
+        # CREATE VIEW IF NOT EXISTS never replaces a differing view; the index is rebuilt from it below.
+        cursor.execute("DROP VIEW IF EXISTS messages_fts_src")
+        cursor.execute("DROP VIEW IF EXISTS messages_fts_src_v4")
+        _execute_ddl_script_transactional(cursor, FTS_SQL)  # a table created afresh is current
         if has_messages:
             cursor.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
             # The cleared markers below are shared with the trigram backfill: finish that index too, or rows
             # an interrupted backfill had not reached stay out of it with nothing left to resume them.
-            if _meta_row(cursor, "fts_rebuild_high_water") is not None:
+            if fts_backfill_pending(cursor):
                 trigram = _fts_table_probe(holder, cursor, "messages_fts_trigram")
                 if trigram:
                     cursor.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram) VALUES('rebuild')")
@@ -509,8 +502,8 @@ def _migrate_trigram_cron_exclusion(holder: StoreHolder, cursor: sqlite3.Cursor)
         return trigram_exists is False
     for name in _FTS_TRIGRAM_TRIGGERS:
         cursor.execute(f"DROP TRIGGER IF EXISTS {name}")
-    cursor.execute("DROP VIEW IF EXISTS messages_fts_trigram_src")
-    if not _ensure_fts_schema(holder, cursor, "messages_fts_trigram", FTS_TRIGRAM_SQL):
+    cursor.execute(f"DROP VIEW IF EXISTS {fts_droppable_view(cursor, 'messages_fts_trigram')}")
+    if not _ensure_fts_schema(holder, cursor, "messages_fts_trigram", fts_ddl_for_store(cursor)[1]):
         return False
     # Always rebuild while schema_version is behind, even if the view already has the new
     # predicate: a process can die between replacing the view and rebuilding/stamping.
@@ -740,7 +733,7 @@ def _recover_stale_fts_locked(holder: StoreHolder, cursor: sqlite3.Cursor, *, le
     drop_sql = "".join(f"DROP TRIGGER IF EXISTS {trigger};" for trigger in _FTS_TRIGGERS)
     if include_trigram:
         drop_sql += "DROP TABLE IF EXISTS messages_fts_trigram;"
-    drop_sql += "DROP VIEW IF EXISTS messages_fts_trigram_src;DROP TABLE IF EXISTS messages_fts;"
+    drop_sql += "DROP TABLE IF EXISTS messages_fts;" + "".join(f"DROP VIEW IF EXISTS {view};" for view in FTS_SOURCE_VIEWS)
     if legacy:
         rebuild_sql = LEGACY_FTS_SQL + (LEGACY_FTS_TRIGRAM_SQL if include_trigram else "")
         rebuild_sql += _legacy_inline_reinsert_sql("messages_fts", 16)
@@ -1045,14 +1038,16 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
     if _db_has_legacy_inline_fts(cursor) or not _fts_table_probe(holder, cursor, "messages_fts_trigram"):
         return
     marks = ", ".join("?" for _ in session_ids)
+    high_water, progress = fts_rebuild_keys(cursor, "messages_fts_trigram")
     cursor.execute(
         "INSERT INTO messages_fts_trigram(rowid, content, tool_name) "
-        "SELECT m.id, m.content, m.tool_name FROM messages m JOIN sessions s ON s.id = m.session_id "
+        "SELECT v.id, v.content, v.tool_name FROM messages m JOIN sessions s ON s.id = m.session_id "
+        f"JOIN {fts_source_view(cursor, 'messages_fts_trigram')} v ON v.id = m.id "
         f"WHERE m.session_id IN ({marks}) AND m.role <> 'tool' AND {fts_trigram_session_sql('s')} "
         "AND (m.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta "
-        "WHERE key = 'fts_rebuild_high_water'), -1) "
+        f"WHERE key = '{high_water}'), -1) "
         "OR m.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta "
-        "WHERE key = 'fts_rebuild_progress'), -1)) "
+        f"WHERE key = '{progress}'), -1)) "
         "AND NOT EXISTS (SELECT 1 FROM messages_fts_trigram_docsize d WHERE d.id = m.id)",
         session_ids,
     )
@@ -1177,7 +1172,7 @@ def _stamp_settled_fts_layout(holder: StoreHolder, cursor: sqlite3.Cursor) -> No
     if (
         holder._fts_stale
         or not fts_layout_current(cursor)
-        or _meta_row(cursor, "fts_rebuild_high_water") is not None
+        or fts_backfill_pending(cursor)
         or _has_fts_trash(holder, cursor)
         or _fts_external_index_empty_with_messages(holder, cursor)
     ):
@@ -1475,7 +1470,9 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
         if not _recover_stale_fts(holder, cursor, legacy=legacy_fts):
             holder._fts_enabled = holder._trigram_available = False
     else:
-        base_sql, trigram_sql = _FTS_DDL[legacy_fts]
+        base_sql, trigram_sql = fts_ddl_for_store(cursor, legacy=legacy_fts)
+        # A trigger with another layout's projection is as bad as a missing one: drop, recreate, rebuild.
+        mismatched = set() if legacy_fts else fts_mismatched_triggers(cursor, (base_sql, trigram_sql))
         # Measure before any DDL. Publishing missing base triggers before rebuild admission lets
         # another process write through an index whose bootstrap/repair has no owner (#105790).
         base_triggers_missing = (
@@ -1486,15 +1483,16 @@ def _init_fts(holder: StoreHolder, cursor: sqlite3.Cursor) -> None:
         )
 
         def ensure_and_rebuild() -> None:
+            cursor.execute(_STALE_KEY_UPSERT_SQL, (FTS_STALE_KEY,))  # until the repair is whole, an open redoes it
+            for name in mismatched:
+                cursor.execute(f"DROP TRIGGER IF EXISTS {name}")  # names this release declares
             holder._fts_enabled = _ensure_fts_schema(holder, cursor, "messages_fts", base_sql)
-            if not holder._fts_enabled:
-                return
-            holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
-            _rebuild_fts_indexes(
-                cursor, legacy=legacy_fts, include_trigram=holder._trigram_available,
-            )
+            if holder._fts_enabled:
+                holder._trigram_available = _ensure_fts_schema(holder, cursor, "messages_fts_trigram", trigram_sql)
+                _rebuild_fts_indexes(cursor, legacy=legacy_fts, include_trigram=holder._trigram_available)
+            cursor.execute("DELETE FROM state_meta WHERE key = ?", (FTS_STALE_KEY,))
 
-        if base_triggers_missing:
+        if base_triggers_missing or mismatched:
             # The authority covers the whole first-publication sequence, not merely the final rebuild.
             # ``executescript`` commits DDL statement-by-statement, so acquiring after ensure exposed a
             # partially initialized FTS family while another opener held the rebuild lock.

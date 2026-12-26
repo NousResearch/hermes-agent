@@ -200,6 +200,7 @@ _HARNESS_DIRS = ("evals/", "scripts/desktop_rig/")
 # and this set both miss.
 _RUNTIME_TABLES = frozenset({
     "hosted_room_driver_tasks", "hosted_room_driver_tasks_next", "hosted_room_work_records_invalid",
+    "messages_fts_src", "messages_fts_src_v4", "messages_fts_trigram_src", "messages_fts_trigram_src_v4",
     "hosted_room_work_records_source", "sessions_change_journal", "sqlite_sequence", "telegram_dm_topic_bindings",
     "telegram_dm_topic_mode",
 })

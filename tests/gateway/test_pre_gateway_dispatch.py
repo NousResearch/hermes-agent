@@ -743,3 +743,75 @@ def test_relay_binding_moves_to_a_text_rewrite_but_never_to_a_new_source():
         carry_callback(rewritten, replace(rewritten, source=copy(rewritten.source), text="c"))
         assert _relay_callback.get()[1] is rewritten
     assert _relay_callback.get() is None
+
+
+@pytest.mark.asyncio
+async def test_pre_gateway_dispatch_route_overrides_thread_id_only(monkeypatch):
+    """action='route' replaces event.source.thread_id without modifying auth fields."""
+    from dataclasses import replace
+
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    event = _make_event("hello topic")
+    event = replace(event, source=replace(event.source, profile="work"))
+    orig_source = event.source
+
+    async def _route(name, **_kwargs):
+        return [{"action": "route", "thread_id": "  topic:123  "}] if name == "pre_gateway_dispatch" else []
+
+    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", _route)
+    routed = await runner._hm_pre_gateway_dispatch_hook(event, orig_source)
+
+    assert routed is not None
+    assert routed is not event
+    assert routed.source.thread_id == "topic:123"
+    assert routed.source.platform == orig_source.platform
+    assert routed.source.chat_id == orig_source.chat_id
+    assert routed.source.chat_type == orig_source.chat_type
+    assert routed.source.user_id == orig_source.user_id
+    assert routed.source.profile == orig_source.profile
+    assert routed.text == "hello topic"
+    assert routed._rewritten_from is event
+
+
+@pytest.mark.asyncio
+async def test_pre_gateway_dispatch_route_busy_observed_and_optional_text(monkeypatch):
+    """When _busy_observed is set, route mutates in place; optional text applies too."""
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    event = _make_event("original")
+    event._busy_observed = True
+    orig_source = event.source
+
+    async def _route(name, **_kwargs):
+        return [{"action": "route", "thread_id": "topic:456", "text": "cleaned"}] if name == "pre_gateway_dispatch" else []
+
+    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", _route)
+    routed = await runner._hm_pre_gateway_dispatch_hook(event, orig_source)
+
+    assert routed is event
+    assert routed.source.thread_id == "topic:456"
+    assert routed.source.chat_id == orig_source.chat_id
+    assert routed.source.user_id == orig_source.user_id
+    assert routed.text == "cleaned"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_thread_id", [None, "", "   ", 123])
+async def test_pre_gateway_dispatch_route_invalid_thread_id_fails_open(monkeypatch, bad_thread_id):
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    event = _make_event("original")
+    orig_source = event.source
+
+    async def _route(name, **_kwargs):
+        return [{"action": "route", "thread_id": bad_thread_id}] if name == "pre_gateway_dispatch" else []
+
+    monkeypatch.setattr("hermes_cli.lifecycle.ainvoke_hook", _route)
+    result = await runner._hm_pre_gateway_dispatch_hook(event, orig_source)
+
+    assert result is event
+    assert result.source.thread_id == orig_source.thread_id

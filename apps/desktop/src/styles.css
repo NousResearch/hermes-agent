@@ -1,4 +1,8 @@
-@import 'tailwindcss';
+/* Scope Oxide's scan to src/ (excluding tests to match freshness.mjs) so builds
+   in a private workspace without .gitignore never scan node_modules or test files. */
+@import 'tailwindcss' source('./');
+@source not './**/*.{test,spec,test-d,spec-d}.*';
+@source not './**/__tests__';
 @plugin '@tailwindcss/typography';
 @import 'tw-shimmer';
 @import 'katex/dist/katex.min.css';

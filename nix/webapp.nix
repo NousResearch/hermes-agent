@@ -7,6 +7,7 @@ hermesNpmLib.buildPnpmPackage {
   dirs = [
     "apps/desktop"
     "apps/shared"
+    "apps/docs/public/img/catalog"
     "scripts/build/webapp.mjs"
     "scripts/build/node-deps.mjs"
     "scripts/build/node-deps-lock.mjs"
@@ -15,6 +16,9 @@ hermesNpmLib.buildPnpmPackage {
     "scripts/build/node-deps-relay.mjs"
     "scripts/build/freshness.mjs"
     "scripts/build/frontend-common.mjs"
+    "scripts/build/react-compiler-cache.mjs"
+    "scripts/build/react-compiler-worker.mjs"
+    "scripts/build/direct-icon-imports.mjs"
   ];
   pname = "hermes-webapp";
 

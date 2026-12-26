@@ -1,45 +1,53 @@
-import babel from '@rolldown/plugin-babel'
-import react, { reactCompilerPreset } from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
-
-/** React Compiler preset scoped to modules that can actually contain
- *  components/hooks (JSX syntax or a react-ish import). The preset's default
- *  code filter matches any PascalCase/use* declaration — effectively every TS
- *  module — which made the babel pass parse all ~1.5k source files when only
- *  ~750 are React-bearing. */
-function compilerPreset() {
-  const preset = reactCompilerPreset()
-  preset.rolldown.filter.code = /\/>|<\/|from\s*['"][^'"]*react/
-
-  return preset
-}
-
-/** The production renderer build memoizes this pass on disk (scripts/compiler-cache.mjs); the
- *  lockfile and this config (the preset and its filter) pin the toolchain it keys on. The
- *  cache lives under node_modules: ignored, and outside every freshness hash. */
-async function cachedCompilerPass(command: string) {
-  // Babel resolves the compiler preset's plugin from its cwd. Pin it here: the
-  // Webapp build runs Vite from the checkout root, which a fresh clone leaves
-  // without node_modules (its dependencies live in the private workspace).
-  return withCompilerCache(await babel({ cwd: __dirname, presets: [compilerPreset()] }), {
-    command,
-    cacheRoot: path.join(__dirname, 'node_modules/.cache/hermes-react-compiler'),
-    base: __dirname,
-    toolchain: [path.resolve(__dirname, '../../pnpm-lock.yaml'), fileURLToPath(import.meta.url)]
-  })
-}
-
 import fs from 'fs'
 import { createRequire } from 'module'
 import path from 'path'
 import { fileURLToPath } from 'url'
 
 import tailwindcss from '@tailwindcss/vite'
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
 
-import { withCompilerCache } from './scripts/compiler-cache.mjs'
+import { directIconImports } from '../../scripts/build/direct-icon-imports.mjs'
+import { createReactCompilerBuildPlugin } from '../../scripts/build/react-compiler-cache.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
-const __dirname: string = path.dirname(fileURLToPath(import.meta.url))
+const configFile: string = fileURLToPath(import.meta.url)
+const __dirname: string = path.dirname(configFile)
+
+const COMPILER_OPTIONS = {}
+/** React Compiler preset scoped to modules that can actually contain
+ *  components/hooks (JSX syntax or a react-ish import). The preset's default
+ *  code filter matches any PascalCase/use* declaration — effectively every TS
+ *  module — which made the babel pass parse all ~1.5k source files when only
+ *  ~750 are React-bearing. */
+const REACT_CODE_FILTER = /\/>|<\/|from\s*['"][^'"]*react/
+
+/** Resolve the shared `.cache/hermes-react-compiler` directory outside `node_modules` so
+ *  unrelated lockfile reinstalls never wipe the cache, and Desktop + `.build/webapp-workspace`
+ *  builds share compiled React Compiler entries. */
+function compilerCacheRoot() {
+  const workspaceRoot = path.resolve(__dirname, '../..')
+  const sharedRoot =
+    path.basename(workspaceRoot) === 'webapp-workspace' && path.basename(path.dirname(workspaceRoot)) === '.build'
+      ? path.resolve(workspaceRoot, '../..')
+      : workspaceRoot
+  return path.join(sharedRoot, '.cache/hermes-react-compiler')
+}
+
+/** Production renderer builds skip loading `@babel/core` on 100% warm cache hits,
+ *  memoize outside `node_modules` (`.cache/hermes-react-compiler`), and fan cold
+ *  misses across a lazy, memory-capped worker pool. Dev mode compiles lazily with
+ *  sourcemaps and zero disk cache writes. */
+function cachedCompilerPass() {
+  return createReactCompilerBuildPlugin({
+    cwd: __dirname,
+    cacheRoot: compilerCacheRoot(),
+    base: __dirname,
+    toolchain: [configFile],
+    compilerOptions: COMPILER_OPTIONS,
+    codeFilter: REACT_CODE_FILTER
+  })
+}
 
 // `hgui` symlinks a worktree's node_modules to the main checkout. Vite realpaths
 // those before enforcing server.fs.allow, so codicon/font assets resolve outside
@@ -137,7 +145,13 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [
+    directIconImports({ cwd: __dirname }),
+    react(),
+    cachedCompilerPass(),
+    tailwindcss(),
+    emojibaseAssets()
+  ],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and

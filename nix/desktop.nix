@@ -82,10 +82,15 @@ let
     dirs = [
       "apps/desktop"
       "apps/shared"
+      "apps/docs/public/img/catalog"
       "pm/lock.json"
       "scripts/build/desktop.mjs"
+      "scripts/build/run-tsrs.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"
+      "scripts/build/react-compiler-cache.mjs"
+      "scripts/build/react-compiler-worker.mjs"
+      "scripts/build/direct-icon-imports.mjs"
       # product-identity.cjs resolves the channel request through the
       # packaging helper (and its content-types table).
       "scripts/msix-shared.mjs"

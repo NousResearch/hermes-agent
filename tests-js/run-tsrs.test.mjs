@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { detectMusl, platformPackageName, resolveTypechecker } from '../scripts/build/run-tsrs.mjs'
+import { detectMusl, platformPackageName, resolveSourceTsrs, resolveTypechecker, typecheckWithTsrs } from '../scripts/build/run-tsrs.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const RUN_TSRS_SCRIPT = path.join(REPO_ROOT, 'scripts', 'build', 'run-tsrs.mjs')
@@ -181,4 +181,33 @@ describe('run-tsrs.mjs typechecker selection', () => {
     expect(res.status).not.toBe(0)
     expect(res.output).toContain('TS2322')
   }, 120000)
+
+  test.runIf(HOST_SUPPORTED)(
+    'typecheckWithTsrs parses JSONC tsconfigs with comments and trailing commas (like web/) and reuses buildInfo cleanly',
+    () => {
+      const tsrsBin = resolveSourceTsrs(REPO_ROOT, path.join(REPO_ROOT, 'web'))
+      expect(tsrsBin).toBeTruthy()
+      const buildInfoDir = path.join(makeTempDir('run-tsrs-jsonc-'), 'nested-cache')
+      // Real web/tsconfig.app.json and web/tsconfig.node.json contain JSONC comments;
+      // typecheckWithTsrs must return true (ran tsrs) rather than false (fell back to tsc).
+      expect(typecheckWithTsrs(tsrsBin, path.join(REPO_ROOT, 'web'), buildInfoDir)).toBe(true)
+      // Running again against the same buildInfoDir reuses the hashed .tsbuildinfo files cleanly.
+      expect(readdirSync(buildInfoDir).filter(f => f.endsWith('.tsbuildinfo'))).toHaveLength(2)
+      expect(typecheckWithTsrs(tsrsBin, path.join(REPO_ROOT, 'web'), buildInfoDir)).toBe(true)
+
+      // Reusing buildInfoDir on a mutated project must still report newly introduced type errors.
+      const proj = makeTempDir('run-tsrs-reuse-')
+      writeFileSync(path.join(proj, 'tsconfig.json'), JSON.stringify({
+        compilerOptions: { strict: true, noEmit: true, target: 'ES2022', module: 'ESNext' },
+        include: ['sample.ts'],
+      }))
+      writeFileSync(path.join(proj, 'sample.ts'), 'export const value: number = 1\n')
+      const reuseCache = path.join(proj, '.cache')
+      expect(typecheckWithTsrs(tsrsBin, proj, reuseCache)).toBe(true)
+      expect(readdirSync(reuseCache).filter(f => f.endsWith('.tsbuildinfo'))).toHaveLength(1)
+      writeFileSync(path.join(proj, 'sample.ts'), TYPE_ERROR)
+      expect(() => typecheckWithTsrs(tsrsBin, proj, reuseCache)).toThrow(/TS2322/)
+    },
+    120000
+  )
 })

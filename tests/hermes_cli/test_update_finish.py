@@ -491,12 +491,12 @@ def test_real_compiler_failure_is_owed_build_and_completion_continues(completion
 
     source, home, request, context, result, run = completion
     _pnpm_graph(source)
-    # A real TypeScript error: dependency installation and TUI succeed; the web product fails.
-    _put(source, "web/src/main.ts", "const broken: string = 42; document.body.textContent = broken;\n")
+    # Updates skip typechecking, so fail the web bundle after dependency installation and TUI succeed.
+    _put(source, "web/src/main.ts", "import './missing-web-module';\n")
     context_before = context.read_bytes()
     child = run()
     assert child.returncode == 0, child.stdout + child.stderr
-    assert "TypeScript build failed" in child.stdout + child.stderr
+    assert "missing-web-module" in child.stdout + child.stderr
     assert (source / "lifecycle-python.json").is_file()
     assert (source / "ui-tui/dist/entry.js").is_file()
     assert not (source / "hermes_cli/web_dist/index.html").exists()

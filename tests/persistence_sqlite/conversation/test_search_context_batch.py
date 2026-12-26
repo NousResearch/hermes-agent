@@ -1,6 +1,7 @@
 """Batched context preserves neighboring rows and projection fast paths."""
 
-from persistence.sqlite.conversation._store.messages import append_message, append_messages_batch
+from persistence.sqlite.conversation._store.messages import append_message, append_messages_batch, archive_and_compact
+from persistence.sqlite.conversation._store.rewind import rewind_user_turn
 from persistence.sqlite.conversation._store.search import _finalize_search_matches, search_messages
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence_assembly import open_persistence, profile_scope
@@ -48,3 +49,21 @@ def test_context_batches_keep_tied_timestamp_order_and_duplicate_hits(tmp_path):
             assert [r["content"] for r in row["context"]] == expected
         duplicate = _finalize_search_matches(db, [dict(by_id[250]), dict(by_id[250])])
         assert duplicate[0]["context"] == duplicate[1]["context"] == by_id[250]["context"]
+
+
+def test_search_context_skips_rewound_neighbors(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        db = raw_holder(store)
+        create_session(db, "rewound", source="cli")
+        ids = [
+            append_message(db, "rewound", "user" if i % 2 == 0 else "assistant", f"history {i}")
+            for i in range(12)
+        ]
+        rewind_user_turn(db, "rewound", -1)
+        archive_and_compact(db, "rewound", [{"role": "assistant", "content": "compaction summary"}])
+
+        matches = search_messages(db, "history 9", limit=5, fields={"id", "context"})
+        hit = next(match for match in matches if match["id"] == ids[9])
+        assert [message["content"] for message in hit["context"]] == [
+            "history 8", "history 9", "compaction summary"
+        ]

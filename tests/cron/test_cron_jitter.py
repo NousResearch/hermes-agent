@@ -181,6 +181,27 @@ def test_spread_holds_uses_elapsed_utc_across_dst_rollback(hermes_env):
     assert spread_holds(job, due_at, now) is False
 
 
+@pytest.mark.parametrize("expr, grace, gap", [
+    ("*/5 * * * *", 60, 300),
+    ("*/2 * * * *", 60, 120),
+    ("* * * * *", None, 60),
+])
+def test_jitter_cannot_hold_a_job_until_the_next_slot(hermes_env, monkeypatch, expr, grace, gap):
+    from cron import occurrences
+
+    slot = "2026-12-20T12:00:00+00:00"
+    job = {
+        "id": "abc123def456",
+        "schedule": {"kind": "cron", "expr": expr},
+        "next_run_at": slot,
+        "grace_minutes": grace,
+        "jitter_seconds": 3600,
+    }
+    monkeypatch.setattr(occurrences, "_spread_salt", lambda: "0123456789abcdef" * 2)
+    offset = occurrences.spread_offset_seconds(job, slot)
+    assert 0 <= offset <= max(0, gap - occurrences._SPREAD_TICK_SLACK_SECONDS - 1)
+
+
 def test_spread_offset_is_stable_across_restarts_for_irregular_cron(hermes_env, monkeypatch):
     from cron import jobs
     from cron.occurrences import spread_offset_seconds

@@ -38,9 +38,6 @@ def _spread_grace_seconds(job, schedule, grace_minutes, raw_instant, instant_iso
     irregular cron schedules keep the exact same jitter bound and offset across restarts."""
     from cron import jobs as _jobs, jobs_time
 
-    override = jobs_time.grace_seconds_override(grace_minutes)
-    if override is not None:
-        return max(override, _jobs._MIN_GRACE_SECONDS)
     expr = schedule.get("expr") if isinstance(schedule, dict) else None
     if expr and _jobs._ensure_croniter() and _jobs.croniter is not None:
         try:
@@ -53,7 +50,11 @@ def _spread_grace_seconds(job, schedule, grace_minutes, raw_instant, instant_iso
             next_slot = _jobs.croniter(expr, anchor).get_next(datetime)
             gap = (next_slot.astimezone(UTC) - anchor.astimezone(UTC)).total_seconds()
             if gap > 0:
-                return max(_jobs._MIN_GRACE_SECONDS, min(int(gap / 2), _jobs._MAX_GRACE_SECONDS))
+                override = jobs_time.grace_seconds_override(grace_minutes)
+                window = override if override is not None else min(int(gap / 2), _jobs._MAX_GRACE_SECONDS)
+                # Even a long catch-up window must leave the ticker a chance to fire
+                # before the next slot. spread_offset_seconds reserves one tick below.
+                return min(max(_jobs._MIN_GRACE_SECONDS, window), int(gap) - 1)
         except (ValueError, TypeError, KeyError, OverflowError):
             logger.debug("Falling back to cached cadence for expr %r", expr, exc_info=True)
     return _jobs._compute_grace_seconds(schedule, grace_minutes)

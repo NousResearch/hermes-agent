@@ -215,9 +215,16 @@ runtime support on 3.11–3.13. PM selects the managed tool versions from
 installed runtime.
 
 Source builds can require a native compiler and platform development libraries.
-Building Electron from source adds Node native-module requirements. These
-build prerequisites do not apply to installing a complete desktop package.
-Linux Chromium also requires system libraries supplied by the distribution.
+Building Electron from source (for example, running `hermes desktop` after a
+source install) adds Node native-module requirements. When a native Node module
+such as `node-pty` has to compile from source on Linux, install the build tools
+first:
+
+- **Debian/Ubuntu:** `sudo apt install build-essential`
+- **Fedora/RHEL:** `sudo dnf install make gcc-c++`
+
+These tools are not required for installing a prebuilt desktop package. Linux
+Chromium also requires system libraries supplied by the distribution.
 
 On glibc Linux, the managed Node.js links `libatomic.so.1`, which minimal
 Debian, Ubuntu and RHEL-family images do not ship. When the library is

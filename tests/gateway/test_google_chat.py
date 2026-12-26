@@ -796,7 +796,7 @@ class TestSend:
         await adapter._create_message("spaces/S", body)
         kwargs = create_call.call_args.kwargs
         assert kwargs.get("parent") == "spaces/S"
-        assert kwargs.get("body") == body
+        assert kwargs.get("body") == {**body, "markupSyntax": "MARKUP_SYNTAX_CHAT"}
         assert kwargs.get("messageReplyOption") == "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
 
 
@@ -1931,7 +1931,7 @@ class TestGoogleChatStandaloneSend:
         url, kwargs = session.calls[0]
         assert url == "https://chat.googleapis.com/v1/spaces/AAAA-BBBB/messages"
         assert kwargs["headers"]["Authorization"] == "Bearer the-token"
-        assert kwargs["json"] == {"text": "hello cron"}
+        assert kwargs["json"] == {"text": "hello cron", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
 
 
 @pytest.mark.parametrize("move", ("delete", "rename"))
@@ -1957,3 +1957,25 @@ def test_thread_count_store_skips_a_deleted_or_renamed_profile_home(tmp_path, mo
     assert store.incr("spaces/a", "spaces/a/threads/t") == 0  # never raises
     assert store.incr("spaces/a", "spaces/a/threads/t") == 1
     assert not home.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["send", "edit"])
+async def test_text_declares_the_chat_dialect_it_is_written_in(adapter, op):
+    """An app created with the console's Markdown default would show an undeclared ``*bold*`` as italic."""
+    messages = adapter._chat_api.spaces.return_value.messages.return_value
+    if op == "send":
+        await adapter.send("spaces/S", "**bold**")
+        body = messages.create.call_args.kwargs["body"]
+    else:
+        await adapter.edit_message("spaces/S", "spaces/S/messages/M", "**bold**")
+        assert messages.patch.call_args.kwargs["updateMask"] == "text"
+        body = messages.patch.call_args.kwargs["body"]
+    assert body == {"text": "*bold*", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
+
+
+@pytest.mark.parametrize("markdown, chat", [
+    ("**Use `--dry-run`**", "*Use `--dry-run`*"), ("## Run `hermes update`", "*Run `hermes update`*"),
+    ("[`x`](http://b)", "<http://b|`x`>"), ("- a\n    - b", "- a\n    - b")])
+def test_format_message_keeps_nested_code_and_indentation(markdown, chat):
+    assert GoogleChatAdapter.format_message(markdown) == chat

@@ -159,11 +159,22 @@ def _execution_rows(conn, row):
                         (row['target_session_id'], row['owner_epoch'], row['generation'])).fetchall() or [row]
 
 
+def _admission_json(text, expected):
+    """A damaged ledger row cannot supply the payload or lineage for a state transition."""
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(value, expected) or (expected is list and not all(isinstance(s, str) for s in value)):
+        raise AuthorityRefusal('storage_unavailable')
+    return value
+
+
 def _retire_admission_workers(conn, row, owner_epoch):
     """Retire the worker rows this admission's generation owns on BOTH the logical
     FIFO owner and its current physical transcript (reset/compression move the private
     worker assignment to the child while target_session_id stays the logical ID)."""
-    lineage = json.loads(row['lineage_json'])
+    lineage = _admission_json(row['lineage_json'], list)
     targets = list({row['target_session_id'], lineage[-1] if lineage else row['target_session_id']})
     scope = f"session_id IN ({','.join('?' * len(targets))}) AND generation=? AND owner_epoch=?"
     # Settlement closes an execution that never wrote execution.finish: its read copies go too.
@@ -180,7 +191,7 @@ def _row(row):
     if row is None:
         return None
     result = dict(row)
-    result['payload'] = json.loads(result.pop('payload_json'))
+    result['payload'] = _admission_json(result.pop('payload_json'), dict)
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state

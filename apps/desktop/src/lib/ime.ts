@@ -66,3 +66,54 @@ export function installImeEscapeGuard(target: Window = window): () => void {
 
   return () => target.removeEventListener('keydown', onKeyDown, { capture: true })
 }
+
+const CHARACTER_KEY =
+  /^(Key[A-Z]|Digit\d|Comma|Period|Slash|Backslash|Semicolon|Quote|Bracket(Left|Right)|Backquote|Minus|Equal)$/
+
+/**
+ * macOS: run a ⌘ shortcut pressed while a syllable is still being composed.
+ *
+ * Korean and Vietnamese keyboards keep the last syllable "in composition" until
+ * the next key, so the first ⌘K after typing arrives with `isComposing` set and
+ * every shortcut handler skips it; the user has to press it twice. macOS ends
+ * the composition right after that keydown, so the chord is repeated once then.
+ * Acting on the first keydown instead would move focus mid-composition, and the
+ * unfinished syllable would be typed into whatever gained focus.
+ *
+ * Letters, digits and punctuation only: ⌘Enter and ⌘arrows may be the IME's own.
+ * Not for Windows or Linux, where IMEs bind Ctrl chords themselves (#41079).
+ */
+export function installImeShortcutReplay(target: Window = window): () => void {
+  let held: KeyboardEvent | null = null
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    held = event.isComposing && event.metaKey && !event.repeat && CHARACTER_KEY.test(event.code) ? event : null
+  }
+
+  const onCompositionEnd = () => {
+    const chord = held
+    held = null
+
+    if (!chord) {
+      return
+    }
+
+    // After the editor has handled `compositionend` and stored the syllable.
+    setTimeout(() => {
+      const { altKey, code, ctrlKey, key, metaKey, shiftKey } = chord
+      const focused = document.activeElement ?? document.body
+
+      focused.dispatchEvent(
+        new KeyboardEvent('keydown', { altKey, bubbles: true, cancelable: true, code, ctrlKey, key, metaKey, shiftKey })
+      )
+    }, 0)
+  }
+
+  target.addEventListener('keydown', onKeyDown, { capture: true })
+  target.addEventListener('compositionend', onCompositionEnd, { capture: true })
+
+  return () => {
+    target.removeEventListener('keydown', onKeyDown, { capture: true })
+    target.removeEventListener('compositionend', onCompositionEnd, { capture: true })
+  }
+}

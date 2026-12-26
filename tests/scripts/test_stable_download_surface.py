@@ -261,7 +261,7 @@ def test_stable_promotion_rejects_stale_order_for_dmg_and_page(
     assert r2_server.store[STABLE_DMG_KEY][0] == newer_dmg
     assert r2_server.store[STABLE_PAGE_KEY][0] == newer_page
 
-    # Only the page ahead is the state render-builds-table's `complete` step leaves when it
+    # Only the page ahead is the state an earlier render-builds-table left when it
     # renders a newer release while an older advance is still pending. The sequencer advances
     # oldest first, so the older promotion must land and leave that page alone, not wedge.
     # The page it leaves is not its own, so it does not read that page back either: a public copy

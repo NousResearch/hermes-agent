@@ -165,6 +165,8 @@ def _page_packages(claim: Claim, platform: str, version: str) -> list[channel_pa
     for system, arches, suffixes in DOWNLOADS[platform]:
         keys = [r2.staging_key_for(claim.archive, f"HermesLight-{artifact_version(version)}-{suffix}") for suffix in suffixes]
         heads = [r2.head_object(creds, base, bucket, key, r2.amz_timestamp()) for key in keys]
+        if platform != "windows" and None in heads:
+            continue  # these keys are the downloads themselves
         sizes = [int(head.header("content-length") or 0) if head else 0 for head in heads]
         packages.append(channel_page.Package(
             "light", system, arches, WINDOWS_FEED if platform == "windows" else keys[0], tuple(sizes) if all(sizes) else ()))

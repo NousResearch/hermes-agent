@@ -51,6 +51,7 @@ import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import quote
+import xml.etree.ElementTree as ET
 
 # Direct-script invocation starts with scripts/, not the repository root.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -343,6 +344,19 @@ def existing_page(key: str) -> str | None:
         raise
 
 
+def windows_feed_serves(tag: str, names: list[str], candidate: dict | None) -> bool:
+    """Whether the channel's App Installer feed, the page's Windows download, installs this build.
+    A canary's feed moves before its page; a stable one moves later, in the promotion that then
+    writes the stable page itself."""
+    if not any(system == "win" for system, _arch in parse_assets(names)["HermesBundled"]):
+        return True
+    channel = r2.channel_for_tag(tag)
+    feed = existing_page(f"releases/win32/{channel}/{channel}.appinstaller")
+    versions = [row["version"] for row in (candidate or {}).get("packages", []) if row["platform"] == "windows"]
+    expected = versions[0] if versions else stable.canary_windows_version(tag) if channel == "canary" else None
+    return bool(feed and expected) and ET.fromstring(feed.lstrip("\ufeff")).get("Version") == expected  # noqa: S314 -- our own published feed, read with bucket credentials
+
+
 PAST_CANARIES = 5
 
 
@@ -477,6 +491,22 @@ def _write_tag_page(args, archive: str, assets: dict, incomplete: list[str],
                            commit_files=commit_files if commit_page else None,
                            windows_autoupdate_verified=windows_autoupdate_verified),
                args.r2_base_url)
+
+
+def _advance_channel_page(args, names: list[str], candidate: dict | None, smoke_results: dict) -> None:
+    channel = r2.channel_for_tag(args.tag)
+    if not windows_feed_serves(args.tag, names, candidate):
+        print(f"::notice::the {channel} Windows feed does not serve {args.tag} yet; leaving the {channel} page unchanged")
+        return
+    write_channel_page(
+        args.tag,
+        names,
+        args.r2_base_url,
+        repo=args.repo,
+        smoke_results=smoke_results,
+        sizes=file_sizes(candidate) if candidate is not None else None,
+        past=published_canaries_before(args.tag, args.repo) if channel == "canary" else (),
+    )
 
 
 def _windows_autoupdate_verified(candidate: dict | None, *, commit_claim: bool) -> bool:
@@ -647,16 +677,7 @@ def main() -> int:
     release = json.loads(view.stdout)
     body = release.get("body") or ""
     if not args.pending_run_url and not args.dry_run and not incomplete and names and not args.no_channel_page:
-        canary = r2.channel_for_tag(args.tag) == "canary"
-        write_channel_page(
-            args.tag,
-            names,
-            args.r2_base_url,
-            repo=args.repo,
-            smoke_results=smoke_results,
-            sizes=file_sizes(candidate) if candidate is not None else None,
-            past=published_canaries_before(args.tag, args.repo) if canary else (),
-        )
+        _advance_channel_page(args, names, candidate, smoke_results)
     if MARKER not in body:
         print("::warning::release body has no HERMES_BUILDS_TABLE marker; leaving it unchanged")
         return 0

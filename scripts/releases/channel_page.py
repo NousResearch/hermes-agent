@@ -275,7 +275,7 @@ def _downloads(state: PageState) -> str:
     offered = [app for app in _NAMES if by_app[app]]
     if not offered:
         return '<p id="downloads">There is nothing to download for this build.</p>'
-    tested = ("Every download below was installed, opened and used to send a chat before it was published. "
+    tested = ("Before publishing, the app was installed, opened and used to send a chat on each system below. "
               if state.smoke_tested else "")
     note = f'<p class="build">{tested}Once installed, the app gets new versions as updates.</p>'
     if len(offered) == 1:

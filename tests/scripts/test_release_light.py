@@ -209,6 +209,18 @@ def test_the_page_never_lists_a_platform_still_serving_an_older_canary(tmp_path,
     assert offered.endswith("mac-arm64.dmg")
 
 
+def test_the_page_never_links_a_light_package_that_is_gone(tmp_path, r2_server):
+    _stage_all(tmp_path)
+    light.publish(_claim(), dict.fromkeys(LIVE_LIGHT, True))
+    _serve_canary_page(r2_server)
+    del r2_server.store[r2.staging_key_for(TAG, _name(TAG, "linux-arm64.AppImage"))]
+
+    light.publish(_claim(), {})  # a retry that only refreshes the page
+
+    links = re.findall(r'href="([^"]+)"', _light_section(r2_server))
+    assert len(links) == 3 and all(link.removeprefix(f"{BASE}/") in r2_server.store for link in links)
+
+
 @pytest.mark.parametrize("platform", sorted(LIVE_LIGHT))
 def test_a_late_older_canary_never_moves_a_feed_back(tmp_path, r2_server, platform):
     for tag in (TAG, OLDER):

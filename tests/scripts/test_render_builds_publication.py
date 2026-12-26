@@ -22,6 +22,30 @@ rbt = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(rbt)
 
 
+def _serve_windows_feed(server, tag, version=None):
+    channel = rbt.r2.channel_for_tag(tag)
+    version = version or rbt.stable.canary_windows_version(tag)
+    server.store[f'releases/win32/{channel}/{channel}.appinstaller'] = (
+        f'<AppInstaller Version="{version}"/>'.encode(), '"feed"')
+
+
+@pytest.mark.parametrize('tag,candidate,live,serves', [
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.2.0.0', True),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, '2026.1.0.0', False),
+    ('v1.2.4', {'packages': [{'platform': 'windows', 'version': '2026.2.0.0'}]}, None, False),
+    ('v1.2.4', None, '2026.2.0.0', False),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.818.10.1010', True),
+    ('canary.20260818T101010Z-v1.2.3', None, '26.817.10.1010', False),
+])
+def test_the_page_waits_for_the_windows_feed_it_links(request, tag, candidate, live, serves):
+    server = request.getfixturevalue('r2_server')
+    version = rbt.r2.staging_key_for(tag, f'HermesBundled-{release_version(tag)}')
+    if live:
+        _serve_windows_feed(server, tag, live)
+    assert rbt.windows_feed_serves(tag, [f'{version}-win-x64.msixbundle'], candidate) is serves
+    assert rbt.windows_feed_serves(tag, [f'{version}-mac-arm64.dmg'], candidate) is True
+
+
 @pytest.fixture
 def release_body(monkeypatch):
     state = {'body': '# Notes\n\n<!-- HERMES_BUILDS_TABLE -->\n\n## Changes\n- x\n', 'edits': []}
@@ -62,6 +86,8 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     for name in visible + hidden:
         r2_server.store[prefix + name] = (name.encode(), '"e"')
     r2_server.store['releases/tag/v9.9.9/HermesBundled-9.9.9-win-x64.msix'] = (b'neighbor', '"e"')
+    if tag.startswith('canary.'):
+        _serve_windows_feed(r2_server, tag)
     monkeypatch.setenv('RELEASE_NEEDS', '{"build-win32":{"result":"success"}}')
     args = ['render-builds-table.py', '--tag', tag, '--repo', 'o/r', '--r2-base-url', base + '/']
 
@@ -99,6 +125,9 @@ def test_tag_publication_pending_rerun_stale_and_dry_run(monkeypatch, r2_server,
     assert '.appinstaller' not in page
     assert '.appinstaller' not in body
 
+    if channel == 'stable':  # its promotion moves the feed, then writes the page
+        assert channel_key not in r2_server.store
+        return
     channel_page = r2_server.store[channel_key][0].decode()
     assert recorded_build(channel_page) == tag
     offered = {rbt.r2.public_url_for(base, prefix + name) for name in visible
@@ -163,6 +192,7 @@ def test_failed_linux_builds_still_advance_the_channel_page(monkeypatch, r2_serv
     base = f'http://127.0.0.1:{r2_server.server_port}/hermes-releases'
     key = f'releases/tag/{tag}/HermesBundled-{release_version(tag)}-win-x64.msix'
     r2_server.store[key] = (b'transport fixture', '"e"')
+    _serve_windows_feed(r2_server, tag)
     r2_server.store['releases/canary/index.html'] = (b'previous good page', '"e"')
     monkeypatch.setenv('RELEASE_NEEDS', json.dumps({
         'build-win32-x64': {'result': 'success'}, 'termux-deb': {'result': 'success'},

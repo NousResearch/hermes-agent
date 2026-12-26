@@ -316,7 +316,7 @@ def test_publish_admitted_canary_page_failure_or_repeated_412_never_fails_publis
     assert server.store[page_key][0].decode("utf-8") == _render_canary_page(tag, base_url, include_linux=True)
 
 
-def test_publish_from_env_uses_env_public_url_for_canary_page_and_stable_never_touches_pages(
+def test_publish_from_env_keeps_the_canary_pages_own_origin_and_stable_never_touches_pages(
     tmp_path,
     request,
 ):
@@ -337,7 +337,7 @@ def test_publish_from_env_uses_env_public_url_for_canary_page_and_stable_never_t
         "LINUX_ARM64_STAGED": "true",
         "LINUX_ARM64_SMOKE_PASSED": "true",
         "PUBLISH_CANARY_RESULT": "success",
-        "CLOUDFLARE_R2_PUBLIC_URL": custom_base + "/",
+        "CLOUDFLARE_R2_PUBLIC_URL": "https://another-origin.example/",
     })
     assert res["published"] is True
     rendered = server.store[page_key][0].decode("utf-8")

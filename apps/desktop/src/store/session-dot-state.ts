@@ -171,6 +171,8 @@ export interface CollapsedLiveSummary {
   needsInput: number
   working: number
   running: number
+  /** Finished chats not yet opened; they never set `dominant`, which only live turns do. */
+  unread: number
 }
 
 export function summarizeLiveDotStates(
@@ -182,9 +184,14 @@ export function summarizeLiveDotStates(
   let needsInput = 0
   let working = 0
   let running = 0
+  let unread = 0
 
   for (const session of sessions) {
     const state = states[session.id]
+
+    if (state === 'unread') {
+      unread += 1
+    }
 
     if (!state || !hasLiveTurn(state)) {
       continue
@@ -207,7 +214,7 @@ export function summarizeLiveDotStates(
     }
   }
 
-  return { dominant, needsInput, running, working }
+  return { dominant, needsInput, running, unread, working }
 }
 
 export function dominantLiveDotState(

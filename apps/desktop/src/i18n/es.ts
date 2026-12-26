@@ -4100,6 +4100,7 @@ export const esOverrides = {
       rollupNeedsYou: count => `${count} te necesita`,
       rollupWorking: count => `${count} trabajando`,
       rollupRunning: count => `${count} en curso`,
+      rollupUnread: count => `${count} sin leer`,
       handoffOrigin: platform => `Transferido desde ${platform}`,
       ownedByProfile: profile => `Perfil: ${profile}`,
       renamed: 'Renombrada',

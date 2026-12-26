@@ -13,9 +13,10 @@ import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionPinId } from '@/store/session'
+import { $activeSessionId, $selectedStoredSessionId, $sessions, markSessionRead, sessionPinId } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/store/session-states'
+import { lightUnreadCompletion } from '@/store/session-unread'
 import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
@@ -248,7 +249,7 @@ describe('the settled row mark', () => {
 
     expect(mark.getAttribute('data-state')).toBe('delegating')
     expect(mark.getAttribute('aria-hidden')).toBe('true')
-    expect(mark.querySelector('[data-glyph="orbit"]')).not.toBeNull()
+    expect(mark.querySelector('[data-glyph="orbit"].portal-indicator-orbit')).not.toBeNull()
     expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
 
@@ -301,6 +302,36 @@ describe('active running indicators (HADESK-284)', () => {
     expect(runningRow.querySelector('[data-glyph="spinner"]')).toBeNull()
   })
 
+  it.each([
+    ['the backend marked unread', true],
+    ['this app just saw finish', false]
+  ])('shows a reply %s on a chat whose script is still running', (_source, saved) => {
+    const owner = { connection_id: 'local', profile: 'default' }
+    const chat = { ...makeCwdSession('/www/app', { ...owner, id: 'bg-unread', title: 'Watched chat' }), unread: saved }
+    const sessions = { 'bg-unread': { background: 1, subagents: 0 } }
+
+    $sessions.set([chat])
+    $liveWorkRoster.set({ local: { at: Date.now(), covers: new Set(['bg-unread']), sessions } })
+
+    const { container } = mount([chat])
+    const row = container.querySelector<HTMLElement>('.portal-session-row')!
+    const unreadDot = () => row.querySelector('.portal-row-mark[data-state="unread"] [data-glyph="dot"]')
+
+    if (!saved) {
+      expect(unreadDot()).toBeNull()
+      act(() => lightUnreadCompletion('bg-unread', { connectionId: 'local', profile: 'default' }))
+    }
+
+    expect(unreadDot()).not.toBeNull()
+    expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Script running')
+    expect(within(row).getByRole('button', { name: 'Watched chat, Script running, Finished — unread' })).toBeTruthy()
+
+    if (!saved) {
+      act(() => markSessionRead('bg-unread'))
+      expect(unreadDot()).toBeNull()
+    }
+  })
+
   it('renders Simple/Advanced labels for needs-input and background', () => {
     const waiting = makeCwdSession('/www/app', {
       connection_id: 'local',
@@ -336,23 +367,24 @@ describe('active running indicators (HADESK-284)', () => {
     ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
-    expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
-    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Working')
+    const ring = bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')!
+    expect(ring.classList.contains('portal-indicator-orbit')).toBe(false)
+    expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Script running')
 
     // A running row's accessible name repeats its status label; a waiting one says what every
     // status dot says.
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Script running' })).toBeTruthy()
 
     act(() => setInterfaceMode('advanced'))
     expect(waitRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
       'Needs input'
     )
     expect(bgRow.querySelector('.portal-type-new, .portal-type-cur')?.textContent?.replace(/\u00A0/g, ' ')).toBe(
-      'Working'
+      'Script running'
     )
     expect(within(waitRow).getByRole('button', { name: 'Waiting chat, Needs your input' })).toBeTruthy()
-    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Working' })).toBeTruthy()
+    expect(within(bgRow).getByRole('button', { name: 'Background job chat, Script running' })).toBeTruthy()
   })
 
   it('opens the subagent hover/focus popover only for chats with running subagents and supports Escape', () => {

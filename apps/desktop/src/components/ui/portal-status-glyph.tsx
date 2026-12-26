@@ -39,12 +39,15 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
   }
 
   if (state === 'delegating' || state === 'background') {
+    // Only a script is left running in the background: the ring stays, but motion would say the agent is busy.
+    const turning = state === 'delegating'
+
     return (
       <svg
         aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-orbit', className)}
+        className={cn('portal-indicator-glyph', turning && 'portal-indicator-orbit', className)}
         data-glyph="orbit"
-        style={{ animationDelay: orbitDelay }}
+        style={turning ? { animationDelay: orbitDelay } : undefined}
         viewBox="0 0 10 10"
       >
         <circle

@@ -4092,6 +4092,7 @@ export const deOverrides = {
       backgroundRunning: 'Hintergrundaufgabe läuft',
       draftSession: 'Entwurf – noch nichts gesendet',
       statusWorking: 'Arbeitet',
+      statusBackground: 'Skript läuft',
       statusNeedsYou: 'Braucht dich',
       statusNeedsInput: 'Eingabe nötig',
       statusDelegatingSimple: count => `${count} aktiv`,

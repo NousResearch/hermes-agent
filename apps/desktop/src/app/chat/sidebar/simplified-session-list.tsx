@@ -17,7 +17,6 @@ import {
 } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
@@ -47,7 +46,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, $unreadFinishedSessionIds, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -77,7 +76,12 @@ import {
 } from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
-import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
+import {
+  buildRowStatusSegments,
+  rowMarkState,
+  rowStateLabel,
+  useTitleRevealMask
+} from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
   isSubagentPopoverEligible,
@@ -816,8 +820,10 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
-  const stateLabel =
-    rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
+  // A reply that just finished is marked here before the backend's flag reaches the row.
+  const justFinished = useStoreSelector($unreadFinishedSessionIds, ids => ids.some(id => sessionMatchesStoredId(row, id)))
+  const unseen = unread || justFinished
+  const stateLabel = rowStateLabel(dotState, unseen, activeSubagents, mode, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
   const archived = archivedRowMark(row, props.markArchived, t)
@@ -956,7 +962,7 @@ function StoredSessionRow({
       }
       ref={attachRow}
     >
-      <SessionRowMark row={row} state={dotState} />
+      <SessionRowMark row={row} state={rowMarkState(dotState, unseen)} />
       {/* Wrappers with no box: a row no plugin decorates (or one it declines) keeps its geometry. */}
       <span className="contents" data-slot="session-row-leading">
         <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />

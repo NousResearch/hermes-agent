@@ -3139,6 +3139,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       backgroundRunning: string
       draftSession: string
       statusWorking: string
+      statusBackground: string
       statusNeedsYou: string
       statusNeedsInput: string
       statusDelegatingSimple: (count: number) => string

@@ -134,3 +134,25 @@ def test_housekeeping_factory_falls_back_without_runner(monkeypatch):
     pool = _housekeeping_executor_factory()
     assert pool._max_workers == 4
     pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_warns_when_runner_config_unreadable(monkeypatch, caplog):
+    # A LIVE runner whose config cannot yield a width must not silently pin width 4:
+    # the fallback has to be observable (a warning), not swallowed (MoA round-2 convergence).
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    class _JunkConfig:
+        housekeeping_max_workers = "lots"  # non-coercible -> int() raises inside the factory
+
+    class _RunnerWithJunkConfig:
+        config = _JunkConfig()
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: _RunnerWithJunkConfig())
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4  # degrades to the historical width, does not crash
+    assert any("housekeeping_max_workers" in rec.getMessage() for rec in caplog.records), \
+        "fallback with a live runner present must be logged, not silent"
+    pool.shutdown(wait=False)

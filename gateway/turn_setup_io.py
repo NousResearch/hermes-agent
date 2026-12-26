@@ -1,11 +1,14 @@
 """Select the setup pool at the turn boundary, not for background users of the same store."""
 
 import asyncio
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
 from functools import partial
 
 from gateway.turn_executor import _UnboundedThreadExecutor
+
+logger = logging.getLogger(__name__)
 
 # One registry for lazy construction, initialization and shutdown. Fresh probes
 # and budget reads keep default capacity but neither shares the background queue.
@@ -13,18 +16,29 @@ def _housekeeping_executor_factory():
     """Build the housekeeping pool, honouring the ``housekeeping_max_workers`` config knob.
 
     Width comes from the live runner's already-loaded config (authoritative; no independent
-    re-load that could fail and silently cache a fallback width). Falls back to the historical
-    width (4) only when no runner is registered yet (early import, bare tests), so the factory
-    never fails to build a pool.
+    re-load that could fail). When no runner is registered yet (early import, bare tests) the
+    historical width (4) is used silently — that case is expected and documented. When a runner
+    IS present but its config cannot yield a width, the fallback is logged loudly rather than
+    cached silently, so a misconfigured knob is observable instead of quietly pinning width 4.
     """
     workers = 4
+    runner = None
     try:
         from gateway.run import _gateway_runner_ref
         runner = _gateway_runner_ref()
-        if runner is not None:
-            workers = max(1, int(getattr(getattr(runner, "config", None), "housekeeping_max_workers", 4) or 4))
     except Exception:
-        pass
+        runner = None  # module not resolvable yet (early import) — treated as no-runner
+    if runner is not None:
+        # Runner is live: its config is authoritative. A failure here is a real
+        # misconfiguration — surface it instead of silently caching the fallback width.
+        try:
+            workers = max(1, int(getattr(getattr(runner, "config", None), "housekeeping_max_workers", 4) or 4))
+        except Exception:
+            logger.warning(
+                "housekeeping_max_workers unreadable on live runner; pinning housekeeping pool "
+                "to fallback width 4 — check the gateway config knob",
+                exc_info=True,
+            )
     return ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hermes-gateway-hk")
 
 

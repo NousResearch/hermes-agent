@@ -9,6 +9,7 @@ import pytest
 
 from persistence.conversation.sessions import SessionLifecycleStatus
 from persistence.sqlite.conversation._store.messages import append_message
+from persistence.sqlite.conversation._store.rewind import rewind_user_turn
 from persistence.sqlite.conversation._store.sessions import (
     SESSION_STATUS_COMPLETE,
     SESSION_STATUS_ERROR,
@@ -198,3 +199,25 @@ def test_delete_session_removes_session_and_messages(db, tmp_path):
     assert remaining == 0
     # Deleting again reports nothing deleted (not found)
     assert delete_session(db, "doomed", media_root=media_root) == ()
+
+
+def test_session_lifecycle_status_uses_last_visible_message_after_undo(db):
+    sid = "undo_completed_turn"
+    create_session(db, sid, source="cli")
+    append_message(db, sid, "user", "finish this")
+    append_message(db, sid, "assistant", "done", finish_reason="stop")
+    append_message(db, sid, "user", "undo this ask")
+
+    rewind_user_turn(db, sid, -1)
+
+    assert session_lifecycle_statuses(db, [sid]) == {sid: SESSION_STATUS_COMPLETE}
+
+
+def test_session_lifecycle_status_ignores_trailing_hidden_message(db):
+    sid = "hidden_tail"
+    create_session(db, sid, source="cli")
+    append_message(db, sid, "user", "finish this")
+    append_message(db, sid, "assistant", "done", finish_reason="stop")
+    append_message(db, sid, "user", "hidden scaffolding", display_kind="hidden")
+
+    assert session_lifecycle_statuses(db, [sid]) == {sid: SESSION_STATUS_COMPLETE}

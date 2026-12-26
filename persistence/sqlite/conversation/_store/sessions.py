@@ -1497,7 +1497,7 @@ def session_previews_batch(holder: StoreHolder, session_ids: Sequence[str]) -> d
 
 
 def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> dict[str, str]:
-    """``{session_id: status}`` from each session's LAST message row (``'empty'`` when none); one
+    """``{session_id: status}`` from each session's last visible message row (``'empty'`` when none); one
     query, MAX(id) per session joined back — never scans transcripts."""
     ids = [sid for sid in (session_ids or []) if sid]
     if not ids:
@@ -1512,6 +1512,8 @@ def session_lifecycle_statuses(holder: StoreHolder, session_ids: list[str]) -> d
                 SELECT session_id, MAX(id) AS max_id
                 FROM messages
                 WHERE session_id IN ({_session_ids_placeholders(ids)})
+                  AND (active = 1 OR compacted = 1)
+                  AND COALESCE(display_kind, '') <> 'hidden'
                 GROUP BY session_id
             ) latest ON m.id = latest.max_id
         """, ids)

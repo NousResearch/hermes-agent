@@ -725,6 +725,49 @@ def cancellable_execution(job_id: str) -> Optional[dict[str, Any]]:
     return live_executions([job_id]).get(str(job_id))
 
 
+def has_active_execution(job_id: str, *, home: Optional[Path | str] = None) -> bool:
+    """True when *job_id* has a ``claimed`` or ``running`` row whose owner is live or inside the
+    external-worker handoff grace window. Returns False without creating ``executions.db`` when no
+    ledger file exists yet."""
+    if EXECUTIONS_FILE is not None:
+        path = EXECUTIONS_FILE
+    else:
+        base_home = Path(home).resolve() if home is not None else get_hermes_home().resolve()
+        path = base_home / "cron" / "executions.db"
+    if not path.exists():
+        return False
+    from hermes_cli.sqlite_util import open_db, transaction
+
+    with _lock, transaction(
+        open_db(
+            path,
+            db_label="cron/executions.db",
+            busy_timeout_ms=LEDGER_BUSY_TIMEOUT_MS,
+            synchronous_full=True,
+            initialize=_initialize_schema,
+        )
+    ) as conn:
+        rows = conn.execute(
+            """SELECT status, process_id, pid, process_started_at,
+                      handoff_pending, handoff_started_at
+               FROM executions
+               WHERE job_id=? AND status IN ('claimed', 'running')""",
+            (str(job_id),),
+        ).fetchall()
+    now_ts = time.time()
+    for row in rows:
+        if _row_owner_live(row):
+            return True
+        handoff_started_at = row["handoff_started_at"]
+        if (
+            row["handoff_pending"]
+            and handoff_started_at is not None
+            and now_ts - float(handoff_started_at) < HANDOFF_ADOPTION_GRACE_SECONDS
+        ):
+            return True
+    return False
+
+
 def live_executions(job_ids: list[str]) -> dict[str, dict[str, Any]]:
     """Each job's newest claimed/running attempt under a live owner, in one query (see
     ``cancellable_execution``). The job list carries it as ``live_execution`` so a Stop button

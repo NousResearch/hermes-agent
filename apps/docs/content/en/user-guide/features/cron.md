@@ -527,6 +527,46 @@ cadence, or run a "cron librarian" job that reconciles the whole table
 Prefer prompts that update existing jobs (list first, then update by ID)
 over ones that create new jobs each run.
 
+### Scoped pause delegation for trusted plugins (`cron.scoped_pause_targets`)
+
+When a recurring auditor job only needs to pause a specific temporary poll job
+after verifying completion, you do not need to turn on `cron.allow_agent_scheduling`.
+Instead, map each exact caller cron job ID to the explicit, distinct target cron
+job IDs it is allowed to pause through the trusted plugin API (`cron.plugin_api` /
+`PluginContext`):
+
+```yaml
+cron:
+  scoped_pause_targets:
+    "auditor-job-id":
+      - "temporary-poll-job-id"
+```
+
+- **Default off and fail-closed.** Leaving `cron.scoped_pause_targets` unset or
+  `{}` denies all delegated pauses. Always quote job IDs in YAML (12-character hex
+  IDs can be all digits or scientific-notation-like and parse as numbers when
+  unquoted). Unreadable or malformed configs — including non-mapping sections,
+  `${VAR}` substitutions, wildcards (`*`, `?`), labels or prefixes (`label:...`,
+  `prefix:...`), job names, duplicate entries, or self-targets — fail closed and
+  deny the entire policy.
+- **No broader scheduling rights.** Configuring `cron.scoped_pause_targets` leaves
+  `cron.allow_agent_scheduling` off and does not expose `cronjob_manage` to the
+  model. Only pause is permitted — never create, edit, resume, run, remove, or
+  cancel.
+- **Runtime-authenticated caller and profile.** Authority is bound strictly to
+  the active cron execution in the same profile (never caller-supplied arguments,
+  job names, or environment fallbacks), is not inherited by delegated child
+  agents, and never crosses profiles. Grants are scoped per caller cron job ID
+  (not per plugin ID): any plugin hook running inside an authorized caller cron
+  execution can invoke the API for that job's allowed targets.
+- **Compare-and-pause safety.** The trusted plugin inspects a sanitized,
+  secret-free target snapshot (including an opaque `revision` hash), verifies
+  positive completion evidence and required delivery in its own trusted logic,
+  and pauses only if the exact target ID is still idle (not running, claimed, or
+  mid-dispatch) and its stored `revision` is unchanged under the store lock.
+  Silence, age, or a code merge alone is not completion — the caller must check
+  positive objective and delivery evidence before pausing.
+
 ## How it works
 
 **Cron execution is handled by the gateway daemon.** The gateway ticks the scheduler every 60 seconds, running any due jobs in isolated agent sessions.

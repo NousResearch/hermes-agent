@@ -180,6 +180,39 @@ class RemotePluginContext:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)
         return None if result is None else tuple(result)
 
+    def cron_scoped_pause_targets(self) -> tuple[str, ...]:
+        result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_scoped_pause_targets")
+        return () if result is None else tuple(result)
+
+    def inspect_scoped_cron_pause_target(self, target_job_id: str) -> Any:
+        from cron.scoped_pause import ScopedPauseTargetSnapshot
+
+        value = self._runtime.ctx_call(
+            self._plugin_key, self._load, "inspect_scoped_cron_pause_target", target_job_id
+        )
+        return None if value is None else restore(value, ScopedPauseTargetSnapshot)
+
+    def pause_scoped_cron_target(
+        self,
+        target_job_id: str,
+        *,
+        expected_revision: str,
+        reason: Optional[str] = None,
+    ) -> Any:
+        from cron.scoped_pause import ScopedPauseResult
+
+        value = self._runtime.ctx_call(
+            self._plugin_key,
+            self._load,
+            "pause_scoped_cron_target",
+            target_job_id,
+            expected_revision=expected_revision,
+            reason=reason,
+        )
+        if value is None:
+            raise RuntimeError("The plugin is no longer loaded")
+        return restore(value, ScopedPauseResult)
+
     def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "webhook_delivery_platforms")
         return None if result is None else tuple(result)

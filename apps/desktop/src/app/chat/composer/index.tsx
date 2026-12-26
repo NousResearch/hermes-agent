@@ -94,7 +94,7 @@ import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
-import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
+import { triggerKeyUpHandler, triggerMouseUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
 import { useComposerVoice } from './hooks/use-composer-voice'
@@ -1644,7 +1644,7 @@ export const ChatBar = memo(function ChatBar({
         onInput={handleEditorInput}
         onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}
-        onMouseUp={refreshTrigger}
+        onMouseUp={triggerMouseUpHandler(refreshTrigger)}
         onPaste={handlePaste}
         ref={attachEditor}
         role="textbox"

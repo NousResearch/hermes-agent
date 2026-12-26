@@ -258,6 +258,29 @@ function composerSelectionRange(editor: HTMLElement) {
   return { range, selection }
 }
 
+/** Move a selection that starts inside a chip so it starts right behind it. A
+ *  plain click on the chip becomes a caret there.
+ *
+ *  A chip is a `contenteditable=false` island whose label is an ordinary text
+ *  node, so a click on it parks the caret in that label while the editor keeps
+ *  focus, and Chromium then drops every key typed. */
+export function moveSelectionOutOfChip(editor: HTMLElement) {
+  const hit = composerSelectionRange(editor)
+  const start = hit?.range.startContainer
+  const chip = (start instanceof Element ? start : start?.parentElement)?.closest('[data-ref-text]')
+
+  if (!hit || !chip) {
+    return
+  }
+
+  const range = hit.range.cloneRange()
+
+  // Collapses the range when its end is inside this chip too.
+  range.setStartAfter(chip)
+  hit.selection.removeAllRanges()
+  hit.selection.addRange(range)
+}
+
 /** Serialized text from the editor's start up to (`container`, `offset`).
  *
  *  Chips are ATOMIC here: each contributes an object-replacement placeholder
@@ -358,6 +381,8 @@ function atTokenBoundary(editor: HTMLElement, range: Range | null): boolean {
  *  insert. That's how a paste into an open `@url:` scope replaces the scope
  *  instead of stacking on it (`@url:@url:\`https://…\``). */
 export function insertComposerContentsAtCaret(editor: HTMLElement, text: string, consumeBefore = 0) {
+  moveSelectionOutOfChip(editor)
+
   const scoped = consumeBefore > 0 ? rangeBeforeCaret(editor, consumeBefore) : null
 
   if (scoped) {

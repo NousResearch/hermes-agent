@@ -16,6 +16,7 @@ const HOST_TERMINAL_PATH = '/api/host-terminal'
 const TICKET_PATH = '/api/webapp/socket-ticket?socket=host-terminal'
 const GATEWAY_PROTOCOL = 'hermes-gateway-v1'
 const TICKET_PROTOCOL_PREFIX = 'hermes-gateway-ticket.'
+const UNSUPPORTED_SURFACE_DETAIL = 'Webapp host-terminal tickets are unavailable on this surface'
 
 /** A URL or Cloud gateway: no SSH tunnel, so its shell is the gateway's host terminal. */
 export function runsOnHostTerminal(
@@ -39,7 +40,15 @@ function isMissingRoute(error: unknown): boolean {
   return status === 404 || /\b404\b/.test(message)
 }
 
+/** A current backend whose selected surface deliberately excludes host terminals. */
+function isUnsupportedSurface(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return isMissingRoute(error) && message.includes(UNSUPPORTED_SURFACE_DETAIL)
+}
+
 class HostTerminalTooOld extends Error {}
+class HostTerminalUnsupportedSurface extends Error {}
 
 async function hostTerminalSocket(connectionId: string): Promise<{ url: string; protocols: string[] }> {
   const bridge = window.hermesDesktop
@@ -47,6 +56,10 @@ async function hostTerminalSocket(connectionId: string): Promise<{ url: string; 
   const minted = await bridge
     .api<{ ticket?: string }>({ connectionId, method: 'POST', path: TICKET_PATH })
     .catch((error: unknown) => {
+      if (isUnsupportedSurface(error)) {
+        throw new HostTerminalUnsupportedSurface()
+      }
+
       throw isMissingRoute(error) ? new HostTerminalTooOld() : error
     })
 
@@ -73,6 +86,10 @@ function createRemoteTerminalApi(connectionId: string): TerminalApi {
 
   const start: TerminalApi['start'] = async options =>
     api.start(options).catch((error: unknown): HermesTerminalSession => {
+      if (error instanceof HostTerminalUnsupportedSurface) {
+        return { connectionId, cwd: '', id: '', shell: '', unavailable: 'unsupported-surface' }
+      }
+
       if (error instanceof HostTerminalTooOld) {
         return { connectionId, cwd: '', id: '', shell: '', unavailable: 'too-old' }
       }

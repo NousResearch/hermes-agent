@@ -130,3 +130,37 @@ it('a gateway served under a path prefix opens its host terminal under that pref
   expect(url.search).not.toMatch(/token|ticket/)
   expect(dials[0].protocols).toEqual(['hermes-gateway-v1', 'hermes-gateway-ticket.one-use-ticket'])
 })
+
+it('a dashboard surface is unavailable rather than an old gateway', async () => {
+  const api = vi.fn(async () => {
+    throw new Error('404: {"detail":"Webapp host-terminal tickets are unavailable on this surface"}')
+  })
+
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = gatewayBridge('https://homelab.example', api, vi.fn())
+
+  const { terminalApiFor } = await import('./remote-terminal-api')
+  const session = await terminalApiFor({ connectionId: 'homelab' }, registry)!.start({
+    cols: 80,
+    connectionId: 'homelab',
+    rows: 24
+  })
+
+  expect(session.unavailable).toBe('unsupported-surface')
+})
+
+it('a remote that predates host-terminal tickets keeps the update guidance', async () => {
+  const api = vi.fn(async () => {
+    throw new Error('404: Not Found')
+  })
+
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = gatewayBridge('https://homelab.example', api, vi.fn())
+
+  const { terminalApiFor } = await import('./remote-terminal-api')
+  const session = await terminalApiFor({ connectionId: 'homelab' }, registry)!.start({
+    cols: 80,
+    connectionId: 'homelab',
+    rows: 24
+  })
+
+  expect(session.unavailable).toBe('too-old')
+})

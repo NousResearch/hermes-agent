@@ -78,6 +78,11 @@ export const enConnectorCard: Translations['connectors'] = {
     tooMany: seconds => `Too many tries. Try again in ${seconds}s.`,
     account: name => `Account ${name}`
   },
+  watchCard: {
+    alreadyOn: agent => `Already on ${agent}`,
+    started: 'Watch started',
+    failed: 'Watch didn’t start'
+  },
   grantCard: {
     account: 'Account',
     allow: 'Allow',

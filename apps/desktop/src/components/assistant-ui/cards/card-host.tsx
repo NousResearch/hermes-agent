@@ -1,20 +1,29 @@
 import type { CardAction, CardField } from '@hermes/shared'
 import { useState } from 'react'
 
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { answerCard, type ChatCard, isCardSettled } from '@/store/cards'
 
+import { CardActions } from './card-actions'
 import { CardShell } from './card-shell'
 import { ConnectBody } from './connect-body'
 import { GrantBody } from './grant-body'
+import { WatchBody, WatchReceipt } from './watch-body'
 
 export function CardHost({ card }: { card: ChatCard }) {
   if (card.card.type === 'connect') {
     return <ConnectBody card={card} />
   }
 
-  if (isCardSettled(card)) {
+  const settled = isCardSettled(card)
+
+  if (card.card.type === 'watch') {
+    const Watch = settled ? WatchReceipt : WatchBody
+
+    return <Watch card={card} data={card.card.data} />
+  }
+
+  if (settled) {
     return card.outcome ? (
       <p className="my-1 text-sm text-(--ui-text-secondary)" data-card-outcome={card.state}>
         {card.outcome}
@@ -25,10 +34,8 @@ export function CardHost({ card }: { card: ChatCard }) {
   return card.card.type === 'grant' ? <GrantBody card={card} data={card.card.data} /> : <ViewBody card={card} />
 }
 
-const VARIANTS = { decline: 'ghost', primary: 'default', secondary: 'secondary' } as const
-
 function ViewBody({ card }: { card: ChatCard }) {
-  const { actions = [], facts = [], fields = [] } = card.view
+  const { facts = [], fields = [] } = card.view
 
   const [values, setValues] = useState<Record<string, boolean | string>>(() =>
     Object.fromEntries(fields.map(field => [field.id, field.value ?? (field.kind === 'toggle' ? false : '')]))
@@ -43,8 +50,6 @@ function ViewBody({ card }: { card: ChatCard }) {
 
     answerCard(card, action.id, Object.fromEntries(submits(action).map(field => [field.id, values[field.id]])))
   }
-
-  const waiting = card.requestId === null
 
   return (
     <CardShell card={card} detail={card.view.detail}>
@@ -66,22 +71,11 @@ function ViewBody({ card }: { card: ChatCard }) {
           value={values[field.id]}
         />
       ))}
-      <div className="flex gap-2">
-        {actions.map(action => (
-          <Button
-            disabled={
-              waiting ||
-              (action.role !== 'decline' && submits(action).some(field => field.required && values[field.id] === ''))
-            }
-            key={action.id}
-            onClick={() => (action.role === 'decline' ? answerCard(card, action.id) : submit(action))}
-            size="sm"
-            variant={VARIANTS[action.role]}
-          >
-            {action.label}
-          </Button>
-        ))}
-      </div>
+      <CardActions
+        blocked={action => submits(action).some(field => field.required && values[field.id] === '')}
+        card={card}
+        onPress={submit}
+      />
     </CardShell>
   )
 }

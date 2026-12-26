@@ -31,7 +31,7 @@ export function CardShell({ aside, card, children, connector, detail, meta }: Ca
         />
       ) : null}
       <div className="grid min-w-0 flex-1 gap-2">
-        <div className="flex min-h-6 items-center gap-2">
+        <div className="flex min-h-6 flex-wrap items-center gap-x-2 gap-y-1">
           <p className="min-w-0 text-[length:var(--conversation-text-font-size)] font-medium text-(--ui-text-primary)">
             {card.view.title}
           </p>

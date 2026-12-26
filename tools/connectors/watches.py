@@ -170,7 +170,8 @@ class _Start:
         if channel is None:
             return self._ask_on_portal(other)
         elsewhere = other and WatchedElsewhere(agent=_name_of(other), movable=other.agent.is_you)
-        data = WatchData(app=self._app, account=self._account["label"], what=self._ask.line, elsewhere=elsewhere)
+        data = WatchData(connector=self._target.name, app=self._app, account=self._account["label"], what=self._ask.line,
+                         elsewhere=elsewhere)
         outcome: list[dict[str, Any] | _Refused | ToolGatewayError] = []
 
         def pressed(card: Card[WatchData], _answer: CardAnswer) -> None:
@@ -178,9 +179,9 @@ class _Start:
                 outcome.append(self._create(replaces=other))
             except (_Refused, ToolGatewayError) as problem:
                 outcome.append(problem)
-                card.change(state=CardState.withdrawn, outcome=f"{self._app}: the watch did not start")
+                card.change(state=CardState.withdrawn, outcome=f"Watch didn't start: {self._app}")
             else:
-                card.change(state=CardState.done, outcome=f"{self._app}: watching for {self._ask.line}")
+                card.change(state=CardState.done, outcome=f"Watch started: {self._app} · {self._ask.line}")
 
         card = run_card(Card(WATCH, data, timeout_seconds=WAIT_SECONDS, tool_call_id=self._tool_call_id), channel,
                         on_answer=pressed)
@@ -205,7 +206,7 @@ class _Start:
         return self._create()
 
     def _request_access(self) -> None:
-        reason = f"To watch for: {self._ask.line} ({self._account['label']})"
+        reason = f"Watch {self._ask.line} · {self._account['label']}"
         answer = request_access(self._target.name, ["read", "watch"], reason, tool_call_id=self._tool_call_id,
                                 channel=channel_for("grant", self._card_channel), client=self._using.portal)
         if json.loads(answer).get("status") != "approved":

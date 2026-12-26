@@ -19,6 +19,7 @@ class WatchedElsewhere(CardModel):
 
 
 class WatchData(CardModel):
+    connector: str
     app: str
     account: str
     what: str
@@ -26,20 +27,17 @@ class WatchData(CardModel):
 
 
 def _view(data: WatchData) -> CardView:
-    facts = [CardFact(label="Watches for", value=data.what), CardFact(label="Account", value=data.account)]
-    if (other := data.elsewhere) is None:
-        return CardView(
-            title=f"Let this agent watch your {data.app}?",
-            detail="It wakes up in this conversation when something arrives.",
-            facts=facts,
-            actions=[CardAction(id=START, label="Watch", role="primary"),
-                     CardAction(id="not_now", label="Not now", role="decline")])
+    other = data.elsewhere
+    facts = [CardFact(label="Account", value=data.account)]
+    if other is not None:
+        facts.append(CardFact(label="Status", value=f"Already on {other.agent}"))
+    start = "Watch" if other is None else "Move here" if other.movable else "Watch here too"
     return CardView(
-        title=f"Already watched by {other.agent}",
-        detail=None if other.movable else f"{other.agent} goes on watching until you tell it to stop.",
+        title=f"Watch {data.app}",
+        detail=data.what,
         facts=facts,
-        actions=[CardAction(id=START, label="Move here" if other.movable else "Watch here too", role="primary"),
-                 CardAction(id="keep", label="Keep there", role="decline")])
+        actions=[CardAction(id=START, label=start, role="primary"),
+                 CardAction(id="not_now", label="Not now", role="decline")])
 
 
 WATCH = card_type("watch", data=WatchData, view=_view)

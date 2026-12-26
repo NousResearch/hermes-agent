@@ -1,7 +1,7 @@
 import type { CardRequestParams } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $cards, CARD_ARG, closeCardRequest, parkCard, toolCard, updateCard } from '@/store/cards'
@@ -207,6 +207,49 @@ describe('CardHost', () => {
     expect(screen.getByText('Read + Write')).toBeTruthy()
     expect((await screen.findByRole('status')).textContent).toBe('Waiting for your browser…')
     expect(respond).not.toHaveBeenCalled()
+  })
+})
+
+describe('a Watch card', () => {
+  const watch = (elsewhere?: { agent: string; movable: boolean }): CardRequestParams => ({
+    ...base,
+    card: {
+      data: { account: 'work', app: 'GitHub', connector: 'github', elsewhere, what: 'new issues in hermes' },
+      type: 'watch'
+    },
+    view: {
+      actions: [
+        { id: 'start', label: elsewhere ? 'Watch here too' : 'Watch', role: 'primary' },
+        { id: 'not_now', label: 'Not now', role: 'decline' }
+      ],
+      detail: 'new issues in hermes',
+      title: 'Watch GitHub'
+    }
+  })
+
+  const receipt = (view: ReturnType<typeof show>) => view.container.querySelector('[data-card-outcome]')
+
+  it('names the filter, the account and who has it already, and shrinks to a receipt', () => {
+    const asked = watch({ agent: 'mac-mini', movable: false })
+    const view = show(asked)
+    ;['Watch GitHub', 'work', 'new issues in hermes', 'Already on mac-mini'].forEach(text => screen.getByText(text))
+    fireEvent.click(screen.getByRole('button', { name: 'Watch here too' }))
+    expect(respond).toHaveBeenCalledWith({ action: 'start', rev: 1, values: {} })
+    expect(screen.getByText('Watch here too').closest('button')?.getAttribute('aria-busy')).toBe('true')
+    act(() => void updateCard('s1', { ...asked, outcome: 'Watch started: GitHub', rev: 2, state: 'done' }))
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(receipt(view)?.textContent).toMatch(/new issues in hermesGitHub · workWatch started$/)
+  })
+
+  it.each([
+    ['declined', null, 'Not now'],
+    ['withdrawn', 'Watch didn’t start: GitHub', 'Watch didn’t start'],
+    ['withdrawn', null, undefined],
+    ['dismissed', null, undefined]
+  ] as const)('says only what happened when it ends as %s (%s)', (state, outcome, says) => {
+    const view = show(watch())
+    act(() => void updateCard('s1', { ...watch(), outcome, rev: 2, state }))
+    expect(receipt(view)?.lastElementChild?.textContent).toBe(says)
   })
 })
 

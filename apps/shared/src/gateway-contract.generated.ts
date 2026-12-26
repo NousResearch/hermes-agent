@@ -6631,6 +6631,7 @@ export interface WatchCard {
   data: WatchData
 }
 export interface WatchData {
+  connector: string
   app: string
   account: string
   what: string

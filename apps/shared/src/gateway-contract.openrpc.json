@@ -56931,6 +56931,10 @@
       "WatchData": {
         "additionalProperties": false,
         "properties": {
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          },
           "app": {
             "title": "App",
             "type": "string"
@@ -56956,6 +56960,7 @@
           }
         },
         "required": [
+          "connector",
           "app",
           "account",
           "what"

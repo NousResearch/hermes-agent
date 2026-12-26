@@ -133,27 +133,28 @@ def test_only_a_press_starts_a_watch(ask, press, status):
     person = Person(nous, press)
     assert ask(nous, person)["status"] == status
     assert person.watching == [0], "nothing is made before the person answers"
-    assert _labels(person.cards[0]) == ["Let this agent watch your GitHub?", "Watch", "Not now"]
+    assert _labels(person.cards[0]) == ["Watch GitHub", "Watch", "Not now"]
     started = int(status == "watching")
     assert (len(nous.watches), len(nous.subscriptions), len(ask.inbox.watches())) == (started,) * 3
 
 
-@pytest.mark.parametrize("other, title, start, still_there", [
-    ({"agent": "daimon"}, "Already watched by daimon", "Watch here too", True),
-    ({"agent": "inst_1", "is_you": True, "profile": "inbox"}, "Already watched by your inbox profile", "Move here", False),
+@pytest.mark.parametrize("other, status, start, still_there", [
+    ({"agent": "daimon"}, "Already on daimon", "Watch here too", True),
+    ({"agent": "inst_1", "is_you": True, "profile": "inbox"}, "Already on your inbox profile", "Move here", False),
 ], ids=["an agent on another machine", "another profile of this Hermes"])
-@pytest.mark.parametrize("press", ["start", "keep"])
-def test_a_watch_another_agent_has_is_never_doubled_without_asking(ask, other, title, start, still_there, press):
+@pytest.mark.parametrize("press", ["start", "not_now"])
+def test_a_watch_another_agent_has_is_never_doubled_without_asking(ask, other, status, start, still_there, press):
     nous = Nous()
     nous.watched_by(**other)
     [theirs] = nous.watches
     person = Person(nous, press)
-    status = ask(nous, person)["status"]
-    assert _labels(person.cards[0]) == [title, start, "Keep there"]
-    if press == "keep":
-        assert (status, list(nous.watches), ask.inbox.watches()) == ("kept_there", [theirs], [])
+    result = ask(nous, person)["status"]
+    assert _labels(person.cards[0]) == ["Watch GitHub", start, "Not now"]
+    assert [fact["value"] for fact in person.cards[0]["facts"]][-1] == status
+    if press == "not_now":
+        assert (result, list(nous.watches), ask.inbox.watches()) == ("kept_there", [theirs], [])
     else:
-        assert (status, theirs in nous.watches, len(ask.inbox.watches())) == ("watching", still_there, 1)
+        assert (result, theirs in nous.watches, len(ask.inbox.watches())) == ("watching", still_there, 1)
 
 
 def test_a_watch_without_access_asks_for_it_on_the_agent_grant_card_and_then_starts(ask):
@@ -164,7 +165,7 @@ def test_a_watch_without_access_asks_for_it_on_the_agent_grant_card_and_then_sta
 
     person = Person(nous, "start", "allow", before=allow_on_the_second_card)
     assert ask(nous, person)["status"] == "watching"
-    assert [view["title"] for view in person.cards] == ["Let this agent watch your GitHub?", "GitHub access"]
+    assert [view["title"] for view in person.cards] == ["Watch GitHub", "GitHub access"]
 
 
 BAD_RULE = (400, {"error": "invalid_request", "detail": "rule: unknown op"})

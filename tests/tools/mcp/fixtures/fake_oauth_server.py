@@ -17,6 +17,7 @@ class OAuthServerConfig:
     refresh_token: str = "rt-initial-1"
     expires_in: int = 3600
     dcr_status: int = 201
+    dcr_error_page: str = ""
     reject_refresh: bool = False
     device_pending_polls: int = 1
     device_final_error: str | None = None
@@ -130,6 +131,9 @@ class RunningFakeOAuthServer:
                 self._record("POST", path, parsed)
 
                 if path == "/register":
+                    if parent.config.dcr_error_page:
+                        self._send(parent.config.dcr_status, parent.config.dcr_error_page)
+                        return
                     if parent.config.dcr_status != 201:
                         self._send(parent.config.dcr_status, {"error": "registration_disabled"})
                         return

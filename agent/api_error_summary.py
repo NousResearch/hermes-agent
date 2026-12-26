@@ -40,6 +40,15 @@ def is_provider_stream_parse_error(error: BaseException) -> bool:
             and any(marker in str(error).lower() for marker in PROVIDER_STREAM_PARSE_MARKERS))
 
 
+def html_page_title(text: str) -> Optional[str]:
+    """The ``<title>`` of an HTML page found in *text*, ``""`` when the page has none; None when *text*
+    carries no HTML page."""
+    if not re.search(r"<!doctype|<html", text, re.IGNORECASE):
+        return None
+    m = re.search(r"<title[^>]*>([^<]+)</title>", text, re.IGNORECASE)
+    return " ".join(m.group(1).split()) if m else ""
+
+
 # Offline DNS failures are wrapped in a generic "Connection error" by SDKs — inspect the chain.
 _NETWORK_RESOLUTION_MARKERS = (
     "temporary failure in name resolution",
@@ -198,12 +207,11 @@ class ApiErrorSummaryMixin:
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
-        if "<!DOCTYPE" in raw or "<html" in raw:
-            m = re.search(r"<title[^>]*>([^<]+)</title>", raw, re.IGNORECASE)
-            title = m.group(1).strip() if m else "HTML error page (title not found)"
+        title = html_page_title(raw)
+        if title is not None:
             ray = re.search(r"Cloudflare Ray ID:\s*<strong[^>]*>([^<]+)</strong>", raw)
             parts = [prefix[:-2]] if prefix else []
-            parts.append(title)
+            parts.append(title or "HTML error page (title not found)")
             if ray:
                 parts.append(f"Ray {ray.group(1).strip()}")
             return " — ".join(parts)

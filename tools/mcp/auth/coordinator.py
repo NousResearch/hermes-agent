@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -154,6 +155,23 @@ def _with_discovery_context(exc: Exception, failures: list[str]):
     failure, since the 404 on the guessed ``/register`` URL is only its consequence (#113771)."""
     return type(exc)(f"{_DISCOVERY_CONTEXT_LEAD} ({'; '.join(failures)}); dynamic client registration "
                      f"then fell back to a guessed endpoint on the MCP host and failed: {exc}")
+
+
+def _plain_registration_error(message: str) -> str:
+    """*message* with an HTML error page replaced by what it says and what to check. The SDK appends the
+    whole response body, so a server that answers with a web page put its markup in the terminal. The
+    status keeps its standard phrase: ``humanize_oauth_registration_error`` reads 403 and 404 by it."""
+    from agent.api_error_summary import html_page_title  # health: allow PLC0415 -- only a failed registration needs it
+    title = html_page_title(message)
+    if title is None:
+        return message
+    lead = message.split("<", 1)[0].strip()  # "Registration failed: <status>"
+    status = re.search(r"\b[1-5]\d\d\b", lead)
+    phrase = http.client.responses.get(int(status[0]), "") if status else ""
+    titled = f' titled "{title[:120]}"' if title else ""
+    return (f"{lead} {phrase}".strip() + f". The server sent a web page{titled} instead of registering Hermes. "
+            "Check the server URL. If the server needs an API key, set it under `headers`. If it needs a "
+            "pre-registered client, set `oauth.client_id`.")
 
 
 class _RefreshCompletedByPeer(Exception):
@@ -1352,6 +1370,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     except _RefreshCompletedByPeer:
                         break
                     except OAuthRegistrationError as exc:
+                        # In place: connect-error formatting prints the whole exception chain.
+                        exc.args = (_plain_registration_error(str(exc)),)
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise

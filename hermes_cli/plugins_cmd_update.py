@@ -343,8 +343,11 @@ def cmd_check_updates(args: Any | None = None) -> None:
             status = "[dim]up to date[/dim]"
         else:
             status = f"[yellow]unknown[/yellow]\n[dim]{escape(r.reason or '')}[/dim]"
+        latest_display = r.latest_version or (
+            r.latest[:12] if r.latest and len(r.latest) == 40 else (r.latest or "-")
+        )
         table.add_row(
-            r.name, r.klass, (r.current or "-")[:12], r.latest or "-", status
+            r.name, r.klass, (r.current or "-")[:12], latest_display, status
         )
     console.print()
     console.print(table)

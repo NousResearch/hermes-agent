@@ -56,7 +56,11 @@ def _save_discovered_models_to_config(
                 continue
             if not _discovered_catalog_stale(entry, model_ids):
                 continue
-            entry["models"] = {model_id: {} for model_id in model_ids}
+            previous = _carried_model_metadata(entry.get("models"))
+            entry["models"] = {
+                model_id: previous[model_id] if isinstance(previous.get(model_id), dict) else {}
+                for model_id in model_ids
+            }
             entry["models_discovered"] = True
             changed = True
 
@@ -67,20 +71,42 @@ def _save_discovered_models_to_config(
         pass
 
 
+_MODEL_CATALOG_SENTINELS = ("__discovered_model_catalog__", "__explicit_model_allowlist__")
+
+
+def _carried_model_metadata(existing: Any) -> dict[str, Any]:
+    """Per-model metadata from the previous ``models`` mapping, minus legacy sentinels."""
+    if not isinstance(existing, dict):
+        return {}
+    return {k: v for k, v in existing.items() if k not in _MODEL_CATALOG_SENTINELS}
+
+
 def _discovered_catalog_stale(entry: dict, model_ids: list[str]) -> bool:
     """Whether a live probe may overwrite ``entry["models"]``.
 
     A ``models`` mapping or list of dicts is user-curated per-model metadata — never replaced.
     A mapping Hermes itself discovered (entry flag or legacy in-mapping sentinel) is ours to
     refresh, but only when stale; a legacy-shape entry is always rewritten so the save migrates
-    it to the clean entry-level flag."""
+    it to the clean entry-level flag.
+
+    Staleness compares the model-ID *sets*, not the order: the config writer does not preserve
+    key order, and a pure reordering is not a catalog change.
+    """
     existing = entry.get("models")
     legacy_discovered = isinstance(existing, dict) and existing.get("__discovered_model_catalog__") is True
     entry_discovered = entry.get("models_discovered") is True or legacy_discovered
     if isinstance(existing, dict):
-        return entry_discovered and (legacy_discovered or list(existing) != model_ids)
+        return entry_discovered and (
+            legacy_discovered or set(_carried_model_metadata(existing)) != set(model_ids))
     if isinstance(existing, list):
-        return not any(isinstance(m, dict) for m in existing) and existing != model_ids
+        if any(isinstance(m, dict) for m in existing):
+            return False
+        if existing == model_ids:
+            return False
+        try:
+            return set(existing) != set(model_ids)
+        except TypeError:  # unhashable junk in a hand-edited list
+            return True
     return True
 
 

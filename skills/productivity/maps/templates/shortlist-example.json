@@ -1,0 +1,52 @@
+{
+  "title": "Dinner near the conference hotel (example, synthetic coordinates)",
+  "revision": 1,
+  "venues": [
+    {
+      "id": "lantern-noodle",
+      "name": "Lantern Noodle Bar",
+      "status": "open",
+      "location": {"lat": 10.0012, "lon": 20.0031, "confirmed": true},
+      "travel": {"mode": "walking", "minutes": 6},
+      "hours": "Mo-Su 11:30-22:00",
+      "last_lookup": "2026-12-17 09:40",
+      "source": "nearby restaurant result #2"
+    },
+    {
+      "id": "quay-grill",
+      "name": "Quay Grill",
+      "status": "open",
+      "location": {"lat": 10.0040, "lon": 20.0002, "confirmed": true},
+      "travel": {"mode": "walking", "minutes": 9},
+      "hours": "Mo-Sa 12:00-21:30",
+      "last_lookup": "2026-12-17 09:42",
+      "source": "nearby restaurant result #4"
+    },
+    {
+      "id": "olive-court",
+      "name": "Olive Court",
+      "status": "open",
+      "location": {"lat": 9.9981, "lon": 20.0065, "confirmed": true},
+      "travel": {"mode": "transit", "minutes": 14},
+      "hours": "Tu-Su 17:00-23:00",
+      "last_lookup": "2026-12-17 09:43",
+      "source": "user suggestion"
+    },
+    {
+      "id": "corner-bistro",
+      "name": "Corner Bistro",
+      "status": "open",
+      "location": {
+        "query": "Corner Bistro, Market Street",
+        "candidates": [
+          {"label": "Market Street north end", "lat": 10.0070, "lon": 20.0010},
+          {"label": "Market Street, Old Town", "lat": 9.9902, "lon": 20.0120}
+        ]
+      },
+      "travel": {"mode": "walking"},
+      "hours": null,
+      "last_lookup": "2026-12-17 09:45",
+      "source": "user suggestion"
+    }
+  ]
+}

@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
+from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_pids, gateway_service_writes, setup_platforms, version_info
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -215,7 +215,7 @@ def _get_service_pids(all_profiles: bool = False) -> set:
             except (FileNotFoundError, subprocess.TimeoutExpired):
                 pass
 
-    return pids
+    return gateway_service_pids.with_gateway_descendants(pids)
 
 
 def _get_parent_pid(pid: int) -> int | None:

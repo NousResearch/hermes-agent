@@ -141,6 +141,24 @@ describe('the full-page Settings home (HADESK-440)', () => {
     expect(params.get('tab')).toBe(tab)
   })
 
+  it.each(['Settings home', 'Advanced'])('opens Chat behavior and attachments from %s', async source => {
+    vi.mocked(window.hermesDesktop.api).mockImplementation(async ({ path }) =>
+      path === '/api/config/schema' ? { fields: {} } : {}
+    )
+    renderSettings('/settings')
+
+    if (source === 'Advanced') {
+      fireEvent.click(within(home()).getByRole('button', { name: /^Advanced/ }))
+    }
+
+    fireEvent.click(await screen.findByText(en.settings.sections.chat))
+
+    expect(location().params.get('tab')).toBe('config:chat')
+    expect(await screen.findByRole('tab', { name: en.settings.subpages.chatBehavior, selected: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: en.settings.subpages.chatAttachments }))
+    expect(location().params.get('page')).toBe('attachments')
+  })
+
   it('opens Providers & Keys on the active agent page, preserving the active agent and connection', () => {
     $activeGatewayProfile.set('research')
     $connection.set({ connectionId: 'studio-mac' } as HermesConnection)

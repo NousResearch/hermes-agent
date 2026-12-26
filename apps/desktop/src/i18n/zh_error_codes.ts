@@ -111,5 +111,9 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: '此聊天需要不使用你的数据训练的模型',
     body: (provider, model) =>
       `此聊天包含来自已连接应用的结果。${provider} 上的 ${model || '此模型'} 可能会用你的数据进行训练，因此 Hermes 没有发送。请选择不训练的模型，或新建聊天。`
+  },
+  compression_auth_failure: {
+    title: '无法压缩此聊天',
+    body: '压缩模型返回了凭据、配额或访问错误。请选择其他压缩模型，或新建聊天。'
   }
 }

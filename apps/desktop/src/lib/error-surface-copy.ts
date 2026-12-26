@@ -36,6 +36,12 @@ export function errorProviderName(thread: Translations['assistant']['thread'], s
   return surface?.providerLabel || surface?.provider || thread.errorGenericProvider
 }
 
+const BACKEND_SENTENCE_CODES: ReadonlySet<string> = new Set(['usage_window', 'compression_auth_failure'])
+
+function usesBackendSentence(surface: ErrorSurface | null | undefined): boolean {
+  return Boolean(surface && (isFreeTierSurface(surface) || BACKEND_SENTENCE_CODES.has(surface.code)))
+}
+
 function oauthCardText(thread: Translations['assistant']['thread'], surface: ErrorSurface, provider: string) {
   const renewedExternally = surface.code === 'claude_code_refresh_blocked'
 
@@ -102,9 +108,9 @@ export function errorCardText(
   if ('code' in key) {
     const copy = thread.errorCodes[key.code]
 
-    // Free-tier and usage-window refusals arrive with the backend's own sentence (the
-    // wait, the model, the way forward); the table body is only the fallback for an older backend.
-    const ownSentence = isFreeTierSurface(surface) || surface?.code === 'usage_window'
+    // Free-tier, usage-window, and compression-access refusals arrive with the backend's own
+    // sentence (the wait, model, or failure detail); the table body is only the fallback for an older backend.
+    const ownSentence = usesBackendSentence(surface)
 
     const body = surface?.retryable === false && copy.bodyNoRetry ? copy.bodyNoRetry : copy.body
 

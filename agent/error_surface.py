@@ -250,6 +250,10 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
 
         if is_free_model(model):
             surface["free_model"] = True
+    if reason in ("context_overflow", "payload_too_large") and isinstance(comp_auth := result.get("compression_auth_error"), str) and comp_auth:
+        surface = _surface(LAYER_GATEWAY, "compression_auth_failure", False, provider, model)
+        surface["message"] = error_text or comp_auth
+        return surface
     if reason == "invalid_provider" and error_text:
         # The resolver's sentence names the stale provider and where to pick another one.
         surface["message"] = error_text

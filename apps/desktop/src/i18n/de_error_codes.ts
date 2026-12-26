@@ -30,5 +30,9 @@ export const deErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'Dieser Chat braucht ein Modell, das nicht mit Ihren Daten trainiert',
     body: (provider, model) =>
       `Dieser Chat enthält ein Ergebnis aus einer verbundenen App. ${model || 'Dieses Modell'} bei ${provider} trainiert möglicherweise mit Ihren Daten, daher hat Hermes den Chat nicht gesendet. Wählen Sie ein Modell, das das nicht tut, oder starten Sie einen neuen Chat.`
+  },
+  compression_auth_failure: {
+    title: 'Dieser Chat konnte nicht komprimiert werden',
+    body: 'Das Komprimierungsmodell hat einen Anmelde-, Kontingent- oder Zugriffsfehler zurückgegeben. Wählen Sie ein anderes Komprimierungsmodell oder starten Sie einen neuen Chat.'
   }
 }

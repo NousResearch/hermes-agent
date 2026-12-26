@@ -116,5 +116,9 @@ export const jaErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: 'このチャットには、あなたのデータで学習しないモデルが必要です',
     body: (provider, model) =>
       `このチャットには接続済みアプリの結果が含まれています。${provider} の ${model || 'このモデル'} はあなたのデータで学習する可能性があるため、Hermes は送信しませんでした。学習しないモデルを選ぶか、新しいチャットを開始してください。`
+  },
+  compression_auth_failure: {
+    title: 'このチャットを圧縮できませんでした',
+    body: '圧縮モデルから認証情報、クォータ、またはアクセスのエラーが返されました。別の圧縮モデルを選ぶか、新しいチャットを開始してください。'
   }
 }

@@ -1372,6 +1372,15 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     inRouter ? <SwitchProviderAction className={className} label={copy.errorOpenModelSettings} /> : null,
   choose_model: ({ className, copy, link }) =>
     textButton(className, () => setModelPickerOpen(true), link ? copy.errorChooseModelLink : copy.errorChooseModel),
+  choose_compression_model: ({ className, copy, inRouter, ownerProfile }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorChooseCompressionModel}
+        scopeProfile={ownerProfile}
+        to={`${SETTINGS_ROUTE}?tab=config:model&aux=compression`}
+      />
+    ) : null,
   compress: ({ className, copy }) => (
     <CompressConversationAction className={className} label={copy.errorCompressConversation} />
   ),

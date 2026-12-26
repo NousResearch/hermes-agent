@@ -19,7 +19,9 @@ Covers:
 
 from __future__ import annotations
 
+import contextlib
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -333,3 +335,36 @@ def test_leading_slash_prefers_a_real_absolute_path(tmp_path, monkeypatch):
 
     # `/etc` exists on any POSIX box, so the absolute reading must hold.
     assert not any("decoy.conf" in t for t in texts), texts
+
+
+# ── Win32 reserved-device-name entries must not crash the listing ────────
+# A directory entry named after a reserved device ('nul') can only exist via the
+# \\?\ namespace. ntpath.abspath maps a trailing 'nul' component to the \\.\ device
+# namespace — a different "mount" than the drive letter — so ntpath.relpath raises
+# ValueError. The gateway's canonical connection calls _path_completion_items with
+# no @_catch wrapper around it, so the exception escaped as a 'ws dispatch crash'
+# and the composer's path completion died for every keystroke.
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Win32 device-namespace collision")
+def test_reserved_device_name_entry_is_skipped_not_fatal(tmp_path, monkeypatch):
+    """An entry named 'nul' is skipped from the suggestions, never fatal."""
+    monkeypatch.chdir(tmp_path)
+    _fixture(tmp_path)
+    # Create the reserved-name entry through the \\?\ namespace: a normal Win32
+    # path resolves 'nul' to the NUL device, so it can never name this file.
+    nul = "\\\\?\\" + os.path.abspath(str(tmp_path)) + "\\nul"
+    with open(nul, "w") as f:
+        f.write("x")
+    try:
+        assert "nul" in os.listdir(tmp_path)
+        # The gateway's canonical-connection seam (gateway/session_complete_path.py)
+        # calls this directly — the sidecar handler's @_catch never wraps it there.
+        items = server._path_completion_items("@file:", str(tmp_path), None, True)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(nul)
+
+    texts = [it["text"] for it in items]
+    assert not any("nul" in t for t in texts), texts
+    assert "@file:readme.md" in texts, texts

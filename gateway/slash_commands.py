@@ -362,12 +362,23 @@ class GatewaySlashCommandsMixin(
                                exc, exc_info=True)
         return None
 
-    def _typed_command_prefix_for(self, platform) -> str:
-        """The prefix users can always type to reach Hermes commands (adapter ``typed_command_prefix``,
-        default "/"). Slack and Matrix use "!" because typed "/" is blocked/reserved there; their
-        adapters rewrite "!command" to "/command"."""
-        adapter = self.adapters.get(platform) if getattr(self, "adapters", None) else None
-        return getattr(adapter, "typed_command_prefix", "/") if adapter is not None else "/"
+    def _typed_command_prefix_for(self, source) -> str:
+        """Use the bot answering this source: Slack bots can have different command namespaces."""
+        return getattr(self._delivery_adapter_for(source), "typed_command_prefix", "/")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _typed_slash_confirm_choice(self, event: MessageEvent) -> str | None:
+        """Parse a confirmation reply, preferring a recognized command over plain text."""
+        from approval.slash_confirm import typed_choice
+
+        reply = (event.text or "").strip().lower()
+        normalized = reply.lstrip("!/")
+        if reply.startswith("!"):
+            # Unlike approve, these prompt choices aren't registered commands, so Slack
+            # passes their namespace through unchanged. Don't namespace arbitrary aliases.
+            prefix = self._typed_command_prefix_for(event.source)
+            if reply in (f"{prefix}always", f"{prefix}cancel"):
+                normalized = reply.removeprefix(prefix)
+        return typed_choice(event.get_command()) or typed_choice(normalized)
 
     def _terminal_cwd(self) -> str:
         from terminal_backends.terminal_scope import terminal_env

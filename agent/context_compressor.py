@@ -3337,17 +3337,17 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             with aux_interrupt_protection():
                 response = call_llm(**call_kwargs)
         finally:
-            route_known = bool(_aux_route.get("provider") and _aux_route.get("model"))
-            _aux_model = _aux_route.get("model") or self.summary_model or self.model or ""
-            # Remember the resolved model for the failure path: an ``auto`` route picks one per call
-            # without setting ``summary_model``, so only this names it in the user warning (#116472).
+            route_provider = (_aux_route.get("provider") or "").strip()
+            route_model = (_aux_route.get("model") or "").strip()
+            route_known = bool(route_provider and route_model)
+            _aux_model = route_model or self.summary_model or self.model or ""
+            # Auto routes don't set summary_model; retain the resolved name for fallback warnings (#116472).
             self._last_aux_resolved_model = _aux_model or None
             self._record_aux_compression_call(
                 prompt_messages=call_kwargs["messages"],
-                # max_tokens is intentionally absent; .get() keeps the telemetry hook from breaking the call.
                 max_tokens=call_kwargs.get("max_tokens"),
                 duration_ms=int((time.monotonic() - _aux_call_start) * 1000),
-                aux_provider=_aux_route.get("provider") or self.provider or "",
+                aux_provider=route_provider or self.provider or "",
                 aux_model=_aux_model,
                 effective_aux_context=self.context_length if route_known and _aux_model == self.model else None,
                 phase_timings=_latency_info,
@@ -3357,7 +3357,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         self._note_aux_route_fallback(_aux_route)
         # Reasoning-field fallback (DeepSeek/Qwen/Kimi put the summary in reasoning_content); capped.
         content = extract_content_or_reasoning(response, max_reasoning_chars=8000)
-        where = f"(provider={self.provider or 'auto'} model={self.summary_model or self.model})"
+        where = f"(provider={route_provider or self.provider or 'auto'} model={_aux_model})"
         # Some OpenAI-compatible proxies (e.g. cmkey.cn, one-api channels) return a well-formed HTTP 200
         # with an empty or whitespace-only ``content`` instead of an error or empty ``choices``. That
         # payload passes ``_validate_llm_response`` (a ``message`` exists), so it reaches here and would

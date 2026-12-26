@@ -1238,6 +1238,16 @@ class GatewaySlashCommandsMixin(
             out = out[:3000] + t("gateway.skills.diff_truncated", pending_id=pending_id)
         return out
 
+    async def _handle_autolearn_command(self, event: MessageEvent) -> str:
+        """Show or persist how readily this profile's automatic background reviews save something."""
+        from gateway.slash_access import policy_for_runner_source
+        from hermes_cli.autolearn import run_autolearn_command
+        requested = event.get_command_args().strip() or None
+        # Profile-wide, so changing it stays admin-only even when the command itself is allowed.
+        if requested and not policy_for_runner_source(self, event.source).is_admin(event.source.user_id):
+            return t("gateway.unauthorized.admin_only", command="autolearn", suffix="").strip()
+        return run_autolearn_command(requested).message
+
     async def _handle_approvals_command(self, event: MessageEvent) -> str:
         """Show or persist the profile-wide dangerous-command approval mode."""
         from gateway.slash_access import policy_for_runner_source

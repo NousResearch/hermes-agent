@@ -258,6 +258,8 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("memory", "Review pending memory writes / toggle the approval gate",
                "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
                subcommands=("pending", "approve", "reject", "approval")),
+    CommandDef("autolearn", "Show or set how readily Hermes saves memories and skills on its own",
+               "Tools & Skills", args_hint="[low|medium|high]", subcommands=("low", "medium", "high")),
     CommandDef("bundles", "List skill bundles (aliases /<name> for multiple skills)",
                "Tools & Skills", execute="bundles"),
     CommandDef("pet", "Toggle or adopt a petdex mascot (/pet, /pet list, /pet <slug>)",

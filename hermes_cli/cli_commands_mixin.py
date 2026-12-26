@@ -1130,6 +1130,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             set_mode_fn=lambda enabled: self._save_write_approval("memory", enabled))
         print(out if out is not None else _t("memory.unknown_subcommand"))
 
+    def _handle_autolearn_command(self, cmd_original: str) -> None:
+        """Show or persist how readily automatic background reviews save something."""
+        from hermes_cli.autolearn import run_autolearn_command
+        parts = (cmd_original or "").strip().split(None, 1)
+        for line in run_autolearn_command(parts[1] if len(parts) > 1 else None).message.splitlines():
+            _cp(f"  {line}")
+
     def _save_write_approval(self, subsystem: str, enabled: bool):
         """Persist <subsystem>.write_approval to config (for /memory|/skills approval)."""
         return _save(f"{subsystem}.write_approval", bool(enabled))

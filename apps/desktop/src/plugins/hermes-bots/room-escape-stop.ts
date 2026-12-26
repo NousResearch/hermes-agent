@@ -55,7 +55,7 @@ export function useRoomEscapeStop(
       const room = surface.current
       const { canStop, dictating, needsYou, onStop, takeBackSend } = latest.current
 
-      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || !room || dictating || needsYou) {
+      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || isImeComposing(event) || !room || dictating || needsYou) {
         return
       }
 

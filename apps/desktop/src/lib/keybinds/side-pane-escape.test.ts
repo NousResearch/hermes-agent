@@ -2,10 +2,10 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 
 import { findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
+import { $collapsedTreeSides, $hiddenTreePanes, $layoutTree, isPaneVisible } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $previewTabs, type PreviewTab } from '@/store/preview'
-import { setPreviewDirty } from '@/store/preview-edit'
+import { setPreviewDraft } from '@/store/preview-edit'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { handleSidePaneEscape } from './side-pane-escape'
@@ -14,7 +14,8 @@ import { handleSidePaneEscape } from './side-pane-escape'
 // Esc-to-cancel and abort the running turn; it must put the pane away instead
 // and leave the key claimed so the cancel listener stands down.
 
-const DRAFT = 'file:///work/draft.txt'
+const DRAFT = { baseline: 'saved', draft: 'unsaved', scope: '' }
+const DRAFT_TAB = { id: 'draft', target: { url: 'file:///work/draft.txt' } } as unknown as PreviewTab
 
 beforeAll(() => {
   const placements = {
@@ -34,20 +35,21 @@ beforeAll(() => {
 afterEach(() => {
   $layoutTree.set(null)
   $hiddenTreePanes.set(new Set())
+  $collapsedTreeSides.set(new Set())
   $shellChoice.set(null)
   $previewTabs.set([])
-  setPreviewDirty(DRAFT, false)
+  setPreviewDraft('draft', null)
   document.body.innerHTML = ''
 })
 
-function pressEscapeIn(zoneId: string): KeyboardEvent {
+function pressEscapeIn(zoneId: string, repeat = false): KeyboardEvent {
   const zone = document.createElement('div')
   zone.dataset.treeGroup = zoneId
   const button = document.createElement('button')
   zone.append(button)
   document.body.append(zone)
 
-  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', repeat })
   document.addEventListener('keydown', handleSidePaneEscape)
   button.dispatchEvent(event)
   document.removeEventListener('keydown', handleSidePaneEscape)
@@ -71,14 +73,38 @@ describe('Escape in a side pane', () => {
     expect(minimized('files')).toBe(!redesign)
   })
 
+  it('puts away only the focused zone, never a neighbour holding an unsaved edit', () => {
+    $shellChoice.set(true)
+    const files = group(['files'])
+    const tools = group(['review', 'preview-tile:draft'], { active: 'preview-tile:draft' })
+    $layoutTree.set(split('row', [group(['workspace']), files, tools]))
+    $previewTabs.set([DRAFT_TAB])
+    setPreviewDraft('draft', DRAFT)
+
+    expect(pressEscapeIn(files.id).defaultPrevented).toBe(true)
+    expect(isPaneVisible('files')).toBe(false)
+    expect(isPaneVisible('preview-tile:draft')).toBe(true)
+
+    pressEscapeIn(tools.id)
+    expect(isPaneVisible('preview-tile:draft')).toBe(true)
+  })
+
+  it('ignores a held key, so leaving another layer does not also close the pane', () => {
+    const files = group(['files'])
+    $layoutTree.set(split('row', [group(['workspace']), files]))
+
+    pressEscapeIn(files.id, true)
+    expect(isPaneVisible('files')).toBe(true)
+  })
+
   it('leaves chats, the sessions column and an unsaved file edit in place', () => {
     const sessions = group(['sessions'])
     const main = group(['workspace', 'files'])
     const room = group(['plugin-workspace:room'])
     const draft = group(['preview-tile:draft'])
     $layoutTree.set(split('row', [sessions, main, room, draft]))
-    $previewTabs.set([{ id: 'draft', target: { url: DRAFT } } as unknown as PreviewTab])
-    setPreviewDirty(DRAFT, true)
+    $previewTabs.set([DRAFT_TAB])
+    setPreviewDraft('draft', DRAFT)
 
     for (const zone of [sessions, main, room]) {
       expect(pressEscapeIn(zone.id).defaultPrevented).toBe(false)

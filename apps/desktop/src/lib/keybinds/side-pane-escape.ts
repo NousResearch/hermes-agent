@@ -6,14 +6,14 @@
  * Two presses, two jobs: the first Escape closes the pane you are looking at,
  * the second (now in the composer) stops the reply.
  *
- * The redesign's tool panel hides the way its own button hides it, so Show
- * brings the same tabs back. Any other zone folds to its rail (the zone
- * chevron's minimize).
+ * Only the focused zone ever goes away. When it holds every tool on screen it
+ * hides the way the redesign's panel button hides it, so Show brings the same
+ * tabs back; otherwise it folds to its rail (the zone chevron's minimize).
  */
 
 import { requestComposerFocus } from '@/app/chat/composer/focus'
-import { $developerToolShown, isSidePanelZone, toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
-import { findGroup, type GroupNode, isOutsideChatRow } from '@/components/pane-shell/tree/model'
+import { toggleDeveloperToolPanel, toolsShownOnlyIn } from '@/app/redesign/developer-tool-panel'
+import { findGroup, type GroupNode } from '@/components/pane-shell/tree/model'
 import { $layoutTree, setTreeGroupMinimized } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { isTopEscapeLayer } from '@/lib/escape-layers'
@@ -38,17 +38,19 @@ const isMainSurface = (paneId: string) =>
 // pane something opened beside the chat; Esc there keeps its old meaning.
 const isNavigationPane = (paneId: string) => placementOf(paneId) === 'left'
 
-// A file preview's unsaved text lives in its mounted editor, and putting the
-// pane away unmounts it.
+// The draft itself outlives the pane (store/preview-edit), but folding would
+// take unsaved text out of sight without a word, so that pane stays.
 const holdsUnsavedEdit = (zone: GroupNode) =>
   $previewTabs
     .get()
-    .some(tab => zone.panes.includes(`${PREVIEW_TILE_PREFIX}:${tab.id}`) && $dirtyPreviewUrls.get()[tab.target.url])
+    .some(tab => zone.panes.includes(`${PREVIEW_TILE_PREFIX}:${tab.id}`) && $dirtyPreviewUrls.get()[tab.id])
 
 /** The side zone this Escape belongs to, or null to leave the key alone. */
 function sidePaneZoneForEscape(event: KeyboardEvent): GroupNode | null {
   if (
     event.key !== 'Escape' ||
+    // One press, one job: the chat's own Escape handlers skip repeats too.
+    event.repeat ||
     event.defaultPrevented ||
     event.isComposing ||
     event.metaKey ||
@@ -76,12 +78,7 @@ function sidePaneZoneForEscape(event: KeyboardEvent): GroupNode | null {
 }
 
 function putAway(zone: GroupNode): void {
-  const tree = $layoutTree.get()
-
-  const inToolPanel =
-    $developerToolShown.get() && isSidePanelZone(zone.panes) && tree && !isOutsideChatRow(tree, zone.panes[0])
-
-  if (!inToolPanel || !toggleDeveloperToolPanel()) {
+  if (!toolsShownOnlyIn(zone) || !toggleDeveloperToolPanel()) {
     setTreeGroupMinimized(zone.id, true)
   }
 }

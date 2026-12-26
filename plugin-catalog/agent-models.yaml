@@ -1,15 +1,15 @@
 name: agent-models
 title: Agent Models
 repo: https://github.com/wendell21-z/hermes-agent-models
-sha: "73adf0e3d8053946ae77968cbd0aaf006c1144a4"
-version: "1.1.0"
-description: "Batch edit provider, model and reasoning defaults for selected agents in Hermes Desktop. Automatically reads each profile's model inventory and filters models by provider. Writes only on Apply via the connected gateway. No automatic rollback."
+sha: "a1b9f7fae58c873a8190276b053f1349a4d03634"
+version: "1.2.0"
+description: "Batch edit provider, model and reasoning defaults for selected agents in Hermes Desktop. Automatically reads each profile's model inventory and filters models by provider. Writes only on Apply. Uses profile-scoped Hermes CLI config path and set commands for sessionless reasoning when needed. No automatic rollback."
 maintainer: wendell21-z
 tier: community
 category: models
 requires_hermes: ">=1.1.1"
 screenshots:
-  - https://raw.githubusercontent.com/wendell21-z/hermes-agent-models/73adf0e3d8053946ae77968cbd0aaf006c1144a4/panel.png
+  - https://raw.githubusercontent.com/wendell21-z/hermes-agent-models/a1b9f7fae58c873a8190276b053f1349a4d03634/panel.png
 platforms: []
 capabilities:
   provides_tools: []

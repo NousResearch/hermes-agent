@@ -9,9 +9,10 @@ const ANSI_CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const ANSI_CSI_WITH_CMD_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*([@-~])`, 'g')
 const ANSI_INCOMPLETE_CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*(?=${ESC}|\\n|$)`, 'g')
 // An OSC ends on its own line: an unterminated title must not swallow the lines after it. Only
-// clipboard (52) and inline-image (1337) payloads span lines. Mirrors utils/text.py.
+// clipboard (52) and inline-image (1337) payloads span lines, across the colour codes an inline
+// diff puts on each line, up to the next control string. Mirrors utils/text.py.
 const ANSI_OSC_RE = new RegExp(
-  `${ESC}\\](?:(?:52|1337);[^${BEL}${ESC}]*|[^${BEL}${ESC}\\r\\n]*)(?:${BEL}|${ESC}\\\\)`,
+  `${ESC}\\](?:(?:52|1337);(?:[^${BEL}${ESC}]|${ESC}(?![\\]PX^_\\\\]))*|[^${BEL}${ESC}\\r\\n]*)(?:${BEL}|${ESC}\\\\)`,
   'g'
 )
 const ANSI_STRING_RE = new RegExp(`${ESC}[PX^_][\\s\\S]*?(?:${BEL}|${ESC}\\\\)`, 'g')

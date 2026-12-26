@@ -5,14 +5,19 @@ ECMA-48: CSI, OSC (BEL/ST), DCS/SOS/PM/APC, nF, Fp/Fe/Fs and 8-bit C1 controls."
 import re
 import sys
 
-# A new control-string introducer starts a fresh match after truncated output.
-_STRING_BODY = r"(?:(?!\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f]).)*?"
+# A new control-string introducer starts a fresh match after truncated output. A doubled ESC is one
+# escaped byte (tmux passthrough wraps a sequence in `ESC P tmux; ... ESC \` and doubles each inner
+# ESC), so it is consumed whole and never read as an introducer. One reading per ESC keeps it linear.
+_STRING_BODY = r"(?:\x1b\x1b|(?!\x1b[\x1b\]PX^_]|[\x90\x98\x9d\x9e\x9f]).)*?"
 # An OSC ends on its own line: programs leave titles unterminated, and reading on to the next
 # terminator deleted every output line in between. Only clipboard (52) and inline-image (1337)
 # payloads span lines: wrapped base64, or our own truncation notice inside a large one.
 _OSC_BODY = rf"(?:(?:52|1337);{_STRING_BODY}|(?:(?!\x1b[\]PX^_]|[\x90\x98\x9d\x9e\x9f])[^\r\n])*?)"
 # SOS character strings allow other command introducers in their payload.
 _SOS_BODY = r"(?:(?!\x1bX|\x98).)*?"
+
+# One OSC sequence alone, for a caller that must keep colours (the classic CLI's Rich output).
+OSC_RE = re.compile(rf"(?:\x1b\]|\x9d){_OSC_BODY}(?:\x07|\x1b\\|\x9c)", re.DOTALL)
 
 _ANSI_ESCAPE_RE = re.compile(
     r"\x1b"

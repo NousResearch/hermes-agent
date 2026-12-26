@@ -128,8 +128,9 @@ class TestStatusProbeTakesNoOptionalIndexLock:
     def _status_argv(repo):
         return ["git", "-C", str(repo), "status", "--porcelain=2", "--branch"]
 
-    @pytest.mark.parametrize("probe", ["default_env", "repo_env", "workspace_block"])
+    @pytest.mark.parametrize("probe", ["default_env", "repo_env", "workspace_block", "coding_rail"])
     def test_status_probe_leaves_index_byte_identical(self, tmp_path, monkeypatch, probe):
+        from hermes_cli import web_git
         from hermes_cli._subprocess_compat import bounded_git_probe, noninteractive_repo_git_env
 
         monkeypatch.delenv("GIT_OPTIONAL_LOCKS", raising=False)
@@ -142,8 +143,11 @@ class TestStatusProbeTakesNoOptionalIndexLock:
             env = noninteractive_repo_git_env(tmp_path)
             assert env is not None
             assert bounded_git_probe(self._status_argv(tmp_path), timeout=30, env=env)
-        else:
+        elif probe == "workspace_block":
             assert "Branch: main" in cc.build_coding_workspace_block(tmp_path)
+        else:  # the polled coding rail and Review pane: ``diff --numstat`` ignores GIT_OPTIONAL_LOCKS
+            assert web_git.repo_status(str(tmp_path))["changed"] == 0
+            assert web_git.review_list(str(tmp_path), "uncommitted", None)["files"] == []
 
         assert index.read_bytes() == before
         assert not (tmp_path / ".git" / "index.lock").exists()

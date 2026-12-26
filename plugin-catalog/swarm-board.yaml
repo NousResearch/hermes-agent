@@ -4,13 +4,14 @@ repo: https://github.com/bwotec/hermes-swarm
 sha: "22c98afe0af7a5d3934e3b26c67cbb6558113f27"
 description: >-
   Coordinate subagents on a shared Board and answer Decisions in Desktop.
-  Swarm adds chat context, can reroute or block dispatches and stores work and
-  attachments unencrypted. By default the visible Members list or an authenticated
-  dashboard client can request GitHub details through the service’s gh login,
-  including private titles (show_work_links: false disables this). Delegation,
-  Decision messages and permitted wakes can cost paid turns. Lanes add sessions.
-  Runtime llm_request reminders use tokens. Workers can send recent history to a
-  paid advisor route at their provider and address (temporary pre_auxiliary_call hook).
+  Disclosure — Swarm adds chat context, can reroute or block dispatches and stores
+  posts, Plans, Decisions and attachments unencrypted in the profile; by default the
+  visible Members list or an authenticated dashboard client can request GitHub details
+  through the service’s gh login, including private titles (show_work_links: false
+  disables this); delegation, Decision messages and permitted wakes can cost paid
+  turns; Lanes add sessions and runtime llm_request reminders use tokens; on Hermes
+  1.1.0 or later, workers can send recent history to a paid advisor route at their
+  provider and address (temporary pre_auxiliary_call hook).
 maintainer: bwoliveira
 tier: community
 category: automation
@@ -33,7 +34,7 @@ known_issues:
   - 'New Swarms default to lanes. Hermes depth 1 leaves all starts to the Lead. Depth 2 allows producer-led checks; depth 3 also allows Lanes from 8 subagents by default. Check hermes swarm-board doctor. Set division to off to opt out.'
   - 'Before updating, back up each profile. Even a read can migrate schema 3 to 10. Restart Hermes and the dashboard. Downgrading requires the old backup and loses later work.'
   - 'One active Swarm per Lead session. With compression.in_place disabled, compression changes the session ID and the Lead loses its Board. Closing does not stop subagents.'
-  - 'GitHub receives repository names, issue and pull request numbers, and commit IDs. Advice can include file contents and command output; remove or rename the advisor route to disable it.'
+  - 'GitHub receives repository names, issue and pull request numbers, and commit IDs. Advice needs Hermes 1.1.0 or later and can include file contents and command output; remove or rename the advisor route to disable it.'
 capabilities:
   provides_tools:
     - swarm_admin

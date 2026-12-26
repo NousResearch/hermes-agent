@@ -72,10 +72,21 @@ def session_declares_tasks(session) -> bool:
     return isinstance(claims, dict) and EXTENSION in claims
 
 
-async def _send(session, method: str, params: dict) -> dict:
+@functools.cache
+def _request_model():
     from mcp import types  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+    class TaskRequest(types.Request[dict, str]):
+        """Over HTTP the spec requires ``Mcp-Name`` to carry the task id; the SDK sends it for this param."""
+
+        name_param = "taskId"
+
+    return TaskRequest
+
+
+async def _send(session, method: str, params: dict) -> dict:
     from pydantic import TypeAdapter  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    return await session.send_request(types.Request[dict, str](method=method, params=params), TypeAdapter(dict))
+    return await session.send_request(_request_model()(method=method, params=params), TypeAdapter(dict))
 
 
 def _poll_seconds(value) -> float:

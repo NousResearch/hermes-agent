@@ -1,13 +1,16 @@
 """MCP Tasks through the real client: a task-handle answer resolves to its final result.
 
-Real stdio peer (``fixtures/mcp_tasks_server.py``), real ``register_mcp_servers`` and registry
-dispatch; the wire log proves what Hermes sent.
+Real peer (``fixtures/mcp_tasks_server.py``, over stdio and HTTP), real ``register_mcp_servers`` and
+registry dispatch; the wire log proves what Hermes sent.
 """
 
 import json
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests.tools.mcp.fixtures import mcp_tasks_server as peer
 from tools.context import bound_tool_progress
 from tools.mcp import register_mcp_servers, shutdown_mcp_servers
 from tools.mcp.elicitation import bound_form_asker
@@ -77,3 +80,60 @@ def test_tasks_false_keeps_the_extension_off_the_wire(tmp_path):
         assert "io.modelcontextprotocol/tasks" not in (caps.get("extensions") or {})
     finally:
         shutdown_mcp_servers()
+
+
+class _HttpPeer(BaseHTTPRequestHandler):
+    """The same peer over Streamable HTTP, refusing a task request whose ``Mcp-Name`` is not its task id."""
+
+    protocol_version = "HTTP/1.1"
+    named: list[str] = []
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+    def _reply(self, status: int, body: bytes = b"") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        self._reply(405)
+
+    do_DELETE = do_GET
+
+    def do_POST(self) -> None:
+        msg = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if "id" not in msg:
+            return self._reply(202)
+        method, params = msg["method"], msg.get("params", {})
+        try:
+            if method.startswith("tasks/"):
+                if self.headers.get("Mcp-Name") != params["taskId"]:
+                    raise PermissionError("Mcp-Name does not match the request")
+                self.named.append(method)
+            payload = {"result": peer.response(method, params)}
+        except KeyError:
+            payload = {"error": {"code": -32601, "message": "Method not found"}}
+        except PermissionError as exc:
+            payload = {"error": {"code": -32001, "message": str(exc)}}
+        self._reply(200, json.dumps({"jsonrpc": "2.0", "id": msg["id"], **payload}).encode())
+
+
+def test_task_requests_over_http_name_their_task_in_the_header(monkeypatch):
+    monkeypatch.setattr(_HttpPeer, "named", [])
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _HttpPeer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        register_mcp_servers({"http_peer": {"url": f"http://127.0.0.1:{server.server_port}/mcp",
+                                            "protocol": "stateless", "keepalive_interval": 0}})
+        with bound_form_asker(lambda questions: {
+                "outcome": "submitted", "answers": {q["qid"]: "main" for q in questions}}):
+            done = json.loads(registry.dispatch("mcp__http_peer__ask_job", {}))
+        assert "error" not in done and "main" in done["result"]
+        assert {"tasks/get", "tasks/update"} == set(_HttpPeer.named)
+    finally:
+        shutdown_mcp_servers()
+        server.shutdown()
+        server.server_close()

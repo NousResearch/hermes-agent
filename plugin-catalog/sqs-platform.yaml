@@ -1,0 +1,27 @@
+name: sqs-platform
+repo: https://github.com/aiordanescu/hermes-sqs
+sha: dc327387a325f8a9cbe82e83ee5317e4ddf27876
+subdir: sqs
+title: "Amazon SQS"
+description: "Amazon SQS as a Hermes platform: anything that can write to a queue can talk to the agent. Reads one request queue, runs each message as an agent turn at most once per request (also after a redelivery or a crash), drops requests past their expiry, can cancel a waiting or running request, keeps conversations apart by id, and can write the outcome to a DynamoDB table or a reply queue. With an outbound queue set, the agent, a cron job or hermes send can also put messages of their own on it, tagged notification or alert. Disclosure — anyone who can write to the request queue can start agent turns with the platform's tools (SQS_ALLOWED_USERS names queues, not people, and the sender field is unverified), while payload text can never issue gateway commands or approvals (a separate cancel field can only stop a request by its id), and approval requests in these turns are refused; messages and answers pass through your own AWS account, which can incur AWS charges; holds a background long poll to SQS while the gateway runs; reads the AWS key through Hermes's scoped secret route or, when none is set, lets boto3 use its normal AWS credential chain; stores handled request ids for 15 days, and answers until they are delivered, in a SQLite file in the plugin data folder; no inbound listener, no telemetry, no shell."
+maintainer: aiordanescu
+tier: community
+category: platform
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/aiordanescu/hermes-sqs#readme
+version: "0.4.0"
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Whoever can write to the queue can use the agent with all of its tools: limit sqs:SendMessage on it."
+  - "Not for Hermes' proxy mode: it refuses to start with GATEWAY_PROXY_URL, and with gateway.proxy_url in config.yaml every request ends as not_run."
+  - "At most one run per request relies on requests.db in the plugin data folder: deleting it, or running two gateways with different Hermes homes on one queue, removes that guarantee."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env:
+    - SQS_QUEUE_URL

@@ -10,12 +10,21 @@
  * (`sshFailureMessage`, `isRemoteReauthFailure`) and are not handled here.
  */
 
-export type LocalBootCause = 'diskFull' | 'exitedEarly' | 'installMissing' | 'permission' | 'portInUse' | 'timedOut'
+export type LocalBootCause =
+  | 'diskFull'
+  | 'exitedEarly'
+  | 'installMissing'
+  | 'permission'
+  | 'portInUse'
+  | 'savedState'
+  | 'timedOut'
 
 // Order matters: the more specific causes (disk, permission, port, missing
 // install) are checked before the generic exit/timeout shapes that usually
 // accompany them in the same output.
 const CAUSE_PATTERNS: readonly [LocalBootCause, RegExp][] = [
+  // The gateway's own reason code (session_rules/state_compat.py), never prose.
+  ['savedState', /\bincompatible_saved_state\b/],
   ['diskFull', /no space left on device|database or disk is full|\bENOSPC\b|disk full/i],
   ['permission', /permission denied|\bEACCES\b|\bEPERM\b|read-only file system|\bEROFS\b|operation not permitted/i],
   ['portInUse', /address already in use|\bEADDRINUSE\b|port .* (?:is )?(?:already )?in use/i],

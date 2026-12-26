@@ -101,6 +101,7 @@ import {
   cloudBootFailureMetadata,
   isHostKeyChangedBootFailure,
   isRetryableRemoteBootFailure,
+  isSavedStateRefusedBootFailure,
   isSshAuthFailedBootFailure,
   isSshClientFailedBootFailure,
   shouldHoldBootProgressForReauth,
@@ -10966,8 +10967,8 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     const sshAuthFailed = isSshAuthFailedBootFailure(error)
     const sshClientFailed = isSshClientFailedBootFailure(error)
 
-    // An incomplete environment override cannot self-heal by retrying a dial.
-    const incompleteOverride = isLightVariant() && error instanceof IncompleteRemoteOverrideError
+    // Neither an incomplete environment override nor saved work this version cannot read self-heals by retrying.
+    const terminal = (isLightVariant() && error instanceof IncompleteRemoteOverrideError) || isSavedStateRefusedBootFailure(error)
 
     // Otherwise latch LOCAL boot failures. A remote failure (lapsed session / mint
     // timeout / host briefly unreachable across sleep) is transient and has no
@@ -10975,10 +10976,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
     // on "session expired" until a full restart, defeating reconnect, the
     // "Sign out & sign in" reload, and the wake-recovery revalidate path.
     // A supervisor-owned respawn never latches (see the predicate).
-    if (
-      incompleteOverride ||
-      shouldLatchBackendStartFailure({ attemptedRemote, canonicalReattach: getFirstRunSetupGate().wasLocalGatewayReady() })
-    ) {
+    if (terminal || shouldLatchBackendStartFailure({ attemptedRemote, canonicalReattach: getFirstRunSetupGate().wasLocalGatewayReady() })) {
       backendStartFailure = error instanceof Error ? error : new Error(message)
     }
 
@@ -11027,7 +11025,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
         // bounded backoff. Local failures, confirmed reauth rejections,
         // host-key changes, and rejected SSH credentials are not: those end in
         // the recovery overlay / sign-in affordance.
-        retryable: !incompleteOverride && isRetryableRemoteBootFailure({
+        retryable: !terminal && isRetryableRemoteBootFailure({
           attemptedRemote,
           isReauth: needsNewSignIn(error, isReauthRequiredError),
           isHostKeyChanged: hostKeyChanged,

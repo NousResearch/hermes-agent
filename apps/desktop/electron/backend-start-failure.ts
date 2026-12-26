@@ -247,6 +247,15 @@ export function isRetryableRemoteBootFailure(context: RemoteBootRetryContext): b
   )
 }
 
+/**
+ * The local gateway refused saved work this version cannot read (`reasonCode` from
+ * ensureLocalGateway). Only another version or a restore changes that: a retry repeats the
+ * refusal, and each repeat runs into the gateway's own restart backoff before it answers.
+ */
+export function isSavedStateRefusedBootFailure(error: unknown): boolean {
+  return (error as { reasonCode?: unknown } | null | undefined)?.reasonCode === 'incompatible_saved_state'
+}
+
 export interface BootProgressUpdateLike {
   /** The failure text an error update carries; absent/null on progress updates. */
   error?: unknown

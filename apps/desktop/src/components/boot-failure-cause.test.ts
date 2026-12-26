@@ -8,6 +8,7 @@ const CAUSES = {
   installMissing: 'install missing copy',
   permission: 'permission copy',
   portInUse: 'port copy',
+  savedState: 'saved state copy',
   timedOut: 'timed out copy'
 }
 
@@ -25,6 +26,14 @@ describe('local boot failure classification', () => {
     expect(classifyLocalBootFailure('OSError: [Errno 28] No space left on device')).toBe('diskFull')
     expect(classifyLocalBootFailure('listen EADDRINUSE: address already in use 127.0.0.1:9191')).toBe('portInUse')
     expect(classifyLocalBootFailure(null)).toBeNull()
+  })
+
+  // Its own data folder path must not read as one of the broader causes below it.
+  it.each([
+    'Gateway inaccessible (incompatible_saved_state). this version of Hermes cannot use /home/x/timeout/state.db: state-35+4a762afe cannot read saved state in use: future_feature.',
+    'Gateway inaccessible (profile_parked). session store unusable: incompatible_saved_state (saved_state): unverified: saved state could not be read: state_compat.writer.v1.'
+  ])('classifies saved work this version cannot read, whichever gateway refused it', error => {
+    expect(classifyLocalBootFailure(error)).toBe('savedState')
   })
 
   it('keeps the raw output out of the headline and behind details', () => {

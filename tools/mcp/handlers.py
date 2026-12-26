@@ -82,7 +82,11 @@ _BAD_TOKEN_MSG = (
 _APP_TOKEN_MSG = (
     "MCP server '{s}' rejected this call with 401: the access token its app published was refused. Do NOT retry "
     "this tool — ask the user to restart the app (or reconnect it in Hermes), then try again.")
-_AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG, "app": _APP_TOKEN_MSG}
+_COMMAND_TOKEN_MSG = (
+    "MCP server '{s}' rejected this call with 401: the credential from its `headers_command` was refused, or the "
+    "command failed. Do NOT retry this tool — ask the user to run `mcp_servers.{s}.headers_command` and check it.")
+_AUTH_FAILURE_MSG_BY_SHAPE = {"anonymous": _NEEDS_SIGNIN_MSG, "headers": _BAD_TOKEN_MSG, "app": _APP_TOKEN_MSG,
+                              "command": _COMMAND_TOKEN_MSG}
 _STDIO_EXITED_MSG = (
     "Failed: the process of local MCP server '{s}' had exited. The call was not sent and nothing ran there. Hermes is "
     "restarting it in the background. Do NOT retry immediately: go on without this server, or try again later.")
@@ -264,8 +268,8 @@ def _claim_tool_call_404(statuses: dict) -> bool:
 
 def _http_auth_shape(server_name: str) -> Optional[str]:
     """How a registered HTTP server authenticates: ``"oauth"``, ``"app"`` (bearer read from its app's runtime
-    file at connect), ``"headers"`` (static bearer/API key) or ``"anonymous"`` (url only — a 401 is a first
-    sign-in request, not an expired credential); None when the server is unknown or not HTTP."""
+    file at connect), ``"command"`` (``headers_command``), ``"headers"`` (static bearer/API key) or ``"anonymous"``
+    (url only — a 401 is a first sign-in request, not an expired credential); None when the server is unknown or not HTTP."""
     with _store.lock:
         srv = _store.servers.get(_resolve_server_key(server_name))
     config = getattr(srv, "_config", None)
@@ -275,6 +279,8 @@ def _http_auth_shape(server_name: str) -> Optional[str]:
         return "oauth"
     if liveness_for(server_name).kind == "server_json":
         return "app"
+    if config.get("headers_command"):
+        return "command"
     return "headers" if config.get("headers") else "anonymous"
 
 

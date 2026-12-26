@@ -229,6 +229,20 @@ def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, st
     return {k: v for k, v in (("provider", provider), ("model", policy_model)) if v}
 
 
+def _observe_refused_turn(ctx: TurnContext, platform: str, failure: dict[str, Any]) -> None:
+    """``on_session_end`` for a turn refused before an agent existed: ``finalize_turn`` never runs for
+    it, so without this no plugin learns that the user's message went unanswered."""
+    from agent.turn_observer_lifecycle import turn_failure_fields
+    try:
+        from hermes_cli.lifecycle import invoke_hook
+        invoke_hook("on_session_end", session_id=ctx.session_id, task_id="", turn_id="", completed=False,
+                    failed=True, interrupted=False, turn_exit_reason="refused_before_start",
+                    model=failure.get("model", ""), platform=platform,
+                    **turn_failure_fields(failure, interrupted=False))
+    except Exception:
+        logger.warning("on_session_end hook failed for a refused turn", exc_info=True)
+
+
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
@@ -1688,9 +1702,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             logger.warning("Model resolution failed for session %s: %s", ctx.session_key or "", exc, exc_info=True)
             from agent.turn_failure_copy import stamp_failure
             text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
-            return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc),
-                                  **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
+            failure = stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
+                                     "failed": True, "completed": False, "error": str(exc),
+                                     **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
+            _observe_refused_turn(ctx, platform_key, failure)
+            return failure
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing
         pr = session_routing(active_authority(runner), policy) if policy else runner._provider_routing

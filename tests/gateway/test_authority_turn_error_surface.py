@@ -442,3 +442,21 @@ def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override()
     assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
         'provider': 'nous',
     }
+
+
+def test_turn_refused_before_an_agent_exists_ends_for_plugins(monkeypatch):
+    """A message sent while the only login is benched never reaches an agent, so ``finalize_turn`` does
+    not run: the refusal itself must tell plugins that the turn failed, and why."""
+    from hermes_cli import lifecycle
+    from hermes_cli.auth import MODEL_RATE_LIMITED_CODE, AuthError
+
+    events = []
+    monkeypatch.setattr(lifecycle, 'invoke_hook', lambda name, **kwargs: events.append((name, kwargs)) or [])
+
+    def _benched(**_kwargs):
+        raise AuthError('cooling down', provider='anthropic', code=MODEL_RATE_LIMITED_CODE)
+
+    _resolution_failed_turn(Platform.LOCAL, _benched)
+    [ended] = [kwargs for name, kwargs in events if name == 'on_session_end']
+    assert (ended['session_id'], ended['completed'], ended['failed']) == ('sid', False, True)
+    assert (ended['failure_class'], ended['failure_retryable']) == ('rate_limit', True)

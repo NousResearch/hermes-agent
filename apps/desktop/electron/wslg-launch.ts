@@ -9,7 +9,8 @@ export function wslgLaunchArgs(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   electronFlags: readonly string[] = [],
-  nvidiaProprietaryDriver = false
+  nvidiaProprietaryDriver = false,
+  configuredHint?: 'x11' | 'wayland'
 ): string[] | null {
   const displayEnv = { ...env, HERMES_DESKTOP_DISABLE_GPU: undefined }
 
@@ -37,7 +38,8 @@ export function wslgLaunchArgs(
   }
 
   const hintArg = findOzoneHint(argv) ?? findOzoneHint(electronFlags)
-  const hint = hintArg ?? env.ELECTRON_OZONE_PLATFORM_HINT
+  // Packaged launches bypass the Python launcher that normally sets the env hint.
+  const hint = hintArg ?? env.ELECTRON_OZONE_PLATFORM_HINT ?? configuredHint
 
   return [...argv, `--ozone-platform=${defaultBackend(hint, nvidiaProprietaryDriver)}`]
 }

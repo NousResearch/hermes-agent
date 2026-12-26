@@ -10,6 +10,7 @@
 
 export interface DesktopLaunchConfig {
   electronFlags: string[]
+  ozonePlatformHint?: 'x11' | 'wayland'
   rendererMaxOldSpaceMb: number
   /** `desktop.renderer_accessibility`; unset when the key is absent or unreadable. */
   rendererAccessibility?: boolean
@@ -22,8 +23,34 @@ export interface PlannedSwitch {
   value?: string
 }
 
+const unquote = (raw: string) => raw.trim().replace(/^(['"])(.*)\1$/, '$2')
+
+function readElectronFlags(value: string, lines: string[], start: number): string[] {
+  if (value.startsWith('[') && value.endsWith(']')) {
+    return value.slice(1, -1).split(',').map(unquote).filter(Boolean)
+  }
+
+  if (value) {
+    return unquote(value).split(/\s+/).filter(Boolean)
+  }
+
+  const items: string[] = []
+
+  for (let j = start; j < lines.length; j += 1) {
+    const item = /^ {4}- (.*)$/.exec(lines[j])
+
+    if (!item) {
+      break
+    }
+
+    items.push(unquote(item[1]))
+  }
+
+  return items.filter(Boolean)
+}
+
 /**
- * Read the two launch keys out of `config.yaml` text without a YAML parser
+ * Read launch settings out of `config.yaml` text without a YAML parser
  * (the main bundle ships none). Deliberately narrow: a top-level `desktop:`
  * mapping with two-space-indented `electron_flags` (flow list, block list with
  * four-space `- ` items, or one string) and `renderer_max_old_space_mb`
@@ -42,11 +69,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
     return out
   }
 
-  const unquote = (raw: string) => raw.trim().replace(/^(['"])(.*)\1$/, '$2')
-
   const blockLines: string[] = []
-
-  const splitFlow = (raw: string) => raw.slice(1, -1).split(',').map(unquote).filter(Boolean)
 
   for (let i = start + 1; i < lines.length; i += 1) {
     const line = lines[i]
@@ -75,6 +98,12 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       if (sshPath) {
         out.sshPath = sshPath
       }
+    } else if (key === 'ozone_platform_hint') {
+      const hint = unquote(value).toLowerCase()
+
+      if (hint === 'x11' || hint === 'wayland') {
+        out.ozonePlatformHint = hint
+      }
     } else if (key === 'renderer_accessibility') {
       const word = unquote(value).toLowerCase()
 
@@ -87,25 +116,7 @@ export function readDesktopLaunchConfig(yamlText: string): DesktopLaunchConfig {
       const mb = Number.parseInt(unquote(value), 10)
       out.rendererMaxOldSpaceMb = Number.isFinite(mb) && mb > 0 ? mb : 0
     } else if (key === 'electron_flags') {
-      if (value.startsWith('[') && value.endsWith(']')) {
-        out.electronFlags = splitFlow(value)
-      } else if (value) {
-        out.electronFlags = unquote(value).split(/\s+/).filter(Boolean)
-      } else {
-        const items: string[] = []
-
-        for (let j = i + 1; j < lines.length; j += 1) {
-          const item = /^ {4}- (.*)$/.exec(lines[j])
-
-          if (!item) {
-            break
-          }
-
-          items.push(unquote(item[1]))
-        }
-
-        out.electronFlags = items.filter(Boolean)
-      }
+      out.electronFlags = readElectronFlags(value, lines, i + 1)
     }
   }
 

@@ -32,6 +32,7 @@ import { botRosterMeta, requestForBot } from './routing'
 import { isDisplayUnavailable as isMissingMethod } from './screen-connection'
 import type { TeammateWaitMessages } from './teammate-wait-locales'
 import type { RosterRow } from './types'
+import { useDocVisible } from './use-doc-visible'
 
 export type DeliveryState = 'claimed' | 'failed' | 'queued' | 'waiting_on_you' | 'working'
 
@@ -215,12 +216,13 @@ export function TeammateWaits() {
   const roster = useRoster().data?.profiles ?? []
   const sender = senderForSession(roster, [storedSessionId, sessionId])
   const dismissed = useValue($dismissedDeliveries)
+  const docVisible = useDocVisible()
 
   const deliveries = useQuery({
     queryKey: ['hermes-bots', 'teammate-waits', sender ? botRosterKey(sender) : ''],
     queryFn: () => (sender ? listDeliveries(sender) : Promise.resolve([])),
     enabled: Boolean(sender) && typeof host.requestProfile === 'function',
-    refetchInterval: 5000,
+    refetchInterval: docVisible ? 5000 : false,
     staleTime: 5000
   })
 

@@ -10,6 +10,7 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { SidebarGroup, SidebarGroupContent } from '@/components/ui/sidebar'
 import { Tip } from '@/components/ui/tooltip'
 import { deleteCronJob, getCronJobRuns, pauseCronJob, resumeCronJob, type SessionInfo } from '@/hermes'
+import { computeNextCountdownTickMs, useDocumentVisible } from '@/hooks/use-document-visible'
 import { useI18n } from '@/i18n'
 import { fmtDayTime, relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
@@ -140,18 +141,49 @@ export function SidebarCronJobsSection({
   }
 
   const visible = usePaneVisible()
+  const docVisible = useDocumentVisible()
 
   // One clock for the whole section (rows are pure) so the countdowns tick
-  // without re-rendering the rest of the sidebar. Only runs while expanded and visible.
+  // without re-rendering the rest of the sidebar. Only runs while expanded and visible,
+  // ticking every second only when a job is due within 60 s and otherwise per minute (#173870).
   useEffect(() => {
-    if (!open || !visible) {
+    if (!open || !visible || !docVisible) {
       return
     }
 
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000)
+    let timeoutId: number | undefined
+    let cancelled = false
 
-    return () => window.clearInterval(id)
-  }, [open, visible])
+    const schedule = () => {
+      if (cancelled) {
+        return
+      }
+
+      const now = Date.now()
+      const targets = jobs.map(j => nextRunMs(j)).filter((ms): ms is number => ms !== null)
+      const delay = computeNextCountdownTickMs(now, targets)
+
+      timeoutId = window.setTimeout(() => {
+        if (cancelled) {
+          return
+        }
+
+        setNowMs(Date.now())
+        schedule()
+      }, delay)
+    }
+
+    setNowMs(Date.now())
+    schedule()
+
+    return () => {
+      cancelled = true
+
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId)
+      }
+    }
+  }, [open, visible, docVisible, jobs])
 
   // Upcoming first (soonest next run), jobs with no next run sink to the bottom,
   // then alphabetical for stability.

@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process'
+import * as childProcess from 'node:child_process'
 import fs from 'node:fs'
+import { promisify } from 'node:util'
 
 // Bridges WSL/POSIX paths into forms the *Windows host* can open, for the case
 // where the desktop UI runs on Windows and the gateway runs inside WSL (remote
@@ -28,6 +29,7 @@ let cachedDistro: null | string = null
 let cachedUncBase: null | string = null
 let cachedWslAvailability: null | boolean = null
 let wslAvailabilityRecheckAt = 0
+let wslWarmupInFlight: null | Promise<void> = null
 
 // A registry read that timed out or failed to start is not an answer: ask again
 // after this long instead of keeping "no WSL" for the whole run.
@@ -89,7 +91,7 @@ function isWslAvailable(): boolean {
 
   cachedWslAvailability = LXSS_ROOTS.some(root => {
     try {
-      const output = execFileSync('reg.exe', ['query', root.short, '/s'], {
+      const output = childProcess.execFileSync('reg.exe', ['query', root.short, '/s'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 1000,
@@ -183,7 +185,7 @@ export function resolveDefaultWslDistro(): string {
   }
 
   try {
-    const out = execFileSync('wsl.exe', ['-l', '-q'], {
+    const out = childProcess.execFileSync('wsl.exe', ['-l', '-q'], {
       encoding: 'utf8',
       env: { ...process.env, WSL_UTF8: '1' },
       // On WSL-less machines wsl.exe prints "The Windows Subsystem for Linux
@@ -201,6 +203,72 @@ export function resolveDefaultWslDistro(): string {
   }
 
   return cachedDistro
+}
+
+/**
+ * Populate WSL availability and default distro caches off the main-process
+ * event loop so later synchronous `isWslBridgeActive` / `resolveDefaultWslDistro`
+ * calls hit memory instead of blocking on `reg.exe` or `wsl.exe` (#173868).
+ */
+export function warmWslBridgeCache(): Promise<void> {
+  if (!IS_WINDOWS) {
+    cachedWslAvailability = true
+    cachedDistro ||= 'Ubuntu'
+
+    return Promise.resolve()
+  }
+
+  if (wslWarmupInFlight || typeof childProcess.execFile !== 'function') {
+    return wslWarmupInFlight ?? Promise.resolve()
+  }
+
+  const execFileAsync = promisify(childProcess.execFile)
+
+  wslWarmupInFlight = (async () => {
+    try {
+      let uncertain = false
+      let available = false
+
+      for (const root of LXSS_ROOTS) {
+        try {
+          const { stdout } = await execFileAsync('reg.exe', ['query', root.short, '/s'], {
+            encoding: 'utf8',
+            timeout: 1000,
+            windowsHide: true
+          })
+
+          if (hasRegisteredWslDistribution(String(stdout || ''), root)) {
+            available = true
+            break
+          }
+        } catch (error) {
+          uncertain ||= !(error instanceof Error && 'code' in error && typeof error.code === 'number')
+        }
+      }
+
+      cachedWslAvailability = available
+      wslAvailabilityRecheckAt = !available && uncertain ? Date.now() + WSL_AVAILABILITY_RETRY_MS : 0
+
+      if (available && !cachedDistro) {
+        try {
+          const { stdout } = await execFileAsync('wsl.exe', ['-l', '-q'], {
+            encoding: 'utf8',
+            env: { ...process.env, WSL_UTF8: '1' },
+            timeout: 2000,
+            windowsHide: true
+          })
+
+          cachedDistro = parseDefaultDistro(String(stdout || '')) || 'Ubuntu'
+        } catch {
+          cachedDistro = 'Ubuntu'
+        }
+      }
+    } finally {
+      wslWarmupInFlight = null
+    }
+  })()
+
+  return wslWarmupInFlight
 }
 
 // `\\wsl.localhost\<distro>` (Win11 / Win10 >= 21364) with a `\\wsl$\<distro>`

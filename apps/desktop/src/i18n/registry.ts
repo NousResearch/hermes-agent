@@ -30,7 +30,7 @@ import { atom } from 'nanostores'
 
 import { portalPresentation } from '@/store/shell-presentation'
 
-import { isBundledLocale, TRANSLATIONS } from './catalog'
+import { getLoadedBundledLocale, isBundledLocale, onBundledLocaleLoaded, TRANSLATIONS } from './catalog'
 import { redesignCatalog } from './redesign'
 import type { Locale, Translations } from './types'
 
@@ -79,13 +79,16 @@ const bump = () => {
   $appLocaleVersion.set($appLocaleVersion.get() + 1)
 }
 
+// Re-resolve translators as soon as a lazily imported bundled locale arrives (#174028).
+onBundledLocaleLoaded(() => bump())
+
 /** Lowercase, `_` → `-`, trimmed — the same identity the backend uses. */
 export function normalizeLocaleId(id: string): string {
   return id.trim().toLowerCase().replace(/_/g, '-')
 }
 
 function baseCatalog(id: Locale): Translations {
-  return isBundledLocale(id) ? TRANSLATIONS[id] : TRANSLATIONS.en
+  return (isBundledLocale(id) ? getLoadedBundledLocale(id) : undefined) ?? TRANSLATIONS.en
 }
 
 function toTree(translations: AppLocaleRegistration['translations'], base: Translations): Record<string, unknown> {

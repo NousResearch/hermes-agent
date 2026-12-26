@@ -14,7 +14,7 @@ import {
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from './catalog'
+import { isBundledLocale, isBundledLocaleLoaded, loadBundledLocale, TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -159,6 +159,10 @@ export function I18nProvider({
     localeRef.current = locale
     setRuntimeI18nLocale(locale)
     applyDocumentLocale(locale, isRtlLocale(locale))
+
+    if (isBundledLocale(locale) && !isBundledLocaleLoaded(locale)) {
+      void loadBundledLocale(locale)
+    }
   }, [locale, registryVersion])
 
   // A saved `display.language` the app could not render at read time (`pl`

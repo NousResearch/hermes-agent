@@ -39,6 +39,7 @@ import type {
   RosterRow,
   SessionPreview
 } from './types'
+import { useDocVisible } from './use-doc-visible'
 
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
@@ -1115,17 +1116,13 @@ async function fetchRosterSnapshot(
  *  reads. Recheck ownership after the late import, which avoids a module cycle. */
 async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner: () => void): Promise<void> {
   const { mergeServerMeta } = await import('./profile-ops')
-
   checkOwner()
-  mergeServerMeta(
-    rows.filter(row => !row?.ghost),
-    fetchedAt
-  )
+  mergeServerMeta(rows.filter(row => !row?.ghost), fetchedAt)
 }
 
 /** The live roster query for one connection: the Bots pane's `useRoster` and the headless
  *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
-export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+export function rosterQueryOptions(activeConnectionId: null | string | undefined, refetchInterval: false | number = 5000) {
   return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
     queryFn: ({ client, queryKey, signal }: QueryFunctionContext) =>
@@ -1143,16 +1140,15 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval: 5000,
+    refetchInterval,
     staleTime: 5000,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
   }
 }
 
-export function useRoster() {
-  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
-}
+export const useRoster = () =>
+  useQuery(rosterQueryOptions(useValue(host.state.connectionId), useDocVisible() ? 5000 : false))
 
 /** Fill the live connection's roster cache entry without mounting the Bots
  *  pane. `useRoster` is the only `host.agents()` caller and the pane its only

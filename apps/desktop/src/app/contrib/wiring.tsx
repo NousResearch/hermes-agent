@@ -23,7 +23,6 @@ import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shel
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
-import { SendDiagnosticsHost } from '@/components/send-diagnostics-dialog'
 import { ShellModalHosts } from '@/components/shell-modal-hosts'
 import { TipHost } from '@/components/tips'
 import { UpdateHoldOverlay } from '@/components/update-hold-overlay'
@@ -89,7 +88,6 @@ import { closeWorkspaceTab } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
-import { CommandPalette } from '../command-palette'
 import { triggerAndRefreshCronJobs } from '../cron/cron-actions'
 import { useHeldPromptRun } from '../discovery/held-prompt-run'
 import { NewVersionNotice } from '../discovery/new-version-notice'
@@ -100,7 +98,6 @@ import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { useKeybinds } from '../hooks/use-keybinds'
 import { useHudHandoff } from '../hud/handoff'
 import { ModelPickerOverlay } from '../model-picker-overlay'
-import { ModelVisibilityOverlay } from '../model-visibility-overlay'
 import {
   mainChatOccupied,
   openSession,
@@ -119,7 +116,6 @@ import {
   StarmapView,
   WebhooksView
 } from '../page-views'
-import { PetGenerateOverlay } from '../pet-generate/pet-generate-overlay'
 import { PortalFreeTierSignIn } from '../redesign/portal-free-tier-sign-in'
 import { PortalStatusBar } from '../redesign/portal-status-bar'
 import { FileActionDialogs } from '../right-sidebar/file-actions'
@@ -133,7 +129,6 @@ import {
   SETTINGS_ROUTE,
   syncWorkspaceRoute
 } from '../routes'
-import { SessionImportView } from '../session-import'
 import { SessionPickerOverlay } from '../session-picker-overlay'
 import { SessionSwitcher } from '../session-switcher'
 import { useBackgroundQueueDrain } from '../session/hooks/use-background-queue-drain'
@@ -155,7 +150,6 @@ import { useSessionStateCache } from '../session/hooks/use-session-state-cache'
 import { useTranscriptPeerSync } from '../session/hooks/use-transcript-peer-sync'
 import { startWorkspaceSession } from '../session/workspace-session-target'
 import { commandCenterRedirectTarget } from '../settings/command-center-redirect'
-import { PluginInstallModal } from '../settings/plugin-install-modal'
 import { useTitlebarClusterCounts } from '../shell/band-tools'
 import { useOverlayRouting } from '../shell/hooks/use-overlay-routing'
 import { useWindowControlsOverlayWidth } from '../shell/hooks/use-window-controls-overlay-width'
@@ -173,7 +167,6 @@ import { TitlebarControls, TitlebarSessionTab } from '../shell/titlebar-controls
 import { useTouchTitlebar } from '../shell/use-touch-titlebar'
 import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
-import { UpdatesOverlay } from '../updates-overlay'
 
 import { archiveSessionActions } from './archive-session-actions'
 import { ContribWiringContext } from './context'
@@ -192,6 +185,7 @@ import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
+import { LazyContribOverlays, LazySendDiagnosticsOverlay, LazySessionImportOverlay } from './lazy-overlays'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
@@ -1339,19 +1333,15 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           requestGateway={requestGateway}
         />
         <SessionPickerOverlay onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
-        <ModelVisibilityOverlay
+        <LazyContribOverlays
           gateway={gateway || undefined}
           onOpenProviders={openProviderSettings}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}
         />
-        <UpdatesOverlay />
         <GatewayConnectingOverlay />
         <StartupOverlay />
         <UpdateHoldOverlay />
-        <CommandPalette />
-        <PluginInstallModal />
-        <PetGenerateOverlay />
         <SessionSwitcher />
         <FileActionDialogs />
         <McpInstallDeepLinkDialog />
@@ -1378,12 +1368,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {currentView === 'session-import' && (
-          <SessionImportView
+          <LazySessionImportOverlay
             key={`${activeConnectionId}:${activeGatewayProfile}`}
             onClose={closeOverlayToPreviousRoute}
             onOpenSession={sessionId => {
               closeOverlayToPreviousRoute()
-              openSession(sessionId, navigate, 'stack')
+              void openSession(sessionId, navigate, 'stack')
             }}
             owner={{ connectionId: activeConnectionId || 'local', profile: activeGatewayProfile }}
           />
@@ -1440,7 +1430,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics
           (error card action); renders nothing until requested. */}
-        <SendDiagnosticsHost />
+        <LazySendDiagnosticsOverlay />
 
         {/* Fallback modal when opening an external URL fails — carries the URL
           so a dead system-browser click is never silent. */}

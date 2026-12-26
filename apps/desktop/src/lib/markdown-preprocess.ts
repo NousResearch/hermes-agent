@@ -1372,7 +1372,297 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
+const PREPROCESS_EXACT_CACHE_MAX = 64
+const PREPROCESS_LINEAGE_CACHE_MAX = 4
+const PREPROCESS_INCREMENTAL_MIN_LEN = 1024
+const PREPROCESS_TAIL_MIN_KEEP = 512
+
+const OPEN_HTML_TAG_RE = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/g
+const PARTIAL_OR_OPEN_REASONING_RE = new RegExp(`<(?:${REASONING_TAGS})\\b`, 'i')
+const VOID_HTML_TAGS = new Set([
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'param',
+  'source',
+  'track',
+  'wbr'
+])
+
+interface PreprocessLineageEntry {
+  raw: string
+  settledOut: string
+  settledRawLen: number
+  unsafe: boolean
+}
+
+const preprocessExactCache = new Map<string, string>()
+const preprocessLineages: PreprocessLineageEntry[] = []
+
+export function clearPreprocessIncrementalCache(): void {
+  preprocessExactCache.clear()
+  preprocessLineages.length = 0
+}
+
+function countUnescapedDoubleDollars(line: string): number {
+  if (!line.includes('$$')) {
+    return 0
+  }
+
+  return line.replace(/`[^`]*`/g, '').match(/(?<!\\)\$\$/g)?.length ?? 0
+}
+
+function updateHtmlTagStack(line: string, htmlStack: string[]): boolean {
+  if (!line.includes('<')) {
+    return true
+  }
+
+  const withoutInline = line.replace(/`[^`]*`/g, '')
+
+  OPEN_HTML_TAG_RE.lastIndex = 0
+  let tagMatch: RegExpExecArray | null
+
+  while ((tagMatch = OPEN_HTML_TAG_RE.exec(withoutInline)) !== null) {
+    const full = tagMatch[0]
+    const isClose = tagMatch[1] === '/'
+    const name = tagMatch[2].toLowerCase()
+
+    if (full.endsWith('/>') || VOID_HTML_TAGS.has(name)) {
+      continue
+    }
+
+    if (isClose) {
+      const idx = htmlStack.lastIndexOf(name)
+
+      if (idx === -1) {
+        return false
+      }
+
+      htmlStack.length = idx
+    } else {
+      htmlStack.push(name)
+    }
+  }
+
+  return true
+}
+
+function hasSourcesHeaderOrEntry(text: string): boolean {
+  let inFence = false
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+
+    if (FENCE_TOGGLE_RE.test(line)) {
+      inFence = !inFence
+      continue
+    }
+
+    if (!inFence && (SOURCES_HEADER_RE.test(line) || SOURCE_LIST_ENTRY_RE.test(line))) {
+      return true
+    }
+  }
+
+  return false
+}
+
+function isPrefixSafeForIncrementalSplit(prefix: string): boolean {
+  // Reject prefixes containing reasoning tags (paired/open runs can span blocks)
+  // or ANY `Sources` heading/entry (even before `[n] url` entries arrive, so a
+  // header-in-prefix + entries-in-tail split can never drop citation markers).
+  if (PARTIAL_OR_OPEN_REASONING_RE.test(prefix) || hasSourcesHeaderOrEntry(prefix)) {
+    return false
+  }
+
+  let openFenceChar = ''
+  let openFenceLen = 0
+  let doubleDollarCount = 0
+  const htmlStack: string[] = []
+
+  for (const rawLine of prefix.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+
+    if (openFenceChar !== '') {
+      const closeMatch = FENCE_CLOSE_LINE_RE.exec(line)
+
+      if (closeMatch && closeMatch[1][0] === openFenceChar && closeMatch[1].length >= openFenceLen) {
+        openFenceChar = ''
+        openFenceLen = 0
+      }
+
+      continue
+    }
+
+    const m = FENCE_OPEN_LINE_RE.exec(line)
+
+    if (m && (m[2][0] !== '`' || !m[3].includes('`'))) {
+      openFenceChar = m[2][0]
+      openFenceLen = m[2].length
+      continue
+    }
+
+    doubleDollarCount += countUnescapedDoubleDollars(line)
+
+    if (!updateHtmlTagStack(line, htmlStack)) {
+      return false
+    }
+  }
+
+  return openFenceChar === '' && doubleDollarCount % 2 === 0 && htmlStack.length === 0
+}
+
+function findSettledPreprocessSplit(text: string): number {
+  const maxSplit = text.length - PREPROCESS_TAIL_MIN_KEEP
+
+  if (maxSplit <= 0) {
+    return 0
+  }
+
+  // Search backward from `maxSplit` for a paragraph boundary (`\n\n`).
+  let candidate = text.lastIndexOf('\n\n', maxSplit)
+  let attempts = 0
+
+  while (candidate > 0 && attempts < 12) {
+    attempts++
+    const splitAt = candidate + 2
+    const prefix = text.slice(0, splitAt)
+
+    if (isPrefixSafeForIncrementalSplit(prefix)) {
+      return splitAt
+    }
+
+    candidate = text.lastIndexOf('\n\n', candidate - 1)
+  }
+
+  return 0
+}
+
+function rememberExactPreprocess(text: string, out: string): string {
+  preprocessExactCache.set(text, out)
+
+  if (preprocessExactCache.size > PREPROCESS_EXACT_CACHE_MAX) {
+    preprocessExactCache.delete(preprocessExactCache.keys().next().value as string)
+  }
+
+  return out
+}
+
+function upsertPreprocessLineage(entry: PreprocessLineageEntry, existingIndex: number): void {
+  if (existingIndex !== -1) {
+    preprocessLineages.splice(existingIndex, 1)
+  }
+
+  preprocessLineages.push(entry)
+
+  if (preprocessLineages.length > PREPROCESS_LINEAGE_CACHE_MAX) {
+    preprocessLineages.shift()
+  }
+}
+
+function isTailSafeForIncrementalReuse(tail: string): boolean {
+  return !hasSourcesHeaderOrEntry(tail) && !PARTIAL_OR_OPEN_REASONING_RE.test(tail)
+}
+
+function preprocessFromLineage(text: string, entry: PreprocessLineageEntry, lineageIndex: number): string | null {
+  if (entry.unsafe || entry.settledRawLen <= 0) {
+    return null
+  }
+
+  const tail = text.slice(entry.settledRawLen)
+
+  if (!isTailSafeForIncrementalReuse(tail)) {
+    upsertPreprocessLineage({ raw: text, settledOut: '', settledRawLen: 0, unsafe: true }, lineageIndex)
+
+    return null
+  }
+
+  const combined = entry.settledOut + preprocessMarkdownFull(tail)
+
+  if (tail.length >= PREPROCESS_TAIL_MIN_KEEP * 2) {
+    const advance = findSettledPreprocessSplit(tail)
+
+    if (advance > 0) {
+      const nextSettledLen = entry.settledRawLen + advance
+      const nextSettledOut = entry.settledOut + preprocessMarkdownFull(tail.slice(0, advance))
+
+      upsertPreprocessLineage(
+        { raw: text, settledOut: nextSettledOut, settledRawLen: nextSettledLen, unsafe: false },
+        lineageIndex
+      )
+
+      return combined
+    }
+  }
+
+  upsertPreprocessLineage({ ...entry, raw: text }, lineageIndex)
+
+  return combined
+}
+
+/**
+ * Streaming-aware markdown preprocessor (#173869).
+ *
+ * Reuses preprocessed output for settled leading paragraphs on monotonically
+ * growing streaming replies, falling back to full `preprocessMarkdownFull`
+ * whenever a `Sources` heading/entry, reasoning block, open fence, open `$$`,
+ * or unclosed HTML tag could span across the split boundary.
+ */
 export function preprocessMarkdown(text: string): string {
+  const hit = preprocessExactCache.get(text)
+
+  if (hit !== undefined) {
+    preprocessExactCache.delete(text)
+    preprocessExactCache.set(text, hit)
+
+    return hit
+  }
+
+  if (text.length < PREPROCESS_INCREMENTAL_MIN_LEN) {
+    return rememberExactPreprocess(text, preprocessMarkdownFull(text))
+  }
+
+  const lineageIndex = preprocessLineages.findIndex(
+    entry => text.length > entry.raw.length && text.startsWith(entry.raw)
+  )
+
+  if (lineageIndex !== -1) {
+    const reused = preprocessFromLineage(text, preprocessLineages[lineageIndex], lineageIndex)
+
+    if (reused !== null) {
+      return rememberExactPreprocess(text, reused)
+    }
+
+    return rememberExactPreprocess(text, preprocessMarkdownFull(text))
+  }
+
+  const fullOut = preprocessMarkdownFull(text)
+  const splitAt = findSettledPreprocessSplit(text)
+
+  if (splitAt > 0 && isTailSafeForIncrementalReuse(text.slice(splitAt))) {
+    const settledOut = preprocessMarkdownFull(text.slice(0, splitAt))
+
+    upsertPreprocessLineage({ raw: text, settledOut, settledRawLen: splitAt, unsafe: false }, lineageIndex)
+  } else {
+    upsertPreprocessLineage(
+      { raw: text, settledOut: '', settledRawLen: 0, unsafe: splitAt === 0 && hasSourcesHeaderOrEntry(text) },
+      lineageIndex
+    )
+  }
+
+  return rememberExactPreprocess(text, fullOut)
+}
+
+export const preprocessMarkdownIncremental = preprocessMarkdown
+
+/** Uncached full-text markdown preprocessing pass (reference baseline & fallback). */
+export function preprocessMarkdownFull(text: string): string {
   const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)

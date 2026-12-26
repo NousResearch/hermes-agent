@@ -16,6 +16,7 @@ import {
   type ReactNode,
   useContext,
   useDeferredValue,
+  useEffect,
   useMemo
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
@@ -42,6 +43,7 @@ import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
+import { splitStreamingUnclosedFence } from '@/lib/markdown-streaming-tail'
 import {
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
@@ -104,6 +106,30 @@ function preprocessWithTailRepair(text: string): string {
     return tailBoundedRemend(preprocessMarkdown(text))
   } catch {
     return text
+  }
+}
+
+// Refcounted active-stream counter so CSS can flatten expensive backdrop-filter
+// blurs over live streaming transcripts without triggering extra React renders (#173870).
+let activeStreamingMarkdownCount = 0
+
+function acquireStreamingBlurFlatten(): () => void {
+  if (typeof document === 'undefined') {
+    return () => {}
+  }
+
+  activeStreamingMarkdownCount++
+
+  if (activeStreamingMarkdownCount === 1) {
+    document.documentElement.setAttribute('data-perf-flatten-blur', 'true')
+  }
+
+  return () => {
+    activeStreamingMarkdownCount = Math.max(0, activeStreamingMarkdownCount - 1)
+
+    if (activeStreamingMarkdownCount === 0) {
+      document.documentElement.removeAttribute('data-perf-flatten-blur')
+    }
   }
 }
 
@@ -714,6 +740,19 @@ function MarkdownTextSurface({
 
   const isStreaming = status.type === 'running'
 
+  useEffect(() => {
+    if (!isStreaming) {
+      return
+    }
+
+    return acquireStreamingBlurFlatten()
+  }, [isStreaming])
+
+  const streamingOpenFence = useMemo(
+    () => (isStreaming ? splitStreamingUnclosedFence(text) : null),
+    [isStreaming, text]
+  )
+
   const components = useMemo(
     () =>
       ({
@@ -845,27 +884,58 @@ function MarkdownTextSurface({
       label="markdown-render"
     >
       <MarkdownStreamingContext value={isStreaming}>
-        <TextMessagePartProvider isRunning={isStreaming} text={text}>
-          <StreamdownTextPrimitive
-            components={components}
-            containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
-            containerProps={surfaceContainerProps}
-            lineNumbers={false}
-            mode="streaming"
-            // Incomplete-markdown repair runs in preprocessWithTailRepair on the
-            // full accumulated text; the built-in tail-bounded remend is disabled
-            // because a custom parseMarkdownIntoBlocksFn is supplied, and
-            // parseIncompleteMarkdown stays false to avoid a second full-text
-            // remend pass.
-            parseIncompleteMarkdown={false}
-            parseMarkdownIntoBlocksFn={
-              isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
-            }
-            plugins={PLUGINS}
-            preprocess={preprocessWithTailRepair}
-            remarkPlugins={REMARK_PLUGINS}
-          />
-        </TextMessagePartProvider>
+        {streamingOpenFence ? (
+          <>
+            {streamingOpenFence.settledPrefix ? (
+              <TextMessagePartProvider isRunning={isStreaming} text={streamingOpenFence.settledPrefix}>
+                <StreamdownTextPrimitive
+                  components={components}
+                  containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
+                  containerProps={surfaceContainerProps}
+                  lineNumbers={false}
+                  mode="streaming"
+                  parseIncompleteMarkdown={false}
+                  parseMarkdownIntoBlocksFn={parseMarkdownIntoBlocksCached}
+                  plugins={PLUGINS}
+                  preprocess={preprocessWithTailRepair}
+                  remarkPlugins={REMARK_PLUGINS}
+                />
+              </TextMessagePartProvider>
+            ) : null}
+            <div className="my-2 overflow-hidden rounded-lg border border-border/60 bg-muted/40" dir="ltr">
+              {streamingOpenFence.language ? (
+                <div className="border-b border-border/50 px-3 py-1 font-mono text-[11px] text-muted-foreground">
+                  {streamingOpenFence.language}
+                </div>
+              ) : null}
+              <pre className="m-0 overflow-x-auto p-3 font-mono text-[length:var(--conversation-code-font-size,0.85em)] leading-relaxed whitespace-pre">
+                <code>{streamingOpenFence.codeBody}</code>
+              </pre>
+            </div>
+          </>
+        ) : (
+          <TextMessagePartProvider isRunning={isStreaming} text={text}>
+            <StreamdownTextPrimitive
+              components={components}
+              containerClassName={cn(MARKDOWN_CONTAINER_CLASS_NAME, containerClassName)}
+              containerProps={surfaceContainerProps}
+              lineNumbers={false}
+              mode="streaming"
+              // Incomplete-markdown repair runs in preprocessWithTailRepair on the
+              // full accumulated text; the built-in tail-bounded remend is disabled
+              // because a custom parseMarkdownIntoBlocksFn is supplied, and
+              // parseIncompleteMarkdown stays false to avoid a second full-text
+              // remend pass.
+              parseIncompleteMarkdown={false}
+              parseMarkdownIntoBlocksFn={
+                isStreaming ? parseMarkdownIntoBlocksCached : parseSettledMarkdownIntoBlocksCached
+              }
+              plugins={PLUGINS}
+              preprocess={preprocessWithTailRepair}
+              remarkPlugins={REMARK_PLUGINS}
+            />
+          </TextMessagePartProvider>
+        )}
       </MarkdownStreamingContext>
     </ErrorBoundary>
   )

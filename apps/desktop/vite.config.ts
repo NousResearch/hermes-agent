@@ -208,7 +208,9 @@ export default defineConfig(({ command }) => ({
             // (mermaid fences) is deliberately not grouped: `pele/lazy` keeps
             // each diagram type in its own small chunk, and a group would
             // merge them back into one.
-            { name: 'katex', test: /node_modules[\\/]katex[\\/]/ }
+            { name: 'katex', test: /node_modules[\\/]katex[\\/]/ },
+            { name: 'vendor-codemirror', test: /node_modules[\\/](@codemirror|@lezer)[\\/]/ },
+            { name: 'vendor-xterm', test: /node_modules[\\/]@xterm[\\/]/ }
           ]
         }
       }

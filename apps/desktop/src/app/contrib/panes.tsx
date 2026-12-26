@@ -25,6 +25,7 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import { getLogs } from '@/hermes'
+import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import { openPreview } from '@/store/preview'
@@ -40,10 +41,11 @@ const LOGS_BOTTOM_THRESHOLD = 48
 
 export function LogsPane() {
   const visible = usePaneVisible()
+  const docVisible = useDocumentVisible()
   const { data, error } = useQuery({
     queryKey: ['contrib-logs-tail'],
     queryFn: () => getLogs({ lines: 300 }),
-    refetchInterval: visible ? 5000 : false
+    refetchInterval: visible && docVisible ? 5000 : false
   })
 
   const preRef = useRef<HTMLPreElement>(null)

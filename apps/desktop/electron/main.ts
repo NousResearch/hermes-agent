@@ -73,6 +73,12 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
+import {
+  killExternalVenvHoldersAsync,
+  killHermesOwnedVenvDaemonsAsync,
+  readLatestSyncReceiptAsync,
+  startAsyncChromiumLogWatcher
+} from './async-main-io'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
@@ -350,7 +356,7 @@ import {
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
   writeSecretFileAtomic
 } from './hardening'
-import { isHermesProcess } from './hermes-process'
+import { isHermesProcessAsync } from './hermes-process'
 import { assertNotPassiveSpawn } from './host-backend-singleton'
 import { requestHudClose } from './hud-close'
 import { cursorPointInWindow } from './hud-cursor'
@@ -396,7 +402,7 @@ import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
 import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
-import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
+import { planLogRotation } from './log-rotation'
 import type { MacApplicationsGuardResult } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
 import { resolvePosixGitBinary, runOptionalGit } from './mac-clt-git'
@@ -515,7 +521,7 @@ import {
   profileNameFromDeleteRequest,
   resolveRouteProfile
 } from './profile-delete-routing'
-import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } from './profile-migration'
+import { migrateActiveProfileIfMissingAsync as migrateActiveProfileIfMissingAsyncPure } from './profile-migration'
 import { prepareProfileRenameLifecycle, profileRenameFromRequest } from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
@@ -727,7 +733,6 @@ import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { preflightStateDb } from './updater/state-db-preflight'
 import { filenameFromUrl } from './url-filename'
 import { registerUserDeviceIpc } from './user-device/ipc'
-import { isExternalVenvHolder, isHermesOwnedVenvDaemon } from './venv-holder-select'
 import { createWakeIndicatorWindowController } from './wake-indicator-window'
 import { dirWatchSnapshot, fileWatchSnapshot, guardedWatch } from './watch-storm-breaker'
 import { windowAcceleratorAction } from './window-accelerator'
@@ -789,7 +794,12 @@ import {
 } from './windows-stack-cookie-fallback'
 import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './workspace-cwd'
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
-import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
+import {
+  resolvePickerDefaultPath,
+  setActiveGatewayProfile,
+  setWslBridgeProfileState,
+  warmWslBridgeCache
+} from './wsl-path-bridge'
 
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env)
 
@@ -2020,34 +2030,9 @@ let bootProgressState = {
   updateHold: null as UpdateHoldWire | null
 }
 
-// Chromium owns its --log-file for the life of the process, so the startup
-// reclaim above cannot bound a shell that stays up for days writing errors.
-// Poll and truncate in place; renaming would leave Chromium appending to the
-// renamed inode. Unref'd so it never holds the process open.
-function startChromiumLogWatcher(file) {
-  const io = {
-    size: f => {
-      try {
-        return fs.statSync(f).size
-      } catch {
-        return null // Not created yet — nothing has been logged.
-      }
-    },
-    truncate: f => fs.truncateSync(f, 0)
-  }
-
-  const timer = setInterval(() => {
-    try {
-      if (reclaimActiveLogIfOversized(file, io)) {
-        rememberLog(`[diagnostics] truncated oversized Chromium log ${file}`)
-      }
-    } catch {
-      // Best-effort — an unbounded log beats a crashed shell.
-    }
-  }, ACTIVE_LOG_POLL_MS)
-
-  timer.unref?.()
-}
+// Chromium owns its --log-file for the life of the process; poll and truncate
+// asynchronously in place (#173868).
+const startChromiumLogWatcher = (file: string) => startAsyncChromiumLogWatcher(file, rememberLog)
 
 function rotateLogIfNeededSync(base) {
   let size
@@ -3600,106 +3585,14 @@ function isShimLocked(shimPath) {
   }
 }
 
-// Kill only Hermes-OWNED venv daemons (the memory plugin's hindsight daemon:
-// exe under venv\Scripts AND cmdline referencing hindsight_api.main). The
-// daemon is spawned DETACHED, so it outlives the backend tree-kill and keeps
-// venv files mapped. External holders (a user terminal running `hermes`,
-// unrelated scripts) are NOT killed. The uninstall lock probe refuses a
-// held installation. Selection lives in the pure
-// venv-holder-select module (ordinal path-prefix, no PowerShell -like
-// wildcard hazards) so it's testable without Electron.
-function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> {
-  const out = execFileSync(
-    'powershell',
-    [
-      '-NoProfile',
-      '-Command',
-      'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.CommandLine } | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress'
-    ],
-    hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 })
-  )
-
-  const parsed = JSON.parse(String(out || '[]'))
-
-  return Array.isArray(parsed) ? parsed : [parsed]
-}
-
-function killHermesOwnedVenvDaemons(updateRoot) {
-  if (!IS_WINDOWS) {
-    return
-  }
-
-  const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
-
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
-
-  try {
-    holders = scanWindowsProcesses().filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
-  } catch {
-    // Best-effort: the uninstall lock probe remains the backstop.
-    return
-  }
-
-  for (const holder of holders) {
-    const pid = Number(holder?.ProcessId)
-
-    if (Number.isInteger(pid) && pid > 0) {
-      rememberLog(`[updates] stopping Hermes-owned venv daemon (hindsight) PID ${pid} before hand-off`)
-
-      try {
-        forceKillProcessTree(pid)
-      } catch (error) {
-        // Update hand-off only. Close/stop must not swallow this; see
-        // windowsCloseStopOwnedBackends.
-        rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-}
-
-// Kill EXTERNAL Hermes processes that hold this install's venv shim (#62311):
-// the gateway Startup item and dashboard Scheduled Task are launched outside
-// this app (Task Scheduler / autostart), so the backend teardown above never
-// sees them — yet they map venv files and made every update hand-off abort
-// with "venv shim still locked". Selection is deliberately narrow
-// (isExternalVenvHolder: exe under venv\Scripts AND unambiguously a Hermes
-// program) — unrelated processes that merely mention the install root or use
-// the venv interpreter for their own scripts are never killed; the shim-lock
-// probe still aborts the hand-off for those. Called before the release gate
-// AND inside each gate pass, so a respawning autostart holder is re-killed
-// instead of winning the 15s race.
-function killExternalVenvHolders(updateRoot) {
-  if (!IS_WINDOWS) {
-    return
-  }
-
-  const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
-
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
-
-  try {
-    holders = scanWindowsProcesses().filter(p => isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir))
-  } catch {
-    // Best-effort: the shim-lock probe remains the backstop.
-    return
-  }
-
-  for (const holder of holders) {
-    const pid = Number(holder?.ProcessId)
-
-    if (Number.isInteger(pid) && pid > 0) {
-      rememberLog(
-        `[updates] stopping external Hermes venv holder (autostart gateway/dashboard) PID ${pid} before hand-off`
-      )
-
-      try {
-        forceKillProcessTree(pid)
-      } catch (error) {
-        rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-}
+// Async Windows venv-holder cleanup helpers live in ./async-main-io.ts (#173868).
+const venvHolderCleanupDeps = () => ({
+  forceKillProcessTree,
+  hiddenWindowsChildOptions,
+  isWindows: IS_WINDOWS,
+  log: rememberLog,
+  resolveVenvDir
+})
 
 // Force-kill the entire process TREE rooted at each PID. Node's child.kill()
 // only signals the direct child, so on Windows a backend `hermes.exe` that
@@ -4077,18 +3970,11 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   // through the CLI, rather than targeting a gateway worker by PID.
   stopGatewayBeforeUpdate(venvHermesShimPath(updateRoot), HERMES_HOME)
 
-  // Reap Hermes-OWNED venv daemons the tree-kill above cannot reach: the
-  // memory plugin's hindsight daemon is spawned DETACHED (it outlives the
-  // backend) yet runs off venv\Scripts\pythonw.exe, keeping venv files
-  // mapped past the backend teardown (#75477/#75478). Narrowly scoped
-  // (venv-holder-select) — external holders are never killed here.
-  killHermesOwnedVenvDaemons(updateRoot)
+  const holderDeps = venvHolderCleanupDeps()
 
-  // External autostart Hermes processes (gateway Startup item, dashboard
-  // Scheduled Task) also hold the venv shim and are invisible to the backend
-  // teardown (#62311). Kill them before the gate AND re-scan inside each gate
-  // pass, so a respawning holder loses the race instead of the update.
-  killExternalVenvHolders(updateRoot)
+  // Reap Hermes-OWNED venv daemons and external autostart holders asynchronously (#173868).
+  await killHermesOwnedVenvDaemonsAsync(updateRoot, holderDeps)
+  await killExternalVenvHoldersAsync(updateRoot, holderDeps)
 
   const shim = venvHermesShimPath(updateRoot)
 
@@ -4097,10 +3983,10 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
     {
       isShimLocked: () => Boolean(isShimLocked(shim)),
       isPidAlive: isPidAliveWindows,
-      collectStragglerPids: () => {
+      collectStragglerPids: async () => {
         // Re-kill resurgent external holders (autostart gateway/dashboard) on
         // every pass — #62311 — before collecting the desktop-owned stragglers.
-        killExternalVenvHolders(updateRoot)
+        await killExternalVenvHoldersAsync(updateRoot, holderDeps)
         const stragglers: number[] = []
 
         const currentHermesProcess = backendConnectionState.getProcess()
@@ -7964,13 +7850,13 @@ function writeActiveDesktopProfile(name: string | null): string | null {
 // just wires Electron/Node fs into a MigrationDeps bag and delegates.
 let activeProfileMigrationAttempted = false
 
-function migrateActiveProfileIfMissing() {
+async function migrateActiveProfileIfMissing(): Promise<void> {
   if (activeProfileMigrationAttempted) {
     return
   }
 
   activeProfileMigrationAttempted = true
-  migrateActiveProfileIfMissingPure(DESKTOP_PROFILE_CONFIG_PATH, {
+  await migrateActiveProfileIfMissingAsyncPure(DESKTOP_PROFILE_CONFIG_PATH, {
     legacyActivePath: path.join(HERMES_HOME, 'active_profile'),
     hermesHome: HERMES_HOME,
     profilesRoot: path.join(HERMES_HOME, 'profiles'),
@@ -7978,7 +7864,7 @@ function migrateActiveProfileIfMissing() {
     readFileSync: (p, enc) => fs.readFileSync(p, enc),
     statSync: p => fs.statSync(p),
     readdirSync: (p, opts) => fs.readdirSync(p, opts as { withFileTypes: true }),
-    isHermesProcess,
+    isHermesProcessAsync,
     now: () => Date.now(),
     writeJson: (target, decision) => {
       // Mirror writeActiveDesktopProfile's atomic-write + parent-dir-create
@@ -10787,7 +10673,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false, m
   // update) resolve primaryProfileKey() to 'default' inside the IIFE, then
   // the remote branch returns and never runs the migration. Runs once;
   // no-op when the preference file already exists.
-  migrateActiveProfileIfMissing()
+  await migrateActiveProfileIfMissing()
 
   const connectionAttempt = backendConnectionState.startAttempt()
 
@@ -16146,21 +16032,7 @@ ipcMain.handle('hermes:app:relaunch', async () => {
  *  lives at <HERMES_HOME>/logs/update_receipts/latest.json — written by
  *  pm syncs (bisect disables, failed rebuilds), plugin update checks,
  *  and (embedded) updates. */
-function readLatestSyncReceipt(): Record<string, unknown> | null {
-  const receiptPath = path.join(HERMES_HOME, 'logs', 'update_receipts', 'latest.json')
-
-  try {
-    const text = fs.readFileSync(receiptPath, 'utf8')
-    // tolerate a BOM (hermes writes plain, but editors touch configs)
-    const stripped = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
-
-    return JSON.parse(stripped)
-  } catch {
-    return null
-  }
-}
-
-ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())
+ipcMain.handle('hermes:sync-status', () => readLatestSyncReceiptAsync(HERMES_HOME))
 
 // Python's Path.resolve() equivalent for install-id derivation: realpath when
 // the path exists, plain resolve otherwise. Must stay byte-compatible with
@@ -16712,6 +16584,10 @@ app.whenReady().then(async () => {
   // Warm the login-shell PATH resolution immediately so it usually completes
   // before the backend start path awaits the same single-flight promise.
   void ensureLoginShellPath()
+
+  if (IS_WINDOWS) {
+    void warmWslBridgeCache()
+  }
 
   if (CRASH_DIAGNOSTICS) {
     startChromiumLogWatcher(CHROMIUM_LOG_PATH)

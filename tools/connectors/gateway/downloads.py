@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,8 +52,11 @@ def _automatic_folder() -> Path:
 
 def _filename(name: str) -> str:
     base = re.split(r"[\\/]", name)[-1]
+    # Remote names arrive in whatever form the sender used (macOS sends NFD); the path gate below
+    # admits NFC only, so compose before truncating and again after (a byte cut can strand a mark).
+    base = unicodedata.normalize("NFC", base)
     safe = re.sub(r'[\x00-\x1f\x7f<>:"|?*]', '_', base).strip().strip('.') or 'file'
-    return safe.encode()[:180].decode(errors="ignore")
+    return unicodedata.normalize("NFC", safe.encode()[:180].decode(errors="ignore"))
 
 
 class _DownloadBudget:
@@ -95,7 +99,7 @@ def _names(items: list[wire.DeliveredFile], directory: bool, automatic: bool) ->
     if directory:
         if any(not item.path or item.sha256 is None or item.size is None for item in items):
             raise ToolGatewayError("Incomplete directory manifest.", code="DOWNLOAD_FAILED")
-        paths = [item.path or "" for item in items]
+        paths = [unicodedata.normalize("NFC", item.path or "") for item in items]
     else:
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ-") if automatic else ""
         paths = [stamp + _filename(item.name) for item in items]

@@ -4,7 +4,9 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -44,7 +46,18 @@ def scan(path: Path, mode: wire.FileMode) -> UploadScan:
         if source.is_relative_to(downloads.resolve()) or not any(
                 source.is_relative_to(root.expanduser().resolve()) for root in _media_delivery_allowed_roots()):
             raise ToolGatewayError("File is outside the allowed upload folders.", code="FILE_NOT_ALLOWED")
-    return scan_outbound_directory(path) if mode == "directory" else scan_outbound_file(path)
+    scanned = scan_outbound_directory(path) if mode == "directory" else scan_outbound_file(path)
+    # The wire manifest takes NFC only, and a macOS client can hand a scan NFD names. Normalize
+    # here so the staged paths, the server's echo, and upload_files' lookup share one spelling.
+    files = tuple(sorted(
+        (replace(item, path=unicodedata.normalize("NFC", item.path)) for item in scanned.files),
+        key=lambda item: item.path.encode(),
+    ))
+    # stage() checks the manifest, but a device uploads straight from a fresh scan; validate here
+    # too so two names that compose to one path cannot reach upload_files' by-path lookup, where
+    # one would silently replace the other.
+    check_tree_paths([item.path for item in files])
+    return UploadScan(files, scanned.skipped)
 
 
 def entries(result: UploadScan) -> list[wire.StageEntry]:

@@ -5,7 +5,9 @@ import {
   decideLinuxGpuLaunch,
   disableGpuSwitchNeededForReason,
   LINUX_GPU_DEATH_WITNESS_GRACE_MS,
+  linuxGpuBuildIdentity,
   linuxGpuChildDeathPath,
+  linuxGpuFallbackMarker,
   linuxGpuFallbackReasonForDeath,
   linuxGpuMarkerAfterSuccessfulBoot,
   parseLinuxGpuMarker,
@@ -30,6 +32,14 @@ describe('parseLinuxGpuMarker', () => {
       reason: 'gpu-launch-failure',
       version: '0.21.5'
     })
+  })
+
+  it('keeps the build identity a source install recorded', () => {
+    const build = '0.0.0+ga6a705983d77@2026-12-19T22:30:21Z'
+
+    expect(
+      parseLinuxGpuMarker({ state: 'fallback', reason: 'gpu-launch-failure', version: '0.0.0', build })
+    ).toEqual({ state: 'fallback', reason: 'gpu-launch-failure', version: '0.0.0', build })
   })
 
   it('rejects garbage', () => {
@@ -72,6 +82,76 @@ describe('decideLinuxGpuLaunch', () => {
 
     expect(decision.enable).toBe(false)
     expect(decision.nextMarker).toMatchObject({ state: 'booting', reprobe: true })
+  })
+
+  it('re-probes when a source rebuild changes the build identity under the same 0.0.0 version', () => {
+    const decision = decideLinuxGpuLaunch({
+      ...LINUX,
+      appVersion: '0.0.0',
+      buildIdentity: '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z',
+      marker: {
+        state: 'fallback',
+        reason: 'gpu-launch-failure',
+        version: '0.0.0',
+        build: '0.0.0+gbbbbbbbbbbbb@2026-12-19T22:30:21Z'
+      }
+    })
+
+    expect(decision.enable).toBe(false)
+    expect(decision.nextMarker).toMatchObject({ state: 'booting', reprobe: true })
+  })
+
+  it('stays sticky for the build that witnessed the failure', () => {
+    const build = '0.0.0+gbbbbbbbbbbbb@2026-12-19T22:30:21Z'
+    const decision = decideLinuxGpuLaunch({
+      ...LINUX,
+      appVersion: '0.0.0',
+      buildIdentity: build,
+      marker: { state: 'fallback', reason: 'gpu-launch-failure', version: '0.0.0', build }
+    })
+
+    expect(decision.enable).toBe(true)
+    expect(decision.reason).toContain('sticky')
+    expect(decision.nextMarker).toMatchObject({ state: 'fallback', version: '0.0.0', build })
+  })
+
+  it('re-probes a legacy unqualified marker once on a stamped build', () => {
+    const decision = decideLinuxGpuLaunch({
+      ...LINUX,
+      appVersion: '0.0.0',
+      buildIdentity: '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z',
+      marker: { state: 'fallback', reason: 'gpu-launch-failure', version: '0.0.0' }
+    })
+
+    expect(decision.enable).toBe(false)
+    expect(decision.nextMarker).toMatchObject({ state: 'booting', reprobe: true })
+  })
+
+  it('records the build identity on a failed re-probe', () => {
+    const build = '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z'
+    const decision = decideLinuxGpuLaunch({
+      ...LINUX,
+      appVersion: '0.0.0',
+      buildIdentity: build,
+      marker: { state: 'booting', reprobe: true }
+    })
+
+    expect(decision.enable).toBe(true)
+    expect(decision.reason).toBe('reprobe-failed (boot-loop)')
+    expect(decision.nextMarker).toMatchObject({ state: 'fallback', reason: 'boot-loop', version: '0.0.0', build })
+  })
+
+  it('records the build identity on a boot-loop witness', () => {
+    const build = '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z'
+    const decision = decideLinuxGpuLaunch({
+      ...LINUX,
+      appVersion: '0.0.0',
+      buildIdentity: build,
+      marker: { state: 'booting', bootAborts: 1 }
+    })
+
+    expect(decision.enable).toBe(true)
+    expect(decision.nextMarker).toMatchObject({ state: 'fallback', reason: 'boot-loop', version: '0.0.0', build })
   })
 
   it('engages after two consecutive aborted boots, not one', () => {
@@ -197,6 +277,25 @@ describe('linuxGpuMarkerAfterSuccessfulBoot', () => {
 
   it('keeps the sticky fallback after a software-rendered boot', () => {
     expect(linuxGpuMarkerAfterSuccessfulBoot({ fallbackActive: true, appVersion: '0.21.5' })).toEqual({
+      state: 'fallback',
+      reason: 'gpu-launch-failure',
+      version: '0.21.5'
+    })
+  })
+  it('carries a source build identity alongside the 0.0.0 version label', () => {
+    const build = '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z'
+
+    expect(linuxGpuFallbackMarker('gpu-launch-failure', '0.0.0', build)).toEqual({
+      state: 'fallback',
+      reason: 'gpu-launch-failure',
+      version: '0.0.0',
+      build
+    })
+    expect(linuxGpuMarkerAfterSuccessfulBoot({ fallbackActive: true, appVersion: '0.0.0', buildIdentity: build })).toEqual(
+      { state: 'fallback', reason: 'gpu-launch-failure', version: '0.0.0', build }
+    )
+    // A stamped release build already names its version: no redundant build field.
+    expect(linuxGpuFallbackMarker('gpu-launch-failure', '0.21.5', '0.21.5')).toEqual({
       state: 'fallback',
       reason: 'gpu-launch-failure',
       version: '0.21.5'
@@ -347,5 +446,28 @@ describe('Linux GPU boot window on a host without an NVIDIA driver', () => {
     expect(path()).toBe('disable-gpu')
     clock += LINUX_GPU_DEATH_WITNESS_GRACE_MS
     expect(path()).toBeNull()
+  })
+})
+
+describe('linuxGpuBuildIdentity', () => {
+  it('falls back to the version label when the bundle carries no stamp', () => {
+    expect(linuxGpuBuildIdentity('0.21.5', null)).toBe('0.21.5')
+    expect(linuxGpuBuildIdentity('', null)).toBe('')
+  })
+
+  it('moves with a source rebuild under the 0.0.0 version label', () => {
+    const before = linuxGpuBuildIdentity('0.0.0', {
+      commit: 'a'.repeat(40),
+      builtAt: '2026-12-22T10:00:00.000Z',
+      dirty: false
+    })
+    const after = linuxGpuBuildIdentity('0.0.0', {
+      commit: 'a'.repeat(40),
+      builtAt: '2026-12-22T11:00:00.000Z',
+      dirty: false
+    })
+
+    expect(before).toBe('0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00.000Z')
+    expect(after).not.toBe(before)
   })
 })

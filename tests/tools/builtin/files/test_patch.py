@@ -260,6 +260,46 @@ def test_edits_far_apart_leave_the_lines_between_untouched(tmp_path, mode):
     assert target.read_bytes() == original.replace(b"MARK\n", b"UPDATED\ninsert\n")
 
 
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+@pytest.mark.parametrize("enc", ["utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("nl", ["\r\n", "\n"], ids=["crlf", "lf"])
+def test_edits_keep_a_bom_marked_utf16_file_utf16(tmp_path, monkeypatch, native, enc, nl):
+    """A byte-order mark names the encoding, so patch, V4A and write_file all write the file back in it."""
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "script.ps1"
+    # The U+FEFF after the mark is data; "č" + LF in UTF-16BE is 01 0D 00 0A, which has no CR.
+    p.write_bytes(f"\ufeff\ufeffWrite-Host 'héllo'{nl}Write-Host 'č'{nl}".encode(enc))
+    r = ops.patch_replace(str(p), "Write-Host 'héllo'", "Echo 'hi'")
+    assert r.success, r.error
+    assert p.read_bytes() == f"\ufeff\ufeffEcho 'hi'{nl}Write-Host 'č'{nl}".encode(enc)
+    r = ops.patch_v4a(_make_v4a_update(str(p), ["Write-Host 'č'"], ["Echo 'č'"]))
+    assert r.success, r.error
+    assert p.read_bytes() == f"\ufeff\ufeffEcho 'hi'{nl}Echo 'č'{nl}".encode(enc)
+    w = ops.write_file(str(p), "one\ntwo č\n")
+    assert w.error is None and w.verified
+    assert p.read_bytes() == f"\ufeffone{nl}two č{nl}".encode(enc)
+
+
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_utf16_is_kept_only_when_the_mark_is_certain(tmp_path, monkeypatch, native):
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    p = tmp_path / "guess.txt"
+    # Markless UTF-16 is only a guess, and FF FE 00 00 is a UTF-32 mark: both are written as UTF-8.
+    for raw in ("plain text\n".encode("utf-16-le"), "\ufeffplain text\n".encode("utf-32-le")):
+        p.write_bytes(raw)
+        assert ops.write_file(str(p), "new\n").error is None
+        assert p.read_bytes() == b"new\n"
+    # Marked, but the exact bytes cannot be read back: refused, never converted.
+    original = "\ufeffkeep\r\n".encode("utf-16-le")
+    p.write_bytes(original)
+    with patch.object(ops, "_read_exact_bytes", return_value=(None, None)):
+        w = ops.write_file(str(p), "new\n")
+    assert w.error and "UTF-16" in w.error
+    assert p.read_bytes() == original
+
+
 @pytest.mark.platforms("posix")
 def test_v4a_overlay_key_respects_symlink_dotdot_resolution(tmp_path):
     """Replays 5b435020bd9: sub/link/../f.txt resolves through symlink, not lexical collapse."""

@@ -1,4 +1,4 @@
-"""Garbage collection around a CLI run: loading the CLI runs no collection and leaves collection on,
+"""Garbage collection around a CLI run: loading the CLI after recovery runs no collection and leaves collection on,
 and a run never walks the startup heap again (not in a collection, not at exit)."""
 
 from __future__ import annotations
@@ -14,19 +14,36 @@ def _run(code: str, home) -> subprocess.CompletedProcess:
                           check=False)
 
 
-def test_loading_the_cli_runs_no_collection_and_leaves_collection_on(tmp_path):
-    code = ("import gc, sys\n"
-            "during = []\n"
-            "gc.callbacks.append(lambda phase, info: phase == 'start' and 'hermes_cli.main' in sys.modules\n"
-            "                    and during.append(info['generation']))\n"
-            "import hermes_cli.main\n"
-            "print('at most one', len(during) <= 1, 'enabled', gc.isenabled(), 'frozen', gc.get_freeze_count())\n")
+def test_loading_the_cli_after_recovery_runs_no_collection_and_leaves_collection_on(tmp_path):
+    # Bootstrap and interrupted-pull recovery must run before the CLI can pause GC.
+    # Count only the imports after that boundary, even on a cold bytecode cache.
+    code = """
+import hermes_bootstrap
+import gc
+from hermes_cli import _early_recovery
+
+restore = _early_recovery.restore_interrupted_pull
+during = []
+
+def record(phase, info):
+    if phase == "start":
+        during.append(info["generation"])
+
+def restore_then_measure():
+    restored = restore()
+    gc.callbacks.append(record)
+    return restored
+
+_early_recovery.restore_interrupted_pull = restore_then_measure
+import hermes_cli.main
+gc.callbacks.remove(record)
+print("collections", during, "enabled", gc.isenabled(), "frozen", gc.get_freeze_count())
+"""
     result = _run(code, tmp_path / "home")
 
-    # One collection may come from reading the module's own bytecode, before its first line runs (the
-    # load used to run ~25). Frozen 0: a process that imports the CLI module without running main()
-    # keeps its whole heap collectable.
-    assert "at most one True enabled True frozen 0" in result.stdout, result.stdout + result.stderr
+    # Importing without running main() keeps the whole heap collectable.
+    assert result.returncode == 0, result.stderr
+    assert "collections [] enabled True frozen 0" in result.stdout, result.stdout + result.stderr
 
 
 def test_a_run_never_walks_the_startup_heap_again(tmp_path):

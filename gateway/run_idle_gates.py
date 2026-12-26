@@ -62,9 +62,11 @@ def profile_active_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
 
 
 def profile_has_active_loop(profile_home: Path) -> bool:
+    """An active /loop, or a parked /goal: the loop wakeup watcher fires both."""
+    from hermes_cli.goals.parked import store_has_parked_goal
     from hermes_cli.loops import store_has_active_loop
 
-    return _gate(profile_home, store_has_active_loop)
+    return _gate(profile_home, lambda db: store_has_active_loop(db) or store_has_parked_goal(db))
 
 
 def profile_has_pending_handoff(profile_home: Path) -> bool:

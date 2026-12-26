@@ -2807,6 +2807,8 @@ cli:
   goal:
     barrier_lifted: "▶ Barrière d'objectif levée — reprise."
     paused_interrupted: "⏸ Objectif en pause — le tour a été interrompu. Utilisez /goal resume pour continuer, ou /goal clear pour arrêter."
+    paused_turn_failed: "⏸ Objectif en pause — le tour a échoué après les nouvelles tentatives ({reason}). Corrigez la cause, puis utilisez /goal resume pour continuer, ou /goal clear pour arrêter."
+    parked_turn_failed: "⏳ Objectif en attente — le tour a échoué ({reason}), sans doute temporairement. Nouvel essai à {at} ({attempt}/{limit}). Envoyez un message pour réessayer maintenant, ou /goal pause pour arrêter."
   loop:
     wakeup_firing: "↻ Réveil /loop n°{tick} en cours…"
     paused_interrupted: "⏸ Boucle en pause — le tour de réveil a été interrompu. Utilisez /loop resume pour continuer, ou /loop stop pour y mettre fin."

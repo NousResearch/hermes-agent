@@ -123,10 +123,9 @@ async def test_cli_driven_loop_changes_repaint_the_other_viewers(owner):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('kind, call', [('goal', 'is_waiting'), ('loop', 'goal_blocks_tick')])
-async def test_a_read_that_clears_a_goal_barrier_repaints_the_other_viewers(owner, kind, call):
-    """``is_waiting`` / ``goal_blocks_tick`` drop a satisfied barrier (the goal resumes, the loop defers to
-    it): that write must reach the other viewers even though an unchanged poll stays quiet."""
+async def test_a_read_that_clears_a_goal_barrier_repaints_the_other_viewers(owner):
+    """``is_waiting`` drops a satisfied barrier (the goal resumes): that write must reach the other viewers even
+    though an unchanged poll stays quiet. The loop's own check defers to the goal and leaves the barrier to it."""
     import asyncio
     import sys
     child = await asyncio.create_subprocess_exec(sys.executable, '-c', 'import sys; sys.stdin.read()',
@@ -139,12 +138,13 @@ async def test_a_read_that_clears_a_goal_barrier_repaints_the_other_viewers(owne
         owner.authority.sessions[owner.ref.session_id].event_stream.observers.add(
             lambda frame: frame['params']['type'] == 'session.control.update'
             and updates.append(frame['params']['payload']))
-        await owner.call(kind, call)
+        await owner.call('goal', 'is_waiting')
         assert updates == []  # barrier still holds: nothing changed, nothing published
     finally:
         child.stdin.close()
         await asyncio.wait_for(child.wait(), 10)
-    await owner.call(kind, call)
+    assert (await owner.call('loop', 'goal_blocks_tick'))['value'] is True and updates == []
+    await owner.call('goal', 'is_waiting')
     assert len(updates) == 1 and 'wait_barrier' not in updates[0]['control']['goal']
     assert updates[0]['control']['loop']['deferred_by_goal'] is True
 

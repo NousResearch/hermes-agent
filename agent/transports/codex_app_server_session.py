@@ -778,11 +778,11 @@ class CodexAppServerSession:
                 description += f" — {params['reason']}"
             return params.get("command") or "", description
 
-        # An ``approvals.ask`` match is asked by the command gate even where a bypass auto-approves: it reaches a
-        # gateway or TUI user (who has no callback here), honours saved answers, and refuses when nobody can answer.
+        # An ``approvals.ask`` match is always asked by the command gate, never by a bypass or a subagent's automatic
+        # callback: it reaches a gateway or TUI user, honours saved answers, and refuses when nobody can answer.
         from approval.floors import _match_user_ask_rules
         command = params.get("command") or ""
-        if self._routing.auto_approve_exec and _match_user_ask_rules(command):
+        if _match_user_ask_rules(command):
             from approval.gate import check_dangerous_command
             try:
                 verdict = check_dangerous_command(command, "local", approval_callback=self._approval_callback)

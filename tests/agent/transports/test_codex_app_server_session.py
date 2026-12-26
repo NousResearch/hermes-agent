@@ -804,6 +804,16 @@ class TestServerRequestRouting:
         assert s._decide_exec_approval({"command": "ssh prod uptime"}) == "decline"
         assert s._decide_exec_approval({"command": "ls"}) == "accept"
 
+    @pytest.mark.parametrize("mode", ["manual", "smart"])
+    def test_ask_rule_is_not_answered_by_the_subagent_auto_approver(self, monkeypatch, mode):
+        """``delegation.subagent_auto_approve`` installs a callback that says yes to everything: it is no person."""
+        from agent.subagents.config import _subagent_auto_approve
+        from approval import context
+        monkeypatch.setattr(context, "_get_approval_config", lambda: {"mode": mode, "ask": ["ssh *"]})
+        s = make_session(FakeClient(), approval_callback=_subagent_auto_approve)
+        assert s._decide_exec_approval({"command": "ssh prod uptime"}) == "decline"
+        assert s._decide_exec_approval({"command": "ls"}) == "accept"
+
     @pytest.mark.parametrize("answer, decision", [("session", "accept"), ("deny", "decline")])
     def test_ask_rule_reaches_a_gateway_user_and_keeps_the_saved_answer(self, monkeypatch, answer, decision):
         """A gateway or TUI turn has a notifier, not a CLI callback: the match is asked there, not declined unseen."""

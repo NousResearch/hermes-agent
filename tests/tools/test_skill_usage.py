@@ -283,6 +283,27 @@ def test_malformed_usage_counters_recover_without_losing_patch_reuse(
     assert [event["reused"] for event in loaded] == [False, True]
     assert [event["reuse_after_patch"] for event in loaded] == [False, True]
 
+def test_registered_skill_view_counts_view_and_use_in_one_write(skills_home, monkeypatch):
+    from tools import skill_usage
+    from tools.skills_tool import _skill_view_with_bump
+
+    skill = skills_home / "skills" / "seen"
+    skill.mkdir(parents=True, exist_ok=True)
+    (skill / "SKILL.md").write_text("---\nname: seen\ndescription: d\n---\nbody\n", encoding="utf-8")
+    saves = []
+    real_save = skill_usage.save_usage
+    monkeypatch.setattr(skill_usage, "save_usage", lambda data: saves.append(1) or real_save(data))
+
+    assert json.loads(_skill_view_with_bump({"name": "seen"}))["success"] is True
+
+    record = skill_usage.load_usage()["seen"]
+    assert (record["view_count"], record["use_count"]) == (1, 1)
+    assert record["last_viewed_at"] and record["last_used_at"]
+    assert len(saves) == 1
+    if os.name == "posix":
+        assert skill_usage._usage_file().stat().st_mode & 0o077 == 0
+
+
 def test_bumps_do_not_corrupt_other_skills(skills_home):
     from tools.skill_usage import bump_view, bump_use, get_record
     bump_view("skill-a")

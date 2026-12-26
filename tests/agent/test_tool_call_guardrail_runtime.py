@@ -349,7 +349,7 @@ def test_plugin_pre_tool_block_wins_without_counting_as_toolguard_block():
 
 def _compressed_args(field: str) -> dict:
     """Generate a legacy compression marker for already-contaminated session coverage."""
-    from agent.compression_marker import _COMPRESSION_MARKER_TEMPLATE
+    from agent.compaction.compression_marker import _COMPRESSION_MARKER_TEMPLATE
 
     original = "z" * 2000
     marker = _COMPRESSION_MARKER_TEMPLATE.format(
@@ -380,7 +380,7 @@ def test_context_pruned_effectful_call_blocks_before_dispatch():
     assert payload["argument_paths"] == ["$.body"]
     assert "Recover the exact content from its durable source" in payload["message"]
     # Only the compressor's current marker is an artifact; a legacy "...[truncated]" tail is ordinary content.
-    from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+    from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
     from agent.tool_dispatch_helpers import _context_pruned_argument_paths
 
     assert _context_pruned_argument_paths("write_file", {"content": "x" * 201 + "...[truncated]"}) == []

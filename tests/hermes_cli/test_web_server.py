@@ -3030,7 +3030,7 @@ class TestDesktopHostRendezvousIsolation:
             dialed.append((request.full_url, request.get_header("X-hermes-session-token")))
             return _Reply(b'{"ok": true}')
 
-        monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+        monkeypatch.setattr(urllib.request.OpenerDirector, "open", lambda _o, request, timeout=None: _fake_urlopen(request))
         try:
             web_server._publish_host_rendezvous("127.0.0.1", 9231)
 

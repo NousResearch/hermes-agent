@@ -23,7 +23,7 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_parser = subparsers.add_parser(
         "skills", help="Search, install, configure, and manage skills",
         description="Search, install, inspect, audit, configure, and manage skills from the Hermes index, well-known agent skill endpoints, GitHub, and other registries. "
-            "Hermes does not search skills.sh or ClawHub; install from them by full identifier.",
+            "Hermes no longer sources skills from skills.sh or ClawHub.",
     )
     skills_subparsers = skills_parser.add_subparsers(dest="skills_action")
 

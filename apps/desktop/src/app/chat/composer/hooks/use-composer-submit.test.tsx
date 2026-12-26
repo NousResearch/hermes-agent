@@ -115,7 +115,7 @@ function renderSubmitHook({
   }
 
   const hook = renderHook(
-    () =>
+    (live: { busy?: boolean; busyInputMode?: SubmitHarnessOptions['busyInputMode']; disabled?: boolean }) =>
       useComposerSubmit({
         activeQueueSessionKey: sessionKey,
         activeQueueSessionKeyRef: { current: sessionKey },
@@ -141,9 +141,10 @@ function renderSubmitHook({
         queuedPrompts: [],
         sessionId: 'runtime-session',
         setComposerText: vi.fn(),
-        stashAt
+        stashAt,
+        ...live
       }),
-    { wrapper: Wrapper }
+    { initialProps: {}, wrapper: Wrapper }
   )
 
   return {
@@ -191,6 +192,64 @@ describe('useComposerSubmit external request routing', () => {
     }
   )
 
+  it.each(['interrupt', 'steer', 'queue'] as const)(
+    'holds Enter until the busy policy is read, then sends once as %s',
+    async mode => {
+      const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+      act(() => h.hook.result.current.submitDraft())
+      act(() => h.hook.result.current.submitDraft())
+      expect(h.onSteer).not.toHaveBeenCalled()
+      expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      expect(h.onSteer.mock.calls).toEqual(mode === 'queue' ? [] : [['after the drop', mode]])
+      expect(h.queueCurrentDraft).toHaveBeenCalledTimes(mode === 'queue' ? 1 : 0)
+      expect(h.onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  it('sends a held Enter once as a normal message when the turn ends first', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    await act(async () => h.hook.rerender({ busy: false }))
+    await act(async () => h.hook.rerender({ busy: false, busyInputMode: 'interrupt' }))
+    expect(h.onSubmit).toHaveBeenCalledExactlyOnceWith('after the drop', expect.anything())
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  it.each(['draft', 'chat', 'connection', 'open question', 'Stop'])('drops a held Enter on a change of: %s', async change => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+
+    if (change === 'draft') {
+      h.editor.textContent = 'after the drop, edited'
+    } else if (change === 'chat') {
+      h.draftScopeRef.current = 'another-chat'
+    } else if (change === 'open question') {
+      $clarifyRequests.set({ 'runtime-session': { requestId: 'q' } } as never)
+    } else if (change === 'Stop') {
+      h.hook.result.current.dropHeldEnter()
+    }
+
+    await act(async () => h.hook.rerender({ disabled: change === 'connection' }))
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.onSteer).not.toHaveBeenCalled()
+    expect(h.onSubmit).not.toHaveBeenCalled()
+    expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+    expect(h.clearDraft).not.toHaveBeenCalled()
+    $clarifyRequests.set({})
+  })
+
+  it('queues once when Queue is pressed while an Enter is held', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    act(() => h.hook.result.current.queueDraft())
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
   it('routes a refused native steer through canonical queue admission', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
     $queuedPromptsBySession.set({})
@@ -220,7 +279,7 @@ describe('useComposerSubmit external request routing', () => {
       expect(requestComposerSubmit('Start without connections.', { target: 'main' })).toBe(true)
     })
 
-    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.')
+    expect(onSteer).toHaveBeenCalledExactlyOnceWith('Start without connections.', 'interrupt')
     expect(onSubmit).not.toHaveBeenCalled()
     expect(clearDraft).not.toHaveBeenCalled()
     expect(getQueuedPrompts('stored-session').map(({ text, attachments }) => ({ text, attachments }))).toEqual(
@@ -306,6 +365,24 @@ describe('useComposerSubmit external request routing', () => {
         const [, options] = onSubmit.mock.calls[0] as unknown as [string, { submission_id: string }]
         expect(getQueuedPrompts('stored-session')[0]?.id).toBe(options.submission_id)
       }
+    }
+  )
+
+  // #176216: a message a plugin or button sends follows the same busy policy as a typed one.
+  it.each(['interrupt', 'steer', 'queue', null] as const)(
+    'applies busy_input_mode %s to an external request mid-turn',
+    async mode => {
+      const { onCancel, onSteer } = renderSubmitHook({ busy: true, busyInputMode: mode })
+
+      await act(async () => {
+        expect(requestComposerSubmit('ship it', { target: 'main' })).toBe(true)
+      })
+
+      const steered = mode === 'interrupt' || mode === 'steer'
+
+      expect(onSteer.mock.calls).toEqual(steered ? [['ship it', mode]] : [])
+      expect(getQueuedPrompts('stored-session').map(({ text }) => text)).toEqual(steered ? [] : ['ship it'])
+      expect(onCancel).not.toHaveBeenCalled()
     }
   )
 

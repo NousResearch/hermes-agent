@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent import compression_lock_attestation as attestation
+from agent.compaction import compression_lock_attestation as attestation
 from gateway import run_compression_hold as hold_mod
 from gateway.run_busy import GatewayBusySessionMixin
 from tests.module_clock import install_module_clock

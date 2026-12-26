@@ -959,6 +959,9 @@ def _rewind_active_session_history(
     session["history"] = installed
     session["history_version"] = int(session.get("history_version", 0)) + 1
     agent = session.get("agent")
+    if session_key:  # the removed turn may hold the result an "unchanged" stub points at
+        from agent.tool_guardrails import _reset_read_dedup_caches
+        _reset_read_dedup_caches(session_key, session_id=getattr(agent, "session_id", None) or session_key)
     if agent is not None:
         agent._session_messages = installed
         if hasattr(agent, "_last_flushed_db_idx"):

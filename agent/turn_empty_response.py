@@ -261,6 +261,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     # gateway keeps treating it as silence and the wire keeps alternating.
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    assistant_msg["display_kind"] = "hidden"
     append_message(messages, assistant_msg)
     return True
 

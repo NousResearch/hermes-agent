@@ -81,3 +81,7 @@ allowBuilds:
   # apps/desktop/scripts/dev-get-windows.mjs). Keyed by name: the denial holds for every version.
   get-windows: false
   lefthook@2.2.4: true
+
+# Remove when a stable noVNC includes novnc/noVNC#2053 (7834e667335fe33cc8f95f5694764514437aa69f).
+patchedDependencies:
+  '@novnc/novnc@1.7.0': apps/desktop/scripts/novnc-1.7.0.patch

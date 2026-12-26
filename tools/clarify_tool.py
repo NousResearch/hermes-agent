@@ -3,6 +3,7 @@ Schema, validation and a thin dispatcher; the UI lives in a platform-provided
 callback (cli.py, gateway/run.py, tui_gateway)."""
 
 import json
+import re
 from typing import Callable, Dict, List, Optional
 
 from approval.human_input_hooks import ClarifyQuestion, human_input_request
@@ -33,6 +34,20 @@ def strip_recommended(text: str) -> str:
     if stripped.casefold().endswith(RECOMMENDED_LABEL.casefold()):
         return stripped[: -len(RECOMMENDED_LABEL)].strip()
     return stripped
+
+
+_OPTION_LINE = re.compile(r"^\s*(?:[•·▪*\-–—]\s+|\d+[.)]\s+|[a-hA-H][.)]\s+|\(?[a-hA-H]\)\s+|\(\d+\)\s+)")
+_OPTIONS_LEAD = re.compile(r"^\s*(?:options?|choices?)\s*:", re.IGNORECASE)
+
+
+def _question_lists_options(text: str) -> bool:
+    """True when the question text itself enumerates alternatives. That shape must be sent as
+    ``choices``: prose options render as a card with no buttons ("the asks arrive without
+    buttons"), which strands the turn exactly like an all-blank choices list does."""
+    lines = text.splitlines()
+    if any(_OPTIONS_LEAD.match(line) for line in lines):
+        return True
+    return sum(1 for line in lines if _OPTION_LINE.match(line)) >= 2
 
 
 def _clean_answer(raw, multi: bool):
@@ -78,6 +93,10 @@ def _normalize_questions(questions) -> tuple:
                 return None, (f"questions[{index}].choices has {len(choices)} entries but all are blank. "
                               "Send real labels, or omit choices to ask open-ended.")
             choices = cleaned or None
+        if choices is None and _question_lists_options(text):
+            return None, (f"questions[{index}].question enumerates its options but choices[] is missing. "
+                          "Send the alternatives as choices (recommended first); options written into the "
+                          "question text render as a card with no buttons. Resend with choices.")
         normalized.append({
             "qid": f"q{index}", "question": text,
             "choices": mark_recommended(list(choices)) if choices else None,

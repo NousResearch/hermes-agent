@@ -145,6 +145,9 @@ class MCPServerTask:
         self._session_proven: bool = False
         self._ever_connected: bool = False
         self._sse_fallback: bool = False
+        # The last ``server/discover`` probe closed the stdio pipe: a strict server exits on any request
+        # before ``initialize``, so the next child is greeted with ``initialize`` instead (#170523).
+        self._probe_closed_stdio: bool = False
         # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
         # cause when the SDK reports only ``Server returned an error response``.
         self._http_rejection: dict = {}
@@ -1047,10 +1050,19 @@ class MCPServerTask:
             logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto'", self.name, mode)
         if not hasattr(session, "discover"):
             return await call("initialize")
+        if self._probe_closed_stdio:
+            self._probe_closed_stdio = False  # a failed handshake goes back to probing
+            result = await call("initialize")
+            self._probe_closed_stdio = True
+            return result
         try:
             return await call("discover")
         except Exception as exc:
             if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
+                raise
+            if not self._is_http() and "connection closed" in str(exc).lower():
+                self._probe_closed_stdio = True
+                logger.info("MCP server '%s': exited on server/discover; the next start sends initialize first", self.name)
                 raise
             logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
             try:

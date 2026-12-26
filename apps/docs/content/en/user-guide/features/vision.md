@@ -261,7 +261,7 @@ vision:
   embed_target_bytes: 262144   # per-embed byte budget; clamped 64 KiB..4 MiB (default 256 KB)
   max_calls_per_image: 3       # unset = 3 inside delegated subagents, unlimited for the main agent
   lossless_passthrough: false  # opt in to skip 1568 px downscale & JPEG re-encode for eligible PNGs
-  lossless_max_bytes: 4194304  # base64 data-URL length cap for lossless PNGs; clamped 64 KiB..4 MiB
+  lossless_max_bytes: 16777216 # raw PNG file byte cap (prepared.size_bytes); clamped 64 KiB..16 MiB (default 16 MiB)
 ```
 
 - **`embed_target_bytes`** — images above the budget (or wider than 1568 px) are downscaled to a JPEG that fits. 256 KB keeps ordinary screenshots cheap; dense phone screenshots of tables can come out unreadable at that size, so raise it (say `1048576`) when the model keeps calling figures "unreadable". Browser screenshots delivered natively use the same budget.

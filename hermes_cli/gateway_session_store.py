@@ -534,13 +534,13 @@ class SurfaceLabelReader:
     def _expand(self, requested):
         """``(live source labels, created_source labels)`` or None for a raw source filter.
 
-        Groups come from session_policy.SURFACES and STORED_AS_LOCAL: gui and desktop are one
+        Groups come from session_rules.surfaces: gui and desktop are one
         conversation (the in-process agent is desktop, the managed worker creates with gui), acp
         is stored local too, and tool/oneshot are not cli aliases. Live labels include the other
         name of a gui/desktop pair, so a row that has not been peer-refreshed (``source='gui'``)
         still matches ``--source desktop``.
         """
-        from gateway.session_policy import SURFACE_GROUPS
+        from session_rules.surfaces import SURFACE_GROUPS
         wanted: set[str] = {requested} if isinstance(requested, str) else set(requested or ())
         created: set[str] = set()
         live: set[str] = set(wanted)

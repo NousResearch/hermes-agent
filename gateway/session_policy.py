@@ -114,7 +114,8 @@ _TURN_PROFILE: ContextVar = ContextVar('follow_profile_read', default=None)  # (
 # pickers hide them (INTERNAL_LISTING_SOURCES).
 SURFACES = {'cli': 'cli', 'tui': 'tui', 'gui': 'desktop', 'acp': 'acp', 'tool': 'cli', 'oneshot': 'cli'}
 # Other names wire clients send on ``session.create`` for the ``gui`` surface: ``desktop`` is its platform
-# name (SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile clients send (#143653).
+# name (session_rules.surfaces.SURFACE_GROUPS) and ``webui`` the dashboard chat's label that shipped mobile
+# clients send (#143653).
 # Both are created as ``gui``, so they grant nothing ``gui`` does not; any other label is still refused.
 CREATE_SOURCE_ALIASES = {'desktop': 'gui', 'webui': 'gui'}
 # ``tool`` and ``oneshot`` stay stored under their own labels so pickers can hide them.
@@ -139,13 +140,6 @@ def created_surface(label):
     if label in _NOT_A_SURFACE:
         return None
     return SURFACES[label] if label in STORED_AS_LOCAL else label
-
-
-# Policy label and agent surface for one conversation, keyed by either name: ``--source gui``
-# and ``--source desktop`` are the same rows. ``tool`` and ``oneshot`` are not aliases of
-# ``cli`` here: they keep their own stored label.
-SURFACE_GROUPS = {name: group for group in (frozenset({label, SURFACES[label]}) for label in STORED_AS_LOCAL)
-                  for name in group}
 
 
 def _refuse(field, detail=None):

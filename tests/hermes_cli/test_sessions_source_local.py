@@ -1,5 +1,8 @@
-"""``hermes sessions list|browse|stats --source cli`` must see gateway rows stored as ``local``."""
+"""``hermes sessions ... --source cli`` must see gateway rows stored as ``local``."""
+import json
+import sys
 from argparse import Namespace
+from pathlib import Path
 
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage
@@ -69,6 +72,7 @@ def test_reader_on_a_read_only_store_from_before_the_column_and_the_runtime_tabl
         seed_session(writer, "legacy-stub", "cli")
         raw_holder(writer)._execute_write(downgrade)
     with open_persistence_reader(path) as store:
+        assert store.maintenance.count_open_prune_matches(None, "cli") == 2
         reader = SurfaceLabelReader(store)
         assert reader.session_count(source="cli") == 2
         assert [row["id"] for row in reader.search_sessions(source="cli", limit=1, skip_launch_stubs=True)] == [
@@ -77,3 +81,54 @@ def test_reader_on_a_read_only_store_from_before_the_column_and_the_runtime_tabl
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
         assert "created_source" not in columns and "session_admissions" not in tables
+
+
+def test_export_and_archive_by_source_cover_the_rows_the_list_shows(tmp_path, monkeypatch):
+    """A filtered export is a backup, so it may not silently skip the chats ``list --source cli`` shows."""
+    from hermes_cli import main
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    rows = {"plain-cli": ("cli", "cli"), "gateway-cli": ("local", "cli"), "gateway-tui": ("local", "tui")}
+    with open_persistence(profile_scope()) as db:
+        for session_id, (source, created) in rows.items():
+            seed_session(db, session_id, source)
+            seed_messages(db, session_id, {"role": "user", "content": "hi"})
+            db.sessions.end(session_id, "done")
+            raw_holder(db)._execute_write(lambda conn, args=(created, session_id): conn.execute(
+                "UPDATE sessions SET created_source=? WHERE id=?", args))
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["hermes", "sessions", *args])
+        return main.main()
+
+    backup = tmp_path / "backup.jsonl"
+    run("export", "--source", "cli", "--format", "jsonl", str(backup))
+    assert {json.loads(line)["id"] for line in backup.read_text(encoding="utf-8").splitlines()} == {
+        "plain-cli", "gateway-cli"}
+    run("archive", "--source", "cli", "--yes")
+    with open_persistence(profile_scope()) as db:
+        assert {sid for sid in rows if db.sessions.get(sid).archived} == {"plain-cli", "gateway-cli"}
+
+
+def test_console_export_by_source_covers_and_guards_gateway_rows(tmp_path, monkeypatch):
+    from hermes_cli.console_engine import HermesConsoleEngine
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope()) as db:
+        seed_session(db, "gateway-cli", "local")
+        seed_messages(db, "gateway-cli", {"role": "user", "content": "one"}, {"role": "user", "content": "two"})
+        raw_holder(db)._execute_write(
+            lambda conn: conn.execute("UPDATE sessions SET created_source='cli' WHERE id='gateway-cli'"))
+
+    backup = tmp_path / "backup.jsonl"
+    result = HermesConsoleEngine().execute(f"sessions export {backup} --source cli", confirmed=True)
+    assert result.status == "ok"
+    assert [json.loads(line)["id"] for line in backup.read_text(encoding="utf-8").splitlines()] == ["gateway-cli"]
+
+    # The per-session budget must judge the same rows the export writes.
+    monkeypatch.setattr("hermes_cli.session_export.resolved_max_export_messages", lambda: 1)
+    refused = HermesConsoleEngine().execute(f"sessions export {backup} --source cli", confirmed=True)
+    assert refused.status == "error" and "gateway-cli" in refused.output

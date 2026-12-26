@@ -36,10 +36,10 @@ from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRI
 from ..conversation._store.core import _delete_unreferenced_system_prompts
 from ..conversation._store.retirement import _local_conversations, retire_prunable
 from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_column_in_transaction
-from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql
+from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql, _source_match_clause
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
-from ._portability import SessionPortability
+from ._portability import SessionPortability, _source_selection
 from ._retirement import prune_retired_tombstones
 from ._settled_results import compact_settled_results, settled_results_due
 
@@ -215,6 +215,11 @@ def _cwd_prefix_filter(value: str) -> tuple[list[str], list]:
     return [clause], list(params)
 
 
+def _source_filter(value) -> tuple[list[str], list]:
+    clause, params = _source_match_clause(*value)
+    return [clause], params
+
+
 def _one(clause: str, conv=None):
     return lambda v: ([clause], [conv(v) if conv else v])
 
@@ -230,7 +235,7 @@ _PRUNE_FILTERS = (
     ("last_active_after", "notnone", _one(_LAST_ACTIVE_SQL + " >= ?")),
     ("started_before", "notnone", _one("s.started_at < ?")),
     ("started_after", "notnone", _one("s.started_at >= ?")),
-    ("source", "truthy", _one("s.source = ?")),
+    ("source", "truthy", _source_filter),
     ("title_like", "truthy", _one("LOWER(COALESCE(s.title, '')) LIKE ? ESCAPE '\\'", _like)),
     ("end_reason", "truthy", _one("s.end_reason = ?")),
     ("cwd_prefix", "truthy", _cwd_prefix_filter),
@@ -302,7 +307,7 @@ def _prune_filter_where(*, archived: Optional[bool] = None, include_pinned: bool
     return " AND ".join(clauses), params
 
 
-def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = False) -> tuple[str, list]:
+def _prune_where(store: SQLiteStore, older_than_days, source, filters, *, whole_lineages: bool = False) -> tuple[str, list]:
     """Translate the legacy age window into the shared activity filter, then build WHERE.
     ``whole_lineages`` (prune) keeps a compression ancestor while any continuation after it
     is unmatched."""
@@ -313,7 +318,7 @@ def _prune_where(older_than_days, source, filters, *, whole_lineages: bool = Fal
                 f"older_than_days must be >= 0, got {older_than_days!r}: a negative "
                 "retention builds a future cutoff that matches every ended session.")
         filters["last_active_before"] = time.time() - (older_than_days * 86400)
-    where, params = _prune_filter_where(source=source, **filters)
+    where, params = _prune_filter_where(source=_source_selection(store, source), **filters)
     if not whole_lineages:
         return where, params
     # A compressed-away segment ages with its conversation, not on its own: while any later
@@ -371,7 +376,7 @@ class SQLiteSessionMaintenance(SessionPortability):
             # Deletion is not reversible, so the ended-session guard is structural here: the
             # archive-only escape hatch must never reach the delete path.
             raise ValueError("prune_sessions() never deletes open sessions: include_open is archive-only")
-        where, where_params = _prune_where(older_than_days, source, filters, whole_lineages=True)
+        where, where_params = _prune_where(self._store, older_than_days, source, filters, whole_lineages=True)
         removed_ids: list[str] = []
         incomplete = False
         with _prune_progress(removed_ids):
@@ -589,7 +594,7 @@ class SQLiteSessionMaintenance(SessionPortability):
     def list_prune_candidates(self, older_than_days: Optional[float] = None, source: Optional[str] = None, *,
                               criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = False,
                               ) -> tuple[PruneCandidate, ...]:
-        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
+        where, params = _prune_where(self._store, older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
         with translated():
             rows = self._store.holder()._read_all(
                 f"""SELECT s.id, s.source, s.title, s.model, s.started_at,
@@ -607,7 +612,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         filters = asdict(criteria)
         if pinned_only:
             filters["include_pinned"] = True
-        where, params = _prune_where(older_than_days, source, filters)
+        where, params = _prune_where(self._store, older_than_days, source, filters)
         if pinned_only:
             where += " AND COALESCE(s.pinned, 0) = 1"
         with translated():
@@ -619,7 +624,7 @@ class SQLiteSessionMaintenance(SessionPortability):
         filters = asdict(criteria)
         if filters.get("include_open"):
             return 0
-        where, params = _prune_where(older_than_days, source, filters)
+        where, params = _prune_where(self._store, older_than_days, source, filters)
         ended_guard = "s.ended_at IS NOT NULL"
         if not where.startswith(ended_guard):
             raise RuntimeError("prune filter lost its ended-session safety guard")
@@ -631,7 +636,7 @@ class SQLiteSessionMaintenance(SessionPortability):
     def prune_reclaim_estimate(self, older_than_days: Optional[float], source: Optional[str] = None, *,
                                criteria: PruneCriteria = PruneCriteria(), whole_lineages: bool = True,
                                measure_total_bytes: bool = True) -> PruneReclaimEstimate:
-        where, params = _prune_where(older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
+        where, params = _prune_where(self._store, older_than_days, source, asdict(criteria), whole_lineages=whole_lineages)
         prunable_bytes, total_bytes = 0, None
         with translated():
             holder = self._store.holder()

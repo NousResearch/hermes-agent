@@ -187,7 +187,7 @@ ExportedMessage = TranscriptRow
 
 @dataclass(frozen=True, slots=True)
 class PruneCriteria:
-    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it)."""
+    """The prune filters, in evaluation order; ``source`` is the verbs' positional argument and selects as the listings do: a creating surface (``session_rules.surfaces.SURFACE_GROUPS``) also matches a ``local`` row with that ``created_source``. Times are epoch seconds; an empty text filter is unset. ``include_open`` lifts the ended-session guard (archive only; ``prune_sessions`` refuses it)."""
 
     last_active_before: Optional[float] = None
     last_active_after: Optional[float] = None
@@ -488,7 +488,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False, include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        """Every session (of ``source`` when given) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``; no usage flush."""
+        """Every session (of ``source`` when given, matched as by the prune filters) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``; no usage flush."""
         ...
 
     def assert_export_safe(self, session_id: SessionId, max_messages: int) -> int:

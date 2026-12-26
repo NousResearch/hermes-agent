@@ -1746,6 +1746,8 @@ Subcommands:
 | `setup` | Interactive provider selection and configuration. |
 | `status` | Show current memory provider config. |
 | `off` | Disable external provider (built-in only). |
+| `reset [--target all\|memory\|user] [--yes]` | Erase built-in MEMORY.md and/or USER.md. |
+| `share --to <profile> [--entry N] [--list] [--replace] [--yes]` | Copy the USER.md entries you pick into the named profiles. See [Sharing chosen facts with other agents](../user-guide/features/memory.md#sharing-chosen-facts-with-other-agents-hermes-memory-share). |
 
 :::info[Provider-specific subcommands]
 When an external memory provider is active, it may register its own top-level `hermes <provider>` command for provider-specific management (e.g. `hermes honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `hermes --help` to see what's currently wired in.

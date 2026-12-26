@@ -393,6 +393,12 @@ _FAILURE_CODE_COPY: dict[str, str] = {
     ),
 }
 
+_COMPRESSION_AUTH_FAILURE = (
+    "automatic compression failed on the compression provider ({detail}). Check the provider "
+    "credentials, quota, or auxiliary.compression settings in config.yaml, then run /compress, "
+    "or start fresh with /new."
+)
+
 # One-off outcome strings: deterministic loop exits that are NOT failure codes (the result
 # they ride carries a code from the table above, or none at all).
 _ONE_OFF_COPY: dict[str, str] = {
@@ -407,9 +413,11 @@ _ONE_OFF_COPY: dict[str, str] = {
         "fresh, or pick a model with a bigger context window."
     ),
     "compression_auth_failure": (
-        "This conversation exceeded {model}'s context window, and automatic compression failed on "
-        "the compression provider ({detail}). Check the provider credentials, quota, or "
-        "auxiliary.compression settings in config.yaml, then run /compress, or start fresh with /new."
+        "This conversation exceeded {model}'s context window, and " + _COMPRESSION_AUTH_FAILURE
+    ),
+    "payload_too_large_compression_auth_failure": (
+        "This conversation (including attachments) has grown too large to send to {model}, and "
+        + _COMPRESSION_AUTH_FAILURE
     ),
     # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
     # message in the transcript and does not auto-reset the session.

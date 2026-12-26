@@ -1,6 +1,7 @@
 """Media every request repeats is read, hashed and encoded once, and never sent stale."""
 import base64
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -9,8 +10,10 @@ from agent import audio_eviction_policy, image_replay, media_input, native_video
 from agent.audio_eviction_policy import retire_outbound_audio
 from agent.image_replay import replay_newest_clips, replay_recent_images
 from agent.media_input import MediaDigests, audio_payload_digest, frames_digest
+from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from session_rules.turns import _durable_content
 from tests.agent.test_image_replay import _PNG, _live_turn
+from tests.agent.test_session_reset_fix import _make_minimal_agent
 
 
 @pytest.fixture
@@ -159,3 +162,24 @@ def test_a_native_video_is_encoded_once(tmp_path, monkeypatch):
     first, second = (native_video.attach_native_videos(agent, messages, {}) for _ in range(2))
     assert first == second and first[0]["content"][1]["video_url"]["url"] == "data:video/mp4;base64," + real(b"A" * 40).decode()
     assert encoded == [b"A" * 40]
+
+
+@pytest.mark.parametrize("release", [lambda agent: agent.reset_session_state(), lambda agent: set_usage_anchor(agent, None)],
+                         ids=["session reset", "compaction"])
+def test_an_idle_agent_lets_go_of_the_old_transcripts_media(release, monkeypatch):
+    monkeypatch.setattr(media_input, "decide_media_input_mode", lambda *_a, **_k: "native")
+    monkeypatch.setattr(native_video, "route_takes_video", lambda *_: False)
+    image, clip = (base64.b64encode(os.urandom(3000)).decode() for _ in range(2))  # not constants: those are never freed
+    messages = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": image}}, _audio(clip)]}]
+    agent = _make_minimal_agent()
+    agent._persist_disabled = True
+    before = sys.getrefcount(image), sys.getrefcount(clip)
+    audio_eviction_policy.prepare_audio_for_route(agent, messages)
+    anchor = capture_usage_anchor(1000, 5, messages)
+    set_usage_anchor(agent, anchor, turn_base=True)
+    agent._current_response_anchor = anchor  # as ``record_response_usage`` leaves it
+    del anchor
+    held = sys.getrefcount(image), sys.getrefcount(clip)
+    assert held[0] > before[0] and held[1] > before[1] + 1  # the anchor's rows, and the clip's digest key too
+    release(agent)
+    assert (sys.getrefcount(image), sys.getrefcount(clip)) == before

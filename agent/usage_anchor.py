@@ -272,8 +272,11 @@ def persist_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, readin
 
 
 def set_usage_anchor(agent: Any, anchor: Optional[dict[str, Any]], *, turn_base: bool = False, reading: bool = True) -> None:
-    """Install ``anchor`` on the agent (``None`` clears) and mirror it to the session row."""
+    """Install ``anchor`` on the agent and mirror it to the session row. ``None`` clears it, together with
+    everything else that would keep a rewritten transcript's text and media in memory."""
     agent._usage_anchor = anchor
+    if anchor is None:
+        agent._current_response_anchor = agent._media_digests = None
     if turn_base or anchor is None:
         agent._turn_base_usage_anchor = anchor
     persist_usage_anchor(agent, anchor, reading=reading)

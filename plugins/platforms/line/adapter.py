@@ -45,7 +45,7 @@ from gateway.platforms.base import (
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
     cache_video_from_bytes_async,
 )
-from gateway.platforms.helpers import MessageDeduplicator, cancel_task
+from gateway.platforms.helpers import MD_LINK_LABEL, MessageDeduplicator, cancel_task, link_label_and_url
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -94,7 +94,7 @@ _FALLBACK_PNG_PREVIEW = bytes.fromhex(
 _MD_STRIP_RULES: tuple[tuple[re.Pattern, Any], ...] = (
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?(.*?)```", re.DOTALL), lambda m: m.group(1).rstrip("\n")),
     (re.compile(r"`([^`]+)`"), r"\1"),
-    (re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)"), lambda m: f"{m.group(1)} ({m.group(2)})"),
+    (re.compile(r"\[(" + MD_LINK_LABEL + r")\]\((https?://[^\s)]+)\)"), link_label_and_url),
     (re.compile(r"\*\*(.+?)\*\*"), r"\1"),
     (re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)"), r"\1"),
     (re.compile(r"^#{1,6}\s+", re.MULTILINE), ""),

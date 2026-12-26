@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.replay_cleanup import canonicalize_replay_history
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import close_stores_under, open_persistence, profile_scope, store_location

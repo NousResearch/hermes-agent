@@ -20,8 +20,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from agent import turn_compaction_guard as guard_mod
-from agent.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
+from agent.compaction import turn_compaction_guard as guard_mod
+from agent.compaction.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
 from agent.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Text, ToolCall
 
@@ -276,7 +276,7 @@ def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
     from agent.turn_tool_round import _maybe_prepare_tool_batch
 
     prepared: list[str] = []
-    monkeypatch.setattr("agent.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
+    monkeypatch.setattr("agent.compaction.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], _paused_guard())
     assert prepared == []
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], TurnCompactionGuard())

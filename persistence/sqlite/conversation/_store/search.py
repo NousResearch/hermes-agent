@@ -20,7 +20,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -250,9 +250,10 @@ def _search_filter_clauses(
 
 def _one_copy_terms(where: list[str], conn) -> list[str]:
     """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
-    if _displayed(where):
-        return [search_representative_sql(conn)]
-    return [search_representative_sql(conn, left_live=True)] if any(SUPERSEDED_ORIGINAL_SQL in term for term in where) else []
+    if not (shown := _displayed(where)) and not any(SUPERSEDED_ORIGINAL_SQL in term for term in where):
+        return []
+    # An undone message's archived copies are no hits either; without the uid index that check would rescan the session per match.
+    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if has_uid_index(conn) else [])]
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -342,7 +343,7 @@ _HOLDER_SCAN_INTERVAL_S = 2.0
 
 def get_anchored_view(
     holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, bookend: int = 3,
-    keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> dict[str, Any]:
+    keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"), *, exclude_rewound: bool = False) -> dict[str, Any]:
     """Anchored window (``get_messages_around``) plus session bookends, so one call yields the
     goal and the resolution of a long session. ``window`` is filtered to ``keep_roles``
     (None disables) EXCEPT the anchor; ``bookend_start`` / ``bookend_end`` are the
@@ -350,7 +351,7 @@ def get_anchored_view(
     window (empty when it overlaps the head/tail). Empty result when the anchor isn't
     in the session."""
     bookend = max(bookend, 0)
-    primitive = get_messages_around(holder, session_id, around_message_id, window=window)
+    primitive = get_messages_around(holder, session_id, around_message_id, window=window, exclude_rewound=exclude_rewound)
     window_rows = primitive["window"]
     if not window_rows:
         return {"window": [], "messages_before": 0, "messages_after": 0, "bookend_start": [], "bookend_end": []}
@@ -365,10 +366,12 @@ def get_anchored_view(
         role_clause = "" if keep_roles is None else f" AND role IN ({','.join('?' for _ in keep_roles)})"
         role_params = [] if keep_roles is None else list(keep_roles)
         with holder._read_ctx() as conn:
+            visible = f" AND {recall_visible_sql(conn)}" if exclude_rewound else ""
+
             def _bookend(op: str, boundary_id: int, order: str):
                 return conn.execute(
-                    f"SELECT * FROM messages "
-                    f"WHERE session_id = ? AND id {op} ?{role_clause} "
+                    f"SELECT m.* FROM messages m "
+                    f"WHERE session_id = ? AND id {op} ?{role_clause}{visible} "
                     f"AND length(content) > 0 "
                     f"ORDER BY id {order} LIMIT ?",
                     (session_id, boundary_id, *role_params, bookend),

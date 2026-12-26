@@ -195,3 +195,44 @@ def test_orphaned_preview_never_attaches_to_a_reused_call_id(monkeypatch):
     monkeypatch.setattr(progress, "_connector_lifecycle_is_stale", lambda *a: True)
     progress._on_tool_complete("reuse", "call_1", "todo", {}, "{}")
     assert session["tool_result_metadata"] == {}
+
+
+@pytest.mark.parametrize("before", [None, "alpha\nbeta\n"])
+def test_a_gateway_local_turn_stores_the_diff_its_live_row_shows(tmp_path, before):
+    """Desktop re-reads the chat when a turn ends: a diff only the live event carried makes the file vanish."""
+    from gateway import local_viewer_events
+    from gateway.config import Platform
+    from tests.gateway.test_local_viewer_events_turn import _turn
+    from tools.terminal_tool import clear_task_env_overrides, register_task_env_overrides
+
+    target = tmp_path / "notes.txt"
+    if before is not None:
+        target.write_text(before, encoding="utf-8")
+    published, session_id = [], f"gateway-write-{before is None}"
+    turn = _turn(Platform.LOCAL, published)
+    turn._ctx.session_id = session_id
+    agent = _make_agent()
+    agent.valid_tool_names = {"write_file"}
+    _attach_store(agent, tmp_path, session_id)
+    agent.tool_start_callback = turn.combined_tool_start_callback
+    agent.tool_complete_callback = turn.combined_tool_complete_callback
+    sinks = local_viewer_events.wire(turn, agent)
+    register_task_env_overrides(session_id, {"cwd": str(tmp_path), "env_type": "local"})
+    args = json.dumps({"path": str(target), "content": "alpha\ngamma\n"})
+    if before is not None:
+        from tools.builtin.files import tool as file_tools
+        file_tools.read_file_tool(str(target), task_id=session_id)
+    messages = [{"role": "user", "content": "Write it"}, {"role": "assistant", "content": "", "tool_calls": [
+        {"id": "w1", "type": "function", "function": {"name": "write_file", "arguments": args}}]}]
+    try:
+        agent._flush_messages_to_session_db(messages)
+        agent._execute_tool_calls_sequential(
+            SimpleNamespace(tool_calls=[_mock_tool_call("write_file", args, "w1")]), messages, session_id)
+    finally:
+        clear_task_env_overrides(session_id)
+        local_viewer_events.restore(agent, sinks)
+    live = next(payload["inline_diff"] for kind, payload in published if kind == "tool.complete")
+    with open_persistence_reader(tmp_path / "state.db") as cold:
+        row = next(row for row in storage_read.transcript_rows(cold, session_id) if row["role"] == "tool")
+    assert live and "+gamma" in live and ("-beta" in live) == (before is not None)
+    assert ((row.get("display_metadata") or {}).get("tool_result_metadata") or {}).get("inline_diff") == live

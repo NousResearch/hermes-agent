@@ -350,39 +350,39 @@ class TestRunnerBoundaryIntegration:
 
         runner = object.__new__(GatewayRunner)
         runner._is_user_authorized = lambda source: False
-        invoked = MagicMock()
+        invoked = AsyncMock()
         a = _adapter()
         a.set_platform_event_handler(runner._handle_gateway_platform_event)
 
         from hermes_cli import lifecycle
-        orig_invoke = lifecycle.invoke_hook
-        lifecycle.invoke_hook = invoked
+        orig_invoke = lifecycle.ainvoke_hook
+        lifecycle.ainvoke_hook = invoked
         try:
             asyncio.run(a._on_platform_message_edit(None, _message()))
         finally:
-            lifecycle.invoke_hook = orig_invoke
+            lifecycle.ainvoke_hook = orig_invoke
 
-        invoked.assert_not_called()
+        invoked.assert_not_awaited()
 
     def test_authorized_discord_event_reaches_hooks(self):
         from gateway.run import GatewayRunner
 
         runner = object.__new__(GatewayRunner)
         runner._is_user_authorized = lambda source: source.user_id == "777"
-        invoked = MagicMock()
+        invoked = AsyncMock()
         a = _adapter()
         a.set_platform_event_handler(runner._handle_gateway_platform_event)
 
         from hermes_cli import lifecycle
-        orig_invoke = lifecycle.invoke_hook
-        lifecycle.invoke_hook = invoked
+        orig_invoke = lifecycle.ainvoke_hook
+        lifecycle.ainvoke_hook = invoked
         try:
             asyncio.run(a._on_platform_message_edit(None, _message()))
         finally:
-            lifecycle.invoke_hook = orig_invoke
+            lifecycle.ainvoke_hook = orig_invoke
 
-        invoked.assert_called_once()
-        args, kwargs = invoked.call_args
+        invoked.assert_awaited_once()
+        args, kwargs = invoked.await_args
         assert args == ("gateway_platform_event",)
         assert kwargs["platform"] == "discord"
         assert kwargs["event_type"] == "message_edited"

@@ -515,6 +515,26 @@ describe('ComposerStatusStack session-control UI', () => {
     expect(screen.getByText('Legacy Goal Title')).toBeTruthy()
   })
 
+  it('re-reads a session whose controls failed to load once the gateway reopens', () => {
+    const errored = { capability: 'unknown', loading: false, pendingAction: null, snapshot: null } as const
+
+    $sessionControlBySession.set({ [SID]: { ...errored, error: 'gateway draining' } })
+    renderStack()
+    act(() => $gatewayState.set('closed'))
+    mockRefreshSessionControl.mockClear()
+
+    act(() => $gatewayState.set('open'))
+
+    expect(mockRefreshSessionControl).toHaveBeenCalledExactlyOnceWith(SID, { background: true })
+
+    $sessionControlBySession.set({ [SID]: { ...errored, error: null } })
+    act(() => $gatewayState.set('closed'))
+    mockRefreshSessionControl.mockClear()
+    act(() => $gatewayState.set('open'))
+
+    expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+  })
+
   // 2. supported structured goal replaces, not duplicates, legacy goal
   it('replaces legacy goal when structured session control is supported without duplication', () => {
     $goalsBySession.set({

@@ -29,6 +29,7 @@ import {
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
+import { $gatewayState } from '@/store/session'
 import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
@@ -196,6 +197,18 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       void refreshSessionControl(actionSessionId)
     }
   }, [actionSessionId])
+
+  // A first read refused while the gateway was restarting leaves "Session controls unavailable" up for
+  // good: the post-turn refresh only covers sessions already proven supported. Retry on the reopen.
+  useEffect(
+    () =>
+      $gatewayState.listen(state => {
+        if (state === 'open' && actionSessionId && $sessionControlBySession.get()[actionSessionId]?.error) {
+          void refreshSessionControl(actionSessionId, { background: true })
+        }
+      }),
+    [actionSessionId]
+  )
 
   // Drop localhost previews once no dev server is left running — that's what made
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.

@@ -106,7 +106,13 @@ async def forward(connection, params):
     authority._require_admission_open()
     if store.sessions.get(sid) is not None:
         receipt = store.bindings.receipt(sid)
-        if json.loads(receipt.policy['request_json']).get('a2a_identity') != identity:
+        try:
+            stored = json.loads(receipt.policy['request_json'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AuthorityRefusal('storage_unavailable') from exc
+        if not isinstance(stored, dict):
+            raise AuthorityRefusal('storage_unavailable')
+        if stored.get('a2a_identity') != identity:
             raise AuthorityRefusal('admission_conflict')
         ref = restore_local_session(authority, sid)
     else:

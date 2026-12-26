@@ -286,3 +286,43 @@ async def test_forward_to_owner_survives_stalled_loopback_gateway_without_ping_t
         loop.call_soon_threadsafe(stopped.set)
         await asyncio.to_thread(worker.join, 10)
         assert not worker.is_alive()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('request_json', ['{bad', '[]', 'null'])
+async def test_forward_refuses_a_session_whose_stored_request_json_is_corrupt(tmp_path, monkeypatch, request_json):
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    from gateway.session_authority import initialize_session_authority
+    from gateway import run
+    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
+    from tests.fixtures.storage_holder import raw_holder
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setattr(run, '_load_gateway_config', lambda: {'model': {'default': 'fixture'}, 'platform_toolsets': {'cli': []}})
+    monkeypatch.setattr(run, '_resolve_gateway_model', lambda config: 'fixture')
+    store = SessionStore(tmp_path / 'sessions', GatewayConfig())
+    runner = run.GatewayRunner.__new__(run.GatewayRunner)
+    runner.adapters = {}
+    runner.session_store = store
+    runner._session_db = store.persistence
+    runner._draining = False
+    authority = await initialize_session_authority(runner, profile_id='target', instance_id='test')
+    db = authority.persistence
+    authority._schedule = lambda ref: None
+    conn = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: None), {'user_id': 'producer'})
+    params = dict(agent='dev', tenant='team', peer='alice', context_id='ctx/a', input_id='first', text='hello')
+    first = await conn.dispatch({'id': 1, 'method': 'a2a.forward', 'params': params})
+    assert 'result' in first, first
+    sid = first['result']['session_id']
+
+    def corrupt(c):
+        receipt = json.loads(c.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + sid,)).fetchone()[0])
+        receipt['policy']['request_json'] = request_json
+        c.execute('UPDATE state_meta SET value=? WHERE key=?', (json.dumps(receipt), POLICY_PREFIX + sid))
+    raw_holder(db)._execute_write(corrupt)
+
+    again = await conn.dispatch({'id': 2, 'method': 'a2a.forward', 'params': dict(params, input_id='second')})
+    assert again['error']['message'] == 'storage_unavailable', again
+    await conn.close()
+    close_stores_under(db.scope.profile_dir)

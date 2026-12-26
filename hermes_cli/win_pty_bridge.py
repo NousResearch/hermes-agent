@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import os
 import select
 import sys
 from typing import Optional, Sequence
@@ -35,6 +37,34 @@ def _clamp(value: int, maximum: int) -> int:
     except (TypeError, ValueError, OverflowError):
         return _MIN_DIMENSION
     return max(_MIN_DIMENSION, min(n, maximum))
+
+
+@functools.lru_cache(maxsize=1)
+def _conpty_supported() -> bool:
+    """Whether this Windows has ConPTY: ``kernel32!CreatePseudoConsole`` shipped in Windows 10
+    1809 / Server 2019 (build 17763). Earlier hosts, Server 2016 (14393) among them, have none."""
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes
+        return hasattr(ctypes.WinDLL("kernel32"), "CreatePseudoConsole")
+    except OSError:  # pragma: no cover - defensive: kernel32 always loads on Windows
+        return False
+
+
+def _spawn_backend() -> Optional[int]:
+    """The pywinpty backend ``PtyProcess.spawn`` should use, or ``None`` for its own default.
+
+    pywinpty defaults to ConPTY and raises ``WinptyError`` out of ``spawn`` on a Windows without
+    it, so every host terminal closed with 1011 before its shell started; its bundled WinPTY
+    agent works there. ``PYWINPTY_BACKEND`` is pywinpty's own override, which it reads from the
+    environment when ``backend`` is None, so an explicit choice still wins over this fallback.
+    """
+    if os.environ.get("PYWINPTY_BACKEND") is not None or _conpty_supported():
+        return None
+    from winpty import Backend  # only reached with pywinpty importable (see _PTY_AVAILABLE)
+    _log.info("ConPTY is unavailable on this Windows: host terminals use the WinPTY backend")
+    return Backend.WinPTY
 
 
 class PtyUnavailableError(RuntimeError):
@@ -71,7 +101,9 @@ class WinPtyBridge:
             if env is None else dict(env))
         spawn_env["TERM"] = spawn_env.get("TERM") or "xterm-256color"
         # pywinpty mirrors ptyprocess: dimensions=(rows, cols).
-        return cls(PtyProcess.spawn(list(argv), cwd=cwd, env=spawn_env, dimensions=(rows, cols)))  # type: ignore[union-attr]
+        return cls(PtyProcess.spawn(  # type: ignore[union-attr]
+            list(argv), cwd=cwd, env=spawn_env, dimensions=(rows, cols), backend=_spawn_backend(),
+        ))
 
     @property
     def pid(self) -> int:

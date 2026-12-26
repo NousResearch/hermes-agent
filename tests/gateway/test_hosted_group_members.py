@@ -200,7 +200,7 @@ def test_a_bot_this_gateway_does_not_serve_is_refused_by_name(tmp_path, monkeypa
                 assert reply['error']['message'] == 'invalid_params', reply
                 assert reply['error']['data']['field'] == 'members', reply
                 assert f"profile '{refused}' is not local to this gateway" in reply['error']['data']['detail'], reply
-            seated = desktop('default', 'groups.create', room_id=f'seated-{driver}', name='Crew',
+            seated = desktop('default', 'groups.create', room_id=f'seated-{driver}', name=f'Crew {driver}',
                              members=_members('default', 'alpha'))
             assert 'result' in seated, seated
             assert runner.session_authority.hosted_room_service.stop(timeout=5)
@@ -218,7 +218,7 @@ def test_a_bot_this_gateway_does_not_serve_is_refused_by_name(tmp_path, monkeypa
         config = homes['default'] / 'config.yaml'
         alpha = runner.session_authorities.require(homes['alpha']).profile_id
         config.write_text(json.dumps({'hosted_rooms': {'profiles': {'alpha': alpha}}}))
-        entry = _desktop(runner, call, scope='profile')('default', 'groups.create', room_id='entry', name='Crew',
+        entry = _desktop(runner, call, scope='profile')('default', 'groups.create', room_id='entry', name='Crew entry',
                                                         members=_members('default', 'alpha'))
         assert 'result' in entry, entry
         config.write_text('{}')
@@ -260,7 +260,7 @@ def test_a_bad_hosted_rooms_entry_refuses_only_the_member_naming_it(tmp_path, mo
         config = homes['default'] / 'config.yaml'
 
         def create(request, room_id, *profiles):
-            return request('default', 'groups.create', room_id=room_id, name='Crew', members=_members(*profiles))
+            return request('default', 'groups.create', room_id=room_id, name=f'Crew {room_id}', members=_members(*profiles))
 
         def ignored():
             return [r.getMessage() for r in caplog.records if r.name == 'gateway.session_hosted_members']

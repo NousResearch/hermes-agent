@@ -1,6 +1,6 @@
 """The reference hand-off verbs of ``HostedRoomRepository``: the hand-off record in the shared file's ``hosted_room_gateway_handoffs`` (``room_id`` to its row) and the copy and claim of fenced rooms into the bound profile's tables.
 
-A copy takes every room-keyed table except the driver leases; the tables keyed by something else (revocations, attachment blobs, the policy capacity) are never copied. A table whose value per room is one row conflicts when the profile already holds that room's row; a table of rows per room conflicts on a shared inner key. A conflict raises the store's ``PermanentStoreError`` and leaves the profile as it was.
+A copy takes every room-keyed table except the driver leases; the tables keyed by something else (revocations, attachment blobs, the policy capacity) are never copied. A table whose value per room is one row conflicts when the profile already holds that room's row; a table of rows per room conflicts on a shared inner key; copying a live room whose name a live profile room holds conflicts on the one-live-name rule. A conflict raises the store's ``PermanentStoreError`` and leaves the profile as it was.
 """
 
 from __future__ import annotations
@@ -44,6 +44,12 @@ def _copy_room(source: HostedTables, target: HostedTables, room_id: str) -> None
         if name in _ONE_ROW:
             if room_id in held:
                 raise PermanentStoreError(f"UNIQUE constraint failed: {name}.room_id")
+            if name == "hosted_rooms" and rows["disbanded_at"] is None and any(
+                    row["disbanded_at"] is None and row["name"] == rows["name"] for row in held.values()):
+                # One live room per name per placement holds across the copy too: the copy that would
+                # walk a live room onto a held name conflicts as the SQLite backend's
+                # idx_hosted_rooms_live_name refuses it, with the same store error.
+                raise PermanentStoreError("UNIQUE constraint failed: hosted_rooms.name")
             held[room_id] = copy.deepcopy(rows)
             continue
         mine = held.setdefault(room_id, {})

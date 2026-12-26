@@ -35,7 +35,7 @@ def write(store, fn):
 
 
 def create(store, room="room"):
-    store.hosted_rooms.create_room(placement="profile", room_id=room, name="Evidence",
+    store.hosted_rooms.create_room(placement="profile", room_id=room, name=f"Evidence {room}",
                                    members=[{"profile": "ops", "handle": "ops"}], authority_gateway_id="owner-a", now=10)
 
 

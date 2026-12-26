@@ -168,7 +168,7 @@ def test_rejected_create_never_leaves_owner_only_reservation(tmp_path, monkeypat
 
         async def create(connection, room_id, **params):
             reply = await connection.dispatch({'id': 1, 'method': 'groups.create',
-                                               'params': {'room_id': room_id, 'name': 'Room',
+                                               'params': {'room_id': room_id, 'name': f'Room {room_id}',
                                                           'members': members, **params}})
             return reply.get('error', {}).get('message') or 'ok'
 

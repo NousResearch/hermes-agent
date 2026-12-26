@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from pathlib import Path
@@ -20,6 +21,10 @@ __all__ = [
     "_initialize_schema",
     "_schema_is_current",
 ]
+
+# The rooms-step warning logs under main's state-backend name, as every backend logger must (see
+# tests/persistence_sqlite/test_logger_names.py), so it surfaces in the same log views as the rest of the store.
+logger = logging.getLogger("hermes_state")
 
 # The remote-run receipt key in primary-key order, and the table body its DDL and its migration share.
 _REMOTE_RUN_IDENTITY_COLUMNS = (
@@ -214,6 +219,24 @@ def _migrate_legacy_columns(conn: sqlite3.Connection) -> None:
 
 
 _KIND_INDEX = "idx_hosted_room_events_kind"
+# One live room per name. Disbanded rows keep their names as history; a name frees only when its room dies.
+_LIVE_NAME_INDEX = "idx_hosted_rooms_live_name"
+_LIVE_NAME_INDEX_DDL = (
+    f"CREATE UNIQUE INDEX IF NOT EXISTS {_LIVE_NAME_INDEX} ON hosted_rooms(name) WHERE disbanded_at IS NULL")
+# Stores whose duplicate live names defer the index, warned once per process -- the same shape the
+# legacy import keeps its gave-up sources in.
+_deferral_warned: set[str] = set()
+
+
+def _live_name_index_exists(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_LIVE_NAME_INDEX,)).fetchone() is not None
+
+
+def _duplicate_live_names_exist(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM hosted_rooms WHERE disbanded_at IS NULL GROUP BY name HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone() is not None
 
 
 # Creates the tables, upgrades older layouts in place, and refuses to finish unless the result is current.
@@ -229,11 +252,20 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_hosted_room_events_cursor ON hosted_room_events(room_id, seq)")
     # Latest-event-of-a-kind reads (room purpose/notes) seek here instead of walking the room's history.
     conn.execute(f"CREATE INDEX IF NOT EXISTS {_KIND_INDEX} ON hosted_room_events(room_id, kind, seq)")
+    # Name-collision backstop: consumers that resolve a room by its human name must never find two live rows to
+    # choose between. A store that already holds duplicate live names cannot support the index; bricking it would
+    # read to its owner as total data loss. It keeps serving as it does today, the refusal at the verb keeps the
+    # drift from growing, and the currency check re-admits the store once the operator has cleared the
+    # duplicates -- clearing them is the operator's, never the schema's, decision.
+    if not _duplicate_live_names_exist(conn):
+        conn.execute(_LIVE_NAME_INDEX_DDL)
     if not _schema_is_current(conn):
         raise HostedRoomError("hosted room schema migration did not complete")
 
 
-# Every table has its columns, the remote-run key is complete and the event cursor and kind indexes exist.
+# Every table has its columns, the remote-run key is complete, the event cursor and kind indexes exist, and the
+# live-name index exists too -- or the store's own duplicate live names still defer it, which is current because
+# no schema migration may brick a store that predates the guard.
 def _schema_is_current(conn: sqlite3.Connection) -> bool:
     # Read every table first (fixed PRAGMA order), then compare.
     actual = [table_columns(conn, table) for table, _ in _REQUIRED_COLUMNS]
@@ -243,14 +275,24 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
         for (table, required), columns in zip(_REQUIRED_COLUMNS, actual, strict=True)) and conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_hosted_room_events_cursor'"
     ).fetchone() is not None and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_KIND_INDEX,)).fetchone() is not None
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_KIND_INDEX,)).fetchone() is not None and (
+        _live_name_index_exists(conn) or _duplicate_live_names_exist(conn))
 
 
 def _store_ready(conn: sqlite3.Connection, db_path: Path) -> bool:
-    """The store can serve rooms once its schema is current and the pre-isolation import has run."""
+    """The store can serve rooms once its schema is current and the pre-isolation import has run. A store whose
+    duplicate live names defer the live-name index says so once per process and keeps serving until they clear."""
     from ._hosted_rooms_legacy_import import settled
 
-    return _schema_is_current(conn) and settled(conn, db_path)
+    if not (_schema_is_current(conn) and settled(conn, db_path)):
+        return False
+    if not _live_name_index_exists(conn) and str(db_path) not in _deferral_warned:
+        _deferral_warned.add(str(db_path))
+        logger.warning(
+            "%s holds several live rooms under one name: the one-live-room-per-name index %s stays deferred "
+            "until the duplicate rooms are disbanded, and builds itself on the next room verb after that. New "
+            "same-name rooms are refused in the meantime.", db_path, _LIVE_NAME_INDEX)
+    return True
 
 
 def _initialize_store(conn: sqlite3.Connection, db_path: Path) -> None:

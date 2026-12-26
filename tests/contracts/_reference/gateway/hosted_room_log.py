@@ -21,6 +21,7 @@ from persistence.gateway.hosted_rooms import (
     RoomHeldGrantsPendingError,
     RoomMembershipBusyError,
     RoomMembershipConflictError,
+    RoomNameTakenError,
     RoomNotFoundError,
 )
 from session_rules.hosted_rooms import (
@@ -131,6 +132,9 @@ class HostedRoomLogMixin:
                 if existing["kind"] != "room.renamed" or existing["payload_json"] != payload_json:
                     raise EventConflictError("event_id already exists with different immutable content")
                 return {**room_from_row(room, idempotent=True), "event": event_from_row(existing, idempotent=True)}
+            if any(other != room_id and row["disbanded_at"] is None and row["name"] == name
+                   for other, row in tables["hosted_rooms"].items()):
+                raise RoomNameTakenError("a live room with this name already exists")
             seq = int(room["next_seq"])
             event_bytes = prepare_event(tables, room, event_id, "room.renamed", actor_json, payload_json)
             room.update(name=name, next_seq=seq + 1, event_bytes=int(room["event_bytes"]) + event_bytes, revision=int(room["revision"]) + 1, updated_at=timestamp)

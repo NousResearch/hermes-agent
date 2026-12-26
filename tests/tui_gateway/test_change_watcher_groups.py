@@ -42,9 +42,9 @@ def _profile_store(home):
     return RoomStore(store, "profile", store_location(store.scope))
 
 
-def _room(store, room_id, placement="profile"):
-    rooms.create_room(store, placement=placement, room_id=room_id, name="Room", members=_MEMBERS,
-                      authority_gateway_id="gateway-a", now=10)
+def _room(store, room_id, placement="profile", name=None):
+    rooms.create_room(store, placement=placement, room_id=room_id, name=name or f"Room {room_id}",
+                      members=_MEMBERS, authority_gateway_id="gateway-a", now=10)
 
 
 def _room_service(store):

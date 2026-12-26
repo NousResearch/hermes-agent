@@ -81,11 +81,11 @@ def _read_legacy_state(path: str) -> tuple[str, int]:
     return state["authority_gateway_id"], state["latest_seq"]
 
 
-def _create(handle, room_id="room-1", placement="profile"):
+def _create(handle, room_id="room-1", placement="profile", name="Release room"):
     return rooms.create_room(
         handle, placement=placement,
         room_id=room_id,
-        name="Release room",
+        name=name,
         members=[{"profile": "ops", "handle": "ops"}],
         authority_gateway_id="gateway-a",
         now=10,
@@ -146,7 +146,7 @@ def _assert_retired_identity_stays_reserved(handle, db, room_id, *, fresh_id):
         "history_expired": True,
     }
 
-    assert _create(handle, fresh_id)["room_id"] == fresh_id
+    assert _create(handle, fresh_id, name=f"Fresh {fresh_id}")["room_id"] == fresh_id
 
 
 def test_create_room_is_idempotent_but_conflicts_fail_closed(tmp_path, handle):
@@ -170,7 +170,7 @@ def test_create_room_is_idempotent_but_conflicts_fail_closed(tmp_path, handle):
 def test_concurrent_first_database_open_keeps_every_room(tmp_path, handle):
 
     with ThreadPoolExecutor(max_workers=8) as pool:
-        created = list(pool.map(lambda index: _create(handle, f"room-{index}"), range(16)))
+        created = list(pool.map(lambda index: _create(handle, f"room-{index}", name=f"Room {index}"), range(16)))
 
     assert {room["room_id"] for room in created} == {
         f"room-{index}" for index in range(16)

@@ -19,7 +19,7 @@ from persistence.gateway.hosted_rooms import (
     AuthorityConflictError, AuthoritySupersededError, EventConflictError, EventCursorConflictError, GroupChatRoom,
     GroupChatRooms, HostedMemberGuard,
     HostedOwnerClaim, HostedPlacement, HostedRoomError, HostedRoomRefusal, RoomConflictError, RoomHeldGrantsPendingError,
-    RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNotFoundError, RoomProbeUnavailableError,
+    RoomHistoryExpiredError, RoomMembershipBusyError, RoomMembershipConflictError, RoomNameTakenError, RoomNotFoundError, RoomProbeUnavailableError,
 )
 from session_rules.hosted_rooms import (
     CONTEXT_EVENT_KIND, CONTROL_EVENT_BYTE_RESERVE, CONTROL_EVENT_COUNT_RESERVE, DISBANDED_ROOM_RETENTION_SECONDS,
@@ -538,7 +538,14 @@ def _claim(conn: sqlite3.Connection, room_id: str, local_id: str, handoff_id: st
 
 def _import_fenced_rooms(conn: sqlite3.Connection, source: Path, *, epoch: int | None, room_ids: Collection[str],
                          owner: str, local_gateway_id: str, handoff_gateway_id: str, now: float) -> int:
-    """Copy the fenced rooms this store has never known from ``source``, then claim them; returns rooms copied."""
+    """Copy the fenced rooms this store has never known from ``source``, then claim them; returns rooms copied.
+
+    The live-name guard is the row check after the copy, not the ``idx_hosted_rooms_live_name`` index:
+    the check stands on a store whose index is deferred, exactly as it does on an indexed store (the
+    index refuses the same insert there first, with the same store error). A copied live room whose
+    name a live room of this store holds -- or a copied pair sharing one name -- refuses the whole
+    write, and the transaction leaves the profile as it was.
+    """
     if epoch is not None:
         _epoch(conn, epoch)
     # Every id this store has ever known: a disbanded room's row is pruned later, its id stays.
@@ -546,6 +553,16 @@ def _import_fenced_rooms(conn: sqlite3.Connection, source: Path, *, epoch: int |
         "SELECT room_id FROM hosted_rooms UNION SELECT room_id FROM hosted_room_retired_ids")}
     missing = frozenset(set(room_ids) - known)
     copied = _copy_rows(conn, source, only=missing) if missing else 0
+    if copied and conn.execute(
+            # The create/rename check scoped to the copied rows: a copied live row sharing its name with any
+            # other live row (a held name, or another row of this same copy) is what the index would refuse.
+            f"""SELECT 1 FROM hosted_rooms copied
+                WHERE copied.disbanded_at IS NULL AND copied.room_id IN ({', '.join('?' * len(missing))})
+                  AND EXISTS (SELECT 1 FROM hosted_rooms held
+                              WHERE held.disbanded_at IS NULL AND held.name = copied.name
+                                AND held.room_id <> copied.room_id)
+                LIMIT 1""", sorted(missing)).fetchone() is not None:
+        raise PermanentStoreError("UNIQUE constraint failed: hosted_rooms.name")
     for room_id in sorted(missing):
         _claim(conn, room_id, local_gateway_id, handoff_gateway_id, owner, now)
     return copied
@@ -641,7 +658,9 @@ class SQLiteHostedRoomRepository:
 
     # ── writes on the placement's file ──────────────────────────────────────
 
-    # Creates a room or replays an identical one, adopting a room whose authority is ``legacy``; with ``owner``,
+    # Creates a room or replays an identical one, adopting a room whose authority is ``legacy``; a new room whose
+    # name another live room holds refuses ``RoomNameTakenError`` (the ``idx_hosted_rooms_live_name`` partial unique
+    # index backstops writes that skip the verb, once the store's history admits it); with ``owner``,
     # the owner claim commits in the same transaction.
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
         room_id = _room_id(room_id)
@@ -676,6 +695,8 @@ class SQLiteHostedRoomRepository:
             active = conn.execute("SELECT COUNT(*) FROM hosted_rooms WHERE disbanded_at IS NULL").fetchone()[0]
             if int(active) >= MAX_ACTIVE_ROOMS:
                 raise HostedRoomError("This host has too many active Group Chats. Delete one and try again.")
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL", (name,)).fetchone() is not None:
+                raise RoomNameTakenError("a live room with this name already exists")
             conn.execute(
                 f"""INSERT INTO hosted_rooms ({_ROOM_COLUMNS_WITH_BYTES})
                     VALUES (?, ?, ?, ?, 1, 1, 0, 1, ?, ?, NULL)""",
@@ -689,6 +710,8 @@ class SQLiteHostedRoomRepository:
             return self._files._hosted_write(placement, write, immediate=True)
 
     # Renames the room and logs ``room.renamed``; the same event id with the same name replays.
+    # A name another live room holds refuses ``RoomNameTakenError``, the same refusal as ``create_room``;
+    # the check reads the rows, not the index, so a store whose index is deferred refuses too.
     def rename_room(self, *, placement: HostedPlacement, room_id: str, event_id: str, name: str, now: float | None = None) -> Mapping[str, JsonValue]:
         now = _now(now)
         actor_json = _system_actor_json("room-control")
@@ -703,6 +726,9 @@ class SQLiteHostedRoomRepository:
                 if existing["kind"] != "room.renamed" or existing["payload_json"] != payload_json:
                     raise EventConflictError("event_id already exists with different immutable content")
                 return {**_room_from_row(room, idempotent=True), "event": _event_from_row(existing, idempotent=True)}
+            if conn.execute("SELECT 1 FROM hosted_rooms WHERE name=? AND disbanded_at IS NULL AND room_id<>?",
+                            (name, room_id)).fetchone() is not None:
+                raise RoomNameTakenError("a live room with this name already exists")
             seq = int(room["next_seq"])
             event_bytes = _prepare_event(conn, room, event_id, "room.renamed", actor_json, payload_json)
             # Rename updates the room row before inserting its event (order is load-bearing).

@@ -49,6 +49,10 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
             assert retry['room_id'] == room['room_id'] and retry['idempotent']
             renamed = await rpc(ws, 'groups.rename', room_id='room-fixture', event_id='rename-fixture', name='Renamed')
             assert renamed['result']['room']['name'] == 'Renamed', renamed
+            # A second live room may not take the name, and the client is told that is why.
+            taken = await rpc(ws, 'groups.create', room_id='room-twin', name='Renamed', members=members)
+            assert taken['error']['data']['reason'] == 'room_name_taken', taken
+            assert taken['error']['message'] == 'a live room with this name already exists', taken
             listed = await rpc(ws, 'groups.list')
             assert [r['name'] for r in listed['result']['rooms']] == ['Renamed'], listed
             state = await rpc(ws, 'groups.state', room_id='room-fixture')

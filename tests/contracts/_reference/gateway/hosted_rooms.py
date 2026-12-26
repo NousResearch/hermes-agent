@@ -23,6 +23,7 @@ from persistence.gateway.hosted_rooms import (
     HostedRoomError,
     HostedRoomRefusal,
     RoomConflictError,
+    RoomNameTakenError,
 )
 from session_rules.legacy_local import same_owner
 
@@ -131,7 +132,7 @@ def _existing_room(tables: HostedTables, existing: dict[str, Any], *, name: str,
 
 
 def _create(tables: HostedTables, *, room_id: str, name: str, members: list[dict[str, Any]], members_json: str, gateway_id: str, now: float) -> dict[str, Any]:
-    """Create the room after the owner claim: a retired id refuses, an existing room goes through :func:`_existing_room`, the active-room cap applies to a new one."""
+    """Create the room after the owner claim: a retired id refuses, an existing room goes through :func:`_existing_room`, the active-room cap applies to a new one, and a name another live room holds refuses."""
     if room_id in tables["hosted_room_retired_ids"]:
         raise RoomConflictError("room_id belongs to a disbanded room")
     existing = tables["hosted_rooms"].get(room_id)
@@ -139,6 +140,8 @@ def _create(tables: HostedTables, *, room_id: str, name: str, members: list[dict
         return _existing_room(tables, existing, name=name, members=members, members_json=members_json, gateway_id=gateway_id, now=now)
     if sum(row["disbanded_at"] is None for row in tables["hosted_rooms"].values()) >= rules.MAX_ACTIVE_ROOMS:
         raise HostedRoomError("This host has too many active Group Chats. Delete one and try again.")
+    if any(row["disbanded_at"] is None and row["name"] == name for row in tables["hosted_rooms"].values()):
+        raise RoomNameTakenError("a live room with this name already exists")
     row = tables["hosted_rooms"][room_id] = {
         "room_id": room_id, "name": name, "members_json": members_json, "authority_gateway_id": gateway_id,
         "authority_epoch": 1, "next_seq": 1, "event_bytes": 0, "revision": 1, "created_at": now, "updated_at": now,

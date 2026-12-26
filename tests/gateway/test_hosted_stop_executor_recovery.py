@@ -48,7 +48,7 @@ def _seed_old_stopping_cross_profile_task(mux, room_id='room'):
     source = runner.session_authorities.require(homes['alpha'])
     service = source.hosted_room_service
     with owner_scope(source):
-        service.insert_room(room_id=room_id, name='Room', owner='alice',
+        service.insert_room(room_id=room_id, name=f'Room {room_id}', owner='alice',
             members=[{'member_id': 'host', 'profile': 'alpha', 'handle': 'host'},
                      {'member_id': 'helper', 'profile': 'beta', 'handle': 'helper'}])
         service.send(room_id=room_id, event_id='initial-input',

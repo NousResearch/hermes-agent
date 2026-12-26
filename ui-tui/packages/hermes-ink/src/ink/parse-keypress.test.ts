@@ -297,6 +297,17 @@ describe('flush-boundary SGR mouse reassembly', () => {
   })
 })
 
+describe('color-scheme notice parsing (DEC 2031)', () => {
+  it.each([
+    ['\x1b[?997;1n', true],
+    ['\x1b[?997;2n', false]
+  ])('parses %j as a terminal response, never as typed input', (sequence, dark) => {
+    const [[key]] = parseMultipleKeypresses(INITIAL_STATE, sequence)
+
+    expect(key).toMatchObject({ kind: 'response', response: { type: 'colorScheme', dark } })
+  })
+})
+
 describe('cursor position report parsing', () => {
   it('parses DECXCPR cursor position report (CSI ? row;col R)', () => {
     const [[key]] = parseMultipleKeypresses(INITIAL_STATE, '\x1b[?22;1R')

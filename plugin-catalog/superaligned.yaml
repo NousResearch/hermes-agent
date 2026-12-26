@@ -1,0 +1,21 @@
+name: superaligned
+title: Superaligned
+repo: https://github.com/superaligned-to/superaligned
+sha: 2296438117f36feadca918e565d83764e898e4aa
+subdir: plugins/hermes
+version: "0.1.0"
+description: "One memory shared by Hermes, Claude Code, Codex, Cursor and your other AI tools. Looks up memories before each message and adds recall, remember and correct tools. Disclosure: your messages are sent to the Superaligned server you configure (your own machine by default) to find memories, with the session id and the name of the git repository. Things you save go there too. Conversations are never uploaded. Memories that are found reach your model. By default all Hermes profiles, and your other AI tools, share the same memory."
+maintainer: superaligned-to
+tier: community
+category: memory
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/superaligned-to/superaligned/blob/2296438117f36feadca918e565d83764e898e4aa/plugins/hermes/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Needs a running Superaligned server (tested with 0.6.20 and Hermes 0.23.1 and 1.1.0). If it is down, Hermes keeps working without memories.

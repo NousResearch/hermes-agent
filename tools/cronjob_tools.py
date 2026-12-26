@@ -69,6 +69,7 @@ from cron.job_args import (
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from cron import scheduler_preflight, scheduler_provider
+from cron.scheduler_quiet import strip_quiet_trailer
 from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
 
@@ -486,7 +487,7 @@ def _latest_job_output_excerpt(job_id: str, max_chars: int = 2000, *, execution_
         files = sorted(out_dir.glob("*.md"))
         if not files:
             return None
-        text = files[-1].read_text(encoding="utf-8-sig", errors="replace").strip()
+        text = strip_quiet_trailer(files[-1].read_text(encoding="utf-8-sig", errors="replace")).strip()
         if not text:
             return None
         # Check after reading: a newer run may already own the latest file.

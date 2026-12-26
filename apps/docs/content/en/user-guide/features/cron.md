@@ -607,6 +607,32 @@ Inspect recent attempts with `hermes cron runs [job-id] --limit 20` (alias:
 (`delivery=delivered`, `NOT delivered`, `nothing sent`, …). Terminal history is bounded; active attempts are never pruned. The
 ledger is included in quick backups.
 
+A successful run that stayed quiet gets a `quiet:` line saying why (nothing is
+sent anywhere):
+
+```text
+90c59a48…  completed  delivery=nothing sent  job=3793894af8d4  …
+    quiet: monitor source unchanged since the last check
+8ee3f515…  completed  delivery=nothing sent  job=e2496f2ec644  …
+    quiet: agent replied [SILENT]: The status is green and nothing changed.
+```
+
+The reasons are `monitor source unchanged since the last check`, `script gate
+returned wakeAgent=false`, `script printed nothing`, and `agent replied
+[SILENT]`. The run that decides to stay quiet records which one it was, with its
+own run id, at the end of its saved output file in `~/.hermes/cron/output/`;
+`hermes cron runs` reads it from there, so a reason always belongs to the run it
+is shown under. When the agent writes a short note beside the marker (`[SILENT]`
+on its own first or last line, or `[SILENT] No new releases`), the note is
+shown too, with terminal control codes removed, recognized secrets redacted and at most
+200 characters. Only completed runs that sent nothing get a `quiet:` line;
+failed runs show their error instead. Runs from before this feature, runs whose
+output file was already pruned (`cron.output_retention`), and any run that
+cannot be matched to exactly one output file show no `quiet:` line. Output
+files are named by the second they were saved, so when two runs of one job save
+in the same second the later file replaces the earlier one: the later run keeps
+its reason and the earlier run shows none.
+
 Scheduled attempts also record their exact scheduled instant, separately from
 the time they were claimed. If an old `jobs.json` snapshot re-arms an occurrence
 that the retained ledger records as completed, Hermes skips that replay and
@@ -1133,6 +1159,8 @@ Otherwise, report the issue.
 A whole reply that is a damaged marker also stays silent: one dropped, extra, swapped or wrong letter (`[SLENT]`, `[SLIENT]`), a missing closing bracket, padding or invisible characters inside the brackets, code formatting (`` `[SILENT]` ``), or a reply cut off mid-marker (`[`, `[SIL`). A reply with any other words in it (`[SLENT] extra words`) or a different bracketed word (`[URGENT]`, `[SILVER]`) is delivered.
 
 Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. For quiet monitoring jobs, prompt the agent to reply with only `[SILENT]` when there is nothing to report.
+
+To see later why a check stayed quiet, ask for a short reason after the marker (for example `[SILENT]` on the first line, then one sentence). The note is never delivered; `hermes cron runs <job-id>` shows it on the run's `quiet:` line. Hermes's own cron guidance asks for a bare marker, so a model may still reply with only `[SILENT]`; the run then shows `quiet: agent replied [SILENT]`.
 
 ### Declaring a failed run
 

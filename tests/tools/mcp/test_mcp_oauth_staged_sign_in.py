@@ -97,3 +97,25 @@ def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monke
     assert attempt(_open)
     assert stored() == ("tok-initial-1", "fake-client-2")
     assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []
+
+
+@pytest.mark.parametrize("command", ["login", "test"])
+def test_registration_refused_with_a_web_page_prints_a_sentence(servers, monkeypatch, capsys, command) -> None:
+    """The status, the page title and what to check; never the markup. A JSON body keeps its text."""
+    from hermes_cli.mcp_config import mcp_command
+    from tools.mcp.auth import force_interactive_oauth
+
+    _, oauth = servers
+    args = argparse.Namespace(mcp_action=command, name="srv", flow=None, all=False)
+    oauth.config.dcr_status = 400
+    oauth.config.dcr_error_page = (
+        "<!DOCTYPE html><html><head><title>Example\n Portal</title></head><body><p>Oops</p></body></html>")
+    with force_interactive_oauth():
+        assert mcp_command(args) == 1
+        printed = capsys.readouterr().out
+        assert "400 Bad Request" in printed and '"Example Portal"' in printed and "`oauth.client_id`" in printed
+        assert "<" not in printed and "Oops" not in printed and "WouldBlock" not in printed
+
+        oauth.config.dcr_error_page = ""
+        assert mcp_command(args) == 1
+        assert "registration_disabled" in capsys.readouterr().out

@@ -3,27 +3,49 @@ its routes and models stopped every thread of the gateway for 100-190 ms in the 
 import asyncio
 import gc
 import types
+import weakref
 
 import pytest
 
-from agent.review_idle_queue import QUEUE
 from gateway import run_api
+from hermes_cli import mem_trim
 
 
-@pytest.mark.parametrize("turn_ran", [False, True])
-def test_dashboard_heap_leaves_the_full_collection_unless_a_turn_already_ran(monkeypatch, turn_ran):
-    from hermes_cli import mem_trim
+class _Ctx(types.SimpleNamespace):
+    """A turn context that can be weakly referenced."""
 
+
+def _gateway_turn():
+    from gateway.run_turn_runner import TurnRunner
+    ctx = _Ctx(source=None)
+    ctx.turn = TurnRunner(None, ctx)
+    return ctx
+
+
+def _agent():
+    from run_agent import AIAgent
+    agent = AIAgent()
+    agent.status_callback = lambda *args: agent
+    return agent
+
+
+@pytest.mark.parametrize("started", [None, _gateway_turn, _agent])
+def test_dashboard_heap_leaves_the_full_collection_unless_an_agent_is_being_built(monkeypatch, started):
+    """The first message can arrive while the dashboard loads. Its turn and agent refer to each other, so freezing
+    them would keep both, and the chat's history, for the life of the gateway."""
     monkeypatch.setattr(mem_trim, "_config_settings", lambda: (True, 60.0, 10, 50.0))
-    monkeypatch.setattr(QUEUE, "_live_turns", 0)
-    monkeypatch.setattr(QUEUE, "_quiet_since", 1.0 if turn_ran else None)
+    monkeypatch.setattr(mem_trim, "_agent_building_began", False, raising=False)
+    monkeypatch.setattr("agent.agent_init.init_agent", lambda self, **kwargs: None)
     runner = types.SimpleNamespace()
     mount = run_api.GatewayDashboardMount(runner, types.SimpleNamespace())
     runner.session_api = types.SimpleNamespace(app=mount)
     dashboard: list = []
+    live: list = []
 
     async def ensure():
         dashboard.append([object()])
+        if started is not None:
+            live.append(started())
 
     monkeypatch.setattr(mount, "ensure", ensure)
 
@@ -35,7 +57,11 @@ def test_dashboard_heap_leaves_the_full_collection_unless_a_turn_already_ran(mon
     try:
         asyncio.run(ready())
         scanned = any(found is dashboard[0] for found in gc.get_objects())
-        assert scanned is turn_ran  # an agent of that turn could be frozen with its cycles, so nothing is
+        assert scanned is (started is not None)
+        if started is not None:
+            gone = weakref.ref(live.pop())
+            gc.collect()
+            assert gone() is None, "the closed turn stayed in memory"
     finally:
         if not already_frozen:
             gc.unfreeze()

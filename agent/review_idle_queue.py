@@ -145,11 +145,6 @@ class ReviewIdleQueue:
                 return 0.0, None
             return self._now() - self._quiet_since, self._quiet_since
 
-    def no_turn_yet(self) -> bool:
-        """No turn started in this process so far."""
-        with self._lock:
-            return self._live_turns == 0 and self._quiet_since is None
-
     def _quiet_for(self) -> float:
         """Seconds this process has been turn-free (0 while a turn runs)."""
         return self.quiet_period()[0]

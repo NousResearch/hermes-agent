@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
+from agent.errors import MalformedToolInputError
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,25 @@ _CACHEABLE_TYPES = frozenset(("text", "tool_use"))
 _EMPTY_TEXT_PLACEHOLDER = "(empty)"
 _EMPTY_SCHEMA = {"type": "object", "properties": {}}
 _BEDROCK_REGION_PREFIXES = ("global.", "us.", "eu.", "apac.", "ap.", "au.", "jp.", "ca.", "sa.", "me.", "af.")
+
+
+ANTHROPIC_LENGTH_STOP_REASONS = frozenset({"max_tokens", "model_context_window_exceeded"})
+
+
+def parse_completed_tool_input(raw_json: str, *, index: int) -> dict[str, Any]:
+    """Strictly parse a completed Anthropic ``tool_use`` input JSON buffer."""
+    try:
+        parsed = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise MalformedToolInputError(
+            f"Anthropic tool_use block {index} ended with incomplete or invalid JSON arguments: {exc}"
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise MalformedToolInputError(
+            f"Anthropic tool_use block {index} ended with {type(parsed).__name__} JSON arguments; "
+            "tool input must be a JSON object."
+        )
+    return parsed
 
 
 def _block_type(b: Any) -> Any:

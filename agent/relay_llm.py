@@ -14,6 +14,8 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent import relay_runtime
+from agent.anthropic_message_convert import ANTHROPIC_LENGTH_STOP_REASONS, parse_completed_tool_input
+from agent.errors import MalformedToolInputError
 
 logger = logging.getLogger(__name__)
 
@@ -674,13 +676,18 @@ class AnthropicStreamAccumulator:
     }
 
     def finalize(self) -> dict[str, Any]:
-        blocks = [dict(self._blocks[index]) for index in sorted(self._blocks)]
-        for block in blocks:
+        blocks = []
+        length_stop = self._message.get("stop_reason") in ANTHROPIC_LENGTH_STOP_REASONS
+        for index in sorted(self._blocks):
+            block = dict(self._blocks[index])
             partial = block.pop("_partial_json", None)
-            if partial is not None:
-                with contextlib.suppress(TypeError, ValueError):
-                    partial = json.loads(partial)
-                block["input"] = partial
+            if partial:
+                try:
+                    block["input"] = parse_completed_tool_input(partial, index=index)
+                except MalformedToolInputError:
+                    if not length_stop:
+                        raise
+            blocks.append(block)
         return {**self._message, "content": blocks}
 
     def response(self, base: Any = None) -> Any:

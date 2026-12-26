@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, render } from '@testing-library/react'
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { StickToBottomInstance } from 'use-stick-to-bottom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { THREAD_SCROLL_BOTTOM, type ThreadScrollState } from '@/store/thread-scroll'
 
+import { prependLandingFromBottom } from './prepend-anchor'
 import { applyOrDeferPrependRestore, estimateGroupIntrinsicHeightPx, useThreadBackfill } from './use-thread-backfill'
 import { isScrollbarThumbDragging, onScrollbarThumbDragEnd, useThreadResizePin } from './use-thread-resize-pin'
 import { useTranscriptEdgePaging } from './use-transcript-edge-paging'
@@ -850,4 +851,133 @@ describe('scrollbar thumb drag stability', () => {
     unmount()
     scrollEl.remove()
   })
+
+  it.each([
+    { anchor: 1000, end: 'mouseup', expected: 800, moveTo: null, reader: 'holds still' },
+    { anchor: 1000, end: 'pointercancel', expected: 800, moveTo: null, reader: 'holds still' },
+    { anchor: 1000, end: 'mouseup', expected: 60, moveTo: 60, reader: 'drags between the updates' },
+    { anchor: 960, end: 'mouseup', expected: 0, moveTo: null, reader: 'dragged before the prepend landed' }
+  ])(
+    'judges a held prepend by its first landing when a second update re-measures it: $reader, $end',
+    ({ anchor, end, expected, moveTo }) => {
+      const inertObserver = globalThis.ResizeObserver
+      const resizeCallbacks = new Set<() => void>()
+      globalThis.ResizeObserver = class {
+        private readonly run: () => void
+        constructor(callback: ResizeObserverCallback) {
+          this.run = () => callback([], this as unknown as ResizeObserver)
+        }
+        disconnect() {
+          resizeCallbacks.delete(this.run)
+        }
+        observe() {
+          resizeCallbacks.add(this.run)
+        }
+        unobserve() {}
+      } as unknown as typeof ResizeObserver
+
+      const scrollEl = window.document.createElement('div')
+      const contentEl = window.document.createElement('div')
+      scrollEl.appendChild(contentEl)
+      window.document.body.appendChild(scrollEl)
+      setBox(scrollEl, { clientHeight: 500, scrollHeight: 1000, scrollTop: 0 })
+      const hold = { active: true, set: vi.fn() }
+      const stick = {
+        scrollRef: { current: scrollEl },
+        contentRef: { current: contentEl },
+        scrollToBottom: vi.fn(),
+        state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+      } as unknown as StickToBottomInstance
+      const applyRestoreRef = { current: null as (() => void) | null }
+      const clearanceRef = { current: null }
+      const isRunningRef = { current: true }
+      const isSelecting = () => false
+      const liveScrollStateRef = { current: { fromBottom: 500, kind: 'offset' } as ThreadScrollState }
+      const loadSettledRef = { current: true }
+      const restoreFromBottomRef = { current: null as number | null }
+      const landings: number[] = []
+
+      // The transcript's own order: the resize pin tracks the live position, the commit reads its landing from it.
+      function Harness({ structure }: { structure: string }) {
+        useThreadResizePin({
+          clearanceRef,
+          hold,
+          isHistorical: false,
+          isRunningRef,
+          isSelecting,
+          liveScrollStateRef,
+          loadSettledRef,
+          paneVisible: true,
+          stick
+        })
+        useLayoutEffect(() => {
+          const capturedAnchor = restoreFromBottomRef.current
+
+          const restoreFromBottom = prependLandingFromBottom(
+            capturedAnchor,
+            liveScrollStateRef.current,
+            scrollEl.clientHeight,
+            { settled: loadSettledRef.current, target: THREAD_SCROLL_BOTTOM }
+          )
+
+          if (restoreFromBottom === null) {
+            return
+          }
+
+          landings.push(restoreFromBottom)
+
+          return applyOrDeferPrependRestore({
+            applyRestoreRef,
+            capturedAnchor,
+            el: scrollEl,
+            loadSettledRef,
+            restoreFromBottom,
+            restoreFromBottomRef
+          })
+        }, [structure])
+
+        return null
+      }
+
+      const grow = (scrollHeight: number) => {
+        setBox(scrollEl, { clientHeight: 500, scrollHeight, scrollTop: scrollEl.scrollTop })
+        resizeCallbacks.forEach(run => run())
+      }
+
+      const { rerender, unmount } = render(<Harness structure="initial" />)
+
+      try {
+        act(() => {
+          scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        })
+        restoreFromBottomRef.current = anchor
+
+        // 800px of older rows land above, then 300px streams in below.
+        setBox(scrollEl, { clientHeight: 500, scrollHeight: 1800, scrollTop: 0 })
+        rerender(<Harness structure="prepend" />)
+        grow(1800)
+        grow(2100)
+
+        if (moveTo !== null) {
+          scrollEl.scrollTop = moveTo
+          scrollEl.dispatchEvent(new Event('scroll'))
+        }
+
+        // A new message re-runs the commit effect against the re-measured position.
+        rerender(<Harness structure="prepend+message" />)
+        expect(landings).toEqual([1000, 2100 - (moveTo ?? 0)])
+        grow(2300)
+        act(() => {
+          window.document.dispatchEvent(new MouseEvent(end, { bubbles: true, button: 0 }))
+        })
+
+        expect(scrollEl.scrollTop).toBe(expected)
+        expect(restoreFromBottomRef.current).toBeNull()
+      } finally {
+        unmount()
+        scrollEl.remove()
+        globalThis.ResizeObserver = inertObserver
+      }
+    }
+  )
 })

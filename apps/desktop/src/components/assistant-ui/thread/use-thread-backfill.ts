@@ -37,17 +37,18 @@ interface PrependRestoreOptions {
   restoreFromBottomRef: RefObject<number | null>
 }
 
-// Where the reader was when a prepend first landed under a held press. Lives until that press ends.
+// Where the reader was, and where the prepend would land them, when it first landed under a held
+// press. Lives until that press ends.
 const deferredRestoreSnapshots = new WeakMap<
   HTMLElement,
-  { anchor: number | null; scrollHeight: number; scrollTop: number }
+  { anchor: number | null; restoreFromBottom: number; scrollHeight: number; scrollTop: number }
 >()
 
 /** Apply a prepend scroll-anchor immediately, or defer until thumb release if
- *  the user is dragging (keeping the first deferral's scrollHeight and scrollTop
- *  for the same anchor so streamed growth or a second layout-effect run during
- *  the hold cannot shift the reader on release, while always clearing the pending
- *  ref so automatic edge paging cannot stay blocked). */
+ *  the user is dragging (keeping the first deferral's landing, scrollHeight and
+ *  scrollTop for the same anchor so streamed growth or a second layout-effect run
+ *  during the hold cannot shift or cancel the restore on release, while always
+ *  clearing the pending ref so automatic edge paging cannot stay blocked). */
 export function applyOrDeferPrependRestore({
   applyRestoreRef,
   capturedAnchor,
@@ -57,11 +58,11 @@ export function applyOrDeferPrependRestore({
   restoreFromBottomRef
 }: PrependRestoreOptions): (() => void) | undefined {
   const anchor = capturedAnchor === undefined ? restoreFromBottomRef.current : capturedAnchor
-  const apply = (scrollHeight: number) => {
+  const apply = (scrollHeight: number, fromBottom: number) => {
     if (applyRestoreRef.current) {
       applyRestoreRef.current()
     } else {
-      el.scrollTop = scrollHeight - restoreFromBottom
+      el.scrollTop = scrollHeight - fromBottom
     }
   }
 
@@ -69,23 +70,24 @@ export function applyOrDeferPrependRestore({
     let snapshot = deferredRestoreSnapshots.get(el)
 
     if (!snapshot || snapshot.anchor !== anchor) {
-      snapshot = { anchor, scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
+      snapshot = { anchor, restoreFromBottom, scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
       deferredRestoreSnapshots.set(el, snapshot)
       // Dropped with the press itself: a session switch can end this deferral without a release.
       onceScrollbarThumbDragEnd(el, () => deferredRestoreSnapshots.delete(el))
     }
 
-    const { scrollHeight, scrollTop } = snapshot
+    // Not this run's `restoreFromBottom`: by a second run it includes rows added below the reader.
+    const { restoreFromBottom: landing, scrollHeight, scrollTop } = snapshot
 
     return onceScrollbarThumbDragEnd(el, () => {
       try {
         if (
           anchor !== null &&
           restoreFromBottomRef.current === anchor &&
-          Math.abs(restoreFromBottom - anchor) <= 1 &&
+          Math.abs(landing - anchor) <= 1 &&
           el.scrollTop === scrollTop
         ) {
-          apply(scrollHeight)
+          apply(scrollHeight, landing)
         }
       } finally {
         restoreFromBottomRef.current = null
@@ -95,7 +97,7 @@ export function applyOrDeferPrependRestore({
   }
 
   try {
-    apply(el.scrollHeight)
+    apply(el.scrollHeight, restoreFromBottom)
   } finally {
     restoreFromBottomRef.current = null
     loadSettledRef.current = true

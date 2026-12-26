@@ -163,7 +163,12 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
                        (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
         raise AuthorityRefusal('runtime_coordination_required')
-    saved = json.loads(row[0])
+    try:
+        saved = json.loads(row[0])
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(saved, dict):
+        raise AuthorityRefusal('storage_unavailable')
     target = validate_local_lineage(conn, saved)
     session_ids = list({session_id, target})
     require_branchable(holder, conn, session_ids)

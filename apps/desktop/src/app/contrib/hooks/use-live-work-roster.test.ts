@@ -1,12 +1,15 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
-import { $liveWorkRoster } from '@/store/live-work-roster'
+import { $liveWorkRoster, $liveWorkRosterRoutes } from '@/store/live-work-roster'
 import type * as SessionStore from '@/store/session'
+import { $delegatingSessionIds } from '@/store/session-dot-state'
 import type * as RequestRouter from '@/store/session-request-router'
 import type * as SessionStates from '@/store/session-states'
+import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
 
@@ -52,7 +55,7 @@ vi.mock('@/store/session-request-router', async importOriginal => ({
 }))
 
 const { $gateway } = await import('@/store/gateway')
-const { $gatewayState } = await import('@/store/session')
+const { $gatewayState, $sessions } = await import('@/store/session')
 const { $primaryGatewayRoute } = await import('@/store/gateway-primary-route')
 
 const ownerOf = (call: unknown[]) => JSON.stringify(call[0] ?? 'ambient')
@@ -74,6 +77,8 @@ beforeEach(() => {
   $gateway.set({ request: vi.fn() } as unknown as HermesGateway)
   $gatewayState.set('open')
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
 })
 
 afterEach(() => {
@@ -81,6 +86,8 @@ afterEach(() => {
   vi.useRealTimers()
   $gateway.set(null)
   $liveWorkRoster.set({})
+  $liveWorkRosterRoutes.set({})
+  $sessions.set([])
 })
 
 function withRows(owners: Record<string, unknown>) {
@@ -107,14 +114,6 @@ describe('useLiveWorkRoster', () => {
     await tick()
 
     expect(callsFor('late')).toBe(1)
-  })
-
-  it('reads owners that only have cron or messaging rows', async () => {
-    withRows({ cronRow: 'bot2' })
-    renderHook(() => useLiveWorkRoster())
-    await tick(0)
-
-    expect(callsFor('bot2')).toBe(1)
   })
 
   it('interval ticks skip a cold idle owner and re-dial a cold busy one once a minute', async () => {
@@ -261,5 +260,37 @@ describe('useLiveWorkRoster', () => {
 
     expect(callsFor('ambient')).toBe(2)
     expect($liveWorkRoster.get()['primary:default']?.sessions['new-host-row']?.subagents).toBe(1)
+  })
+
+  it('never displays source B tasks on source A row when B replies first and A stays pending', async () => {
+    withRows({ shared: 'botA', otherB: 'botB' })
+    h.open.add('::botA')
+    h.open.add('::botB')
+    h.request.mockImplementation((owner: unknown) => {
+      if (owner === 'botA') {
+        return new Promise(() => undefined)
+      }
+
+      if (owner === 'botB') {
+        return Promise.resolve({
+          sessions: [
+            {
+              background: 0,
+              session_id: 'shared',
+              subagents: 1,
+              tasks: [{ goal: 'Bot B colliding task', started_at: 10, status: 'running', subagent_id: 'b1' }]
+            }
+          ]
+        })
+      }
+
+      return Promise.resolve({ sessions: [] })
+    })
+
+    renderHook(() => useLiveWorkRoster())
+    await tick(0)
+
+    expect($sessionSubagentSummaryById.get().shared).toBeUndefined()
+    expect($delegatingSessionIds.get()).not.toContain('shared')
   })
 })

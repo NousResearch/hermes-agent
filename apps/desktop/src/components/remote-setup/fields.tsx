@@ -34,7 +34,43 @@ interface RemoteSetupFieldsProps {
   /** Pins only the URL input: an env-owned remote (HERMES_DESKTOP_REMOTE_URL) still signs in here. */
   urlDisabled?: boolean
   urlOnly?: boolean
+  welcomeUrlLabel?: string
   onUrlChange?: () => void
+}
+
+function GatewayUrlField({
+  setup,
+  disabled,
+  welcomeUrlLabel,
+  onUrlChange
+}: Pick<RemoteSetupFieldsProps, 'setup' | 'disabled' | 'welcomeUrlLabel' | 'onUrlChange'>): ReactElement {
+  const { t } = useI18n()
+  const firstRun = setup.host === 'first-run'
+  const registry = setup.host === 'registry'
+  const copy = firstRun ? t.install : t.settings.gateway
+  const title = welcomeUrlLabel ?? (registry ? t.settings.connections.urlTitle : copy.remoteUrlTitle)
+  const placeholder = welcomeUrlLabel
+    ? 'https://gateway.example.com/hermes'
+    : registry
+      ? 'http://homelab.lan:9119'
+      : t.install.remoteUrlPlaceholder
+
+  return (
+    <Field description={registry || welcomeUrlLabel ? undefined : copy.remoteUrlDesc} stacked={firstRun} title={title}>
+      <Input
+        aria-label={title}
+        autoComplete="url"
+        disabled={disabled}
+        onChange={event => {
+          setup.setUrl(event.target.value)
+          onUrlChange?.()
+        }}
+        placeholder={placeholder}
+        size={welcomeUrlLabel ? 'lg' : 'default'}
+        value={setup.credentials.url}
+      />
+    </Field>
+  )
 }
 
 export function RemoteSetupFields({
@@ -42,6 +78,7 @@ export function RemoteSetupFields({
   disabled = false,
   urlDisabled = false,
   urlOnly = false,
+  welcomeUrlLabel,
   onUrlChange
 }: RemoteSetupFieldsProps): ReactElement {
   const { t } = useI18n()
@@ -50,7 +87,6 @@ export function RemoteSetupFields({
   const registry = setup.host === 'registry'
   const copy = firstRun ? t.install : g
   const { credentials, isPassword, providerLabel } = setup
-  const urlTitle = registry ? t.settings.connections.urlTitle : copy.remoteUrlTitle
 
   const authDescription = firstRun
     ? credentials.oauthConnected
@@ -66,19 +102,12 @@ export function RemoteSetupFields({
 
   return (
     <div className="grid gap-3">
-      <Field description={registry ? undefined : copy.remoteUrlDesc} stacked={firstRun} title={urlTitle}>
-        <Input
-          aria-label={urlTitle}
-          autoComplete="url"
-          disabled={disabled || urlDisabled}
-          onChange={event => {
-            setup.setUrl(event.target.value)
-            onUrlChange?.()
-          }}
-          placeholder={registry ? 'http://homelab.lan:9119' : t.install.remoteUrlPlaceholder}
-          value={credentials.url}
-        />
-      </Field>
+      <GatewayUrlField
+        disabled={disabled || urlDisabled}
+        onUrlChange={onUrlChange}
+        setup={setup}
+        welcomeUrlLabel={welcomeUrlLabel}
+      />
       {!registry && setup.probeStatus === 'probing' ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin" />

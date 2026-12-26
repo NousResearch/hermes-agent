@@ -165,6 +165,20 @@ def test_withheld_builtin_key_is_reported_once_with_the_remedy_never_the_key(tmp
     assert "providers.deepseek" not in caplog.text
 
 
+def test_withheld_key_warning_omits_hostless_endpoint(tmp_path, monkeypatch, caplog):
+    from agent import custom_entry_pool
+    from hermes_cli import runtime_provider as rp
+
+    monkeypatch.setattr(custom_entry_pool, "_WARNED_WITHHELD", set())
+    home = _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY", entry_extra={})
+    _edit_config(home, entry={"api": "https://./v1?token=private-marker"})
+
+    rp.resolve_runtime_provider(requested="custom:deepseek")
+
+    assert "key_env: DEEPSEEK_API_KEY" in caplog.text
+    assert "private-marker" not in caplog.text
+
+
 def test_withheld_builtin_key_warning_reaches_every_profile_home(tmp_path, monkeypatch, caplog):
     """One process serves several profiles: profile A's warning must not silence profile B's."""
     import logging
@@ -346,8 +360,8 @@ def test_delegated_child_never_leases_the_builtin_account(tmp_path, monkeypatch)
     home = _home(tmp_path, monkeypatch, "deepseek", "DEEPSEEK_API_KEY")
     _edit_config(home, entry={"api": BUILTIN_HOST})
     from hermes_cli import runtime_provider as rp
-    from tools.delegate_tool_child_run import _lease_child_credential
-    from tools.delegate_tool_config import _resolve_child_credential_pool
+    from agent.subagents.child_run import _lease_child_credential
+    from agent.subagents.config import _resolve_child_credential_pool
 
     resolved = rp.resolve_runtime_provider(requested="custom:deepseek")
     assert resolved["api_key"] == ENTRY_KEY

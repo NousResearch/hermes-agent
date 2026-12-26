@@ -28,7 +28,7 @@ _WINDOW_THRESHOLDS = (
 # The rejections Hermes answers with a forced (overflow-triggered) compression.
 _LIMIT_ERROR_CLASSES = frozenset({"context_overflow", "payload_too_large"})
 # Unattended runs have no user to interrupt or abandon them.
-_UNATTENDED_ENTRYPOINTS = frozenset({"background", "batch", "delegated", "scheduled_task"})
+_UNATTENDED_ENTRYPOINTS = frozenset({"background", "background_review", "batch", "delegated", "scheduled_task"})
 
 
 def model_route(provider: Any, model: Any) -> dict[str, str]:

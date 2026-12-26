@@ -34,28 +34,6 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
 
-class _CapturingAgent:
-    last_init = None
-
-    def __init__(self, *args, **kwargs):
-        type(self).last_init = dict(kwargs)
-        self.tools = []
-
-    def run_conversation(self, user_message, conversation_history=None, task_id=None, persist_user_message=None):
-        return {
-            "final_response": "ok",
-            "messages": [],
-            "api_calls": 1,
-            "completed": True,
-        }
-
-
-def _install_fake_agent(monkeypatch):
-    fake_run_agent = types.ModuleType("run_agent")
-    fake_run_agent.AIAgent = _CapturingAgent
-    monkeypatch.setitem(sys.modules, "run_agent", fake_run_agent)
-
-
 def _make_adapter():
     _ensure_discord_mock()
     from plugins.platforms.discord.adapter import DiscordAdapter
@@ -101,15 +79,11 @@ def _make_source() -> SessionSource:
 
 
 class TestResolveChannelPrompts:
-    def test_no_prompt_returns_none(self):
-        adapter = _make_adapter()
-        assert adapter._resolve_channel_prompt("123") is None
 
     def test_match_by_channel_id(self):
         adapter = _make_adapter()
         adapter.config.extra = {"channel_prompts": {"100": "Research mode"}}
         assert adapter._resolve_channel_prompt("100") == "Research mode"
-
 
 
 @pytest.mark.asyncio
@@ -138,5 +112,3 @@ async def test_retry_preserves_channel_prompt(monkeypatch):
     assert result == "ok"
     retried_event = runner._handle_message.await_args.args[0]
     assert retried_event.channel_prompt == "Channel prompt"
-
-

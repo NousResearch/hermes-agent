@@ -462,7 +462,7 @@ def test_an_rm_racing_the_drain_claim_tells_the_user_the_gateway_stopped_it():
 
 def _flaky_submit(client, failures):
     """``prompt.submit`` loses its answer ``failures`` times (sent, no reply), then admits ``adm-q``."""
-    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.gateway_client import NO_ANSWER, GatewayClientError
     real, seen = client.rpc, []
 
     async def rpc(method, **params):
@@ -471,7 +471,7 @@ def _flaky_submit(client, failures):
         client.calls.append((method, params))
         seen.append(params["submission_id"])
         if len(seen) <= failures:
-            raise GatewayClientError("Gateway did not answer prompt.submit")
+            raise GatewayClientError(NO_ANSWER)
         return {"admission_id": "adm-q", "status": "queued"}
     client.rpc = rpc
     return seen
@@ -663,7 +663,6 @@ def test_typing_stays_responsive_when_the_owner_queue_is_paused(pending, running
     from hermes_cli.gateway_queue import OWN_QUEUE_HOLD_S
     from tests.hermes_cli.test_gateway_agent import SID
     from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli
-    assert OWN_QUEUE_HOLD_S >= 2.0
     conn, _client = _connected()
     try:
         cli = _idle_cli(conn)

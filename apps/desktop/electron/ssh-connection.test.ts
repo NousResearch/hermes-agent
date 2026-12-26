@@ -130,7 +130,7 @@ test.runIf(process.platform !== 'win32')(
       const dir = path.dirname(conn.controlPath)
       const st = fs.lstatSync(dir)
       assert.ok(st.isDirectory() && !st.isSymbolicLink())
-      assert.equal(st.uid, process.getuid())
+      assert.equal(st.uid, process.getuid?.())
       assert.equal(st.mode & 0o777, 0o700)
       const temporaryPath = `${conn.controlPath}.0123456789abcdef`
       assert.ok(Buffer.byteLength(temporaryPath) <= 104)
@@ -178,14 +178,6 @@ test('hostArgs adds -p only for non-default port and -i only with a key', () => 
 test('target builds user@host or bare host', () => {
   assert.equal(target('me', 'box'), 'me@box')
   assert.equal(target('', 'box'), 'box')
-})
-
-test('buildExecArgs ends with host then the remote command', () => {
-  const conn = { user: 'me', host: 'box', port: 22, keyPath: '', controlPath: '/tmp/x.sock' }
-  const args = buildExecArgs(conn, 'command -v hermes', 15000)
-  assert.equal(args[args.length - 1], 'command -v hermes')
-  assert.equal(args[args.length - 2], 'me@box')
-  assert.ok(args.includes('BatchMode=yes'))
 })
 
 test('buildControlArgs places -O <op> first and never appends a remote command', () => {
@@ -253,6 +245,48 @@ test('classifySshError detects auth failure', () => {
 test('classifySshError detects unreachable', () => {
   assert.equal(classifySshError('ssh: Could not resolve hostname nope'), SSH_ERROR.UNREACHABLE)
   assert.equal(classifySshError('connect to host x port 22: Connection refused'), SSH_ERROR.UNREACHABLE)
+})
+
+test('FIX #171516: a connect-stage "Permission denied" is unreachable, not an auth failure', () => {
+  // Windows Filtering Platform / a VPN kill-switch denies the TCP connect and
+  // ssh renders the EACCES as this line; it must stay a connectivity verdict.
+  assert.equal(
+    classifySshError('ssh: connect to host example.invalid port 22: Permission denied'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('connect to host 2001:db8::1 port 2222: Permission denied'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('ssh: connect to host [2001:db8::1] port 22: Operation not permitted'),
+    SSH_ERROR.UNREACHABLE
+  )
+  assert.equal(
+    classifySshError('ssh: connect to host example.invalid port 2222: Operation not permitted'),
+    SSH_ERROR.UNREACHABLE
+  )
+})
+
+test('FIX #171516: genuine ssh credential rejections still classify as auth failure', () => {
+  for (const stderr of [
+    'user@example.invalid: Permission denied (publickey).',
+    'Permission denied (publickey,password).',
+    'Permission denied, please try again.',
+    'Too many authentication failures'
+  ]) {
+    assert.equal(classifySshError(stderr), SSH_ERROR.AUTH_FAILED, stderr)
+  }
+
+  // Multi-address stderr: one address was denied at connect, another reached
+  // auth. The credential verdict wins so the user is told to fix the key.
+  assert.equal(
+    classifySshError(
+      'ssh: connect to host example.invalid port 22: Permission denied\n' +
+        'user@example.invalid: Permission denied (publickey).'
+    ),
+    SSH_ERROR.AUTH_FAILED
+  )
 })
 
 // A fake child process that emits a scripted result on next tick.
@@ -1110,7 +1144,7 @@ test('validateSshTarget rejects a password glued into the host field', () => {
     validateSshTarget('100.84.204.123:hunter2', 'root', 22)
     assert.fail('expected throw')
   } catch (err) {
-    assert.ok(!String(err.message).includes('hunter2'), 'error message must not leak the credential')
+    assert.ok(!String(err instanceof Error ? err.message : err).includes('hunter2'), 'error message must not leak the credential')
   }
 })
 

@@ -3,6 +3,7 @@ import { type RefObject, useRef, useState } from 'react'
 import type { DesktopConnectionConfigInput, DesktopOauthLoginOptions } from '@/global'
 import { useI18n } from '@/i18n'
 import type { NotificationInput } from '@/store/notifications'
+import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
 import type { RemoteSetupHost } from './use-remote-setup'
 
@@ -111,7 +112,8 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
 
       if (result.connected) {
         notify({ kind: 'success', title: g.signedIn, message: g.connectedTo(providerLabel) })
-      } else {
+      } else if (!result.cancelled) {
+        // A Deny in the browser is the user's choice: no error.
         const message = host === 'first-run' ? t.install.signInIncomplete : t.boot.failure.signInIncompleteMessage
         reportError(
           result.error ? `${message}: ${result.error}` : message,
@@ -142,11 +144,19 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
     setSigningIn(true)
 
     try {
-      await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      const result = await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      // The signed-out account's chats must not paint on the next launch.
+      clearAllSidebarSnapshots()
 
       if (current()) {
-        setOAuthConnected(false)
-        notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        setOAuthConnected(result.connected)
+        if (result.connected && !result.replaced) {
+          notify({ kind: 'warning', message: g.signOutFailed })
+        } else if (result.remoteConfirmed === false) {
+          notify({ kind: 'warning', title: g.signedOutTitle, message: g.signOutUnconfirmed })
+        } else if (!result.replaced) {
+          notify({ kind: 'success', title: g.signedOutTitle, message: g.signedOutMessage })
+        }
       }
     } catch (err) {
       if (current()) {

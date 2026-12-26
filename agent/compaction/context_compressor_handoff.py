@@ -1,0 +1,872 @@
+"""Summary handoff, tool-pair sanitization, tail-cut, and in-flight task replay mixin for ``agent/compaction/``."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Optional
+
+from agent.compaction.compression_marker import elide
+from agent.compaction.context_compressor_budget import (
+    _append_text_to_content,
+    _authored_request_text,
+    _estimate_msg_budget_tokens,
+    _is_text_only_content,
+    _redact_compaction_text,
+    _request_text_as_typed,
+    _restated_request_text,
+    _tc_get,
+)
+from agent.compaction.context_compressor_prompt_rules import mark_rows_before_summary
+from agent.compaction.context_compressor_salvage import (
+    _COMPACTION_TAIL_MARKER,
+    _NO_USER_TASK_SENTINEL,
+    _fresh_compaction_message_copy,
+    _last_template_visible_role,
+    _template_visible_role,
+)
+from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.cut_plan import (
+    align_boundary_backward as _cut_align_boundary_backward,
+    align_boundary_forward as _cut_align_boundary_forward,
+    find_last_assistant_idx as _cut_find_last_assistant_idx,
+    find_last_user_idx as _cut_find_last_user_idx,
+    is_real_user_turn as _cut_is_real_user_turn,
+    real_user_indices_desc as _cut_real_user_indices_desc,
+)
+from session_rules import turns as _turns
+from session_rules.turns import (
+    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY,
+    HISTORICAL_TASK_HEADING,
+    LEGACY_SUMMARY_PREFIX,
+    SUMMARY_PREFIX,
+    _HANDOFF_MARKER_PREFIX,
+    _HISTORICAL_SUMMARY_PREFIXES,
+    _HISTORICAL_TASK_SECTION_RE,
+    _INFLIGHT_TASK_REPLAY_HEADER,
+    _MERGED_SUMMARY_DELIMITER,
+    _SUMMARY_END_MARKER,
+    _content_text_for_contains,
+    carry_summary_into_replay_sidecars,
+    drop_stale_api_content,
+)
+from tools.results import strip_archive_list
+
+logger = logging.getLogger(__name__)
+
+_AUTO_FOCUS_MAX_TURNS = 3
+_AUTO_FOCUS_TURN_MAX_CHARS = 260
+_AUTO_FOCUS_MAX_CHARS = 700
+_ACTIVE_TASK_MAX_CHARS = 1400
+_MAX_TAIL_MESSAGE_FLOOR = 8
+
+
+def _typed_user_text(content: str) -> str:
+    """A ``/skill``, bundle or auto-load turn as the user typed it (``/skill do X``); other text unchanged."""
+    from agent.skill_commands import skills_loaded_by_scaffold
+    from session_rules.turns import describe_skill_invocation
+
+    return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
+
+
+@dataclass
+class _HandoffScan:
+    """Result of ``ContextCompressor._scan_window_handoffs``."""
+
+    turns_to_summarize: list[dict[str, Any]]
+    summary_indices: set
+    tail_start: int
+    previous_summary_before: Optional[str]
+    has_user_turn_before: Optional[bool]
+
+
+
+class HandoffAndInflightMixin:
+    """Summary-prefix, provenance, tool-pair sanitization, tail-cut, and in-flight replay methods."""
+
+    if TYPE_CHECKING:
+        quiet_mode: bool
+        protect_last_n: int
+        tail_token_budget: int
+        threshold_tokens: int
+        _tail_row_pricer: Any
+        _tail_soft_ceiling: Any
+        _walk_tail_budget: Any
+        _protect_head_size: Any
+
+    @staticmethod
+    def _strip_summary_prefix(summary: str) -> str:
+        """Return the summary body without the current, legacy, or any historical prefix."""
+        text = (summary or "").strip()
+        # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
+        if _MERGED_SUMMARY_DELIMITER in text:
+            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
+        for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
+            if text.startswith(prefix):
+                text = text[len(prefix):].lstrip()
+                break
+        # Strip the end marker (re-appended on insertion); forced merged summaries may keep
+        # live tail content after it, so truncate at the marker wherever it sits.
+        marker_idx = text.find(_SUMMARY_END_MARKER)
+        if marker_idx >= 0:
+            text = text[:marker_idx].rstrip()
+        return text
+
+    @classmethod
+    def _with_summary_prefix(cls, summary: str) -> str:
+        """Normalize summary text to the current compaction handoff format."""
+        text = cls._strip_summary_prefix(summary)
+        return f"{SUMMARY_PREFIX}\n{text}" if text else SUMMARY_PREFIX
+
+    @staticmethod
+    def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
+        """Return True if *text* begins with any known handoff prefix (or, when *paraphrased*, a paraphrased handoff head)."""
+        return _turns._starts_with_summary_prefix(text, paraphrased)
+
+    @classmethod
+    def classify_summary_content(cls, content: Any, paraphrased: bool = False) -> Optional[str]:
+        """Classify how *content* relates to a compaction summary.
+        Returns ``"standalone"`` (whole message is a handoff), ``"merged"`` (preserved content +
+        delimiter + summary body), or None. *paraphrased* enables the marker+vocabulary fallback;
+        pass it only for rows known to be model output (a user may paste the marker)."""
+        return _turns.classify_summary_content(content, paraphrased)
+
+    @classmethod
+    def _is_context_summary_content(cls, content: Any, paraphrased: bool = False) -> bool:
+        return _turns._is_context_summary_content(content, paraphrased)
+
+    @staticmethod
+    def _has_compressed_summary_metadata(message: Any) -> bool:
+        """Return True if *message* carries the in-process compressed-summary flag."""
+        return _turns._has_compressed_summary_metadata(message)
+
+    @classmethod
+    def _transcript_has_real_user_turn(cls, messages: list[dict[str, Any]]) -> bool:
+        """Return whether *messages* contain a user-authored (not synthetic summary) turn."""
+        return any(
+            isinstance(m, dict) and m.get("role") == "user" and not cls._is_synthetic_compression_user_turn(m)
+            for m in messages
+        )
+
+    @classmethod
+    def _is_synthetic_compression_user_turn(cls, message: Any) -> bool:
+        """Recognize internal user-role rows via the single authoritative session_rules.turns owner."""
+        return _turns.is_synthetic_compression_user_turn(message)
+
+    @staticmethod
+    def _validate_summary_user_provenance(summary: str, has_user_turn: bool) -> None:
+        """Reject user attribution when the source transcript has no user."""
+        if has_user_turn:
+            return
+        match = _HISTORICAL_TASK_SECTION_RE.search(summary)
+        task_snapshot = match.group(0).split("\n", 1)[-1].strip() if match else ""
+        # The "User asked:" scan can false-positive on quoted tool output; acceptable, since
+        # the RuntimeError only costs one retry on the existing fallback path.
+        if task_snapshot != _NO_USER_TASK_SENTINEL or re.search(r"\bUser\s+asked\s*:", summary, re.IGNORECASE):
+            raise RuntimeError(
+                "Context compression summary invented user attribution for a session with no user-authored turns",
+            )
+
+    @classmethod
+    def _is_context_summary_message(cls, message: Any) -> bool:
+        """Return True for summary handoff messages by metadata or content."""
+        return _turns._is_context_summary_message(message)
+
+    @classmethod
+    def _is_blank_user_turn(cls, message: Any) -> bool:
+        """Return whether *message* is an empty, non-summary user-role echo."""
+        return _turns._is_blank_user_turn(message)
+
+    @classmethod
+    def _is_actionable_user_turn(cls, message: Any) -> bool:
+        """Return whether *message* contains user input worth anchoring."""
+        return _turns._is_actionable_user_turn(message)
+
+    @classmethod
+    def _blank_echo_indices_after(cls, messages: list[dict[str, Any]], user_idx: int) -> set[int]:
+        """Return contiguous blank echoes after a user event; removable only if an assistant follows."""
+        if user_idx < 0:
+            return set()
+        idx = user_idx + 1
+        while idx < len(messages) and cls._is_blank_user_turn(messages[idx]):
+            idx += 1
+        if idx == user_idx + 1 or idx >= len(messages) or messages[idx].get("role") != "assistant":
+            return set()
+        return set(range(user_idx + 1, idx))
+
+    @classmethod
+    def _derive_auto_focus_topic(cls, messages: list[dict[str, Any]]) -> Optional[str]:
+        """Infer a compact focus hint from the most recent real user turns."""
+        candidates: list[str] = []
+        for msg in reversed(messages):
+            # display_kind notices are operational traffic, not user intent.
+            if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
+                continue
+            text = _redact_compaction_text(_typed_user_text(_turns.extract_human_user_text(msg)).strip())
+            if not text:
+                continue
+            text = " ".join(text.split())
+            if len(text) > _AUTO_FOCUS_TURN_MAX_CHARS:
+                text = text[: _AUTO_FOCUS_TURN_MAX_CHARS - 1].rstrip() + "…"
+            candidates.append(text)
+            if len(candidates) >= _AUTO_FOCUS_MAX_TURNS:
+                break
+        if not candidates:
+            return None
+        candidates.reverse()
+        focus = "Recent user focus:\n" + "\n".join(f"- {item}" for item in candidates)
+        if len(focus) > _AUTO_FOCUS_MAX_CHARS:
+            focus = focus[: _AUTO_FOCUS_MAX_CHARS - 1].rstrip() + "…"
+        return focus
+
+    @classmethod
+    def _latest_user_task_snapshot(cls, messages: list[dict[str, Any]]) -> Optional[str]:
+        """Return a deterministic task-snapshot line from the newest real user turn.
+        The summarizer must not invent the active-task anchor from a prompt example or a stale prior
+        summary; this grounds it in the exact compacted turns."""
+        # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
+        from agent.conversation_compression import _is_real_user_message
+        for msg in reversed(messages):
+            if msg.get("role") != "user" or not _is_real_user_message(msg):
+                continue
+            human_text = _turns.user_row_provenance(msg, for_task=True).human_text
+            text = _redact_compaction_text(_typed_user_text(human_text).strip())
+            if not text:
+                continue
+            if len(text) > _ACTIVE_TASK_MAX_CHARS:
+                # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
+                # and cut the request.
+                text = _redact_compaction_text(_authored_request_text(human_text)) or text
+            text = re.sub(r"\s+", " ", text)
+            # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
+            # guard. Authored text within the cap stays whole; a longer request split out of an
+            # oversized turn is restated verbatim by _reappend_inflight_user_task, not by this snapshot.
+            text = repr(text) if len(text) <= _ACTIVE_TASK_MAX_CHARS else elide(repr(text), _ACTIVE_TASK_MAX_CHARS)
+            return (
+                f"User asked (deterministic, from compacted turns): {text}\n"
+                "Historical only; newer protected-tail messages after this summary win."
+            )
+        return None
+
+    @classmethod
+    def _ground_historical_task_snapshot(cls, summary: str, messages: list[dict[str, Any]]) -> str:
+        """Force the task snapshot section to match a real user turn when possible."""
+        snapshot = cls._latest_user_task_snapshot(messages)
+        if not snapshot:
+            return summary
+
+        body = cls._strip_summary_prefix(summary)
+        # Keep the trailing blank line: re.sub eats it, and a glued "## " heading breaks
+        # this regex on the next compaction (deleting every following section).
+        replacement = f"{HISTORICAL_TASK_HEADING}\n{snapshot}\n\n"
+        if _HISTORICAL_TASK_SECTION_RE.search(body):
+            # Replace the first task section and drop every later one: a summarizer that emits both the
+            # canonical heading and the legacy alias would otherwise leave a second, undisclaimed task section.
+            seen = False
+
+            def _collapse(_m: re.Match) -> str:
+                nonlocal seen
+                if seen:
+                    return ""
+                seen = True
+                return replacement
+
+            return _HISTORICAL_TASK_SECTION_RE.sub(_collapse, body).strip()
+        return f"{replacement}{body}".strip()
+
+    @classmethod
+    def _find_context_summaries(cls, messages: list[dict[str, Any]], start: int, end: int) -> list[tuple[int, str]]:
+        """Find handoff summaries inside a compression window."""
+        n = len(messages)
+        # Clamp: callers may pass end = len(messages)+1.
+        # Defensive: clamp bounds so a caller passing an out-of-range end (e.g. tail-cut returning
+        # len(messages)+1 when head_end >= n) cannot trigger IndexError. (#75588)
+        start = max(0, min(start, n))
+        end = max(start, min(end, n))
+        return [  # an earlier archive list is not summary text: it must not seed the next summarizer
+            (idx, strip_archive_list(cls._strip_summary_prefix(_content_text_for_contains(messages[idx].get("content")))))
+            for idx in range(start, end) if cls._is_context_summary_message(messages[idx])
+        ]
+
+    @classmethod
+    def _find_latest_context_summary(
+        cls, messages: list[dict[str, Any]], start: int, end: int,
+    ) -> tuple[Optional[int], str]:
+        """Find the newest handoff summary inside a compression window."""
+        summaries = cls._find_context_summaries(messages, start, end)
+        return summaries[-1] if summaries else (None, "")
+
+    @classmethod
+    def _strip_context_summary_handoff_message(cls, message: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Drop stale handoff data while preserving merged prior-tail content.
+        Returns a copy for non-handoff rows, the unwrapped prior-tail content for merged handoffs
+        (delimiter form, or legacy end-marker form), and ``None`` for standalone ones."""
+        return _turns._strip_context_summary_handoff_message(message)
+
+    @staticmethod
+    def _get_tool_call_id(tc) -> str:
+        """Canonical call ID for logging only; matching must use _tool_call_id_variants."""
+        return (_tc_get(tc, "call_id") or _tc_get(tc, "id") or "").strip()
+
+    @staticmethod
+    def _tool_call_id_variants(tc) -> set:
+        """Return every id variant a result might reference *tc* by (forwards to session_rules.turns).
+
+        Thin forwarder — the policy owner is ``session_rules.turns.tool_call_id_variants``, which
+        also expands ``response_item_id`` and composite ``call|item`` bridge spellings (#63000), so the
+        compressor's pairing tolerance matches the pre-call sanitizer's exactly and the two can never drift.
+        """
+        from session_rules.turns import tool_call_id_variants
+        return set(tool_call_id_variants(tc))
+
+    def _sanitize_tool_pairs(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Remove orphaned tool results and strip orphaned tool_calls after compression.
+        Stubs would be dropped by repair_message_sequence when call_id != id."""
+        from agent.agent_runtime_helpers import _classify_tool_call_orphans
+        _, result_call_ids, orphaned_result_msgs, missing_tool_calls = _classify_tool_call_orphans(messages)
+        orphaned_results = {id(m) for m in orphaned_result_msgs}
+        if orphaned_results:
+            messages = [m for m in messages if id(m) not in orphaned_results]
+            if not self.quiet_mode:
+                logger.info("Compression sanitizer: removed %d orphaned tool result(s)", len(orphaned_results))
+        # Strip orphaned tool_calls (not stub them: stubs get dropped by repair_message_sequence
+        # when call_id != id). A call survives if ANY id variant still has a result.
+        if not missing_tool_calls:
+            return messages
+        # In-flight protection: compression can fire before the executor appends the result, so the last non-tool
+        # assistant's calls are presumed pending and kept verbatim (skip trailing tool results first: a multi-call
+        # batch between appends is still in flight). Unanswered survivors are stubbed pre-API by sanitize_api_messages.
+        idx = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") != "tool"), -1)
+        trailing_inflight = messages[idx] if idx >= 0 and messages[idx].get("role") == "assistant" else None
+        stripped_count = 0
+        for msg in messages:
+            tcs = msg.get("tool_calls")
+            if msg.get("role") != "assistant" or msg is trailing_inflight or not tcs:
+                continue
+            kept = [tc for tc in tcs if self._tool_call_id_variants(tc) & result_call_ids]
+            if len(kept) == len(tcs):
+                continue
+            stripped_count += len(tcs) - len(kept)
+            if kept:
+                msg["tool_calls"] = kept
+            else:
+                msg.pop("tool_calls", None)
+                # Keep visible content so the API does not reject an empty turn.
+                content = msg.get("content")
+                if not content or (isinstance(content, str) and not content.strip()):
+                    msg["content"] = "(tool call removed)"
+        if stripped_count and not self.quiet_mode:
+            logger.info("Compression sanitizer: stripped %d orphaned tool_call(s) from assistant messages", stripped_count)
+        return messages
+
+    def _align_boundary_forward(self, messages: list[dict[str, Any]], idx: int) -> int:
+        """Push a compress-start boundary forward past any orphan tool results."""
+        return _cut_align_boundary_forward(messages, idx)
+
+    def _align_boundary_backward(self, messages: list[dict[str, Any]], idx: int) -> int:
+        """Pull a compress-end boundary back so a tool group is not split (orphaned tail results would be dropped)."""
+        return _cut_align_boundary_backward(messages, idx)
+
+    @classmethod
+    def _is_real_user_turn(cls, message: dict[str, Any]) -> bool:
+        """Actionable user turn that is not synthetic scaffolding."""
+        return _cut_is_real_user_turn(message)
+
+    @classmethod
+    def _real_user_indices_desc(cls, messages: list[dict[str, Any]], head_end: int) -> list[int]:
+        """Newest-first indices of actionable, non-synthetic user turns at or after *head_end*."""
+        return _cut_real_user_indices_desc(messages, head_end)
+
+    def _find_last_user_message_idx(self, messages: list[dict[str, Any]], head_end: int) -> int:
+        """Return the latest actionable user turn at or after *head_end*, or -1."""
+        return _cut_find_last_user_idx(messages, head_end)
+
+    def _find_last_assistant_message_idx(self, messages: list[dict[str, Any]], head_end: int) -> int:
+        """Last text-bearing non-summary assistant reply at/after *head_end* (else last non-summary assistant), or -1."""
+        return _cut_find_last_assistant_idx(messages, head_end, is_summary=self._is_context_summary_message)
+
+    def _ensure_last_assistant_message_in_tail(
+        self, messages: list[dict[str, Any]], cut_idx: int, head_end: int, *, allow_split_turn: bool = False, soft_ceiling: int = 0,
+    ) -> int:
+        """Keep the latest assistant reply (its visible text rows of the trailing reply turn) in the tail.
+
+        Bounded like the user anchor (#80449): in a long agentic turn whose assistant rows only carry tool_calls,
+        anchoring the previous turn's closer retains the whole oversized active turn and the session wedges in
+        no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
+        ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
+        """
+        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
+        if last_asst_idx < 0:
+            return cut_idx
+        for anchor_idx in _reply_turn_start_candidates(
+            messages, last_asst_idx, self._is_context_summary_message, lower_bound=head_end, is_real_user=self._is_real_user_turn,
+        ):
+            if anchor_idx >= cut_idx:
+                return cut_idx
+            new_cut = max(self._align_boundary_backward(messages, anchor_idx), head_end + 1)
+            if not (
+                new_cut < cut_idx and allow_split_turn
+                and any(messages[i].get("tool_calls") for i in range(new_cut, cut_idx))
+                and sum(map(self._tail_row_pricer(messages), range(new_cut, cut_idx))) > soft_ceiling
+            ):
+                if not self.quiet_mode:
+                    logger.debug("Anchoring tail cut to assistant reply %d (was %d, aligned %d)", anchor_idx, cut_idx, new_cut)
+                return new_cut
+        if not self.quiet_mode:
+            logger.debug("Assistant reply anchor would retain an over-ceiling region; keeping cut %d (#131412)", cut_idx)
+        return cut_idx
+
+    def _ensure_last_user_message_in_tail(self, messages: list[dict[str, Any]], cut_idx: int, head_end: int) -> int:
+        """Guarantee the most recent user message is in the protected tail.
+        Tool-group alignment can pull the cut past the last user message; once summarized, the prefix
+        tells the model to answer only messages AFTER the summary, so the active ask silently vanishes.
+        If the head_end clamp would strand the user without its reply, the cut is pushed forward past
+        the whole turn-pair instead so it is summarised as completed."""
+        last_user_idx = self._find_last_user_message_idx(messages, head_end)
+        if last_user_idx < 0 or last_user_idx >= cut_idx:
+            return cut_idx
+        # A user message is already a clean boundary; _align_boundary_backward would
+        # needlessly pull the cut into the preceding tool group.
+        if not self.quiet_mode:
+            logger.debug(
+                "Anchoring tail cut to last user message at index %d (was %d) to prevent active-task loss after compression",
+                last_user_idx, cut_idx,
+            )
+        adjusted = max(last_user_idx, head_end + 1)
+        if adjusted > last_user_idx:
+            # Clamp would strand the user without its reply: push forward past the whole pair.
+            pair_end = self._find_turn_pair_end(messages, last_user_idx)
+            if not self.quiet_mode:
+                logger.debug(
+                    "Causal Coupling: cut would split turn-pair at user %d; pushing cut forward to "
+                    "pair_end %d so the completed pair is summarised together (#22523)", last_user_idx, pair_end,
+                )
+            return max(pair_end, head_end + 1)
+        return adjusted
+
+    @classmethod
+    def _has_merged_inflight_replay(cls, message: Any) -> bool:
+        """Recognize the active request on a handoff, including after DB reload (content-only)."""
+        return _turns.carrier_restates_inflight_request(message)
+
+    @classmethod
+    def _find_inflight_user_task(
+        cls, messages: list[dict[str, Any]]
+    ) -> Optional[dict[str, Any]]:
+        """Return the user turn that is still awaiting completion, or ``None``.
+
+        Scans the WHOLE transcript, not just the compressible region: a cron
+        run's only user turn is the job prompt sitting in the protected head
+        (``protect_first_n`` keeps system + first user), which is exactly the
+        turn ``_find_last_user_message_idx`` cannot see (#100818).
+
+        A turn is in-flight when the transcript does not already end with a
+        completed assistant reply — i.e. a text-bearing assistant message with
+        no pending ``tool_calls``.  A trailing ``tool`` result or an assistant
+        message that still has ``tool_calls`` outstanding means the run was
+        interrupted mid-task and the instruction is still owed an answer.
+
+        Handoff carriers and synthetic scaffolding rows are excluded via the
+        same filter pair as ``_find_last_user_message_idx``, so an idle session
+        whose only user-role row is an inherited summary yields ``None`` and is
+        never re-animated (#80622).
+        """
+        from agent.conversation_compression import _is_real_user_message
+
+        last_user_idx = -1
+        # Find the newest user message that carries at least one image part. We anchor on image-bearing user
+        # messages (not all user messages) so a plain text follow-up after a big-image turn still strips the
+        # old image — matching the problem kilocode#9434 set out to solve.
+        # Newest tool message carrying an image. Tool-result images (``vision_analyze``,
+        # screenshot-returning tools) accumulate on their own timeline and the user anchor never protects
+        # the stale ones: a session whose only image-bearing user message is the FIRST one leaves ``anchor
+        # <= 0`` and strips nothing at all, so twenty tool results keep multi-MB of base64 in every request
+        # body until the provider answers 413 -- and the 413 handler's recovery compaction lands right back
+        # here and frees nothing, which is the wedge in #89938. Keep the newest tool image, since that is
+        # the one the model is reasoning about, and drop every older one wherever it sits.
+        for i in range(len(messages) - 1, -1, -1):
+            msg = messages[i]
+            # _is_real_user_message also rejects metadata-flagged scaffolding
+            # (_todo_snapshot_synthetic, recovery nudges, ...) that
+            # _is_actionable_user_turn cannot see.
+            if cls._is_actionable_user_turn(msg) and _is_real_user_message(msg):
+                last_user_idx = i
+                break
+            if cls._has_merged_inflight_replay(msg):
+                # A previous cycle merged the live request onto this summary
+                # carrier; it is the only copy left, so it is still the task.
+                last_user_idx = i
+                break
+        if last_user_idx < 0:
+            return None
+
+        for msg in reversed(messages[last_user_idx + 1:]):
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                # Trailing tool result (or anything else): still mid-task.
+                break
+            if msg.get("tool_calls"):
+                break
+            if _content_text_for_contains(msg.get("content")).strip():
+                # Final answer already delivered — replaying the ask would
+                # hand the model finished work as a fresh instruction.
+                return None
+            # Empty assistant row (a bare reasoning/stub turn): keep looking.
+        return messages[last_user_idx]
+
+    def _reappend_inflight_user_task(
+        self,
+        compressed: list[dict[str, Any]],
+        inflight: Optional[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Restate an unfinished user task after the compaction handoff.
+
+        ``SUMMARY_PREFIX`` instructs the model to act only on a user message
+        that appears AFTER the summary, and to do nothing when none does.  When
+        the single in-flight instruction lived in the protected head, the
+        assembled transcript orders it before the handoff and the run ends in a
+        ``[SILENT]`` no-op that the scheduler records as success (#100818).
+
+        Re-append a copy of that turn after the surviving tail so the prefix's
+        "latest user message" pointer resolves to it again.  If the transcript
+        already ends on a template-visible user row, appending a second one
+        would break user/assistant alternation, so the restatement is merged
+        onto the handoff carrier instead — after ``_SUMMARY_END_MARKER``, which
+        is the boundary the prefix's rule is written against.
+        """
+        if inflight is None or not compressed:
+            return compressed
+
+        carrier_idx = -1
+        for idx in range(len(compressed) - 1, -1, -1):
+            if self._is_context_summary_message(compressed[idx]):
+                carrier_idx = idx
+                break
+        if carrier_idx < 0:
+            # No handoff was emitted — nothing reordered the instruction.
+            return compressed
+
+        for msg in compressed[carrier_idx + 1:]:
+            if self._is_real_user_turn(msg):
+                # A real request already follows the summary.
+                return compressed
+
+        carrier = compressed[carrier_idx]
+        carrier_text = _content_text_for_contains(carrier.get("content"))
+        if _SUMMARY_END_MARKER not in carrier_text:
+            return compressed
+        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():
+            # The _force_user_leading layout keeps the live request on the
+            # carrier itself, after the marker. Already actionable.
+            return compressed
+
+        # Keep any reply pointer: the restated task still needs its disambiguation.
+        if not _restated_request_text(inflight.get("content")):
+            return compressed
+        task_text = _request_text_as_typed(inflight.get("content"))
+
+        if not self.quiet_mode:
+            logger.info(
+                "Re-appending the in-flight user task after the compaction "
+                "handoff so it stays actionable (#100818)"
+            )
+
+        last_visible_role = _last_template_visible_role(compressed)
+        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
+        from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
+        if self._has_merged_inflight_replay(inflight):
+            # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
+            replay = {"role": "user", "content": task_text, "display_metadata": {
+                **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
+        else:
+            replay = _fresh_compaction_message_copy(inflight)
+        replay.pop(_COMPACTION_TAIL_MARKER, None)
+        # A restated row is NEW at the compaction boundary: never persist the in-flight turn's original
+        # timestamp, or timestamp-ordered views show the question after its own answer (#121064). Dropping
+        # it lets the store stamp compaction time (its monotonic now_ts orders it last).
+        replay.pop("timestamp", None)
+        if isinstance(replay.get("content"), str):
+            # Plain text: rebuild from the header-stripped task text so a
+            # task surviving several compactions never stacks headers.
+            replay["content"] = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
+        else:
+            # Multimodal parts: keep them, prepend the header text part.
+            replay["content"] = _append_text_to_content(
+                replay.get("content"),
+                _INFLIGHT_TASK_REPLAY_HEADER + "\n",
+                prepend=True,
+            )
+        drop_stale_api_content(replay)
+
+        # The replay is a replacement for the in-flight row, not an additional
+        # occurrence of it. When the original survived in the protected head,
+        # retaining it gives the durable transcript two active rows with the
+        # same message_uid and renders the request twice after reload.
+        mark_inflight_restatement(replay)  # only the standalone row: the merged layout is already a summary
+
+        if replay_uid := message_uid_or_none(replay):
+            before = len(compressed)
+            kept = list(compressed)
+            compressed[:] = [
+                msg
+                for msg in compressed
+                if not (
+                    msg is not carrier
+                    and msg.get("role") == "user"
+                    and msg.get(MESSAGE_UID) == replay_uid
+                )
+            ]
+            # When the removed row opened the window, the head's tool flow
+            # (assistant tool_calls) would now lead; native Gemini rejects a
+            # leading model functionCall turn. Open the window on the carrier.
+            first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
+            if len(compressed) != before and compressed[first].get("role") != "user":
+                if _template_visible_role(carrier) is None:
+                    # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
+                    # tool results. Keep the head row and append no replay: the tool results after the
+                    # summary keep the turn in flight, and one row holds the uid (#131104).
+                    compressed[:] = kept
+                    return compressed
+                compressed.insert(first, compressed.pop(compressed.index(carrier)))
+            # The summary role was picked against a head that ended on the row
+            # just removed: an assistant carrier would now open the visible
+            # sequence (or follow an assistant). Use the _force_user_leading
+            # layout instead — carrier role=user, request after its end marker.
+            if len(compressed) != before and _template_visible_role(carrier) == "assistant" and (
+                _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
+            ):
+                carrier["role"] = "user"
+                last_visible_role = _last_template_visible_role(compressed)
+
+        if last_visible_role == "user":
+            # Alternation is judged on template-visible rows only (tool_calls /
+            # tool rows are exempt), so a user-pinned summary followed by a
+            # tool tail still "ends on user": a standalone user row would break
+            # the Mistral-style pre-flight check (#58753). Merge onto the
+            # carrier instead — its own metadata marks it synthetic, and the
+            # header after its end marker lets _has_merged_inflight_replay
+            # (used by _ensure_compressed_has_user_turn) see intent as present
+            # instead of inserting a second copy of the same request.
+            restated = "\n\n" + _INFLIGHT_TASK_REPLAY_HEADER + "\n" + task_text
+            carrier["content"] = _append_text_to_content(carrier.get("content"), restated)
+            carry_summary_into_replay_sidecars(carrier, suffix=restated)
+            # The carrier absorbed a durable user turn: record its uid (merge witness).
+            record_absorbed_message(carrier, inflight)
+            return compressed
+
+        compressed.append(replay)
+        return compressed
+
+    def _ensure_last_n_user_messages_in_tail(
+        self, messages: list[dict[str, Any]], cut_idx: int, head_end: int, n: int,
+    ) -> int:
+        """Keep the last N actionable user messages in the tail; n <= 1 delegates to the single-message method.
+
+        Only REAL actionable user turns count toward N — the collector uses the same
+        ``_is_actionable_user_turn`` / ``_is_synthetic_compression_user_turn`` pair as
+        ``_find_last_user_message_idx``, so blank platform echoes, compaction handoffs, continuation
+        markers, and todo-snapshot rows never consume a slot (#69291 bug class).
+        A user message is already a clean boundary — there is no tool_call/result group that spans across
+        it, so ``_align_boundary_backward`` is intentionally NOT called. Calling it can pull the cut past
+        the user message into the preceding assistant(tool_calls)→tool group and split it (#22566).
+        """
+        if n <= 1:
+            return self._ensure_last_user_message_in_tail(messages, cut_idx, head_end)
+
+        # A user message is already a clean boundary: deliberately NO _align_boundary_backward
+        # here, it would pull the cut into the preceding tool group and split it.
+        user_indices = self._real_user_indices_desc(messages, head_end)
+        if not user_indices or user_indices[min(n, len(user_indices)) - 1] >= cut_idx:
+            return cut_idx
+        return max(user_indices[min(n, len(user_indices)) - 1], head_end + 1)
+
+    def _find_turn_pair_end(self, messages: list[dict[str, Any]], user_idx: int) -> int:
+        """Index after the turn-pair (user -> assistant -> tools) at *user_idx*; ``user_idx + 1`` when no reply yet."""
+        idx = user_idx + 1
+        if idx >= len(messages) or messages[idx].get("role") != "assistant":
+            return idx  # no assistant reply immediately following
+        return self._align_boundary_forward(messages, idx + 1)
+
+    def _stale_thinking_on_wire(self) -> bool:
+        """Whether the route replays stale thinking every turn; tail walks and preflight MUST agree or compaction loops."""
+        try:
+            from agent.message_sanitization import stale_thinking_reaches_wire
+            return stale_thinking_reaches_wire(
+                *(getattr(self, attr, "") or "" for attr in ("api_mode", "provider", "model", "base_url"))
+            )
+        except Exception:
+            return False
+
+    def _native_anthropic_budget(self):
+        """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
+        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
+        return native_anthropic_tail_prices(self)
+
+    def _find_tail_cut_by_tokens(
+        self, messages: list[dict[str, Any]], head_end: int, token_budget: int | None = None,
+        *, allow_split_turn: bool = True,
+    ) -> int:
+        """Walk backward accumulating tokens until the budget; return the tail start index.
+        Optional rows are bounded by a 1.5x soft ceiling. Required last-user/last-assistant (and
+        multi-user) anchors and their atomic tool groups may exceed it; tool groups are never split.
+        ``allow_split_turn`` is disabled by rolling micro-compaction, which consumes complete
+        exchanges only; batch/manual compaction enables it so an oversized active turn can progress."""
+        use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
+        if token_budget is None:
+            token_budget = self.tail_token_budget
+        n = len(messages)
+        # Bounded recent-message floor: protect_last_n is a minimum up to a cap so bulky tool runs
+        # aren't all kept.
+        available_tail = max(0, n - head_end - 1)
+        min_tail_floor = max(3, min(self.protect_last_n, _MAX_TAIL_MESSAGE_FLOOR))
+        # Keep >= 2 non-head messages summarizable so a tiny middle still saves messages.
+        compressible_tail_cap = max(3, available_tail - 2)
+        min_tail = min(min_tail_floor, compressible_tail_cap, available_tail) if available_tail > 1 else 0
+        soft_ceiling = self._tail_soft_ceiling(token_budget)
+        # Limit only optional rows, not anchors, active-turn splitting or pressure pruning.
+        optional = lean_trigger_limit(soft_ceiling, self.threshold_tokens) if use_lean_share else soft_ceiling
+        # The continuity floor wins if even the wire overhead of empty rows exceeds the ceiling.
+        walk_floor = 0 if soft_ceiling >= min_tail * _estimate_msg_budget_tokens({}) else min_tail
+        price = tail_cut_pricer(self, messages, head_end)
+        cut_idx, accumulated = self._walk_tail_budget(messages, head_end, optional, walk_floor, cut_at_break=False, price=price)
+        # Whole transcript fits soft_ceiling: re-cut with the raw budget so a worthwhile middle exists (else #40803 loop).
+        if cut_idx <= head_end and 0 < accumulated <= soft_ceiling:
+            cut_idx, _ = self._walk_tail_budget(messages, head_end, token_budget, min_tail, cut_at_break=True, price=price)
+
+        fallback_cut = n - min_tail
+        # The newest row never leaves the tail, whatever its role. When it alone exceeds the ceiling the walk accepts
+        # nothing, and a cut at ``n`` summarised e.g. the pending tool round the model had not read (the split below
+        # then took the whole turn); aligning from ``n - 1`` keeps that row's group whole, as atomic groups may
+        # exceed the ceiling.
+        cut_idx = min(cut_idx, n - max(walk_floor, 1))
+        # Small conversations: force a cut after the head so compression still removes something.
+        if cut_idx <= head_end:
+            cut_idx = max(fallback_cut, head_end + 1)
+        cut_idx = self._align_boundary_backward(messages, cut_idx)
+        # Anchors below keep the most recent user turn (active task, #10896) and the latest visible
+        # assistant reply (#29824) in the tail; each only walks the cut backward, so chaining them is
+        # normally monotonic. One bounded exception: when a single in-progress turn alone exceeds the
+        # soft ceiling, anchoring its opening request retains the whole turn and blows the budget by
+        # design — then the clean tool-group boundary above wins and that request rides the handoff
+        # (#80449). The N-user promise (#70250) is never relaxed.
+        last_user_idx = self._find_last_user_message_idx(messages, head_end)
+        user_anchored_cut = self._ensure_last_user_message_in_tail(messages, cut_idx, head_end)
+        split_oversized_turn = False
+        # ``user_anchored_cut < cut_idx`` means the anchor found a real user turn strictly inside the
+        # compressible region (see ``_ensure_last_user_message_in_tail``), so ``last_user_idx`` is a
+        # valid index into that region from here on.
+        if (
+            allow_split_turn
+            and user_anchored_cut < cut_idx
+            # The handoff can restate text, but cannot replace an audio, image,
+            # or unknown structured input with its text-only projection.
+            and _is_text_only_content(messages[last_user_idx].get("content"))
+            # A single oversized user message is indivisible and must stay verbatim in the tail; this
+            # exception is only for aggregate turn growth after a normally sized opening request.
+            and _estimate_msg_budget_tokens(messages[last_user_idx]) <= soft_ceiling
+            # The token ceiling is the only size guard: the request is restated verbatim after the
+            # handoff, so a character cap only pinned long requests (e.g. /goal prompts) in place.
+            # Only split when there is real turn body to summarize: if the oversized weight is the
+            # active turn's own newest group, the pre-anchor cut retains it anyway, so taking the
+            # active request out of the tail buys no reclaim and loses the #10896 anchor.
+            and any(messages[i].get("tool_calls") for i in range(last_user_idx, cut_idx))
+            # ...and only when the anchored region really is over the ceiling: a short transcript
+            # (whole session under the budget) anchors for free, so the exception must not fire.
+            # Measured with the walk's own accounting (#84371), not a second thought-charge rule.
+            and self._walk_tail_budget(
+                messages, user_anchored_cut, soft_ceiling, 0, cut_at_break=False
+            )[0] > user_anchored_cut
+        ):
+            split_oversized_turn = True
+            if not self.quiet_mode:
+                logger.debug(
+                    "Active turn exceeds protected-tail soft ceiling; keeping tool-group-aligned "
+                    "mid-turn cut at index %d instead of anchoring user message %d (#80449)",
+                    cut_idx, last_user_idx,
+                )
+        else:
+            cut_idx = user_anchored_cut
+        # An older visible assistant reply can precede the active user turn; under the split above,
+        # pulling back to it would undo the bounded exception.
+        if not split_oversized_turn:
+            cut_idx = self._ensure_last_assistant_message_in_tail(
+                messages, cut_idx, head_end, allow_split_turn=allow_split_turn, soft_ceiling=soft_ceiling,
+            )
+
+        # Optional multi-user anchor; n<=1 is gated here (not delegated): re-running the single-user anchor after
+        # the assistant anchor could re-trigger its forward turn-pair push. Runs even under the split: the
+        # N-user promise (#70250) is a user-facing setting and must outrank the budget, so it pulls the cut
+        # back to the Nth user turn — which is why the split only ever relaxes the single-user anchor.
+        # getattr: plugin engines and __new__ doubles skip __init__.
+        _min_tail_users = getattr(self, "min_tail_user_messages", 1)
+        if isinstance(_min_tail_users, int) and not isinstance(_min_tail_users, bool) and _min_tail_users > 1:
+            cut_idx = self._ensure_last_n_user_messages_in_tail(messages, cut_idx, head_end, _min_tail_users)
+
+        # Floor guarantees progress (>= 1 non-handoff message claimed); re-align FORWARD only so a raised cut
+        # can't split a tool group (backward would give the floor's message back).
+        return min(n, self._align_boundary_forward(messages, max(cut_idx, tail_cut_progress_floor(self, messages, head_end, cut_idx))))
+
+    def has_content_to_compress(self, messages: list[dict[str, Any]]) -> bool:
+        """True if a non-empty middle region exists (lets the gateway ``/compress`` guard skip the LLM call)."""
+        compress_start = self._align_boundary_forward(messages, self._protect_head_size(messages))
+        compress_end = self._find_tail_cut_by_tokens(messages, compress_start)
+        return compress_start < compress_end
+
+    def _scan_window_handoffs(
+        self, messages: list[dict[str, Any]], compress_start: int, compress_end: int,
+        turns_to_summarize: list[dict[str, Any]],
+    ) -> _HandoffScan:
+        """Rehydrate ``_previous_summary`` / user-turn provenance from in-transcript handoffs.
+        Handoff rows are removed from the summarizer window (merged handoffs unwrap to their prior-tail
+        content) and ``tail_start`` advances past a handoff beyond the window. The pre-scan state is
+        captured so an aborted attempt can roll the mutation back (#57835)."""
+        scan = _HandoffScan(
+            turns_to_summarize=turns_to_summarize, summary_indices=set(), tail_start=compress_end,
+            # Snapshot so an aborted attempt can roll back the self-heal mutation (#57835).
+            previous_summary_before=self._previous_summary,
+            has_user_turn_before=getattr(self, "_summary_has_user_turn", None),
+        )
+        # Always scan the full transcript for handoffs: a narrow scan could hide a same-session
+        # handoff and wrongly trigger the cross-session discard (#57835, #83248).
+        summary_search_start = 1 if messages and messages[0].get("role") == "system" else 0
+        summary_hits = self._find_context_summaries(messages, summary_search_start, len(messages))
+        real_user_present = self._transcript_has_real_user_turn(messages)
+        if not summary_hits:
+            # No handoff anywhere but _previous_summary is set: it came from another session —
+            # discard. Never decide this from a compress_end-bounded miss (#83248).
+            if self._previous_summary:
+                self._previous_summary = None
+            self._summary_has_user_turn = real_user_present
+            return scan
+
+        summary_idx, summary_body = summary_hits[-1]
+        if not self._previous_summary:
+            self._previous_summary = "\n\n".join(body for _, body in summary_hits if body) or self._previous_summary
+        # Zero-user provenance (#64650) rides on the newest handoff hit.
+        provenance = messages[summary_idx].get(COMPRESSED_SUMMARY_HAS_USER_TURN_KEY)
+        if real_user_present:
+            self._summary_has_user_turn = True
+        elif isinstance(provenance, bool):
+            self._summary_has_user_turn = provenance
+        elif self._summary_has_user_turn is None:
+            # Legacy handoffs lack provenance: assume a user turn unless the exact no-user sentinel is present.
+            self._summary_has_user_turn = not (summary_body and _NO_USER_TASK_SENTINEL in summary_body)
+        scan.summary_indices = {idx for idx, _ in summary_hits}
+
+        # Unwrap merged prior-tail content, dropping standalone summaries (#47274).
+        def _window_row(idx: int, msg: dict[str, Any]):
+            if idx not in scan.summary_indices:
+                return msg
+            return self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(msg))
+
+        # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
+        keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
+        window = mark_rows_before_summary([_window_row(i, messages[i]) for i in range(compress_start, summary_idx)], messages[summary_idx])
+        if not keeps_calls:
+            window.append(_window_row(summary_idx, messages[summary_idx]))
+        scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]
+        scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
+        return scan
+

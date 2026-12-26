@@ -79,3 +79,94 @@ export function toolNarratesWait(content: readonly ActivityPart[]): boolean {
     part => part.type === 'tool-call' && !settled(part) && !isSilentTool(part.toolName ?? '') && !isQuestionCard(part)
   )
 }
+
+/** Seconds before initial TTFT clarifies that we are waiting for the first token. */
+export const TTFT_FIRST_TOKEN_S = 10
+/** Seconds before hidden thinking or post-tool pause shifts to a sustained-wait message. */
+export const SUSTAINED_WAIT_S = 25
+/** Seconds before any unnamed wait acknowledges that the model is taking longer than usual. */
+export const LONG_WAIT_S = 45
+
+export type WaitPhaseKind = 'after-tool' | 'gap' | 'hidden-thinking' | 'ttft'
+
+export interface WaitStatusCopy {
+  continuingWithModel: (model: string) => string
+  responseContinuing: string
+  reviewingToolOutput: string
+  stillThinking: string
+  thinking: string
+  waitingFirstToken: (model: string) => string
+  waitingForModel: (model: string) => string
+  waitingForResponse: string
+  waitingSlowModel: (model: string) => string
+  waitingSlowResponse: string
+}
+
+/** Whether the most recent visible part of the tail message is a settled tool call. */
+export function lastPartIsSettledTool(content: readonly ActivityPart[]): boolean {
+  for (let i = content.length - 1; i >= 0; i -= 1) {
+    const part = content[i]
+
+    if (part.type === 'reasoning') {
+      continue
+    }
+
+    if (part.type === 'tool-call') {
+      if (isSilentTool(part.toolName ?? '') || isQuestionCard(part)) {
+        continue
+      }
+
+      return settled(part)
+    }
+
+    return false
+  }
+
+  return false
+}
+
+/** Truthful status copy for an unnamed turn wait — derived strictly from elapsed time,
+ *  session model, and what the transcript has produced so far. */
+export function resolveWaitStatus(opts: {
+  copy: WaitStatusCopy
+  elapsed: number
+  kind: WaitPhaseKind
+  modelName: string
+}): { label: string; prolonged: boolean } {
+  const { copy, elapsed, kind, modelName } = opts
+  const prolonged = elapsed >= LONG_WAIT_S
+
+  if (kind === 'hidden-thinking') {
+    return {
+      label: elapsed >= SUSTAINED_WAIT_S ? copy.stillThinking : copy.thinking,
+      prolonged
+    }
+  }
+
+  if (prolonged) {
+    return {
+      label: modelName ? copy.waitingSlowModel(modelName) : copy.waitingSlowResponse,
+      prolonged: true
+    }
+  }
+
+  if (kind === 'ttft') {
+    if (elapsed >= TTFT_FIRST_TOKEN_S && modelName) {
+      return { label: copy.waitingFirstToken(modelName), prolonged: false }
+    }
+
+    return {
+      label: modelName ? copy.waitingForModel(modelName) : copy.waitingForResponse,
+      prolonged: false
+    }
+  }
+
+  if (kind === 'after-tool' && elapsed < SUSTAINED_WAIT_S) {
+    return { label: copy.reviewingToolOutput, prolonged: false }
+  }
+
+  return {
+    label: modelName ? copy.continuingWithModel(modelName) : copy.responseContinuing,
+    prolonged: false
+  }
+}

@@ -100,7 +100,7 @@ def test_only_local_cli_uses_host_cwd(
         "gateway.session_context.get_session_env", lambda _name, default: default
     )
     monkeypatch.setattr(
-        "tools.terminal_scope.terminal_env",
+        "terminal_backends.terminal_scope.terminal_env",
         lambda name, default: backend if name == "TERMINAL_ENV" else default,
     )
     monkeypatch.setattr(runtime_cwd, "resolve_agent_cwd", resolve_host_cwd)
@@ -120,7 +120,7 @@ def test_cwd_lookup_failures_do_not_break_the_turn(monkeypatch):
     monkeypatch.setattr("tools.terminal_tool.get_session_cwd", unavailable)
     monkeypatch.setattr(runtime_cwd, "scoped_session_cwd", unavailable)
     monkeypatch.setattr("gateway.session_context.get_session_env", unavailable)
-    monkeypatch.setattr("tools.terminal_scope.terminal_env", unavailable)
+    monkeypatch.setattr("terminal_backends.terminal_scope.terminal_env", unavailable)
 
     assert relay_cwd.resolve_relay_scope_cwds(
         object(), "task-1", "session-1", "gateway"

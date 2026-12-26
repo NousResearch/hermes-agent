@@ -8,7 +8,9 @@ other's entry (or resurrects an invalidated, too-large length).
 import contextlib
 import functools
 import logging
+import re
 import threading
+from typing import Optional
 
 from utils import atomic_yaml_write
 
@@ -70,3 +72,79 @@ def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
         _write_context_cache(cache, confirmed)
     except Exception:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
+
+
+def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
+    """Identify a cacheable context window, not a throughput or output quota."""
+    error_lower = error_msg.lower()
+    model_value = r'\s*(?:is\s*)?[:=(]?\s*(\d{4,})'
+    if re.search(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
+        value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
+        maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
+        prompt = r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{4,8})\s+"
+        end = r"(?=\s*(?:$|[.;,\n]))"
+        patterns = (
+            maximum + value, r"\bcontext\s+limit" + value,
+            r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + value,
+            prompt + maximum + end, prompt + r"(?P<bare>max(?:imum)?)" + end,
+        )
+    else:
+        patterns = (
+            r'(?:max(?:imum)?|limit)\s*(?:context\s*)?(?:length|size|window)?\s*(?:is|of|:)?\s*(\d{4,})',
+            r'context\s*(?:length|size|window)\s*(?:is|of|:)?\s*(\d{4,})',
+            r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
+            r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
+            r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
+            r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
+        )
+    patterns = ("max_model_len" + model_value, "maximum model length" + model_value) + patterns
+    for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
+        # A bare prompt maximum can echo the TPM/output cap. Only trust it
+        # when its value is distinct from the surrounding quota details.
+        if match.lastgroup == "bare":
+            surrounding = error_lower[:match.start()] + " " + error_lower[match.end():]
+            if re.search(rf"\b{match.group(1)}\b", surrounding):
+                continue
+        limit = int(match.group(1))
+        if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window
+            return limit
+    return None
+
+
+def validate_cached_context_length(model: str, base_url: str, cached: int, *, api_key: str = "") -> Optional[int]:
+    """Step 1: reject invalid or stale cached windows before provider-specific handling;
+    return a validated persisted value, or None to re-resolve."""
+    from agent import model_metadata_http
+    from agent.model_metadata import (  # facade seam: tests patch these there
+        DEFAULT_CONTEXT_LENGTHS, _infer_provider_from_url, _invalidate_cached_context_length, _longest_key_match,
+        _model_name_suggests_stale_32k_underreport, _reconcile_local_cached_context_length,
+        _stale_pre_catalog_cache_entry, base_url_host_matches, is_local_endpoint)
+    # Drop invalid rows, known 32K underreports, pre-catalog leftovers, and xAI's old 2M Grok 4.20.
+    drop_rules = (
+        (cached <= 0, logger.warning, "Dropping non-positive cache entry %s@%s -> %s; re-resolving", cached),
+        (cached <= 32768 and _model_name_suggests_stale_32k_underreport(model), logger.info,
+         "Dropping stale cached context entry %s@%s -> %s (known 32K underreport); re-resolving via hardcoded defaults", f"{cached:,}"),
+        (_stale_pre_catalog_cache_entry(model, cached), logger.info,
+         "Dropping stale pre-catalog cache entry %s@%s -> %s; re-resolving via hardcoded defaults", f"{cached:,}"),
+        (cached == 2_000_000 and base_url_host_matches(base_url, "api.x.ai")
+         and _longest_key_match(DEFAULT_CONTEXT_LENGTHS, model.lower()) == ("grok-4.20", 1_000_000),
+         logger.info, "Dropping stale native xAI Grok 4.20 cache entry %s@%s -> %s", f"{cached:,}"),
+    )
+    for hit, log, msg, shown in drop_rules:
+        if hit:
+            log(msg, model, base_url, shown)
+            _invalidate_cached_context_length(model, base_url)
+            return None
+    # Nous Portal: /v1/models is authoritative. Bypass (don't drop) the cache so step
+    # 5b reconciles OR-seeded entries without touching disk when the portal is down.
+    if _infer_provider_from_url(base_url) == "nous" and not model_metadata_http.is_offline():
+        logger.debug("Bypassing persistent cache for %s@%s (Nous portal authoritative)", model, base_url)
+        return None
+
+    # For local endpoints, run the probe that respects configured Modelfile context values first.
+    # _query_local_context_length prefers num_ctx from Modelfile, while _query_ollama_api_show returns the
+    # GGUF training max first which can be larger and would create a false-safe window for compression
+    # (#63122). Non-local endpoints preserve the existing GGUF-first behavior.
+    if is_local_endpoint(base_url):
+        return _reconcile_local_cached_context_length(model, base_url, cached, api_key=api_key)
+    return cached

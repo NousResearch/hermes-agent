@@ -9,6 +9,7 @@ import {
   revokeDiscardedAttachmentPreviews
 } from './composer'
 import { connectionWire } from './connection-wire'
+import type { ReplyTarget } from './reply-target'
 import { $connection } from './session'
 import { knownOwnerForSession } from './session-states'
 
@@ -42,9 +43,13 @@ export interface RemoveQueuedPromptOptions {
 export interface QueuedPromptEntry {
   id: string
   serverStatus?: string
+  /** Owner check window translated once to this viewer's clock. Expiry never releases the hold. */
+  detachedHold?: { deadline: number; duration: number; firstDetectedAt: number }
   /** The queued-row verbs the owner serves for a server row (`steer`, `replace`); none from an
    *  owner that predates them. Projected from the pending snapshot, never set locally. */
   serverControls?: string[]
+  /** The owner queued this itself (a background-process result, a plugin or bot wake): not the user's words. */
+  automatic?: boolean
   text: string
   /** What the queue panel and the sent bubble show, when it differs from the
    *  text the agent receives. A queued `/skill` invocation carries the whole
@@ -55,6 +60,8 @@ export interface QueuedPromptEntry {
   /** A hidden note (a setup line for the model) parked while the turn ran. The panel
    *  shows a neutral label and the drain submits it hidden again. */
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
   /** Consecutive auto-drain attempts that rejected this entry, persisted with
    *  the queue so a restart does not replay the whole retry ladder (and its
    *  exhaustion notice) for a session that is just as dead as before (#98015).
@@ -65,6 +72,12 @@ export interface QueuedPromptEntry {
    *  `id`). The first drain may already be admitted with its ack lost: under that id the edit would
    *  read as the original's retry and settle as delivered without ever running. */
   submissionId?: string
+  /** On a batch head: the members' submission ids (head first) its first send went out with. A retry
+   *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
+  drainBatch?: string[]
+  interruptTurn?: boolean
+  /** The message this queued prompt replies to; sent as `reply_to` when it drains. */
+  replyTo?: ReplyTarget
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -74,12 +87,17 @@ export const queuedSubmissionId = (entry: Pick<QueuedPromptEntry, 'id' | 'submis
   entry.submissionId ?? entry.id
 
 export interface EnqueueQueuedPromptPayload {
+  interruptTurn?: boolean
   /** Stable id to reuse (a canonical submission id), else one is minted. */
   id?: string
   text: string
   attachments: ComposerAttachment[]
   displayText?: string
   displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
+  /** Quote-reply target captured when the draft was queued (HADESK-838). */
+  replyTo?: ReplyTarget
   /** Fenced `@terminal` transport. Runtime-only; never written to localStorage. */
   frozenTransport?: string
 }
@@ -175,11 +193,125 @@ const toPersistedEntry = (entry: QueuedPromptEntry): QueuedPromptEntry => {
 
 /** Whether a queued entry can ride a mid-turn redirect: text-only, non-empty,
  *  not a slash command — the same gate `steerDraft` applies to the live draft
- *  (attachments can't ride a redirect; slash commands execute, not steer). */
-export const isSteerableEntry = (entry: Pick<QueuedPromptEntry, 'attachments' | 'text' | 'serverStatus'>): boolean => {
+ *  (attachments can't ride a redirect; slash commands execute, not steer).
+ *  A quote reply can't either: the steer wire has no reply target. */
+export const isSteerableEntry = (
+  entry: Pick<QueuedPromptEntry, 'attachments' | 'replyTo' | 'text' | 'serverStatus'>
+): boolean => {
   const text = entry.text.trim()
 
-  return !entry.serverStatus && Boolean(text) && entry.attachments.length === 0 && !SLASH_COMMAND_RE.test(text)
+  return (
+    !entry.serverStatus &&
+    Boolean(text) &&
+    entry.attachments.length === 0 &&
+    !entry.replyTo &&
+    !SLASH_COMMAND_RE.test(text)
+  )
+}
+
+/** One queue pop: the entries it sends as ONE message, head first. */
+export interface QueuedDrainBatch {
+  attachments: ComposerAttachment[]
+  displayKind?: 'hidden'
+  /** Opaque backend reference for a generated resume, resolved only when this turn drains. */
+  goalResume?: string
+  displayText?: string
+  entries: QueuedPromptEntry[]
+  submissionId: string
+  transportText: string
+}
+
+// A command executes, a hidden note is a setup line and a quote reply carries one target:
+// each is a turn of its own, never joined into a batch.
+const drainsAlone = (entry: QueuedPromptEntry) =>
+  Boolean(entry.interruptTurn || entry.displayKind || entry.goalResume || entry.replyTo) ||
+  [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
+
+// 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
+const hashIds = (ids: string[]) => {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+
+  for (const char of ids.join('\n')) {
+    const code = char.codePointAt(0)!
+    h1 = Math.imul(h1 ^ code, 2654435761)
+    h2 = Math.imul(h2 ^ code, 1597334677)
+  }
+
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
+}
+
+/**
+ * Compile one pop of a local queue: the head and every local entry waiting behind it, FIFO, joined
+ * into one message (`\n\n`, the gateway's batch shape) with all their attachments. The run ends at
+ * an owner's row (it runs in its own FIFO slot), at `stopAt` (the row being edited), at a command or
+ * hidden note, and before a follower whose `@terminal` payload is gone (it fails on its own as a
+ * head). A run of one is that entry's send, unchanged. A head whose earlier send of a batch may have
+ * been admitted (`drainBatch`) resends exactly that batch while its members still lead the queue.
+ * Null: the head is missing or cannot resolve its own payload.
+ */
+export function compileQueuedDrainBatch(
+  queue: QueuedPromptEntry[],
+  headId: string,
+  stopAt?: null | string
+): null | QueuedDrainBatch {
+  const start = queue.findIndex(entry => entry.id === headId)
+  const head = queue[start]
+  const headResolved = head && !head.serverStatus ? resolveQueuedPromptTransport(head) : null
+
+  if (!head || !headResolved?.ok) {
+    return null
+  }
+
+  const members: { entry: QueuedPromptEntry; text: string; display?: string }[] = [
+    { entry: head, text: headResolved.transportText, display: headResolved.displayText }
+  ]
+
+  const pinned = head.drainBatch
+  const pinnedRun = pinned?.length && queue.slice(start, start + pinned.length).map(queuedSubmissionId)
+  const followPin = Boolean(pinnedRun && pinnedRun.length === pinned!.length && pinnedRun.every((id, i) => id === pinned![i]))
+
+  for (const entry of drainsAlone(head) ? [] : queue.slice(start + 1, followPin ? start + pinned!.length : undefined)) {
+    if (entry.serverStatus || entry.id === stopAt || drainsAlone(entry)) {
+      break
+    }
+
+    const resolved = resolveQueuedPromptTransport(entry)
+
+    if (!resolved.ok) {
+      break
+    }
+
+    members.push({ entry, text: resolved.transportText, display: resolved.displayText })
+  }
+
+  if (members.length === 1) {
+    return {
+      attachments: head.attachments,
+      ...(head.displayKind ? { displayKind: head.displayKind } : {}),
+      ...(head.goalResume ? { goalResume: head.goalResume } : {}),
+      ...(headResolved.displayText ? { displayText: headResolved.displayText } : {}),
+      entries: [head],
+      submissionId: queuedSubmissionId(head),
+      transportText: headResolved.transportText
+    }
+  }
+
+  const ids = members.map(member => queuedSubmissionId(member.entry))
+  const transportText = members.map(member => member.text).join('\n\n')
+  const displayText = members.map(member => member.display ?? member.text).join('\n\n')
+
+  return {
+    attachments: members.flatMap(member => member.entry.attachments),
+    ...(displayText !== transportText ? { displayText } : {}),
+    entries: members.map(member => member.entry),
+    // The head's id names its run: a different membership is a different message.
+    submissionId: `${ids[0]}+${ids.length - 1}.${hashIds(ids)}`,
+    transportText
+  }
 }
 
 type QueueState = Record<string, QueuedPromptEntry[]>
@@ -235,6 +367,15 @@ const save = (state: QueueState) => {
 }
 
 export const $queuedPromptsBySession = atom<QueueState>(load())
+
+/** A lost (`unknown`) owner card: the turn a restart lost, holding the owner FIFO until Discard. */
+export const isLostQueueEntry = (entry: Pick<QueuedPromptEntry, 'serverStatus'>): boolean =>
+  entry.serverStatus === 'unknown'
+
+/** Whether the owner FIFO behind this composer queue key is paused on a lost turn. */
+export function queuePausedOnLostTurn(queueKey: string): boolean {
+  return ($queuedPromptsBySession.get()[queueKey] ?? []).some(isLostQueueEntry)
+}
 
 /** Drop runtime payloads and rehydrate the atom from localStorage (renderer restart). */
 export const simulateComposerQueueReloadForTests = (): void => {
@@ -396,9 +537,12 @@ export const enqueueQueuedPrompt = (
 
   const entry: QueuedPromptEntry = {
     id: payload.id ?? nextId(),
+    ...(payload.interruptTurn && { interruptTurn: true }),
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),
+    ...(payload.goalResume ? { goalResume: payload.goalResume } : {}),
+    ...(payload.replyTo ? { replyTo: payload.replyTo } : {}),
     attachments: cloneAttachments(payload.attachments),
     queuedAt: Date.now()
   }
@@ -479,14 +623,20 @@ export const removeQueuedPrompt = (
  * send that creates the session is still in flight. When that send is the queue's own entry, the
  * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
  */
-export const removeSentQueuedPrompt = (
-  drainedFrom: string,
-  id: string,
-  options?: RemoveQueuedPromptOptions
-): boolean =>
-  isFreshDraftScope(drainedFrom)
-    ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
-    : removeQueuedPrompt(drainedFrom, id, options)
+export const removeSentQueuedPrompt = (drainedFrom: string, sent: QueuedPromptEntry[]): void => {
+  // Remove the accepted snapshot in one write. A concurrent edit retains its entry id but
+  // gets a new submission id, so it must survive the acknowledgement of the previous text.
+  const submissions = new Set(sent.map(queuedSubmissionId))
+  const sessions = isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
+
+  for (const sid of sessions) {
+    mutateSession(sid, queue => {
+      const next = queue.filter(entry => entry.serverStatus || !submissions.has(queuedSubmissionId(entry)))
+
+      return next.length === queue.length ? null : next
+    })
+  }
+}
 
 /** Count one more rejected auto-drain attempt against a queued entry and
  *  persist it with the queue (#98015). The in-process retry ladder stays
@@ -526,6 +676,24 @@ export const clearQueuedPromptDrainFailures = (key: string | null | undefined, i
 
     return queue.map(e => (e.id === id ? { ...e, drainFailures: undefined } : e))
   })
+}
+
+/** Record a batch on its head before its first send (`QueuedPromptEntry.drainBatch`). */
+export const pinQueuedDrainBatch = (key: string | null | undefined, batch: QueuedDrainBatch): void => {
+  const sid = sidOf(key)
+  const [head] = batch.entries
+
+  if (!sid || !head || batch.entries.length < 2) {
+    return
+  }
+
+  const drainBatch = batch.entries.map(queuedSubmissionId)
+
+  mutateSession(sid, queue =>
+    queue.some(entry => entry.id === head.id && entry.drainBatch?.join('\n') !== drainBatch.join('\n'))
+      ? queue.map(entry => (entry.id === head.id ? { ...entry, drainBatch } : entry))
+      : null
+  )
 }
 
 export const promoteQueuedPrompt = (key: string | null | undefined, id: string): boolean => {
@@ -603,10 +771,11 @@ export const updateQueuedPrompt = (
       // The user rewrote the text, so any display projection it carried (a
       // `/skill` invocation standing in for the expanded body) no longer
       // describes it — unless the caller froze a new chip/display pair.
-      const { displayText: _dropped, ...rest } = entry
+      const { displayText: _dropped, goalResume: _resume, ...rest } = entry
 
       return {
         ...rest,
+        ...(entry.goalResume && entry.text === update.text && { goalResume: entry.goalResume }),
         ...editedSubmission(entry, update.text, attachments, previousTransport),
         text: update.text,
         attachments,
@@ -683,22 +852,57 @@ export const migrateQueuedPrompts = (fromKey: string | null | undefined, toKey: 
   return true
 }
 
+// Sessions whose owner reports `queue_held` in its pending snapshots: it holds its own FIFO on a
+// Stop (`session.interrupt` `hold_queue`), so a server row can be shown paused. Sessions it holds now
+// are also in `ownerHeld`, so the owner's release (Resume or new input from any window) unparks here.
+const ownerHoldsQueue = new Set<string>()
+const ownerHeld = new Set<string>()
+
+/** Whether the session's owner holds its queue on a Stop (it has said so in a pending snapshot). */
+export const ownerHoldsQueueOf = (key: string | null | undefined): boolean => {
+  const sid = sidOf(key)
+
+  return Boolean(sid && ownerHoldsQueue.has(sid))
+}
+
 /**
  * Park a session's queue after an explicit user halt (Stop / Esc): entries stay
  * visible in the panel but neither auto-drain path sends them. No-op for a
  * session with nothing queued — parking exists to hold back queued turns, and
- * a park with no queue would only linger as a stale gate.
+ * a park with no queue would only linger as a stale gate. Also a no-op when
+ * every entry is an owner's queued row and that owner cannot hold its queue:
+ * it runs the next one after the Stop, and the panel must not say "paused".
  */
 export const parkQueuedPrompts = (key: string | null | undefined): boolean => {
   const sid = sidOf(key)
+  const queue = sid ? queueFor(sid) : []
 
-  if (!sid || queueFor(sid).length === 0) {
+  if (!sid || queue.length === 0 || (!ownerHoldsQueue.has(sid) && queue.every(entry => entry.serverStatus))) {
     return false
   }
 
   setParked(sid, true)
 
   return true
+}
+
+/** Mirror the owner's `queue_held` (pending snapshots): its hold parks the panel, its release
+ *  lifts a park it made. A park this window made for local entries is left alone. */
+export const reconcileOwnerQueueHold = (key: string | null | undefined, held: unknown): void => {
+  const sid = sidOf(key)
+
+  if (!sid || typeof held !== 'boolean') {
+    return
+  }
+
+  ownerHoldsQueue.add(sid)
+
+  if (held) {
+    ownerHeld.add(sid)
+    setParked(sid, true)
+  } else if (ownerHeld.delete(sid)) {
+    setParked(sid, false)
+  }
 }
 
 /** Lift a park (user resumed the queue). Safe to call for any session. */

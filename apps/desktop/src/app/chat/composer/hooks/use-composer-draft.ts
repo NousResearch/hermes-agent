@@ -10,10 +10,13 @@ import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   adoptGoneSessionDraft,
   adoptNewSessionDraft,
+  advanceMainDraftGeneration,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
+  draftKey,
   freshDraftScope,
   isFreshDraftScope,
+  mainComposerScope,
   newSessionDraftAnnouncedFor,
   onComposerDraftSyncRequest,
   reloadPersistedDrafts,
@@ -35,6 +38,8 @@ import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedS
 import { $composerPopout } from '@/store/composer-popout'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
+import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
+import { $portalShell } from '@/store/shell-variant'
 
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
 import {
@@ -134,7 +139,7 @@ export function useComposerDraft({
   visibleRef.current = paneVisible
   const floating = useStoreSelector($composerPopout, state => state.poppedOut)
   // Which composer this is on the focus bus + which attachment set it owns.
-  const { attachments: attachmentScope, target } = useComposerScope()
+  const { attachments: attachmentScope, target, sessionKey } = useComposerScope()
 
   // Coarse edges only — these flip rarely (empty↔non-empty, the `?` help sigil,
   // steerable-vs-slash), so typing within a line costs no render.
@@ -170,6 +175,8 @@ export function useComposerDraft({
 
   const editorRef = useRef<HTMLDivElement | null>(null)
   const draftRef = useRef('')
+  const fileGeneration = useRef({ pendingPastes: 0 })
+  const hasPendingFiles = () => fileGeneration.current.pendingPastes > 0
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
   const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)
@@ -246,7 +253,7 @@ export function useComposerDraft({
 
         if (caretOffset !== null) {
           placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-        } else if (visibleRef.current && getActiveComposer() === target && !isElementInHiddenPane(editor)) {
+        } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
           // Selection is document-global: a keep-alive composer in a hidden tab
           // may repaint when its background session updates, but moving its caret
           // here steals the selection from the visible composer without changing
@@ -298,8 +305,18 @@ export function useComposerDraft({
   useEffect(() => {
     if (!inputDisabled && paneVisible && !floating) {
       // Revealing a session must not open a phone keyboard or take focus from
-      // its tab header. Explicit composer requests below still focus normally.
-      if (isTouchInteraction() || document.activeElement?.closest('[role="tab"]')) {
+      // its tab header (classic, as on main) or, in the redesign, from any other
+      // control. Explicit composer requests below still focus normally.
+      const active = document.activeElement
+
+      const keepsFocus = $portalShell.get()
+        ? active instanceof HTMLElement &&
+          active !== editorRef.current &&
+          active !== document.body &&
+          !isElementInHiddenPane(active)
+        : Boolean(active?.closest('[role="tab"]'))
+
+      if (isTouchInteraction() || keepsFocus) {
         markActiveComposer(target)
       } else {
         focusInput()
@@ -308,7 +325,7 @@ export function useComposerDraft({
   }, [floating, focusInput, focusKey, inputDisabled, paneVisible, target])
 
   const previousFocusRequest = useRef(focusRequestId)
-  // eslint-disable-next-line no-restricted-syntax -- handled request token, not a mirrored atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- handled request token, not a mirrored atom
   useEffect(() => {
     if (previousFocusRequest.current === focusRequestId) {
       return
@@ -330,7 +347,7 @@ export function useComposerDraft({
   // stays mounted behind the front tab; this covers true unmounts.)
   useEffect(() => () => releaseActiveComposer(target), [target])
 
-  // eslint-disable-next-line no-restricted-syntax -- consumes a one-shot handoff token, not a mirrored atom
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- consumes a one-shot handoff token, not a mirrored atom
   useEffect(() => {
     if (inputDisabled) {
       return undefined
@@ -384,7 +401,7 @@ export function useComposerDraft({
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
   const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    (isFreshDraftScope(a) || !a ? null : a) === (isFreshDraftScope(b) || !b ? null : b)
+    draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {
@@ -450,7 +467,7 @@ export function useComposerDraft({
           // belongs elsewhere.
           return ids.length ? ids : [freshDraftScope()]
         },
-        isActive: () => getActiveComposer() === target
+        isActive: () => getActiveComposer('draft') === target
       },
       {
         read: () => {
@@ -507,7 +524,7 @@ export function useComposerDraft({
       // raises the keyboard the user put away. Touch keeps it only if focused.
       if (
         visibleRef.current &&
-        getActiveComposer() === target &&
+        getActiveComposer('caret') === target &&
         !isElementInHiddenPane(editorRef.current) &&
         (!isTouchInteraction() || editorRef.current.contains(document.activeElement))
       ) {
@@ -630,7 +647,7 @@ export function useComposerDraft({
   // text into draftRef, (2) repaint the editor only when the change came from
   // OUTSIDE it (programmatic clear/restore/insert; the focused editor is the
   // source otherwise), and (3) schedule the debounced per-session stash.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const sync = () => {
       // Typed text the store has not seen yet is newer than the store: mirroring
@@ -661,6 +678,16 @@ export function useComposerDraft({
     }
   }, [composerRuntime, queueEditRef, storeWriter])
 
+  // The redesign swaps the editor out for a call's strip; the one mounted after the call starts
+  // empty, so it gets the draft back (words dictated before Talk are still there).
+  const attachEditor = useCallback((node: HTMLDivElement | null) => {
+    editorRef.current = node
+
+    if (node && draftRef.current && !composerPlainText(node)) {
+      renderComposerContents(node, draftRef.current, { trailingCommitted: true })
+    }
+  }, [])
+
   const insertText = (text: string) => {
     const base = draftRef.current
     const sep = base && !base.endsWith('\n') ? '\n' : ''
@@ -677,7 +704,7 @@ export function useComposerDraft({
       return false
     }
 
-    const interactive = visibleRef.current && getActiveComposer() === target && !isElementInHiddenPane(editor)
+    const interactive = visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)
     const nextDraft = insertInlineRefsIntoEditor(editor, refs, { interactive })
 
     if (nextDraft === null) {
@@ -742,6 +769,10 @@ export function useComposerDraft({
     // new one mounts already scoped to the restored id. That first run has no
     // fresh previous scope, yet the announcement names its key; without this
     // the text typed while the app was booting vanished from the composer.
+    if (attachmentScope === mainComposerScope) {
+      advanceMainDraftGeneration()
+    }
+
     const firstScopeRun = !scopeSwapRanRef.current
     scopeSwapRanRef.current = true
     const fromFresh = isFreshDraftScope(draftScopeRef.current) || !draftScopeRef.current
@@ -784,6 +815,8 @@ export function useComposerDraft({
 
     // Takes back a draft that is still exactly `retry`'s send under its identity: words AND
     // attachments, since a file attached after the offer makes it the user's new message.
+    const replyScope = sessionKey ?? activeQueueSessionKey
+    let offeredQuote: ReturnType<typeof replyTargetFor>
     const clearRestoredDraft = (retry: ComposerDraftRetry) => {
       const stored = readDraftRetry(activeQueueSessionKey)
 
@@ -795,6 +828,10 @@ export function useComposerDraft({
         return
       }
 
+      if (offeredQuote && replyTargetFor(replyScope) === offeredQuote) {
+        clearReplyTarget(replyScope)
+      }
+
       stashAt(activeQueueSessionKey, '', [])
       writeDraftRetry(activeQueueSessionKey, undefined)
       draftRetryRef.current = undefined
@@ -802,23 +839,31 @@ export function useComposerDraft({
     }
 
     const interruptedSend: InterruptedSendHandlers = {
-      offer: retry => {
+      offer: (retry, recoveredAttachments, replyTo) => {
         // Re-read after the owner check: anything typed or attached meanwhile keeps the composer,
         // and the send stays journaled for a later load.
         if (
           draftScopeRef.current !== activeQueueSessionKey ||
           syncDraftFromEditor().trim() ||
+          replyTargetFor(replyScope) ||
+          hasPendingFiles() ||
           attachmentScope.$attachments.get().length > 0
         ) {
           return false
         }
 
-        // Re-offered as text: attachment bytes do not outlive the page, so the identity names exactly
-        // what is offered and Enter on it is the explicit retry of that send.
-        stashAt(activeQueueSessionKey, retry.text, [])
-        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: [] })
-        loadIntoComposer(retry.text, [])
-        noteAttachmentsNotRestored(retry)
+        if (replyTo) {
+          offeredQuote = replyTo
+          setReplyTarget(replyScope, replyTo)
+        }
+
+        stashAt(activeQueueSessionKey, retry.text, recoveredAttachments)
+        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: retryAttachmentIds(recoveredAttachments) })
+        loadIntoComposer(retry.text, recoveredAttachments)
+
+        if (!recoveredAttachments.length) {
+          noteAttachmentsNotRestored(retry)
+        }
 
         return true
       },
@@ -862,6 +907,10 @@ export function useComposerDraft({
     }
 
     return () => {
+      if (attachmentScope === mainComposerScope) {
+        advanceMainDraftGeneration()
+      }
+
       const latestText = syncDraftFromEditor()
       const editing = queueEditStateRef.current
 
@@ -913,7 +962,7 @@ export function useComposerDraft({
   // before a pagehide-time localStorage write lands (live: a close right after
   // the last keystroke kept the beforeunload write and lost the pagehide one).
   // The handler never cancels the unload.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const flushPendingDraftPersist = () => {
       const scope = draftScopeRef.current
@@ -948,11 +997,14 @@ export function useComposerDraft({
 
   return {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,
     editorRef,
+    fileGeneration,
     focusInput,
+    hasPendingFiles,
     hasText,
     insertInlineRefs,
     insertText,

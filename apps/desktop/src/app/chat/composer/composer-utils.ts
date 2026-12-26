@@ -2,6 +2,7 @@ import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import type { ConnectionState } from '@hermes/shared'
 
 import type { SlashChipKind } from '@/components/assistant-ui/directive-text'
+import { desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 import type { ComposerAttachment } from '@/store/composer'
 import { setSessionPickerOpen } from '@/store/session'
 
@@ -111,10 +112,20 @@ export function slashChipKindForItem(item: Unstable_TriggerItem): SlashChipKind 
 export const isSkillItem = (item: Unstable_TriggerItem) => slashChipKindForItem(item) === 'skill'
 
 /** A `/` query is at its arg stage once it's past the command name. */
-export const slashArgStage = (query: string) => query.includes(' ')
+export const slashArgStage = (query: string) => /\s/.test(query)
+
+/** Empty slash-argument results are never a reason to mount the popover. */
+export const isEmptySlashArgumentStage = (trigger: TriggerState | null, hasItems: boolean) =>
+  trigger?.kind === '/' && slashArgStage(trigger.query) && !hasItems
 
 /** The `/command` token of a slash query (`personality x` → `/personality`). */
 export const slashCommandToken = (query: string) => `/${query.split(/\s+/, 1)[0]?.toLowerCase() ?? ''}`
+
+/** The slash menu closes at the first whitespace after the command name. Only a
+ *  command whose argument is picked from a list keeps it, until a second space
+ *  or a line break. */
+export const slashMenuFinished = (query: string) =>
+  slashArgStage(query) && (/\n|\s{2}/.test(query) || !desktopSlashCommandPicksArgument(slashCommandToken(query)))
 
 /** Typed `/` query or completion text without the leading slash. */
 export const slashCompletionToken = (value: string) => value.replace(/^\//, '').trimEnd().toLowerCase()
@@ -202,8 +213,9 @@ export function acceptsTriggerCompletion({
   }
 
   // Space is slash-only (an `@` mention takes a literal space) and gated to a
-  // non-empty query so a bare `/ ` still types a space.
-  return key === ' ' && kind === '/' && Boolean(query.trim()) && !freeTextArgStage
+  // non-empty query so a bare `/ ` still types a space. A second space in a row
+  // dismisses the list, so it must not pick the highlighted row.
+  return key === ' ' && kind === '/' && /\S$/.test(query) && !freeTextArgStage
 }
 
 export interface QueueEditState {

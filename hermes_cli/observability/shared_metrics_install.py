@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 import time
 from pathlib import Path
 from typing import Any
+
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 from . import shared_metrics_contract as contract
 from .shared_metrics_contract import _bucket, _norm
@@ -44,7 +47,7 @@ def _sub(config: Any, key: str) -> Any:
 def _safe(reader, default: str) -> str:
     try:
         return reader()
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- every field is optional (the outage is a SystemExit)
         logger.debug("Shared-metrics install field %s unavailable", getattr(reader, "__name__", reader), exc_info=True)
         return default
 
@@ -59,6 +62,14 @@ def _project_root() -> Path:
     from hermes_cli.config import get_project_root
 
     return get_project_root()
+
+
+def client_os_name() -> str:
+    """``platform.system()``, except Android: Termux's Python reports ``Linux``, so the fleet could
+    not tell phones from Linux servers. CPython's own Android build reports ``Android`` already."""
+    from hermes_platform.host.runtime import is_termux
+
+    return "Android" if is_termux() else platform.system()
 
 
 def detect_client_install_method() -> str:
@@ -200,6 +211,18 @@ def install_hosting() -> str:
     return value if value in contract.HOSTINGS else "self_hosted"
 
 
+def _root_release_channel() -> str:
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.update_channel import _package_channel, _read_stamp, channel_config_path, read_channel_config
+    from hermes_constants import get_hermes_home
+
+    if not supports_file_tooling() and channel_config_path().parent.resolve() != get_hermes_home().resolve():
+        # Another profile's remote config is a network fetch, here under the session lock; a stamped
+        # bundle's channel comes from its install stamp and needs no config.
+        return release_channel({}) if _package_channel(_read_stamp(_project_root())) else "unknown"
+    return release_channel(read_channel_config())
+
+
 def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
     """The version-lag, channel and hardware dimensions of the daily snapshot."""
     fields = {
@@ -207,7 +230,7 @@ def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
         "gpu_class": _safe(gpu_class, "unknown"),
         "local_model_provider_used": _safe(lambda: local_model_provider_used(config), "no"),
         "ram_bucket": _safe(ram_bucket, "unknown"),
-        "release_channel": _safe(lambda: release_channel(config), "unknown"),
+        "release_channel": _safe(_root_release_channel, "unknown"),
         "version_age_bucket": _safe(version_age_bucket, "unknown"),
     }
     allowed = contract._INSTALL_V4_SNAPSHOT_DIMENSIONS

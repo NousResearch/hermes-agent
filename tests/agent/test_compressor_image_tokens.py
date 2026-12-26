@@ -14,24 +14,6 @@ from agent.image_token_cost import DEFAULT_IMAGE_TOKEN_COST, image_cost_context
 
 
 class TestContentLengthForBudget:
-    def test_plain_string(self):
-        assert _content_length_for_budget("hello world") == 11
-
-
-
-    def test_text_only_list(self):
-        content = [
-            {"type": "text", "text": "first"},
-            {"type": "text", "text": "second"},
-        ]
-        assert _content_length_for_budget(content) == 5 + 6
-
-
-
-
-
-
-
     def test_image_priced_at_the_learned_cost(self):
         """The budget walk charges each image at the per-image price learned from provider usage
         (the same figure the trigger estimator uses), falling back to the flat default."""

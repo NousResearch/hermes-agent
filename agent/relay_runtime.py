@@ -18,10 +18,27 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Literal, TypedDict, cast
 
 from hermes_constants import get_hermes_home
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
+
+if TYPE_CHECKING:
+    from nemo_relay.plugin import DynamicPluginKind, DynamicPluginValidationReport
+
+    _StartupMode = Literal["required", "optional"]
+
+    class _DynamicPluginPolicyEffect(TypedDict, total=False):
+        startup: _StartupMode
+
+    class _DynamicPluginPolicyRule(_DynamicPluginPolicyEffect, total=False):
+        match_kind: DynamicPluginKind
+        match_plugin_id: str
+
+    class _DynamicPluginPolicy(TypedDict, total=False):
+        defaults: _DynamicPluginPolicyEffect
+        rules: list[_DynamicPluginPolicyRule]
+        overrides: dict[str, _DynamicPluginPolicyEffect]
 
 logger = logging.getLogger(__name__)
 
@@ -60,7 +77,7 @@ class _Lazy:
 def _new_scope_op_executor() -> Any:
     # Daemon workers: a wedged call abandoned at timeout cannot block interpreter exit;
     # ``Future.result(timeout=...)`` still bounds callers when every worker is wedged.
-    from tools.daemon_pool import DaemonThreadPoolExecutor
+    from agent.daemon_pool import DaemonThreadPoolExecutor
     return DaemonThreadPoolExecutor(max_workers=8, thread_name_prefix="relay-scope-op")
 
 
@@ -881,11 +898,13 @@ class RelayHostRegistry:
             self._hosts[key] = host
             return host
 
-    def shutdown_all(self) -> None:
+    def shutdown_all(self) -> tuple[threading.Event, ...]:
+        """Start closing every host and expose completion for callers about to hard-exit."""
         with self._lock:
             hosts, self._hosts = list(self._hosts.values()), {}
         for host in hosts:
             host.shutdown()
+        return tuple(host._shutdown_complete for host in hosts if isinstance(host, RelayRuntime))
 
 
 HOST_REGISTRY = RelayHostRegistry()
@@ -1378,6 +1397,46 @@ class RelayPluginSources:
     warnings: tuple[str, ...]
 
 
+def _dynamic_plugin_startup(
+    policies: list[_DynamicPluginPolicy], plugin: DynamicPluginValidationReport,
+) -> _StartupMode:
+    """Apply defaults, matching rules, then ID overrides, in Relay's precedence order."""
+    plugin_id = plugin.get("plugin_id")
+    plugin_kind = plugin.get("kind")
+    startup: _StartupMode = "required"
+
+    # Later files replace earlier defaults.
+    for policy in policies:
+        defaults: _DynamicPluginPolicyEffect = policy.get("defaults") or {}
+        default_startup = defaults.get("startup")
+        if default_startup:
+            startup = default_startup
+
+    # All rules run after defaults; the last matching startup rule wins.
+    for policy in policies:
+        for rule in policy.get("rules") or []:
+            match_kind = rule.get("match_kind")
+            if match_kind is not None and match_kind != plugin_kind:
+                continue
+            match_id = rule.get("match_plugin_id")
+            if match_id is not None and match_id.strip() != plugin_id:
+                continue
+            rule_startup = rule.get("startup")
+            if rule_startup:
+                startup = rule_startup
+
+    # ID overrides win over every rule. Keep Relay's per-file sorting and key normalization.
+    for policy in policies:
+        overrides: dict[str, _DynamicPluginPolicyEffect] = policy.get("overrides") or {}
+        normalized_overrides = {key.strip(): effect for key, effect in sorted(overrides.items())}
+        plugin_override: _DynamicPluginPolicyEffect = normalized_overrides.get(plugin_id, {})
+        override_startup = plugin_override.get("startup")
+        if override_startup:
+            startup = override_startup
+
+    return startup
+
+
 def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:
     """Resolve the plugins.toml layers this process would load, without loading plugin code.
 
@@ -1387,15 +1446,30 @@ def resolve_plugin_sources(relay: Any = None) -> RelayPluginSources:
     relay = relay or _load_nemo_relay()
     report = relay.plugin.validate({}, additional_plugins_toml=_explicit_plugins_toml())
     diagnostics = [d for d in (report.get("config") or {}).get("diagnostics") or [] if isinstance(d, dict)]
+    errors = [str(d.get("message")) for d in diagnostics if d.get("level") == "error"]
+    # Relay adds one "configuration_inherited" note per discovered file; config_paths already names them.
+    warnings = [
+        str(d.get("message")) for d in diagnostics
+        if d.get("level") == "warning" and d.get("code") != "plugin.configuration_inherited"
+    ]
+    failed_plugins = [plugin for plugin in report.get("dynamic_plugins") or [] if plugin.get("failure")]
+    policies: list[_DynamicPluginPolicy] = []
+    if failed_plugins:
+        # resolved_config replaces rule arrays; activation concatenates rules from all source files.
+        for path in report.get("config_paths") or []:
+            with Path(path).open("rb") as config_file:
+                policy = (tomllib.load(config_file).get("plugins") or {}).get("policy") or {}
+                policies.append(cast("_DynamicPluginPolicy", policy))
+    for plugin in failed_plugins:
+        failure = plugin["failure"]
+        messages = warnings if _dynamic_plugin_startup(policies, plugin) == "optional" else errors
+        identity = plugin.get("plugin_id") or plugin.get("manifest_ref")
+        messages.append(f"{identity}: {failure.get('message') or failure.get('code')}")
     return RelayPluginSources(
         config_paths=tuple(str(path) for path in report.get("config_paths") or []),
         enabled=_report_requires_managed_execution(report),
-        errors=tuple(str(d.get("message")) for d in diagnostics if d.get("level") == "error"),
-        # Relay adds one "configuration_inherited" note per discovered file; config_paths already names them.
-        warnings=tuple(
-            str(d.get("message")) for d in diagnostics
-            if d.get("level") == "warning" and d.get("code") != "plugin.configuration_inherited"
-        ),
+        errors=tuple(errors),
+        warnings=tuple(warnings),
     )
 
 

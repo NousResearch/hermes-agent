@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "description": "Execution-time budgets (seconds, excluding runner queue time) per CI job name or glob pattern. Calibrated from 15 successful main runs (~max * 1.25 headroom for runner variance).",
+  "budgets": [
+    { "pattern": "Detect affected areas", "max_s": 60 },
+    { "pattern": "Python lints", "max_s": 105 },
+    { "pattern": "Repository guards", "max_s": 160 },
+    { "pattern": "JS & TS checks (*/*)", "max_s": 270 },
+    { "pattern": "Run tests (*/*)", "max_s": 390 },
+    { "pattern": "macOS-only tests", "max_s": 480 },
+    { "pattern": "Windows-only tests", "max_s": 350 },
+    { "pattern": "Windows-only tests (arm64)", "max_s": 570 },
+    { "pattern": "Catalog tests", "max_s": 430 },
+    { "pattern": "docs-site-checks", "max_s": 300 },
+    { "pattern": "cargo test (bootstrap installer)", "max_s": 180 },
+    { "pattern": "SSH + Docker backends (real sshd, real daemon)", "max_s": 150 },
+    { "pattern": "install.sh protocol + small fresh-install E2E", "max_s": 180 },
+    { "pattern": "install.ps1 protocol surface", "max_s": 180 }
+  ]
+}

@@ -17,11 +17,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
-from tools.tool_result_storage import ARCHIVE_POINTER_SEP
-from agent.prepared_compaction import PreparedCompaction
-from agent.conversation_compression_manual import CompressRequest, compress_now
+from tools.results import ARCHIVE_POINTER_SEP
+from agent.compaction.prepared_compaction import PreparedCompaction
+from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
 
 _SUMMARY = "## Goal\nRead the files.\n## Progress\nRead them."
 
@@ -169,7 +169,7 @@ def test_prepared_pass_summarizes_the_original_results_and_writes_nothing(home):
 
 
 def test_manual_compress_now_summarizes_originals_then_archives_what_it_drops(home, summarizer):
-    from agent.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import conversation
     from tests.fixtures.storage_seed import seed_messages, seed_session
@@ -218,7 +218,7 @@ def test_manual_and_automatic_compression_preserve_commit_and_force_contracts(tr
 def test_a_failed_archive_write_keeps_that_result_whole_and_compaction_still_commits(home, summarizer):
     msgs = _transcript()
     originals = _originals(msgs)
-    real = __import__("tools.tool_result_storage", fromlist=["x"])._write_to_spillover
+    real = __import__("tools.results", fromlist=["x"])._write_to_spillover
     failed: list[str] = []
 
     def flaky(content, filename, subdir="cache/spillover", exclusive=False):
@@ -228,7 +228,7 @@ def test_a_failed_archive_write_keeps_that_result_whole_and_compaction_still_com
         return real(content, filename, subdir, exclusive)
 
     c = _compressor()
-    with patch("tools.tool_result_storage._write_to_spillover", side_effect=flaky):
+    with patch("tools.results._write_to_spillover", side_effect=flaky):
         compressed = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
 
     assert any(m.get(COMPRESSED_SUMMARY_METADATA_KEY) for m in compressed)
@@ -258,7 +258,7 @@ def test_a_large_result_the_prune_left_whole_is_archived_after_the_summary_repla
 
 
 def test_lean_tail_demotion_archives_the_demoted_originals(home):
-    from agent.context_compressor_tail import demote_stale_tail_tools
+    from agent.compaction.context_compressor_tail import demote_stale_tail_tools
 
     msgs = _transcript(n=12, chars=3_000)
     originals = _originals(msgs)
@@ -336,7 +336,7 @@ def test_a_summarized_result_whose_archive_write_fails_is_reported(home):
     """Greptile on 2a51baab: the summary replaces the whole window, so a result there whose archive write
     fails is kept only by the summary and state.db; the offload reports it instead of passing silently."""
     msgs = _round("structured", "Important result: " + "Q" * 4_000)
-    with patch("tools.tool_result_storage._write_to_spillover", return_value=None):
+    with patch("tools.results._write_to_spillover", return_value=None):
         projected, count, written, failed = _compressor()._offload_window_results(msgs, 0, len(msgs))
     assert (count, written, failed) == (0, [], 1)
     assert projected[1]["content"] == msgs[1]["content"]  # the row itself is never stubbed without a file

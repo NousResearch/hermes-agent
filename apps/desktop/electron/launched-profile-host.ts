@@ -8,6 +8,7 @@ import {
   type ProfileRouteOptions
 } from './connection-config'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
+import { assertLocalBackendAllowed } from './install-stamp'
 import { assertProfileMayRunLocally, readRunElsewhereMarker } from './profile-runs-elsewhere'
 
 // What this host still does for a profile a plugin runs elsewhere (a launched
@@ -170,6 +171,7 @@ export function createLaunchedProfileHost<Backend>(deps: LaunchedProfileHostDeps
       start: (...args: Args) => Promise<Result> | Result,
       ...args: Args
     ): Promise<Result> {
+      assertLocalBackendAllowed()
       assertProfileMayRunLocally(deps.hermesHome, profile)
 
       return start(...args)

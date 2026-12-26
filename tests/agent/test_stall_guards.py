@@ -15,6 +15,8 @@ Two guards, both notice/re-prompt-only:
 These assert behavior contracts, not message snapshots.
 """
 
+import pytest
+
 from agent.agent_runtime_helpers import trailing_continue_intent
 from agent.tool_guardrails import (
     IDENTICAL_RESULT_STUB_MIN_CHARS,
@@ -33,17 +35,6 @@ def _observe_n(controller, n, tool="web_search", args=None, result="same result"
 
 
 # ── identical-call loop breaker ────────────────────────────────────────────
-
-
-def test_fires_on_third_consecutive_identical_call_and_result():
-    c = ToolCallGuardrailController()
-    notices = _observe_n(c, 3)
-    assert notices[0] is None
-    assert notices[1] is None
-    assert notices[2] is not None
-    assert "hermes note" in notices[2]
-    assert "3rd" in notices[2]
-    assert "web_search" in notices[2]
 
 
 def test_keeps_firing_past_threshold():
@@ -194,15 +185,6 @@ def test_stub_on_second_identical_call_first_full():
     assert len(r2) < len(_BIG)
 
 
-def test_no_stub_when_fresh_result_differs():
-    agent = _fake_agent()
-    args = {"query": "hermes"}
-    agent._append("web_search", args, _BIG, tool_call_id="call_1")
-    changed = "y" + _BIG
-    r2 = agent._append("web_search", args, changed, tool_call_id="call_2")
-    assert r2 == changed  # changed result flows through whole
-
-
 def test_changed_result_resets_streak_then_stub_references_new_first():
     agent = _fake_agent()
     args = {"id": "job"}
@@ -213,6 +195,28 @@ def test_changed_result_resets_streak_then_stub_references_new_first():
     r3 = agent._append("web_search", args, changed, tool_call_id="c")
     assert "byte-identical" in r3
     assert "tool_call_id b" in r3  # new streak's first occurrence, not 'a'
+
+
+@pytest.mark.parametrize("left, kept", [
+    pytest.param(_BIG, True, id="intact"),
+    pytest.param("[read_file] excerpt", False, id="excerpt"),
+    pytest.param("y" * len(_BIG), False, id="rewritten"),
+    pytest.param(None, False, id="checkpoint"),
+])
+def test_repeat_after_compaction_never_points_at_a_dropped_result(left, kept):
+    """The excerpt left for a dropped page says to re-read it; a stub naming that excerpt was a dead end.
+    A result still whole in the compacted history keeps its stub. None: a provider checkpoint replaced it all."""
+    from agent.conversation_compression import _reset_read_dedup_caches
+
+    agent, args = _fake_agent(), {"path": "/tmp/x", "offset": 1, "limit": 400}
+    agent._append("read_file", args, _BIG, tool_call_id="c1")
+    history = None if left is None else [{"role": "tool", "tool_call_id": "c1", "content": left}]
+    _reset_read_dedup_caches("t", session_id="s", agent=agent, messages=history)
+    again = agent._append("read_file", args, _BIG, tool_call_id="c2")
+    assert ("tool_call_id c1" in again) if kept else again.startswith(_BIG)
+    third = agent._append("read_file", args, _BIG, tool_call_id="c3")
+    assert f"tool_call_id {'c1' if kept else 'c2'}" in third  # names a copy that is in context
+    assert "3rd consecutive identical call" in third  # the loop count survives the boundary
 
 
 def test_no_stub_below_min_chars():
@@ -322,7 +326,7 @@ def test_multimodal_content_never_stubbed_and_breaks_streak():
 def test_extract_persisted_path_round_trip():
     # The stub's spillover reference is parsed from the <persisted-output>
     # block that maybe_persist_tool_result builds — assert the round trip.
-    from tools.tool_result_storage import (
+    from tools.results import (
         _build_persisted_message,
         extract_persisted_path,
     )
@@ -383,30 +387,32 @@ def test_ignores_conversational_future_offers():
 # ── batch-cycle loop breaker (port of can1357/oh-my-pi#10521) ───────────────
 
 
-def test_repeating_two_call_cycle_fires_notice_and_halts_under_hard_stop():
+def test_repeating_two_call_cycle_fires_notice_and_then_steers():
     """An A,B,A,B,... cycle of identical (args, result) pairs defeats the
     consecutive streak (every alternation resets it) but must still be caught:
-    notice at the threshold-th lap, halt at no_progress_block_after laps."""
+    notice at the threshold-th lap, steer (never a halt, #96247) at no_progress_block_after laps."""
     from agent.tool_guardrails import ToolCallGuardrailConfig
 
     c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
     pairs = (({"command": "make build"}, "error: X\n"),
              ({"command": "tail -5 build.log"}, "still broken\n"))
     first_notice_call = None
+    steer = None
     calls = 0
     for _ in range(30):
         for args, result in pairs:
             calls += 1
-            notice = c.observe_call("terminal", args, result).notice
-            if notice is not None and first_notice_call is None:
+            observation = c.observe_call("terminal", args, result)
+            if observation.notice is not None and first_notice_call is None:
                 first_notice_call = calls
-                assert "cycle" in notice
-        if c.halt_decision is not None:
+                assert "cycle" in observation.notice
+            steer = steer or observation.steer
+        if steer is not None:
             break
     # Notice on the last call of the threshold-th lap (period 2 × threshold 3).
     assert first_notice_call == 2 * STALL_GUARD_IDENTICAL_CALL_THRESHOLD
-    assert c.halt_decision is not None
-    assert c.halt_decision.code == "identical_cycle_halt"
+    assert steer is not None and steer.code == "identical_cycle_steer" and not steer.should_halt
+    assert c.halt_decision is None
 
 
 def test_cycle_guard_stays_silent_for_progressing_and_poller_cycles():

@@ -40,7 +40,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
     rm -rf /var/lib/apt/lists/*
 
 # Display stack: identical package set to the Hermes -desktop image (Dockerfile,
-# HERMES_BOT_DESKTOP=1) so tools/bot_desktop/launcher.sh finds the same binaries.
+# HERMES_BOT_DESKTOP=1) so bots/desktop/launcher.sh finds the same binaries.
 # Components are launched individually by the launcher, never xfce4-session.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
@@ -51,7 +51,7 @@ RUN apt-get -o Acquire::Retries=3 update && \
 
 # Headed Chromium through Playwright (the same build the Hermes -desktop image
 # uses), so the agent's browser and the dock's Browser icon share one binary and
-# one --user-data-dir: tools/bot_desktop/sandbox_host.py finds it under
+# one --user-data-dir: bots/desktop/sandbox_host.py finds it under
 # /opt/playwright. --with-deps pulls the Chromium runtime libraries.
 RUN for i in 1 2 3; do \
         npx --yes playwright@1 install --with-deps chromium && break || \
@@ -60,6 +60,7 @@ RUN for i in 1 2 3; do \
 
 # cua-driver: computer_use's MCP driver. Pinned release tarball from the
 # cua-driver-rs-v* tags (never releases/latest: prereleases publish 0 assets).
+# --retry-all-errors: GitHub's release CDN answers a stale redirect with 618 (jwt:expired).
 RUN set -eu; \
     case "${TARGETARCH:-amd64}" in \
         amd64) arch=x86_64; sha="${CUA_DRIVER_X86_64_SHA256}" ;; \
@@ -67,7 +68,7 @@ RUN set -eu; \
         *) echo "unsupported TARGETARCH ${TARGETARCH}"; exit 1 ;; \
     esac; \
     mkdir -p /opt/cua-driver; \
-    curl -fsSL --retry 3 -o /tmp/cua-driver.tar.gz \
+    curl -fsSL --retry 3 --retry-all-errors -o /tmp/cua-driver.tar.gz \
         "https://github.com/trycua/cua/releases/download/cua-driver-rs-v${CUA_DRIVER_VERSION}/cua-driver-rs-${CUA_DRIVER_VERSION}-linux-${arch}-binary.tar.gz"; \
     printf '%s  %s\n' "${sha}" /tmp/cua-driver.tar.gz | sha256sum -c -; \
     tar -xzf /tmp/cua-driver.tar.gz -C /opt/cua-driver; \

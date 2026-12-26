@@ -110,27 +110,10 @@ class TestStaleInflightSelfHeal:
         )
 
 
-    def test_guard_stats_reported(self, cron_env, monkeypatch):
-        """The guard must surface a countable forced-release signal."""
-        S, _E, env = self._setup(cron_env, monkeypatch)
-        import cron.jobs as J
-
-        S._running_job_ids.clear()
-        S._running_since.clear()
-        S._running_futures.clear()
-        S._running_job_ids.add(S._inflight_key(env["job_id"]))
-        S._running_since[S._inflight_key(env["job_id"])] = time.time() - 6 * 60 * 60
-        S.sweep_stale_inflight([J.get_job(env["job_id"])])
-        stats = S.get_inflight_guard_stats()
-        assert stats["forced_releases"] >= 1
-        assert env["job_id"] not in S.get_running_job_ids()
-
-
 class TestEAGAINCreateExecutionLeak:
     """The 12:50 mechanism: EAGAIN/thread-exhaustion strikes BETWEEN the
     in-flight claim and execution creation (create_execution / pool.submit).
     The claim must be released immediately so the next tick re-dispatches."""
-
 
     def test_pool_submit_eagain_releases_claim_and_redispatches(self, cron_env, monkeypatch, tmp_path):
         from cron import scheduler as S

@@ -1,4 +1,4 @@
-import { atom, computed, type ReadableAtom } from 'nanostores'
+import { atom, computed, onStop, type ReadableAtom } from 'nanostores'
 
 import type { HermesGitWorktree, HermesRepoStatus } from '@/global'
 import { desktopGit } from '@/lib/desktop-git'
@@ -72,6 +72,24 @@ const worktreesAtomByCwd = new Map<string, ReadableAtom<HermesGitWorktree[]>>()
 const $noRepoStatus = atom<HermesRepoStatus | null>(null)
 const $noWorktrees = atom<HermesGitWorktree[]>(EMPTY_WORKTREES)
 
+// One slice per cwd while any rail listens; released when the last one unmounts.
+function cwdSlice<T>(cache: Map<string, ReadableAtom<T>>, key: string, make: () => ReadableAtom<T>) {
+  let $slice = cache.get(key)
+
+  if (!$slice) {
+    const store = make()
+    onStop(store, () => {
+      if (cache.get(key) === store) {
+        cache.delete(key)
+      }
+    })
+    cache.set(key, store)
+    $slice = store
+  }
+
+  return $slice
+}
+
 /** Reactive status for one repo cwd (a tile's worktree). Stable per cwd. */
 export function repoStatusForCwd(cwd?: null | string): ReadableAtom<HermesRepoStatus | null> {
   const key = normalizeCwd(cwd)
@@ -80,14 +98,7 @@ export function repoStatusForCwd(cwd?: null | string): ReadableAtom<HermesRepoSt
     return $noRepoStatus
   }
 
-  let $slice = statusAtomByCwd.get(key)
-
-  if (!$slice) {
-    $slice = computed($repoStatusByCwd, byCwd => byCwd[key] ?? null)
-    statusAtomByCwd.set(key, $slice)
-  }
-
-  return $slice
+  return cwdSlice(statusAtomByCwd, key, () => computed($repoStatusByCwd, byCwd => byCwd[key] ?? null))
 }
 
 /**
@@ -126,14 +137,7 @@ export function repoWorktreesForCwd(cwd?: null | string): ReadableAtom<HermesGit
     return $noWorktrees
   }
 
-  let $slice = worktreesAtomByCwd.get(key)
-
-  if (!$slice) {
-    $slice = computed($repoWorktreesByCwd, byCwd => byCwd[key] ?? EMPTY_WORKTREES)
-    worktreesAtomByCwd.set(key, $slice)
-  }
-
-  return $slice
+  return cwdSlice(worktreesAtomByCwd, key, () => computed($repoWorktreesByCwd, byCwd => byCwd[key] ?? EMPTY_WORKTREES))
 }
 
 export type RepoChangeKind = 'added' | 'conflicted' | 'modified'

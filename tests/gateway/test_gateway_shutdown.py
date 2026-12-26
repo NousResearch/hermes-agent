@@ -17,7 +17,7 @@ from gateway.platforms.event import MessageEvent
 from gateway.restart import DEFAULT_GATEWAY_POST_INTERRUPT_GRACE_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE
 from gateway.session import build_session_key
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
-from tools import browser_session_lifecycle as bt_lifecycle
+from browser import session_lifecycle as bt_lifecycle
 
 
 def test_sigterm_with_planned_stop_marker_is_classified_as_planned(tmp_path, monkeypatch):
@@ -260,9 +260,9 @@ async def test_gateway_stop_kills_tool_subprocesses_before_adapter_disconnect_on
         call_order.append("disconnect")
 
     # Patch the module-level names the stop() helper imports lazily.
-    import tools.process_registry as _pr
+    import terminal_backends.process_registry as _pr
     import tools.terminal_tool as _tt
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     monkeypatch.setattr(_pr.process_registry, "kill_all", _fake_kill_all)
     monkeypatch.setattr(_tt, "cleanup_all_environments", _fake_cleanup_envs)
     monkeypatch.setattr(terminal_tool_lifecycle, "cleanup_all_environments", _fake_cleanup_envs)
@@ -412,7 +412,7 @@ async def test_shutdown_mcp_servers_nonblocking_keeps_loop_responsive():
 
     hb = asyncio.create_task(heartbeat())
     try:
-        with patch("tools.mcp_tool_lifecycle.shutdown_mcp_servers", wedged_shutdown):
+        with patch("tools.mcp.runtime.shutdown_mcp_servers", wedged_shutdown):
             done = await asyncio.wait_for(
                 gateway_run._shutdown_mcp_servers_nonblocking(timeout=0.5),
                 timeout=5,
@@ -429,7 +429,7 @@ async def test_shutdown_mcp_servers_nonblocking_keeps_loop_responsive():
 @pytest.mark.asyncio
 async def test_shutdown_mcp_servers_nonblocking_completes_fast_path():
     calls = []
-    with patch("tools.mcp_tool_lifecycle.shutdown_mcp_servers", lambda **_kw: calls.append(1)):
+    with patch("tools.mcp.runtime.shutdown_mcp_servers", lambda **_kw: calls.append(1)):
         done = await gateway_run._shutdown_mcp_servers_nonblocking(timeout=5)
     assert done is True
     assert calls == [1]

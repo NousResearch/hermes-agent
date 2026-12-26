@@ -1,4 +1,4 @@
-"""Contract cases for the owner rule: the pure rule in ``session_rules.legacy_local`` over an ``OwnerRule``, the authority operations that take one (``authorize_history``, the ``reserve`` legacy arm, ``legacy_adoption_scan``, ``mutate``'s history claim and delete walk, ``delete_footprint``), and that every operation reading a stored owner takes the rule from its caller.
+"""Contract cases for the owner rule: the pure rule in ``session_rules.legacy_local`` over an ``OwnerRule``, the authority operations that take one (``authorize_history``, the ``reserve`` legacy arm, ``legacy_adoption_scan``, ``mutate``'s history claim and delete walk, ``delete_footprint``).
 
 The rule's host data arrives as an ``OwnerRule``; without one only an equal stamp or the subject's own login label is its owner and no label is a client app's.
 """
@@ -6,7 +6,6 @@ The rule's host data arrives as an ``OwnerRule``; without one only an equal stam
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import json
 
 import pytest
@@ -15,7 +14,6 @@ from persistence import AuthorityRefusal, ProofRejected, SessionId
 from persistence.authority import runtime as rt
 from persistence.authority.vocabulary import OwnerRule
 from persistence.conversation.sessions import NewSession
-from persistence.gateway.hosted_rooms import HostedOwnerClaim
 from session_rules.legacy_local import (
     binding_names, bindings_agree, client_label, legacy_creation_source, legacy_history_row, not_client_labels, owners_agree,
     same_owner, validate_legacy_row,
@@ -91,17 +89,6 @@ def test_validate_legacy_row_reads_owner_and_label_through_the_rule():
         with pytest.raises(AuthorityRefusal, match="^not_found$"):
             validate_legacy_row("default", row, subject=subject, rule=rule)
 
-
-
-@pytest.mark.parametrize("repository, operation", [
-    ("bindings", "reserve"), ("bindings", "authorize_history"), ("runtime", "mutate"), ("runtime", "delete_footprint"),
-    ("worker_executions", "reserve_for_admission"), ("hosted_rooms", "claim_owner"), ("sessions", "roster_sessions"),
-])
-def test_every_operation_that_reads_a_stored_owner_takes_the_rule_from_its_caller(backend, scope_a, repository, operation):
-    # CONTRACT: ``owner`` has no default: each caller passes the rule, or None for the strict reading.
-    bound = getattr(getattr(backend.open(scope_a), repository), operation)
-    assert inspect.signature(bound).parameters["owner"].default is inspect.Parameter.empty
-    assert next(field for field in dataclasses.fields(HostedOwnerClaim) if field.name == "rule").default is dataclasses.MISSING
 
 
 # ── the operations ──────────────────────────────────────────────────────
@@ -193,3 +180,22 @@ def test_a_history_claim_reads_the_rows_stamp_through_the_rule(backend, scope_a)
         store.runtime.mutate(epoch, principal_id="p", session_id="c-login", request_id="claim", expected_revision=0, command=rt.Rename("t"), history=claim, owner=None)
     store.runtime.mutate(epoch, principal_id="p", session_id="c-login", request_id="claim", expected_revision=0, command=rt.Rename("t"), history=claim, owner=RULE)
     assert store.sessions.get(SessionId("c-login")).title == "t"
+
+
+def test_deleting_a_resumed_gui_chat_takes_its_nous_stamped_segments(backend, scope_a):
+    # CONTRACT (#148004): the host owner resumes a compressed gui chat a dashboard Nous login stamped; its delete takes the
+    # older nous:-stamped segments. A walk anchored on another OS user, or reaching a cli row with the stamp, stops.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    for root, tip, root_source, tip_owner in (("g-root", "g-tip", "gui", "nous:alice"), ("c-root", "c-tip", "cli", "nous:alice"),
+                                              ("s-root", "s-tip", "gui", STRANGER)):
+        store.sessions.create(NewSession(session_id=SessionId(root), source=root_source, user_id="nous:alice"))
+        store.sessions.create(NewSession(session_id=SessionId(tip), source="gui", user_id=tip_owner, parent_session_id=SessionId(root)))
+        store.sessions.end(SessionId(root), "compression")
+    for tip in ("g-tip", "c-tip"):
+        store.bindings.reserve(epoch=epoch, binding=dataclasses.replace(_legacy(tip), principal_id=OWNER), owner=RULE)
+    assert tuple(store.runtime.delete_footprint(SessionId("c-tip"), owner=RULE).targets) == ("c-tip",)
+    assert tuple(store.runtime.delete_footprint(SessionId("s-tip"), owner=RULE).targets) == ("s-tip",)
+    _delete(store, epoch, "g-tip", "del", owner=RULE)
+    assert store.sessions.get(SessionId("g-root")) is None
+    assert store.sessions.get(SessionId("c-root")) is not None and store.sessions.get(SessionId("s-root")) is not None

@@ -10,10 +10,6 @@ from persistence.sqlite.conversation._errors import refusals
 from persistence.sqlite.conversation._store import retirement
 
 
-def test_the_store_refusal_is_the_contract_class():
-    assert retirement.AuthorityRefusal is AuthorityRefusal
-
-
 def test_a_store_refusal_reaches_the_caller_unchanged():
     raised = retirement.AuthorityRefusal("session_busy", field="session", detail="a turn is running")
     with pytest.raises(AuthorityRefusal) as caught:

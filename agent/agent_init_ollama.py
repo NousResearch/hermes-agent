@@ -8,24 +8,44 @@ from agent.process_transport import is_local_server
 
 
 def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
-    # Ollama defaults num_ctx to 2048, so detect the max window and send num_ctx per request.
-    # model.ollama_num_ctx overrides; model.context_length caps the detected value (VRAM).
+    """Resolve one num_ctx for the request and compressor before checking the context floor."""
     agent._ollama_num_ctx: int | None = None
     _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) else None
     if _override is not None:
         try:
-            agent._ollama_num_ctx = int(_override)
-        except (TypeError, ValueError):
-            _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
-    if agent._ollama_num_ctx is None and is_local_server(agent.base_url, agent.provider):
-        try:
-            # api_key may be a callable (Entra token provider); detection needs a string.
-            _key = agent.api_key if isinstance(agent.api_key, str) else ""
-            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key or "")
+            _override = int(_override)
+        except (TypeError, ValueError, OverflowError):
+            _ra().logger.debug("Ignoring invalid model.ollama_num_ctx")
+            _override = None
+
+    try:
+        if not is_local_server(agent.base_url, agent.provider):
+            # The custom profile forwards options.num_ctx to remote Ollama. Don't probe remote routes.
+            if _override is not None:
+                from providers import get_provider_profile
+
+                profile = get_provider_profile(agent.provider or "")
+                if profile is not None and profile.name == "custom":
+                    agent._ollama_num_ctx = _override
+            return
+
+        agent._ollama_num_ctx = _override
+        # api_key may be a callable (Entra token provider); detection needs a string.
+        _key = agent.api_key if isinstance(agent.api_key, str) else ""
+        if _override is None:
+            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key)
             if _detected and _detected > 0:
                 agent._ollama_num_ctx = _detected
-        except Exception as exc:
-            _ra().logger.debug("Local server num_ctx detection failed: %s", exc)
+        elif _config_context_length:
+            # A failed or inconclusive probe must not discard an explicit Ollama memory limit.
+            from agent.model_metadata import detect_local_server_type
+
+            server_type = detect_local_server_type(agent.base_url, api_key=_key)
+            if server_type and server_type != "ollama":
+                agent._ollama_num_ctx = None
+    except Exception as exc:
+        _ra().logger.debug("Could not resolve num_ctx for the active route: %s", type(exc).__name__)
+
     # Cap auto-detected num_ctx to the explicit context_length (GGUF metadata can advertise
     # 256K+ and Ollama would allocate that much VRAM); never override an explicit num_ctx.
     if (
@@ -40,7 +60,6 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
         )
         agent._ollama_num_ctx = _config_context_length
     if agent._ollama_num_ctx and not agent.quiet_mode:
-        # Name the real source: a config override is honoured on any local server, /api/show is Ollama-only.
         _ra().logger.info(
             "Local server num_ctx: will request %d tokens (%s)",
             agent._ollama_num_ctx,

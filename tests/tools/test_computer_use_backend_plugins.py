@@ -96,6 +96,70 @@ def test_selected_plugin_receives_tool_calls_and_unselected_stays_dormant(tmp_pa
         reset_hermes_home_override(tok)
 
 
+def test_disabled_backend_stays_selected_but_is_not_imported(tmp_path, caplog):
+    from hermes_cli.tools_config_providers import _computer_use_provider_rows
+    from plugins.computer_use import configured_backend_name, get_active_provider
+
+    home = _home(tmp_path / "home", ("cu-alpha", "cu-beta"), "cu-alpha")
+    config = home / "config.yaml"
+    saved = config.read_text()
+    config.write_text(saved + "plugins:\n  disabled: [cu-alpha, cua]\n")
+    tok = set_hermes_home_override(str(home))
+    try:
+        assert configured_backend_name() == "cu-alpha"
+        assert [row["computer_use_backend"] for row in _computer_use_provider_rows()] == ["cu-beta"]
+        with pytest.raises(LookupError, match="cu-alpha") as error:
+            get_active_provider()
+        assert "available: cua, cu-beta)" in str(error.value)
+        assert _user_module("cu-alpha") is None
+        assert "plugins.disabled" in caplog.text
+
+        config.write_text(saved)
+        assert [row["computer_use_backend"] for row in _computer_use_provider_rows()] == ["cu-alpha", "cu-beta"]
+        assert _user_module("cu-alpha") is None
+        assert get_active_provider().name == "cu-alpha"
+    finally:
+        reset_hermes_home_override(tok)
+
+
+@pytest.mark.parametrize("reconfigure", [False, True])
+@pytest.mark.parametrize("switch", [False, True])
+def test_parked_backend_requires_explicit_switch(tmp_path, monkeypatch, reconfigure, switch):
+    from types import SimpleNamespace
+
+    from hermes_cli import tools_config as tools
+    from plugins.computer_use import get_active_provider
+
+    home = _home(tmp_path / "home", ("cu-alpha",), "cu-alpha")
+    path = home / "config.yaml"
+    config = yaml.safe_load(path.read_text())
+    config.update(plugins={"disabled": ["cu-alpha"]}, platform_toolsets={"cli": ["computer_use"]})
+    path.write_text(yaml.safe_dump(config))
+    calls = []
+    monkeypatch.setattr(tools, "get_nous_subscription_features",
+                        lambda *a, **kw: SimpleNamespace(account_info=None, nous_auth_present=False))
+    monkeypatch.setattr(tools, "_post_setup_already_installed", lambda *a: False)
+    monkeypatch.setattr(tools, "_run_post_setup", calls.append)
+    monkeypatch.setattr(tools, "_prompt_toolset_checklist", lambda label, current, **kw: current)
+    monkeypatch.setattr(tools, "_prompt_choice", lambda question, choices, default: 0 if switch else default)
+    tok = set_hermes_home_override(str(home))
+    try:
+        if reconfigure:
+            tools._configure_toolset("computer_use", config, reconfigure=True)
+            tools.save_config(config)
+        else:
+            tools._configure_platforms(config, ["cli"])
+        saved = yaml.safe_load(path.read_text())
+        expected = "cua" if switch else "cu-alpha"
+        assert saved["computer_use"]["backend"] == expected
+        assert calls == (["cua_driver"] if switch else [])
+        saved["plugins"]["disabled"].remove("cu-alpha")
+        path.write_text(yaml.safe_dump(saved))
+        assert get_active_provider().name == expected
+    finally:
+        reset_hermes_home_override(tok)
+
+
 def test_unknown_backend_errors_naming_configured_and_available(tmp_path):
     home = _home(tmp_path / "home", (), "nope")
     tok = set_hermes_home_override(str(home))

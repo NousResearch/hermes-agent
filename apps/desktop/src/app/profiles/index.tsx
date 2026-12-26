@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 
 import { CodeEditor } from '@/components/chat/code-editor'
 import { DiskChangedNotice } from '@/components/chat/disk-changed-notice'
@@ -307,11 +307,10 @@ function SoulEditor({ profileName }: { profileName: string }) {
   // A failed read leaves no editor: an empty one could be saved over the
   // SOUL.md we could not read. Retry re-runs the read.
   const [loadFailed, setLoadFailed] = useState(false)
-  const requestRef = useRef<string>(profileName)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    requestRef.current = profileName
+    // Set when a newer read starts: a late answer must not replace what is on screen.
+    let cancelled = false
     setLoading(true)
     setError(null)
     setLoadFailed(false)
@@ -324,22 +323,26 @@ function SoulEditor({ profileName }: { profileName: string }) {
       try {
         const soul = await getProfileSoul(profileName)
 
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setContent(soul.content)
           setOriginal(soul.content)
           setMissing(soul.exists === false)
         }
       } catch (err) {
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setLoadFailed(true)
           setError(err instanceof Error ? err.message : p.failedLoadSoul)
         }
       } finally {
-        if (requestRef.current === profileName) {
+        if (!cancelled) {
           setLoading(false)
         }
       }
     })()
+
+    return () => {
+      cancelled = true
+    }
   }, [p, profileName, reload])
 
   const dirty = content !== original

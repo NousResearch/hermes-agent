@@ -1,0 +1,162 @@
+"""A message a person types into a scheduled job's chat continues in an ordinary new chat.
+
+A fire owns its chat: ``session_cron.execute`` runs the job only for the exact frozen
+``{cron_job, extra_prompt, request_id}`` it admitted, and ``session_cron.refuses_input`` names
+everything else. A person answering the job's brief is not that fire, but refusing them strands the
+output they were answering, so their turn FORKS: a new ordinary local chat, seeded with the
+transcript they were looking at, where their text runs as a normal turn. The job is never re-run, and
+its chat keeps a pointer to where the message went.
+"""
+import asyncio
+from functools import partial
+import logging
+from pathlib import Path
+import uuid
+
+from gateway.session_operator import is_viewer_input
+from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
+
+logger = logging.getLogger(__name__)
+
+# What a person's own prompt commits: its text, the owner's note of who was authorized, and per-turn
+# facts the fork's admission can carry. An allowlist, so a turn marked ``finite``, ``unattended`` or
+# ``hermes_launched`` (no person is waiting on it, and a fork would drop the mark that limits it), one
+# with attachments (their bytes belong to THIS admission) and any envelope added later keep the card.
+_REPLY_FIELDS = frozenset({'text', 'local_operator_v1', 'surface_v1', 'display_v1', 'cli_turn_v1'})
+# Every current client sends ``clarify_batch``. A turn author, a goal resume or an opening screenshot
+# belongs to the conversation it was sent to.
+_REPLY_TURN_FIELDS = frozenset({'clarify_batch', 'api_text', 'model_override'})
+
+# What a client's own ``session.create`` and ``prompt.submit`` need, on a chat of the same profile.
+FORK_CAPABILITIES = frozenset({'session:create', 'session:submit', 'session:read', 'session:control'})
+
+# Reply surface -> the ``source`` that client's own ``session.create`` sends; HUD, voice and undeclared are the Desktop's.
+_SURFACE_SOURCES = {'tui': 'tui', 'cli': 'cli'}
+
+
+def reply_payload(row):
+    """The ``prompt.submit`` payload that sends *row*'s message to another chat, or None when the row is
+    not a person answering the brief (the job's own retry, a producer's wake, hidden machine text)."""
+    payload = row['payload']
+    display, turn = payload.get('display_v1') or {}, payload.get('cli_turn_v1') or {}
+    if (row['principal_id'] == CRON_PRINCIPAL_ID or not is_viewer_input(row) or set(payload) - _REPLY_FIELDS
+            or set(turn) - _REPLY_TURN_FIELDS or display.get('kind') or not payload['text'].strip()):
+        return None
+    # Each committed envelope holds its submit fields under their wire names (``restore_surface``).
+    return {'text': payload['text'], **(payload.get('surface_v1') or {}), **display, **turn}
+
+
+def _launch_params(payload, data):
+    """The ``session.create`` request the fork is minted with: an ordinary chat of the client that
+    typed, in the job's folder. Nothing cron runs in it."""
+    params = {'request_id': uuid.uuid4().hex, 'source': _SURFACE_SOURCES.get(payload.get('surface'), 'gui')}
+    workdir = str((data.get('cron_job') or {}).get('workdir') or '')
+    if workdir and Path(workdir).is_dir():
+        params['cwd'] = workdir
+    return params
+
+
+def _about_a_reply(message):
+    """A row an earlier reply left in the job's chat (its pointer, or its read-only card): not part of
+    the brief, and once copied without its display kind the model would read it as conversation."""
+    from gateway.session_cron import CRON_SESSION_READ_ONLY_SURFACE
+    metadata = message.get('display_metadata') or {}
+    return ('continued_session_id' in metadata
+            or (metadata.get('error_surface') or {}).get('code') == CRON_SESSION_READ_ONLY_SURFACE['code'])
+
+
+def seed_transcript(authority, session_id, parent_session_id):
+    """Copy the job chat's transcript into the fork with the row copy ``/branch`` uses.
+
+    Read from this profile's own store and WITHOUT alternation repair, which would fold an earlier
+    reply's pointer into the message next to it; the fork's own replay repairs what it loads.
+    """
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_viewer_close import _physical_target
+    from gateway.slash_commands_session import _branch_message
+    from persistence.conversation.messages import ConversationRequest
+    messages = authority_persistence(authority).messages
+    history = [message.as_openai_message() for message in messages.read_conversation(
+        _physical_target(authority, parent_session_id), ConversationRequest())]
+    messages.append_batch(session_id, [_branch_message(message) for message in history if not _about_a_reply(message)],
+                          chunk_rows=500)
+
+
+def _commit_and_seed(authority, staged, parent_session_id):
+    """Worker-thread half: create the chat, then seed it with what the person was reading."""
+    from gateway.session_local import commit_local_session
+    from gateway.session_persistence import authority_persistence
+    commit_local_session(authority_persistence(authority), epoch=authority.epoch, receipt=staged)
+    seed_transcript(authority, staged['session_id'], parent_session_id)
+
+
+def _inbox_run(authority, session_id):
+    """Whether *session_id* is a run the Inbox filed (``cron.inbox.INBOX_MARKER``).
+
+    ``session_inbox`` has its own policy for continuing one (in place, once, for one client surface),
+    so an inbox run keeps the card and that path rather than getting a fork beside it.
+    """
+    from cron.inbox import INBOX_MARKER
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_viewer_close import _physical_target
+    row = authority_persistence(authority).sessions.get(_physical_target(authority, session_id))
+    return row is not None and isinstance((row.model_config or {}).get(INBOX_MARKER), dict)
+
+
+async def fork(authority, ref, row, data):
+    """Continue *row*'s message in a new ordinary chat seeded from *ref*'s transcript.
+
+    Returns the new ``SessionRef``, or None when the row does not fork (the caller then keeps the
+    read-only refusal). It only creates and admits; the caller settles the original admission.
+    """
+    payload = reply_payload(row)
+    if payload is None or await asyncio.to_thread(_inbox_run, authority, ref.session_id):
+        return None
+    from gateway.session_authorities import owner_scope
+    from gateway.session_contract import SessionActor, Submission
+    from gateway.session_local import stage_local_session
+    from gateway.session_local_recovery import restore_local_session
+    from gateway.session_runtime_workers import tracked_write
+    actor = SessionActor(row['principal_id'], authority.profile_id, FORK_CAPABILITIES, 'cron-fork')
+    with owner_scope(authority):  # the profile's config and launch route, never the launch profile's
+        staged = stage_local_session(authority, actor, _launch_params(payload, data))
+    await tracked_write(authority, partial(_commit_and_seed, authority, staged, ref.session_id))
+    forked = restore_local_session(authority, staged['session_id'])
+    await authority.submit(actor, Submission(uuid.uuid4().hex, forked, payload, 'queue'))
+    return forked
+
+
+def _note_pointer(authority, ref, row, text, forked):
+    """Record the pointer in the job chat's own transcript: a completed turn persists no rows of its
+    own, so a reopened job chat would otherwise show nothing about the message that left it."""
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_viewer_close import _physical_target
+    authority_persistence(authority).messages.append_completion_note(
+        _physical_target(authority, ref.session_id), row['admission_id'], text,
+        'internal_notification', {'continued_session_id': forked.session_id})
+
+
+async def continue_elsewhere(authority, ref, row, data):
+    """Settle a row a job's chat must not run: fork it, else the read-only card.
+
+    ``(text, captured_result)``: the caller stores the result as this admission's and returns the text.
+    """
+    from agent.i18n import t
+    from gateway.session_cron import CRON_SESSION_READ_ONLY_SURFACE
+    from gateway.session_runtime_workers import tracked_write
+    try:
+        forked = await fork(authority, ref, row, data)
+    except Exception:  # health: allow BLE001 -- a chat this owner cannot mint still owes the row the card
+        logger.warning('Reply fork for admission %s failed; settling read-only', row['admission_id'], exc_info=True)
+        forked = None
+    if forked is None:
+        text = t('gateway.errors.cron_session_read_only')
+        return text, {'final_response': '', 'messages': [], 'failed': True, 'completed': False,
+                      'error': text, 'error_surface': dict(CRON_SESSION_READ_ONLY_SURFACE)}
+    text = t('gateway.errors.cron_session_continued')
+    try:
+        await tracked_write(authority, partial(_note_pointer, authority, ref, row, text, forked))
+    except Exception:  # health: allow BLE001 -- the message already runs in the fork; the pointer is history only
+        logger.warning('Cron reply pointer for admission %s not written', row['admission_id'], exc_info=True)
+    return text, {'final_response': text, 'messages': [], 'failed': False, 'completed': True,
+                  'continued_session_id': forked.session_id}

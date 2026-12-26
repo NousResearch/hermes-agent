@@ -795,8 +795,8 @@ export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
 /** The editor state a (re)mounted preview starts from: the draft parked in the
  *  store when its body last unmounted dirty, else a clean read view. */
-function restoredDraft(url: string) {
-  const parked = previewDraft(url)
+function restoredDraft(tabId: string) {
+  const parked = previewDraft(tabId)
 
   return parked ? { ...parked, editing: true } : { baseline: '', draft: '', editing: false, scope: '' }
 }
@@ -850,34 +850,37 @@ async function runCoordinatedFileSave(options: {
 
     // Stale-on-disk guard: re-read what's on disk now and compare to the
     // snapshot the user started from. If something changed underneath (an
-    // agent edit, an external save), don't clobber it silently — surface the
-    // choice. `force` is the user picking "overwrite" from that banner.
-    if (!force) {
-      try {
-        const current = await readTextPreview(filePath, sessionId)
+    // agent edit, a delete, an external save), don't clobber it silently —
+    // surface the choice. `force` is the user picking "overwrite" from that
+    // banner. A restored draft can be saved before (or without) a successful
+    // load, so the write takes this read's metadata, and an unreadable file
+    // stops the save with the draft kept.
+    let current: Awaited<ReturnType<typeof readTextPreview>> | null = null
+    let readError: unknown = null
 
-        requireEditorOwner()
-        requirePathUnchanged()
-
-        if (!current.binary && (current.text ?? '') !== baseline) {
-          return { kind: 'conflict' }
-        }
-      } catch (error) {
-        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
-          throw error
-        }
-        // Couldn't re-read for the check — fall through after re-checking owner and rename state.
-      }
+    try {
+      current = await readTextPreview(filePath, sessionId)
+    } catch (error) {
+      // A gateway answers a missing file with a 404.
+      const missing = error instanceof DesktopFileMissingError || /(?:^\s*|error:\s*)404:/i.test(String(error))
+      readError = missing || (force && source) ? null : error
     }
 
-    // Also guards Overwrite and catches any rename that happened while readTextPreview waited.
     requireEditorOwner()
     requirePathUnchanged()
+
+    if (readError) {
+      throw readError
+    }
+
+    if (!force && (!current || current.binary || (current.text ?? '') !== baseline)) {
+      return { kind: 'conflict' }
+    }
 
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, source)
+    await writeDesktopFileText(filePath, writtenDraft, { sessionId }, current ?? source)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -1050,13 +1053,15 @@ async function loadOptionalFileDiff(filePath: string): Promise<string> {
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, tabId = '', target }: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
   onSelectRendered?: () => void
   reloadKey: number
   sessionId?: string
+  /** The tab an unsaved draft belongs to; without one it lives only in this body. */
+  tabId?: string
   target: PreviewTarget
 }) {
   const { t } = useI18n()
@@ -1074,7 +1079,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // `selfReload` re-runs the load after a save without the parent.
   // A draft parked in the store (this body unmounted while dirty: session
   // switch, tab eviction) comes back on mount instead of being lost.
-  const [restored] = useState(() => restoredDraft(target.url))
+  const [restored] = useState(() => restoredDraft(tabId))
   const [editing, setEditing] = useState(restored.editing)
   const editingRef = useRef(editing)
   editingRef.current = editing
@@ -1112,7 +1117,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setForcedPath(null)
       }
 
-      const parked = restoredDraft(target.url)
+      const parked = restoredDraft(tabId)
       setUserMode(null)
       setEditing(parked.editing)
       setDirty(parked.editing)
@@ -1266,15 +1271,13 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
   // triggers a single re-render at most.
-  const draftUrl = target.url
-
   // Mirrored into the store (a Map write, no render) so an unmount at any
   // moment keeps the latest text and the disk text it is compared against.
   const parkDraft = useCallback(() => {
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
-    setPreviewDraft(draftUrl, draft === baseline ? null : { baseline, draft, scope: editorScopeRef.current })
-  }, [draftUrl])
+    setPreviewDraft(tabId, draft === baseline ? null : { baseline, draft, scope: editorScopeRef.current })
+  }, [tabId])
 
   const handleEditorChange = useCallback(
     (value: string) => {
@@ -1291,9 +1294,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // case the parked draft exists for. Closing the tab forgets it.
   useEffect(() => {
     if (!editing || !dirty) {
-      setPreviewDraft(target.url, null)
+      setPreviewDraft(tabId, null)
     }
-  }, [target.url, editing, dirty])
+  }, [tabId, editing, dirty])
 
   const beginEdit = () => {
     editStartAutoKeyRef.current = autoReloadKey
@@ -1395,7 +1398,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       baselineRef.current = outcome.writtenDraft
-      parkDraft()
+
+      // This body may have unmounted while the write ran: settle the stored draft
+      // as it is now, and leave one the user has since discarded gone.
+      const parked = previewDraft(tabId)
+
+      if (parked) {
+        const saved = parked.draft === outcome.writtenDraft
+        setPreviewDraft(tabId, saved ? null : { ...parked, baseline: outcome.writtenDraft })
+      }
+
       setConflict(false)
       notifyWorkspaceChanged()
 

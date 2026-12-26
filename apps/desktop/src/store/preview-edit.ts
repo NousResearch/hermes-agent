@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
-// Unsaved spot-editor drafts, keyed by `target.url`. The editor in
+// Unsaved spot-editor drafts, keyed by tab id: a file's url can be respelled or
+// renamed under an open tab, and two chats can edit the same file. The editor in
 // `preview-file.tsx` is the sole writer. A file preview's body unmounts
 // whenever its session leaves the screen (only live pages are retained) or
 // the zone evicts an inactive tab, so the draft cannot live in the component:
@@ -17,20 +18,20 @@ export interface PreviewDraft {
 
 const drafts = new Map<string, PreviewDraft>()
 
-// URLs holding a draft, for reactive readers (tab chrome, close confirmation).
+// Ids of the tabs holding a draft, for reactive readers (tab chrome, close confirmation).
 export const $dirtyPreviewUrls = atom<Record<string, true>>({})
 
-export function setPreviewDraft(url: string, draft: null | PreviewDraft): void {
-  if (!url) {
+export function setPreviewDraft(tabId: string, draft: null | PreviewDraft): void {
+  if (!tabId) {
     return
   }
 
-  const had = drafts.has(url)
+  const had = drafts.has(tabId)
 
   if (draft) {
-    drafts.set(url, draft)
+    drafts.set(tabId, draft)
   } else {
-    drafts.delete(url)
+    drafts.delete(tabId)
   }
 
   if (had === Boolean(draft)) {
@@ -40,26 +41,16 @@ export function setPreviewDraft(url: string, draft: null | PreviewDraft): void {
   const next = { ...$dirtyPreviewUrls.get() }
 
   if (draft) {
-    next[url] = true
+    next[tabId] = true
   } else {
-    delete next[url]
+    delete next[tabId]
   }
 
   $dirtyPreviewUrls.set(next)
 }
 
-export function previewDraft(url: string): PreviewDraft | undefined {
-  return drafts.get(url)
-}
-
-/** A file was renamed in place: its draft follows the new url. */
-export function movePreviewDraft(from: string, to: string): void {
-  const draft = drafts.get(from)
-
-  if (draft && from !== to) {
-    setPreviewDraft(from, null)
-    setPreviewDraft(to, draft)
-  }
+export function previewDraft(tabId: string): PreviewDraft | undefined {
+  return drafts.get(tabId)
 }
 
 /** Tabs (ids) whose close is waiting on the discard confirmation, in the
@@ -68,28 +59,25 @@ export const $pendingPreviewDiscards = atom<readonly string[]>([])
 
 /** Of the tabs asked to close, queue the ones holding a draft for the discard
  *  confirmation and return the rest, which may close now. */
-export function holdDraftedTabs(
-  tabs: readonly { id: string; target: { url: string } }[],
-  requested: ReadonlySet<string>
-): ReadonlySet<string> {
-  const held = new Set(tabs.filter(tab => requested.has(tab.id) && drafts.has(tab.target.url)).map(tab => tab.id))
+export function holdDraftedTabs(requested: ReadonlySet<string>): ReadonlySet<string> {
+  const held = [...requested].filter(id => drafts.has(id))
 
-  if (held.size > 0) {
+  if (held.length > 0) {
     $pendingPreviewDiscards.set([...new Set([...$pendingPreviewDiscards.get(), ...held])])
   }
 
-  return new Set([...requested].filter(id => !held.has(id)))
+  return new Set([...requested].filter(id => !drafts.has(id)))
 }
 
 export function dequeuePreviewDiscard(tabId: string): void {
   $pendingPreviewDiscards.set($pendingPreviewDiscards.get().filter(id => id !== tabId))
 }
 
-/** Forget every draft whose url is not in `keep` (its tabs all closed). */
+/** Forget every draft whose tab is not in `keep` (it closed). */
 export function prunePreviewDrafts(keep: ReadonlySet<string>): void {
-  for (const url of [...drafts.keys()]) {
-    if (!keep.has(url)) {
-      setPreviewDraft(url, null)
+  for (const tabId of [...drafts.keys()]) {
+    if (!keep.has(tabId)) {
+      setPreviewDraft(tabId, null)
     }
   }
 }

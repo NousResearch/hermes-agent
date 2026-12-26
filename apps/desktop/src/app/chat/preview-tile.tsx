@@ -238,14 +238,14 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
   return (
     <span className="relative flex items-center">
       <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
-      <PreviewDraftDot url={target.url} />
+      <PreviewDraftDot tabId={tabId} />
     </span>
   )
 }
 
 /** The "modified" dot on a file tab whose spot editor holds an unsaved draft. */
-function PreviewDraftDot({ url }: { url: string }) {
-  const dirty = useStore($dirtyPreviewUrls)[url]
+function PreviewDraftDot({ tabId }: { tabId: string }) {
+  const dirty = useStore($dirtyPreviewUrls)[tabId]
 
   return dirty ? (
     <span

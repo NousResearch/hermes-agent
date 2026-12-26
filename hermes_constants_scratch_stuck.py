@@ -23,6 +23,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -142,6 +143,28 @@ def rmtree_collecting_permission_errors(entry: Path) -> list[str]:
     """``rmtree`` that keeps going past errors (like ``ignore_errors=True``) and returns the
     directories that refused access with EACCES/EPERM (empty: nothing was denied)."""
     blockers: list[str] = []
+
+    # chmod -R u+rwX first so read-only files (0444) and dirs (0555)
+    # (e.g. browser profiles) no longer block the prune. Symlinks are never followed.
+    def _fix(p: str, is_dir: bool) -> None:
+        try:
+            m = os.lstat(p).st_mode
+            if stat.S_ISLNK(m):
+                return
+            os.chmod(p, m | stat.S_IRUSR | stat.S_IWUSR | (stat.S_IXUSR if is_dir else 0))
+        except OSError:
+            pass
+
+    try:
+        if not os.path.islink(entry):
+            _fix(os.fspath(entry), True)
+            for _dp, _dns, _fns in os.walk(entry, followlinks=False):
+                for _n in _dns:
+                    _fix(os.path.join(_dp, _n), True)
+                for _n in _fns:
+                    _fix(os.path.join(_dp, _n), False)
+    except OSError:
+        pass
 
     def _onexc(func, path, exc):
         if is_permission_error(exc):

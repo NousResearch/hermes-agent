@@ -80,11 +80,11 @@ edges, conservative at the waist.
   and no aliases that accept an argument under the wrong name. Rejecting the call is correct: the
   model reads the error and retries. (The existing wire-transport cleanup in
   `_repair_tool_call_arguments` stays.)
-- **Stopping the tools from reaching the model.** Sending `tools=[]`, omitting the key or stripping
-  tools for some models. Hermes is an agent; a model without tools is a different product.
+- **Dropping enabled tools.** Never strip the tools a session has enabled from agent requests, even
+  for particular models. (A user who selects no toolsets, as a cron job can, gets none.)
 - **User-facing `max_tokens` settings,** per job, platform or provider.
-- **Features that need setup before they do anything.** Infer sensible defaults from what Hermes
-  already knows; a config key is an override, not a required step.
+- **Unnecessary setup.** Infer defaults from what Hermes already knows; a config key is an override.
+  Credentials and service prerequisites a feature really needs are fine.
 - **Cutting the user's content to fit a limit.** Split long output or send it as a file.
 - **New UI in the web dashboard.** `hermes dashboard` is deprecated and being removed. Build in
   Desktop; the Webapp serves the same interface in a browser.

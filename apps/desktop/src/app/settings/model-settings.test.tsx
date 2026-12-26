@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
-import { I18nProvider, resolveTranslations } from '@/i18n'
+import { I18nProvider, resolveTranslations, useI18n } from '@/i18n'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
@@ -822,6 +822,71 @@ describe('ModelSettings', () => {
         })
       )
     )
+  })
+
+  it('finishes a save and a model refresh that a language change interrupts', async () => {
+    $activeGatewayProfile.set('default')
+    const save = deferred<unknown>()
+    const live = deferred<unknown>()
+    const nous = { name: 'Nous', slug: 'nous', models: ['hermes-4', 'hermes-4-mini'], authenticated: true }
+    setModelAssignment.mockReturnValueOnce(save.promise)
+    getGlobalModelOptions.mockImplementation((opts?: { refresh?: boolean }) =>
+      opts?.refresh ? live.promise : Promise.resolve({ providers: [nous] })
+    )
+    const onMainModelChanged = vi.fn()
+
+    const SwitchLanguage = () => {
+      const { setLocale } = useI18n()
+
+      return <button onClick={() => void setLocale('zh')}>switch language</button>
+    }
+
+    render(
+      <MemoryRouter>
+        <I18nProvider configClient={null} initialLocale="en">
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <SwitchLanguage />
+            <ModelSettings onMainModelChanged={onMainModelChanged} />
+          </QueryClientProvider>
+        </I18nProvider>
+      </MemoryRouter>
+    )
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalled())
+    fireEvent.click(screen.getByRole('button', { name: 'switch language' }))
+    await screen.findAllByRole('button', { name: resolveTranslations('zh').settings.model.resetAllToMain })
+
+    getGlobalModelInfo.mockResolvedValue({ provider: 'nous', model: 'hermes-4-mini' })
+    await act(async () => save.resolve({ ok: true, provider: 'nous', model: 'hermes-4-mini', gateway_tools: [] }))
+    await waitFor(() => expect(onMainModelChanged).toHaveBeenCalledExactlyOnceWith('nous', 'hermes-4-mini'))
+    expect($notifications.get()).toContainEqual(expect.objectContaining({ kind: 'success' }))
+
+    await act(async () => live.reject(new Error('Catalog unavailable')))
+    expect(await screen.findByText('Catalog unavailable')).toBeTruthy()
+  })
+
+  it('selects a model after activating a key when only the overlapping model refresh answers', async () => {
+    const row = { name: 'OpenAI', slug: 'openai', models: [] as string[], authenticated: false, auth_type: 'api_key', key_env: 'OPENAI_API_KEY' }
+    const live = deferred<unknown>()
+    const cached = deferred<unknown>()
+    getGlobalModelInfo.mockResolvedValue({ provider: 'openai', model: '' })
+    getRecommendedDefaultModel.mockResolvedValue({ provider: 'openai', model: '', free_tier: null })
+    getGlobalModelOptions
+      .mockResolvedValueOnce({ providers: [row] })
+      .mockReturnValueOnce(cached.promise)
+      .mockReturnValueOnce(live.promise)
+    renderModelSettings()
+
+    fireEvent.change(await screen.findByPlaceholderText('Paste OPENAI_API_KEY'), { target: { value: 'fixture' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Activate' }))
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    await act(async () => live.resolve({ providers: [{ ...row, authenticated: true, models: ['gpt-live'] }] }))
+    await act(async () => cached.reject(new Error('Catalog unavailable')))
+
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('gpt-live'))
+    expect(screen.queryByText('Catalog unavailable')).toBeNull()
   })
 
   it.each([

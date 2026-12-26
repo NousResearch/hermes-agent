@@ -1,7 +1,7 @@
 import type { ModelOptionProvider } from '@hermes/shared'
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { getGlobalModelOptions } from '@/hermes'
+import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import type { ProfileScope } from '@/hermes'
 
 /**
@@ -14,7 +14,7 @@ export function useModelCatalog(scopeProfile: ProfileScope | undefined, profileE
   const [error, setError] = useState<unknown>(null)
   // Moments on one counter, so a request can tell what happened after it started.
   const clock = useRef(0)
-  const last = useRef({ cachedStart: 0, keySaved: 0, liveShown: 0, liveStart: 0 })
+  const last = useRef({ cachedStart: 0, keySaved: 0, liveShown: 0, liveStart: 0, rows: [] as ModelOptionProvider[] })
 
   /** Fetch the normal list, where only the current provider is checked. The caller shows it once it has the rest. */
   const load = useCallback(async () => {
@@ -22,23 +22,25 @@ export function useModelCatalog(scopeProfile: ProfileScope | undefined, profileE
     setError(null)
     const [result] = await Promise.allSettled([getGlobalModelOptions(undefined, scopeProfile)])
 
-    const show = () => {
+    /** Returns the list now on the page, or null when it reported a failure instead. */
+    return () => {
       // A live list that arrived meanwhile is newer than the cached models in this one.
       if (last.current.liveShown > start || last.current.cachedStart > start) {
-        return
+        return last.current.rows
       }
 
       if (result.status === 'rejected') {
         setError(result.reason)
 
-        return
+        return null
       }
 
       last.current.cachedStart = start
-      setProviders(result.value.providers || [])
-    }
+      last.current.rows = result.value.providers || []
+      setProviders(last.current.rows)
 
-    return { options: result.status === 'fulfilled' ? result.value : null, show }
+      return last.current.rows
+    }
   }, [scopeProfile])
 
   /** Ask every configured provider for its current models and show the answer. */
@@ -47,16 +49,26 @@ export function useModelCatalog(scopeProfile: ProfileScope | undefined, profileE
     let start = 0
     let rows: ModelOptionProvider[] | undefined
 
-    // A list requested before a key was saved lacks that provider's models, so ask again.
-    do {
-      start = ++clock.current
-      rows = (await getGlobalModelOptions({ refresh: true }, scopeProfile)).providers
-    } while (profileEpoch.current === epoch && last.current.keySaved > start)
+    try {
+      // A list requested before a key was saved lacks that provider's models, so ask again.
+      do {
+        start = ++clock.current
+        rows = (await getGlobalModelOptions({ refresh: true }, scopeProfile)).providers
+      } while (profileEpoch.current === epoch && last.current.keySaved > start)
+    } catch (err) {
+      // A request sent later already brought the live list, so this failure is out of date.
+      if (last.current.liveStart > start) {
+        return
+      }
+
+      throw err
+    }
 
     if (profileEpoch.current === epoch && last.current.liveStart < start) {
       last.current.liveStart = start
       last.current.liveShown = ++clock.current
-      setProviders(rows || [])
+      last.current.rows = rows || []
+      setProviders(last.current.rows)
       setError(null)
     }
   }, [profileEpoch, scopeProfile])
@@ -85,6 +97,17 @@ export function useModelCatalog(scopeProfile: ProfileScope | undefined, profileE
   }, [])
 
   const cancelRefresh = useCallback(() => setRefreshing(false), [])
+
+  // A pinned page changes scope without a gateway profile switch, so drop the old scope's requests here. Tied to
+  // the scope alone: a language change also reloads the page, and must not drop a save or refresh in progress.
+  const scopeKey = profileScopeKey(scopeProfile)
+  useEffect(
+    () => () => {
+      profileEpoch.current += 1
+      setRefreshing(false)
+    },
+    [profileEpoch, scopeKey]
+  )
 
   return { cancelRefresh, discover, error, keySaved, load, providers, refresh, refreshing }
 }

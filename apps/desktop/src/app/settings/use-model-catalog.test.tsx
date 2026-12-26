@@ -7,7 +7,7 @@ import { useModelCatalog } from './use-model-catalog'
 
 const getGlobalModelOptions = vi.hoisted(() => vi.fn())
 
-vi.mock('@/hermes', () => ({ getGlobalModelOptions }))
+vi.mock('@/hermes', () => ({ getGlobalModelOptions, profileScopeKey: () => 'default' }))
 
 interface Options {
   providers: { models: string[]; name: string; slug: string }[]
@@ -28,7 +28,7 @@ function setup() {
 
   const epoch = { current: 0 }
   const { result } = renderHook(() => useModelCatalog(undefined, epoch))
-  const load = () => act(async () => void result.current.load().then(({ show }) => act(show)))
+  const load = () => act(async () => void result.current.load().then(show => act(() => void show())))
   const refresh = () => act(async () => void result.current.refresh())
 
   return {
@@ -107,6 +107,22 @@ describe('useModelCatalog', () => {
     await page.fail(0, 'old profile')
     expect(page.result.current.error).toBeNull()
     expect(page.shown()).toEqual([])
+  })
+
+  it('reports a failed refresh only while no later one has brought a list', async () => {
+    const page = setup()
+    await page.refresh()
+    await page.refresh()
+    await page.answer(1, list('newer'))
+    await page.fail(0, 'late')
+    expect(page.result.current.error).toBeNull()
+    expect(page.shown()).toEqual(['newer'])
+    expect(page.result.current.refreshing).toBe(false)
+
+    await page.refresh()
+    await page.fail(2, 'offline')
+    expect(page.result.current.error).toEqual(new Error('offline'))
+    expect(page.shown()).toEqual(['newer'])
   })
 
   it('reports a failed list until one arrives, but not when a newer list is already shown', async () => {

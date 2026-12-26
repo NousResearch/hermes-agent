@@ -971,7 +971,7 @@ export function ModelSettings({
         }
 
         // Shows its own failure too, apart from the ones collected here.
-        settledValue(catalogResult)?.show()
+        settledValue(catalogResult)?.()
 
         setAuxiliary(auxiliaryModels)
         setMoa(moaModels)
@@ -1000,16 +1000,9 @@ export function ModelSettings({
     [loadCatalog, m.loadFailed, scopeProfile, setCaughtError]
   )
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- counts scopes to drop late responses, not an atom mirror
   useEffect(() => {
     void refresh()
-
-    // A pinned page changes scope without a gateway profile switch, so drop the old scope's requests here too.
-    return () => {
-      profileEpoch.current += 1
-      cancelRefresh()
-    }
-  }, [cancelRefresh, refresh])
+  }, [refresh])
 
   // A profile switch swaps the backend under the mounted panel — reload for the
   // new profile (bumping the epoch first so any in-flight A request is discarded).
@@ -1313,20 +1306,21 @@ export function ModelSettings({
         nextModel = ''
       }
 
-      const { options, show } = await loadCatalog()
+      const showCatalog = await loadCatalog()
 
       if (profileEpoch.current !== epoch) {
         return
       }
 
-      show()
+      // Go on from the list the page shows, which a model refresh may have brought.
+      const shown = showCatalog()
 
-      if (!options) {
+      if (!shown) {
         return
       }
 
       reloadMoaStatus()
-      const refreshedRow = options.providers?.find(p => p.slug === slug)
+      const refreshedRow = shown.find(p => p.slug === slug)
       const fallbackModel = refreshedRow?.models?.[0] ?? ''
       setSelectedModel(nextModel || fallbackModel)
     } catch (err) {

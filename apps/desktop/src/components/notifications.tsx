@@ -234,7 +234,7 @@ export function NotificationDeck({
   return (
     <CardStack
       expanded={expanded}
-      getKey={notification => notification.id}
+      getKey={notification => notification.cardKey}
       items={notifications}
       onSwipe={(notification, _side, action) => {
         void action.depart(() => userDismiss(notification.id))

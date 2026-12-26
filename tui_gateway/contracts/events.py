@@ -214,6 +214,15 @@ class MessageDeltaPayload(StreamDeltaPayload):
 
 
 event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assistant reply (null text: segment boundary).")
+
+
+class MessageDraftResetPayload(Payload):
+    turn_id: str | None = None
+    segment: int | None = None
+
+
+event("message.draft_reset", MessageDraftResetPayload,
+      doc="Discard the current unfinished reply and start its replacement in the given segment.")
 event("reasoning.delta", StreamDeltaPayload, doc="One streamed chunk of the model's reasoning.")
 event("reasoning.available", StreamDeltaPayload, doc="A completed reasoning block (non-streaming providers).")
 event("thinking.delta", StreamDeltaPayload, doc="Legacy thinking-text chunk (thinking_callback).")

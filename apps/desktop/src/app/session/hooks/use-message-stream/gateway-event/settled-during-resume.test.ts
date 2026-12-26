@@ -18,6 +18,7 @@ function complete(sessionId: string): GatewayEventContext {
       activeGatewayProfile: 'default',
       activeSessionIdRef: { current: sessionId },
       appendAssistantDelta: vi.fn(),
+      discardAssistantDraft: vi.fn(),
       appendReasoningDelta: vi.fn(),
       compactedTurnRef: { current: new Set() },
       completeAssistantMessage: vi.fn(),

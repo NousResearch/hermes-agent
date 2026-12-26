@@ -212,6 +212,20 @@ class StreamDeliveryMixin:
             hold.reset()
         self._current_streamed_assistant_text = ""
 
+    def _discard_retry_draft(self) -> None:
+        """Withdraw an unfinished response before the provider generates it again."""
+        reset_draft = getattr(self, "stream_draft_reset_callback", None)
+        if reset_draft is None:
+            return
+        if getattr(self, "_streamed_assistant_text_parts", None):
+            self._call_quietly(reset_draft)
+        # A failed stream may end inside a tag. Discard that state without flushing its tail.
+        for attr in ("_stream_think_scrubber", "_stream_context_scrubber", "_stream_handoff_hold"):
+            if (scrubber := getattr(self, attr, None)) is not None:
+                scrubber.reset()
+        self._native_reasoning_streamed = False
+        self._current_streamed_assistant_text = ""
+
     @property
     def _current_streamed_assistant_text(self) -> str:
         """Visible assistant text streamed so far this turn. Backed by a list of pieces: ``+=`` on a string

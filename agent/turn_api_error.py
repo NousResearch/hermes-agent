@@ -36,8 +36,8 @@ logger = logging.getLogger("agent.conversation_loop")
 class ApiErrorVerdict:
     """``action``: ``"continue"`` (retry the API call), ``"break"`` (leave the retry loop:
     fallback armed / redirect pending) or ``"return"`` (``result`` is the turn's result dict);
-    ``"fallthrough"`` never happens — the handler always ends in an exit. The other fields
-    are the retry-loop locals the handler rebinds; ``_provider_overflow_recovery_pending`` is
+    ``"fallthrough"`` retries after the ordinary transport backoff. The other fields are the
+    retry-loop locals the handler rebinds; ``_provider_overflow_recovery_pending`` is
     merge-only (caller sets True when set)."""
 
     action: str
@@ -66,11 +66,18 @@ def handle_api_error(
     preflight re-runs against the fallback's context window (#84733)."""
     _provider_overflow_recovery_pending = False
     failed_on_route = count_failed_route_attempt(agent, route_attempts)
+    was_codex_responses = getattr(agent, "api_mode", None) == "codex_responses"
 
     def _verdict(action: str, result: Optional[dict[str, Any]] = None) -> ApiErrorVerdict:
         if action == "return" and isinstance(result, dict) and result.get("failed"):
             # Every terminal exit, classified early returns included (on_session_end).
             result = result | {"failure_attempts": failed_on_route}
+        if was_codex_responses and (
+            (action in ("continue", "fallthrough") and retry_count < max_retries)
+            or (action == "break" and _retry.restart_with_rebuilt_messages)
+        ):
+            # Clear after recovery decides to resend, before the next request resets tracking.
+            agent._discard_retry_draft()
         return ApiErrorVerdict(
             action=action, thinking_spinner=thinking_spinner, messages=messages,
             active_system_prompt=active_system_prompt, conversation_history=conversation_history,

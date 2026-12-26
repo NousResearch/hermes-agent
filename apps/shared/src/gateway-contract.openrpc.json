@@ -27948,6 +27948,37 @@
         "title": "MessageDeltaPayload",
         "type": "object"
       },
+      "MessageDraftResetPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Id"
+          },
+          "segment": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Segment"
+          }
+        },
+        "title": "MessageDraftResetPayload",
+        "type": "object"
+      },
       "MessageInterimPayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback.",
@@ -58686,6 +58717,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/MessageDeltaPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "message.draft_reset",
+      "summary": "Discard the current unfinished reply and start its replacement in the given segment.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/MessageDraftResetPayload"
           }
         }
       ]

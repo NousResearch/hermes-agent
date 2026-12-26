@@ -6769,6 +6769,10 @@ export interface MessageDeltaPayload {
   segment?: number | null
   offset?: number | null
 }
+export interface MessageDraftResetPayload {
+  turn_id?: string | null
+  segment?: number | null
+}
 /** ``prompt_turn._invoke_agent._stream`` (message.delta: ``text`` + optional ``rendered``), ``agent_callbacks._agent_cbs`` (reasoning.delta / thinking.delta), ``tool_progress._progress_reasoning`` (reasoning.available). ``verbose`` rides only when the session's verbose reasoning mode is on. */
 export interface StreamDeltaPayload {
   text: string
@@ -8306,6 +8310,8 @@ export interface BackendGatewayEventMap {
   'message.complete': MessageCompletePayload
   /** One streamed chunk of the assistant reply (null text: segment boundary). */
   'message.delta': MessageDeltaPayload
+  /** Discard the current unfinished reply and start its replacement in the given segment. */
+  'message.draft_reset': MessageDraftResetPayload
   /** Interim assistant commentary (text beside tool calls) sealed as its own segment. */
   'message.interim': MessageInterimPayload
   /** The agent reacted to a message; paint it live. */
@@ -8454,6 +8460,7 @@ export const GATEWAY_EVENT_TYPES = [
   'groups.changed',
   'message.complete',
   'message.delta',
+  'message.draft_reset',
   'message.interim',
   'message.reaction',
   'message.start',

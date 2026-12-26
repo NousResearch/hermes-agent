@@ -34,6 +34,7 @@ function context(type: GatewayEventName): GatewayEventContext {
       activeGatewayProfile: 'default',
       activeSessionIdRef: { current: 's1' },
       appendAssistantDelta: vi.fn(),
+      discardAssistantDraft: vi.fn(),
       appendReasoningDelta: vi.fn(),
       compactedTurnRef: { current: new Set() },
       completeAssistantMessage: vi.fn(),

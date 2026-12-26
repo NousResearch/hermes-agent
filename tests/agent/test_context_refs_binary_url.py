@@ -32,6 +32,7 @@ def test_binary_downloads_are_named_not_fetched_and_pages_beside_them_still_are(
 @pytest.mark.parametrize("url", [
     "https://github.com/org/repo/blob/main/weights.bin", "https://en.wikipedia.org/wiki/Setup.exe",
     "https://example.zip", "https://example.com/paper.pdf", "https://example.com/v1.0", "https://example.com/?file=a.zip",
+    "https://man.archlinux.org/man/ld.so",
 ])
 def test_pages_and_readable_documents_are_still_fetched(tmp_path, url):
     assert _expand(tmp_path, url)[0] == [url]

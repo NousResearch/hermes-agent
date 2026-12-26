@@ -41,6 +41,7 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -2105,15 +2106,8 @@ def conversation_history_after_compression(
 
 
 def _is_real_user_message(message: Any) -> bool:
-    """Distinguish human intent from user-role runtime scaffolding.
-    A compaction summary flipped to ``role="user"`` for alternation is scaffolding and must not short-circuit
-    anchor restoration."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    if is_user_role_scaffolding(message) or not _message_text(message).strip():
-        return False
-    from agent.context_compressor import ContextCompressor
-    return not ContextCompressor._is_synthetic_compression_user_turn(message)
+    """Distinguish human intent from user-role runtime scaffolding."""
+    return _row_is_real_user_message(message)
 
 
 _STEER_FALLBACK_OPEN = "[OUT-OF-BAND USER MESSAGE"

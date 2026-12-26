@@ -77,6 +77,14 @@ def agent_user_device(agent: Any) -> Optional[Mapping[str, Any]]:
     return device if isinstance(device, Mapping) else None
 
 
+def is_agent_device(device: Any) -> bool:
+    """True when a call's ``device`` value means the agent's own machine: the default.
+
+    ``device_dispatch`` drops such a key before the handler runs, so it is never part of the call.
+    """
+    return device in (None, "", "agent")
+
+
 def remote_device_name(args: Any) -> Optional[str]:
     """Return the trimmed non-agent device name from tool *args*, or None for local/agent calls."""
     if not isinstance(args, Mapping):

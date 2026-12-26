@@ -1116,7 +1116,7 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 
 from tools.terminal_tool_guards import (
-    _foreground_background_guidance, _safe_command_preview, _validate_workdir,
+    _foreground_background_guidance, _safe_command_preview, _validate_workdir, find_prune_delete_block,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
@@ -1662,12 +1662,12 @@ def _pre_exec_block(
 ) -> None:
     """Raise :class:`_Rejected` with the blocked-result JSON when the command must not run.
 
-    Order matters: gateway lifecycle first (protects the running gateway),
-    then the dangerous-workdir check, then the self-repo guard (local only).
+    Order matters: gateway lifecycle first (protects the running gateway), then
+    find -prune/-delete, the dangerous-workdir check, the self-repo guard (local only).
     """
     blocked = gateway_lifecycle_block(
         command=command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=session_key,
-    )
+    ) or find_prune_delete_block(command)
     if blocked:
         raise _Rejected(blocked)
     if workdir:

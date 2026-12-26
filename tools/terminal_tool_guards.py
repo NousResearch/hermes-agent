@@ -9,6 +9,7 @@ module re-imports every public helper so ``tools.terminal_tool.<name>``
 keeps resolving.
 """
 
+import bisect
 import functools
 import json
 import logging
@@ -19,6 +20,8 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
+from approval.detection.parser_budget import ParserBudgetExceeded, charge, parser_budget
+from approval.detection.patterns import _deobfuscate_shell_word_for_detection, _iter_shell_command_word_spans
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -693,3 +696,181 @@ def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], sessio
         return None
     logger.warning("Blocked write to a locked skill (command: %s)", _safe_command_preview(command))
     return _blocked_json(f"Blocked: {reason}", "blocked")
+
+
+# GNU and BSD find both turn on depth-first order for -delete, and -prune does nothing in that
+# order, so `find . -path ./keep -prune -o -name '*.log' -delete` also deletes inside ./keep. GNU
+# findutils refuses that line but tells the caller to add -depth "to carry on anyway", which an
+# agent will do; macOS/BSD find just deletes. Inspired by Claude Cowork (desktop changelog
+# v19.39161.4, 2026-12-18): "A command with both -prune and -delete now stops and deletes nothing."
+_FIND_PRUNE_DELETE_MESSAGE = (
+    "Blocked: this find command uses -prune together with -delete. Nothing was run. -delete turns on "
+    "depth-first order, and -prune does nothing in that order, so files inside the folders meant to "
+    "be skipped would be deleted too. Adding -depth does not help: -prune stays ignored. List the "
+    "matches first (`find <paths> <skip-test> -prune -o -type f <match> -print`), then delete them "
+    "without -delete or -depth: `find <paths> <skip-test> -prune -o -type f <match> -exec rm -- {} +`."
+)
+_FIND_NAMES = frozenset({"find", "gfind"})
+_FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+# Primaries whose next word is an operand (a pattern, name or number), never an action.
+_FIND_OPERAND_PRIMARIES = frozenset((
+    "-name -iname -path -ipath -wholename -iwholename -regex -iregex -lname -ilname -type -xtype "
+    "-user -group -uid -gid -perm -size -links -inum -samefile -mtime -atime -ctime -mmin -amin "
+    "-cmin -used -maxdepth -mindepth -fstype -context -printf -fprint -fprint0 -fls -regextype "
+    "-files0-from -fprintf -D"
+).split())
+# Pass-through runners: after one, the first word named find starts the expression, whatever
+# options come before it (`xargs -0I {} find {}`, `doas -u bob find`). Reading option grammars
+# instead kept missing clusters and glued values; this rule can only refuse more, never less.
+_FIND_RUNNER_NAMES = frozenset({"xargs", "doas"})
+_SHELL_OP_CHARS = frozenset(";&|<>()`")
+_SINGLE_QUOTED_RE = re.compile(r"'([^']*)'?")
+_DOUBLE_QUOTED_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?', re.DOTALL)
+_DQ_ESCAPE_RE = re.compile(r'\\([\\"$`])')
+
+
+def _shell_words(text: str, i: int = 0):
+    """Yield ``(text, is_operator, start)`` shell tokens of *text* from offset *i*, lazily, so a caller
+    that stops early pays only for what it read. Quotes and backslashes are removed from words
+    (`'-delete'` and `\\;` reach find as `-delete` and `;`), a newline or a run of ``;&|<>()` ``
+    is one operator, a `#` starting a word comments out the rest of the line, a backslash-newline
+    continues the line, and an unclosed quote keeps the rest as one word."""
+    word, in_word, n, word_at = [], False, len(text), i
+    while i < n:
+        ch = text[i]
+        if not in_word:
+            word_at = i
+        if ch == "\\":
+            if text[i + 1:i + 2] != "\n":
+                word.append(text[i + 1:i + 2])
+                in_word = True
+            i += 2
+        elif ch in "'\"":
+            quoted = (_SINGLE_QUOTED_RE if ch == "'" else _DOUBLE_QUOTED_RE).match(text, i)
+            body, end = (quoted.group(1), quoted.end()) if quoted else (text[i + 1:], n)
+            word.append(body if ch == "'" else _DQ_ESCAPE_RE.sub(r"\1", body))
+            in_word, i = True, end
+        elif ch == "#" and not in_word:
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+        elif ch in " \t\r\n" or ch in _SHELL_OP_CHARS:
+            if in_word:
+                yield "".join(word), False, word_at
+            word, in_word = [], False
+            if ch in " \t\r":
+                i += 1
+                continue
+            j = i + 1
+            while ch != "\n" and j < n and text[j] in _SHELL_OP_CHARS:
+                j += 1
+            yield (";" if ch == "\n" else text[i:j]), True, i
+            i = j
+        else:
+            word.append(ch)
+            in_word = True
+            i += 1
+    if in_word:
+        yield "".join(word), False, word_at
+
+
+def _find_expression_words(tokens, in_backticks: bool = False):
+    """The words of one find expression, read from *tokens* (find's arguments onward) until the
+    shell command ends: a top-level `;`/`&`/`|`/newline, a `)` closing the substitution or
+    subshell find sits in, or the backtick closing find's own backtick substitution. A nested
+    `$(…)`, `<(…)`, `>(…)` or backtick pair is ONE word together with a `$` prefix glued to it
+    (it can be an operand: a backticked `basename x` after -name), and redirect targets are left
+    out. Each token read is charged to the active parser budget."""
+    depth, ticks, skip_target, pending, glued = 0, 0, False, None, False
+    for text, is_op, _ in tokens:
+        charge(1)
+        if not is_op:
+            if depth == 0 and ticks % 2 == 0 and not skip_target:
+                if pending is not None:
+                    yield pending
+                pending = text
+            skip_target = skip_target and (depth != 0 or ticks % 2 == 1)
+            continue
+        nested = depth > 0 or ticks % 2 == 1
+        opens_glued = not nested and pending is not None and pending.endswith("$") and text.startswith("(")
+        if not nested and pending is not None and not opens_glued:
+            yield pending
+            pending = None
+        ticks += text.count("`")
+        depth += text.count("(") - text.count(")")
+        redirect = "<" in text or ">" in text
+        if depth < 0 or (in_backticks and ticks) or (
+                depth == 0 and ticks % 2 == 0 and not redirect and text.strip("()`")):
+            break
+        if opens_glued:
+            pending, glued = f"{pending}(...)", True
+        elif nested and depth == 0 and ticks % 2 == 0:  # a substitution just closed
+            if not glued:
+                yield "$(...)"
+            glued = False
+        skip_target = depth == 0 and redirect and "(" not in text
+    if pending is not None:
+        yield pending
+
+
+def _find_prunes_and_deletes(words) -> bool:
+    """Whether a find expression holds both -prune and -delete as primaries: operands of
+    -name/-path/… (both of -fprintf) and -exec payloads (to `;`, or `+` right after `{}`) are
+    skipped."""
+    seen, skip, in_exec, prev = set(), 0, False, ""
+    for text in words:
+        if skip:
+            skip -= 1
+        elif in_exec:
+            in_exec = not (text == ";" or (text == "+" and prev == "{}"))
+        elif text in _FIND_EXEC_ACTIONS:
+            in_exec = True
+        elif text in _FIND_OPERAND_PRIMARIES or text.startswith("-newer"):
+            skip = 2 if text == "-fprintf" else 1
+        elif text in ("-prune", "-delete"):
+            seen.add(text)
+            if len(seen) == 2:
+                return True
+        prev = text
+    return False
+
+
+def _runs_find_with_prune_and_delete(text: str, end: int, name: str, in_backticks: bool) -> bool:
+    """For a command word *name* ending at *end*: find itself, or a runner (`xargs`, `doas`) with
+    a find among its words; then read that find's expression."""
+    words = _find_expression_words(_shell_words(text, end), in_backticks)
+    if name in _FIND_RUNNER_NAMES and not any(word.rsplit("/", 1)[-1] in _FIND_NAMES for word in words):
+        return False
+    return _find_prunes_and_deletes(words)
+
+
+def _command_runs_prune_delete(text: str) -> bool:
+    # Offsets of operator backticks, once per command: a start after an odd number of them sits
+    # inside a backtick substitution, whose closing backtick ends that find's expression.
+    ticks = [at for tok, is_op, at in _shell_words(text) if is_op for _ in range(tok.count("`"))]
+    for _, end, word in _iter_shell_command_word_spans(text):
+        name = os.path.basename(_deobfuscate_shell_word_for_detection(word))
+        if (name in _FIND_NAMES or name in _FIND_RUNNER_NAMES) and _runs_find_with_prune_and_delete(
+                text, end, name, bisect.bisect_left(ticks, end) % 2 == 1):
+            return True
+    return False
+
+
+def find_prune_delete_block(command: str) -> Optional[str]:
+    """Refuse a `find` that combines -prune with -delete, on every backend and in every approval
+    mode: the command never does what -prune says. find is located with the approval detector's
+    own command-position walk (wrappers, subshells, brace groups, substitutions), plus `xargs` /
+    `doas` runners. Returns the JSON error string when blocked."""
+    if "-prune" not in command or "-delete" not in command or "find" not in command:
+        return None
+    text = strip_inert_heredoc_bodies(command)
+    # The walk does not join backslash-newline continuations, so read a joined copy too; the plain
+    # copy keeps a backslash that ends a comment from swallowing the next line.
+    try:
+        with parser_budget(text):
+            hit = any(_command_runs_prune_delete(variant) for variant in dict.fromkeys((text, text.replace("\\\n", " "))))
+    except (ParserBudgetExceeded, RecursionError):
+        return None  # an oversized or deeply nested command already asks for approval on the detector's side
+    if not hit:
+        return None
+    logger.warning("Blocked find -prune with -delete (command: %s)", _safe_command_preview(command))
+    return _blocked_json(_FIND_PRUNE_DELETE_MESSAGE, "blocked")

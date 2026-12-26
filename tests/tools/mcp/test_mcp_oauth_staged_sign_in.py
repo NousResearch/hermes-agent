@@ -1,0 +1,99 @@
+"""A new MCP sign-in replaces the stored one only when it succeeds, on every surface that starts one."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import threading
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, reset_mcp_state
+from tests.waiting import wait_until
+from tools.mcp.auth import HermesTokenStorage
+
+pytest.importorskip("mcp.client.auth.oauth2")
+
+
+@pytest.fixture(autouse=True)
+def _clean_mcp():
+    with reset_mcp_state():
+        yield
+
+
+@pytest.fixture
+def servers(hermes_home):
+    with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer() as oauth:
+        oauth.config.resource_url = mcp_srv.url
+        mcp_srv.faults.require_bearer = oauth.config.access_token
+        mcp_srv.faults.resource_metadata_url = oauth.protected_resource_metadata_url
+        (hermes_home.path / "config.yaml").write_text(
+            json.dumps({"mcp_servers": {"srv": {"url": mcp_srv.url, "auth": "oauth"}}}), encoding="utf-8")
+        yield mcp_srv, oauth
+
+
+def _cli_sign_in(home, url, browser, monkeypatch) -> bool:
+    """``hermes mcp login srv``; *browser* gets the authorization URL a real browser would open."""
+    from hermes_cli.mcp_config import mcp_command
+    from tools.mcp.auth import flows
+
+    monkeypatch.setattr(flows, "_announce_authorization_url",
+                        lambda auth_url, *_a, **_k: threading.Thread(target=browser, args=(auth_url,)).start())
+    return mcp_command(argparse.Namespace(mcp_action="login", name="srv", flow=None, all=False)) == 0
+
+
+def _gateway_sign_in(home, url, browser, monkeypatch) -> bool:
+    """The ``mcp.oauth.start`` / ``mcp.oauth.poll`` RPCs of the Desktop app and the TUI."""
+    from tui_gateway.mcp_oauth_sessions import poll_flow, start_flow
+
+    try:
+        started = start_flow(str(home), "srv", {"url": url, "auth": "oauth"}, url_timeout=15.0)
+    except RuntimeError:  # failed before there was a URL to open
+        return False
+    browser(started["auth_url"])
+    status = lambda: poll_flow(started["session_id"], "srv")["status"]
+    wait_until(lambda: status() != "pending", timeout=15.0, what="the sign-in's outcome")
+    return status() == "approved"
+
+
+def _open(url: str, **params) -> None:
+    httpx.get(url, params=params or None, follow_redirects=True, timeout=10.0)
+
+
+@pytest.mark.parametrize("sign_in", [_cli_sign_in, _gateway_sign_in], ids=["cli", "gateway"])
+def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monkeypatch, sign_in) -> None:
+    mcp_srv, oauth = servers
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    token_dir = storage._tokens_path().parent
+
+    def stored() -> tuple:
+        return (asyncio.run(storage.get_tokens()).access_token, asyncio.run(storage.get_client_info()).client_id)
+
+    def attempt(browser) -> bool:
+        return sign_in(hermes_home.path, mcp_srv.url, browser, monkeypatch)
+
+    assert attempt(_open)
+    assert stored() == ("tok-initial-1", "fake-client-1")
+
+    oauth.config.dcr_status = 403
+    assert not attempt(_open)
+    assert stored() == ("tok-initial-1", "fake-client-1")
+
+    # Another process refreshes the token while this attempt waits for the browser; the user then refuses.
+    def refuse_after_a_refresh(auth_url: str) -> None:
+        tokens = json.loads(storage._tokens_path().read_text(encoding="utf-8"))
+        storage._tokens_path().write_text(json.dumps({**tokens, "access_token": "tok-refreshed"}), encoding="utf-8")
+        query = parse_qs(urlsplit(auth_url).query)
+        _open(query["redirect_uri"][0], error="access_denied", state=query["state"][0])
+
+    oauth.config.dcr_status, oauth.config.client_id = 201, "fake-client-2"
+    assert not attempt(refuse_after_a_refresh)
+    assert stored() == ("tok-refreshed", "fake-client-1")
+
+    # An approved sign-in replaces both the token and the client registration.
+    assert attempt(_open)
+    assert stored() == ("tok-initial-1", "fake-client-2")
+    assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []

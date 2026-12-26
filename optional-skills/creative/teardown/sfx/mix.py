@@ -100,7 +100,7 @@ class Mix:
         if self._out is None:
             self.master()
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        left, right = self._out
+        left, right = self._out  # ty: ignore[not-iterable]
         with wave.open(path, "wb") as wf:
             wf.setnchannels(2)
             wf.setsampwidth(2)

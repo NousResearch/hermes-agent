@@ -21,8 +21,8 @@ def list_generators():
 
 def load_cues(path):
     spec = importlib.util.spec_from_file_location("cues", path)
-    cues = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(cues)
+    cues = importlib.util.module_from_spec(spec)  # ty: ignore[invalid-argument-type]
+    spec.loader.exec_module(cues)  # ty: ignore[missing-union-attribute]
     if not hasattr(cues, "score"):
         sys.exit(f"{path} needs a score(mix, tl) function")
     return cues

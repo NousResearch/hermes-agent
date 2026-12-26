@@ -62,9 +62,9 @@ def tempo(nov):
     n = len(nov)
     mean = sum(nov) / n
     x = [v - mean for v in nov]
-    best, best_lag = -1e18, None
     scores = {}
     lo = int(FPS * 60 / 190)
+    best, best_lag = -1e18, lo
     hi = int(FPS * 60 / 70) + 1
     for lag in range(lo, hi):
         s = 0.0

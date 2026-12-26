@@ -338,7 +338,7 @@ def reverb(x, size=0.7, damp=0.45, scale=1.0, spread=23):
             acc = _allpass(acc, max(8, int((m + off) * r)))
         outs.append(acc)
     g = math.sqrt((1 - fb * fb) / 8.0) * 1.4
-    return [v * g for v in outs[0]], [v * g for v in outs[1]]
+    return [v * g for v in outs[0]], [v * g for v in outs[1]]  # ty: ignore[not-iterable]
 
 
 def pingpong(x, d, fb=0.5, damp=0.35):

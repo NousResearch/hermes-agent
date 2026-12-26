@@ -880,10 +880,19 @@ agent's history.
 **Default.** A job created from a Desktop or Web chat that is not the canonical Bot Chat, with
 `deliver` omitted or `origin`, delivers to `inbox`. Before this, such a job wrote its result
 into the creating chat as a note. Jobs created in the Bot Chat keep Bot Chat delivery, and
-CLI/TUI jobs keep the local-chat note. A script-only job (`no_agent`) writes no run session, so it
-keeps its old default, and an explicit `inbox` target on one is refused when the job is created
-or updated. A fire that fails before its run session exists has nothing to file, so its notice
+CLI/TUI jobs keep the local-chat note. An agent fire that fails before its run session exists has nothing to file, so its notice
 goes to the chat that created the job, as `origin` did.
+
+**Script reports.** Script-only jobs (`no_agent: true`) keep their existing default. Set
+`deliver: inbox` explicitly, by itself, including when switching an agent job to script-only.
+The profile's gateway drains successful, non-silent stdout into a finished Inbox conversation
+without calling a model. Until that gateway runs, delivery can remain queued. Print only the
+report to stdout; use stderr for diagnostics. Empty output, a closed wake gate and failed scripts
+create no item. The same silence rules as for agent jobs apply: for example, `[SILENT]` at the
+start of stdout suppresses the whole report, as does `SILENT` or `NO_REPLY` alone on the first
+or last nonblank line. Mentioning a marker mid-sentence does not suppress the report.
+Failures stay local unless you configure a separate non-Inbox
+`failure_deliver`. Reports never fall back to the creating chat. Replying starts normal agent use.
 
 **Continuing.** Open an item and reply from the Desktop or the Web app. A run that finished becomes
 an ordinary chat on the surface you reply from: on that first message the session's frozen cron

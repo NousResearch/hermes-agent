@@ -34,7 +34,7 @@ from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM, FIRE_CLAIM_SKEW_SECONDS, FIRE_CLAIM_TTL_SECONDS
 from cron.env_settings import cron_env_setting
-from cron.jobs_invariants import _validate_job_mode_invariants, validate_pause_options, validate_schedule_knobs
+from cron.jobs_invariants import validate_job_mode, validate_mode_update, validate_pause_options, validate_schedule_knobs
 from cron.jobs_tristate import normalize_catch_up as _normalize_catch_up, normalize_wrap_response
 from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
@@ -1841,7 +1841,7 @@ def create_job(
     normalized_attach = attach_to_session if isinstance(attach_to_session, bool) else None
     normalized_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
 
-    _validate_job_mode_invariants(f["monitor_script"], f["monitor_url"], f["no_agent"], f["script"])
+    validate_job_mode(f, deliver)
     validate_schedule_knobs(parsed_schedule, f["timezone"], f["grace_minutes"])
     prompt_text = _coerce_job_text(prompt).strip()
     if not prompt_text and not f["script"] and not normalized_skills:
@@ -2108,11 +2108,7 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
     updated = _apply_skill_fields({**job, **updates})
     drop_default_mark_on_tool_edit(job, updated)
     _reject_terminal_activation(job, updated, job_id)
-    # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
-    if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
-        _validate_job_mode_invariants(
-            updated.get("monitor_script") or None, updated.get("monitor_url") or None,
-            bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
+    validate_mode_update(job, updated, updates)
     if any(k in updates for k in _PAYLOAD_FIELDS) and job_payload_is_empty(updated):
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     if {"timezone", "grace_minutes"}.intersection(updates):

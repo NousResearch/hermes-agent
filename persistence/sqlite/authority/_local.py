@@ -23,7 +23,7 @@ from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
 
 
-def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None):
+def commit_local_session(holder, *, epoch, receipt, client_request, created_source, owner=None, report=None):
     """Reserve the row, route and immutable policy together, before publication. Returns ``(receipt, created)``:
     the stored receipt of an exact retry with False, else the receipt this write inserted with True."""
     request = client_request  # the staged request's own client_env, never stored
@@ -85,6 +85,12 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
             (sid, policy['source'], created, receipt['principal_id'], route,
              entry['origin']['chat_id'], policy['model'], _row_cwd(policy), _own_profile_name(holder),
              _json(entry['origin']), started, _row_project_id(policy)))
+        if report is not None:
+            from ..conversation._store.messages import _append_messages_in_transaction
+            _append_messages_in_transaction(holder, conn, sid, [
+                {'role': 'assistant', 'content': report.content, 'timestamp': started}])
+            conn.execute("UPDATE sessions SET model_config=?, last_read_at=0, ended_at=?, end_reason='cron_complete' "
+                         "WHERE id=?", (_json(dict(report.model_config)), started, sid))
         conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                      (route, _json(entry), started))
         conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (key, encoded))

@@ -59,7 +59,7 @@ class SQLiteSessionBindingRepository:
             receipt, created = _local.commit_local_session(
                 self._store.holder(), epoch=epoch, receipt=_new_receipt(binding),
                 client_request=None if client_request is None else dict(client_request),
-                created_source=binding.created_source, owner=owner)
+                created_source=binding.created_source, owner=owner, report=binding.report)
             return ReservedBinding(binding=_local.binding_record(receipt), created=created)
 
     def adopt_untracked_compression(self, *, epoch: int, session_id: SessionId, expected: SessionBinding) -> None:

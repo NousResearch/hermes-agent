@@ -21,6 +21,7 @@ from gateway.inbound_reply_context import record_cron_delivery, recording_cron_d
 from gateway.outbound.targets import unknown_platform_error
 from gateway.session_context import mask_session_context
 from cron import inbox as _inbox
+from cron.jobs_normalize import _normalize_deliver_value
 
 
 # Log-record parity with the origin module.
@@ -873,18 +874,6 @@ def _deliver_to_bot_chat(job: dict, content: str, profile: str, *,
         return f"bot-chat delivery to profile '{profile_label}' unverified: {exc}"
 
 
-def _normalize_deliver_value(deliver) -> str:
-    """Normalize ``deliver`` to its canonical comma-separated string; ``"local"`` when falsy.
-    Lists/tuples (MCP clients, hand-edited jobs.json) are flattened — ``str(["telegram"])`` would
-    yield ``"['telegram']"`` and fail resolution silently."""
-    if deliver is None or deliver == "":
-        return "local"
-    if isinstance(deliver, (list, tuple)):
-        parts = [str(p).strip() for p in deliver if str(p).strip()]
-        return ",".join(parts) if parts else "local"
-    return str(deliver)
-
-
 # Routing tokens resolve at fire time (a job outlives platform wiring). ``all`` = platforms with a
 # configured home chat_id (_expand_routing_tokens); ``bot-chat`` is NOT in ``all`` (costs a turn).
 _ROUTING_TOKENS = frozenset({"all"})
@@ -945,11 +934,16 @@ def _delivery_lane_value(job: dict, *, for_failure: bool = False):
     """Raw deliver-lane value for a run outcome: the failure lane when ``for_failure`` and the job
     overrides it, else ``deliver``. Bookkeeping (outcome classification, unresolved-origin, incident
     'alerted' marking) must read the SAME lane the notice was routed through (NS-788)."""
+    lane = job.get("deliver", "local")
     if for_failure:
         failure_deliver = job.get("failure_deliver")
         if failure_deliver is not None and str(failure_deliver).strip():
-            return failure_deliver
-    return job.get("deliver", "local")
+            lane = failure_deliver
+        if job.get("no_agent") and any(_inbox.is_inbox_token(p) for p in _normalize_deliver_value(lane).split(",")):
+            return "local"
+    elif _inbox.script_job_error(bool(job.get('no_agent')), lane, None):
+        return 'local'  # malformed legacy combinations must not fan out to origin
+    return lane
 
 
 def _snapshot_delivery_job(job: Mapping[str, Any]) -> dict[str, Any]:
@@ -1822,6 +1816,11 @@ def _deliver_result(
     ``failure_deliver`` override when present (NS-788). Returns None on success, else an error."""
     job.pop("_bot_chat_delivery_receipts", None)
     job.pop("_notification_all_targets_suppressed", None)
+    if not for_failure and _inbox.script_inbox(job):
+        report = _redact_cron_payload(content, "script report")
+        if report == '[REDACTED - redaction failed]':
+            return 'inbox: report redaction failed'
+        return _inbox.file_run(dict(job, name=_cron_display_name(job)), report)
     skipped: list = []
     targets = _resolve_delivery_targets(job, for_failure=for_failure, skipped=skipped)
     if not targets:

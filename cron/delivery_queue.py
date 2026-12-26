@@ -4,7 +4,7 @@ A restart-safe cron worker executes outside the gateway cgroup.  It cannot own
 relay/E2EE adapter objects, so it queues the final send here.  A gateway claims
 each row at most once.  If that gateway dies after claiming, the outcome is
 marked unknown and never retried: losing a delivery is safer than duplicating a
-possibly-completed send.
+possibly-completed send. Only a script's standalone Inbox reservation is safe to replay.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterator, Optional
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
 from cron.executions import _owner_is_live, _process_start_time, touch_execution_progress
+from cron.inbox import OWNER_PENDING, script_inbox
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -226,7 +227,7 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
-def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
+def claim_next(*, execution_id: Optional[str] = None, fresh_only: bool = False) -> Optional[dict]:
     """Atomically claim one pending send before touching the transport."""
     pid = os.getpid()
     started = _process_start_time(pid)
@@ -235,8 +236,9 @@ def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:
         row = conn.execute(
             "SELECT execution_id FROM deliveries WHERE status='pending' "
             "AND (? IS NULL OR execution_id=?) "
-            "ORDER BY julianday(created_at), created_at, execution_id LIMIT 1",
-            (execution_id, execution_id),
+            "AND (NOT ? OR owner_process_id IS NULL) "
+            "ORDER BY owner_process_id IS NOT NULL, julianday(created_at), created_at, execution_id LIMIT 1",
+            (execution_id, execution_id, fresh_only),
         ).fetchone()
         if row is None:
             return None
@@ -282,8 +284,12 @@ def _finish(execution_id: str, *, error: Optional[str], suppressed: bool = False
     return cur.rowcount == 1
 
 
+def _replayable(job, execution_id, for_failure):
+    return not for_failure and job.get('execution_id') == execution_id and script_inbox(job)
+
+
 def recover_abandoned() -> int:
-    """Fence dead delivery owners as unknown; never replay uncertain sends.
+    """Fence uncertain sends as unknown; retry only atomic local script reports.
 
     The firer settled long ago against a ``queued`` row, so each fenced row's outcome is written
     back here (job ``delivery_failed`` + error, ledger ``failed``) instead of leaving the run at
@@ -302,6 +308,12 @@ def recover_abandoned() -> int:
                         continue
             elif _owner_is_live(int(row["owner_pid"]), row["owner_started_at"]):
                 continue
+            job = json.loads(row["job_json"] or "{}")
+            if _replayable(job, row['execution_id'], row['for_failure']):
+                # The authority reserves the transcript and receipt under one deterministic id.
+                conn.execute("UPDATE deliveries SET status='pending' WHERE execution_id=? AND status='delivering'",
+                             (row["execution_id"],))
+                continue
             error = (
                 "Gateway finished delivery but could not persist its outcome; "
                 "send was not retried."
@@ -319,8 +331,7 @@ def recover_abandoned() -> int:
             )
             if cur.rowcount:
                 # Retain routing until the failure notice is queued; pruning redacts job_json.
-                fenced.append((json.loads(row["job_json"] or "{}"), row["execution_id"],
-                               error, bool(row["for_failure"])))
+                fenced.append((job, row["execution_id"], error, bool(row["for_failure"])))
         _prune_terminal_unlocked(conn)
     from cron.delivery_outcome import record_delivery_result, settle_quietly
 
@@ -334,15 +345,17 @@ def drain(
     send: Callable[[dict, str, bool], Optional[str]], *, limit: int = 20,
     execution_id: Optional[str] = None
 ) -> int:
-    """Deliver pending rows through *send*, terminalizing every claimed row."""
+    """Try each claimed row once per drain, including during profile owner handover."""
     recover_abandoned()
     processed = 0
+    fresh_only = False
     for _ in range(max(0, limit)):
-        row = claim_next(execution_id=execution_id)
+        row = claim_next(execution_id=execution_id, fresh_only=fresh_only)
         if row is None:
             break
         with _lock:
             _ACTIVE_DELIVERIES.add(row["execution_id"])
+        defer = False
         try:
             try:
                 error = send(
@@ -350,6 +363,9 @@ def drain(
                 )
             except BaseException as exc:
                 error = f"{type(exc).__name__}: {exc}"
+            if error == OWNER_PENDING and _replayable(row['job'], row['execution_id'], row['for_failure']):
+                defer = fresh_only = True
+                continue
             if _finish(row["execution_id"], error=error,
                        suppressed=bool(row["job"].get("_notification_all_targets_suppressed"))):
                 from cron.delivery_outcome import record_delivery_result, settle_quietly
@@ -361,6 +377,12 @@ def drain(
         finally:
             with _lock:
                 _ACTIVE_DELIVERIES.discard(row["execution_id"])
+                if defer:
+                    # Keep the owner stamp: take fresh sends first and never reclaim this row in this pass.
+                    with _transaction() as conn:
+                        conn.execute("UPDATE deliveries SET status='pending' WHERE execution_id=? "
+                                     "AND status='delivering' AND owner_process_id=? AND owner_pid=?",
+                                     (row['execution_id'], _PROCESS_ID, os.getpid()))
         processed += 1
     return processed
 

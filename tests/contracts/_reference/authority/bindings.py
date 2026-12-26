@@ -294,6 +294,17 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
                 _bind_legacy_target(self._backend, self._backend.scope, staged.authority, staged.scope, receipt, owner)
             if sid not in sessions:
                 sessions[sid] = _reserved_row(self._backend, binding, receipt)
+                if binding.report is not None:
+                    from persistence.conversation.messages import NewMessage
+                    from ..conversation.transcript_store import _Transcript, insert_rows
+
+                    row = sessions[sid]
+                    row.update(model_config=copy.deepcopy(dict(binding.report.model_config)), last_read_at=0,
+                               ended_at=row["started_at"], end_reason="cron_complete")
+                    ns = staged.scope.setdefault("messages", {"seq": 0, "transcripts": {}, "cooldowns": {}})
+                    transcript = ns["transcripts"][sid] = _Transcript()
+                    insert_rows(ns, transcript, [NewMessage(role="assistant", content=binding.report.content,
+                                                            timestamp=row["started_at"].timestamp())])
             state.failpoints.hit(BETWEEN_SESSION_AND_ROUTE)
             store_route(staged.scope, route, receipt["entry"])
             state.failpoints.hit(BETWEEN_ROUTE_AND_RECEIPT)

@@ -148,7 +148,7 @@ def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
     to, kept only where it is a DIFFERENT destination from the targets that refused: the notice
     never re-sends to the target that refused."""
     from cron.scheduler_delivery import (
-        _expand_routing_tokens, _normalize_deliver_value, _resolve_delivery_targets)
+        _delivery_lane_value, _expand_routing_tokens, _normalize_deliver_value, _resolve_delivery_targets)
 
     refused = _resolve_delivery_targets(dict(job, failure_deliver=None))
     refused_keys = {_target_key(target) for target in refused}
@@ -161,7 +161,8 @@ def _notice_lane(job: dict) -> tuple[Optional[str], bool]:
 
     failure_lane = str(job.get("failure_deliver") or "").strip()
     if failure_lane:
-        if _normalize_deliver_value(failure_lane) == "local":
+        failure_lane = _normalize_deliver_value(_delivery_lane_value(job, for_failure=True))
+        if failure_lane == "local":
             return None, False
         written = [part.strip() for part in failure_lane.split(",") if part.strip()]
         # ``all`` expands to each home first, so one home that refused drops only itself.

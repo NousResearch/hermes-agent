@@ -128,6 +128,13 @@ def _redact_error(error: str) -> str:
     return text[:MAX_ERROR_CHARS]
 
 
+def script_failure_key(output: str) -> str:
+    """Keep the exception at the end of long tracebacks, not a changing partial stdout report."""
+    evidence = output.partition('\nstdout:\n')[0] if '\nstderr:\n' in output else output
+    normalized = _DURATION_RE.sub("#s", _normalize_error(evidence))
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
 def _error_signature(job_id: str, error: str) -> str:
     """Dedup key: stable for same job + same normalized error prefix."""
     normalized = _DURATION_RE.sub("#s", _normalize_error(error))[:_MAX_SIGNATURE_ERROR_CHARS]
@@ -155,7 +162,7 @@ def _classify_failure_type(error: str) -> str:
 
 def upsert_incident(
     job_id: str, error: str, *, job_name: Optional[str] = None, failure_type: Optional[str] = None,
-    output_file: Optional[str] = None,
+    output_file: Optional[str] = None, signature_key: Optional[str] = None,
 ) -> tuple[str, bool]:
     """Record (or refresh) the incident for ``job_id`` + ``error``; returns ``(incident_id,
     is_new)``. An existing row for the signature refreshes
@@ -163,7 +170,8 @@ def upsert_incident(
     closed, while a ``resolved`` one (job recovered, then broke the same way again) re-opens as
     ``detected`` so the operator is alerted once more. A changed error text mints a new incident."""
     job_id = str(job_id or "")
-    sig = _error_signature(job_id, error)
+    # A generic public error may stand for several distinct private failures.
+    sig = _error_signature(job_id, signature_key or error)
     stored_error = _redact_error(error)
     incident_id = _incident_id(job_id, sig)
     now = _hermes_now().isoformat()

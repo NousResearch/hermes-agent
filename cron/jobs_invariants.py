@@ -6,6 +6,8 @@ bypass a rule the create door enforces.
 from typing import Optional
 
 from hermes_constants import display_hermes_home
+from cron.inbox import script_job_error
+from cron.jobs_normalize import _normalize_job_optional_text
 
 NO_AGENT_WITHOUT_SCRIPT_ERROR = (
     "no_agent=True requires a script — with no agent and no script "
@@ -16,6 +18,24 @@ SCRIPT_IS_COMMAND_LINE_ERROR = (
     "script must name a file under {scripts_dir} (e.g. 'watchdog.sh'), not a shell command line: "
     "{script!r} has no such file. Write the command into a script there and pass its filename."
 )
+
+
+def validate_job_mode(fields, deliver):
+    _validate_job_mode_invariants(fields['monitor_script'], fields['monitor_url'], fields['no_agent'], fields['script'])
+    if error := script_job_error(fields['no_agent'], deliver, fields['failure_deliver']):
+        raise ValueError(error)
+
+
+def validate_mode_update(job, updated, updates):
+    # Re-check the merged record only for changed fields so legacy records keep loading.
+    if {'no_agent', 'deliver', 'failure_deliver'}.intersection(updates):
+        if error := script_job_error(bool(updated.get('no_agent')), updated.get('deliver'), updated.get('failure_deliver'),
+                                     inherited=not job.get('no_agent') and 'deliver' not in updates):
+            raise ValueError(error)
+    if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):
+        _validate_job_mode_invariants(
+            updated.get("monitor_script") or None, updated.get("monitor_url") or None,
+            bool(updated.get("no_agent")), _normalize_job_optional_text(updated.get("script")))
 
 
 def _validate_job_mode_invariants(

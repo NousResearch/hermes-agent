@@ -21,6 +21,7 @@ _LEGACY = {"pid": 101, "window_id": 202, "session": "test-session", "max_element
 def _backend(monkeypatch):
     backend = cua_backend.CuaDriverBackend()
     backend._active_pid, backend._active_window_id = 101, 202
+    backend._window_apps = {(101, 202): "Calculator"}  # already identified: these tests count capture calls
     backend._session_id = "test-session"
     backend._session._tool_schemas = {"get_window_state": {"properties": {"tree_format": _FORMAT}}}
     backend._session._capabilities = {"get_window_state": set()}

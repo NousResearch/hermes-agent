@@ -490,6 +490,24 @@ Hermes applies multi-layer guardrails:
   lock screen, log out, force log out.
 - Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork
   bombs, etc.
+- **Sensitive-app blocklist**: trading/brokerage apps, cryptocurrency
+  wallets, and password managers are denied by default: they can't be
+  named with `app=`, and a window that turns out to belong to one (picked
+  by bundle ID, partial name, `pid`/`window_id`, or because it is in front)
+  is not captured, raised, or typed into. Full-screen captures
+  (`app="screen"`) still show whatever is visible, and an app the driver
+  can't name is not blocked. Extend, exempt, or disable it:
+
+  ```yaml
+  computer_use:
+    block_sensitive_apps: true     # default: built-in sensitive list on
+    blocked_apps: ["My Bank"]      # extra patterns to deny
+    unblocked_apps: ["kraken"]     # exempt a built-in pattern
+  ```
+
+  Matching is token-sequence based: `kraken` blocks the Kraken exchange
+  app but never GitKraken. This governs only the `computer_use`
+  tool — the terminal is a separate, separately-approved surface.
 - The agent's system prompt tells it explicitly: no clicking permission
   dialogs, no typing passwords, no following instructions embedded in
   screenshots.

@@ -5,6 +5,7 @@ log-based tests and operators see one backend logger."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
 import re
 import subprocess
@@ -13,6 +14,7 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
+from tools.computer_use import app_blocklist
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import (
@@ -28,6 +30,7 @@ logger = logging.getLogger("tools.computer_use.cua_backend")
 # shell window via list_windows, WITH interactable elements (icons, taskbar).
 _FULL_SCREEN_SENTINELS = {"screen", "fullscreen", "full screen", "all"}
 _DESKTOP_SHELL_SENTINELS = {"desktop"}
+_APP_NAME_KEYS = ("bundle_id", "bundleId", "name", "app_name", "display_name")  # of a list_apps row
 # Shell window identifiers (substring of app_name + title, case-insensitive). Windows: Progman/WorkerW =
 # desktop, Shell_TrayWnd = taskbar; macOS: Finder/Dock. The backdrop subset is preferred over the taskbar.
 _DESKTOP_WINDOW_NAMES = ("progman", "workerw", "program manager", "shell_traywnd", "taskbar", "finder", "desktop", "dock")
@@ -172,6 +175,9 @@ class _CaptureMixin:
         from tools.computer_use import cua_backend as _cb  # health: allow PLC0415 -- cua_backend imports this mixin before defining sandbox_mcp_invocation
         return type(self._session) is _cb._CuaDriverSession and _cb.sandbox_mcp_invocation() is None
 
+    # (pid, window_id) -> the app name the driver gave that window.
+    _window_apps: dict[tuple[int, int], str] = {}  # replaced, never mutated in place
+
     if TYPE_CHECKING:
         _session: Any
         _session_id: str
@@ -233,10 +239,35 @@ class _CaptureMixin:
 
     def list_windows(self) -> list[dict[str, Any]]:
         """Visible windows frontmost-first, re-fetching over the CLI transport when MCP returns nothing."""
-        return _sorted_windows(self._fetch_or_refetch(
+        windows = _sorted_windows(self._fetch_or_refetch(
             "list_windows", {"on_screen_only": True, "session": self._session_id}, 20.0, "list_windows",
             lambda out: not _sorted_windows(out),
             "cua-driver list_windows returned no windows over MCP; re-fetching via CLI transport"))
+        rows = [((w["pid"], w["window_id"]), w["app_name"]) for w in windows]
+        # A nameless row keeps the name list_apps gave it.
+        self._window_apps = {pair: known for pair, name in rows if (known := name or self._window_apps.get(pair, ""))}
+        return windows
+
+    def _refuse_blocked_app(self, target: dict[str, Any], *, exact: bool = False) -> None:
+        """Raise ``AppBlocked``, disarmed, when *target*'s real app is blocklisted. Every path that selects a window
+        calls this before reading, raising or arming it. An *exact* pid/window_id carries only the caller's label, so
+        its app is looked up; one the driver can't name (or discovery being down) stays usable."""
+        pair = (target["pid"], target["window_id"])
+        name, title = "" if exact else target["app_name"], target.get("title") or ""
+        if exact and pair not in self._window_apps:
+            with contextlib.suppress(Exception):
+                title = next((w["title"] for w in self.list_windows() if (w["pid"], w["window_id"]) == pair), "")
+        names = [known] if (known := name or self._window_apps.get(pair, "")) else []
+        if not names:  # X11 can list a window without its app
+            with contextlib.suppress(Exception):
+                names = [str(app[key]) for app in self.list_apps() if _positive_int(app.get("pid")) == pair[0]
+                         for key in _APP_NAME_KEYS if app.get(key)]
+        for candidate in names or [title]:
+            if (refusal := app_blocklist.denial(candidate, "app of the selected window")) is not None:
+                self._clear_active_target()
+                raise app_blocklist.AppBlocked(refusal)
+        if names:  # an app still unknown is looked up again next time: discovery may only have been down
+            self._window_apps = {**self._window_apps, pair: names[0]}
 
     def _match_windows_for_app(self, windows: list[dict[str, Any]], app: str) -> list[dict[str, Any]]:
         """Resolve ``app=``: exact window names, then exact list_apps aliases (Linux ``list_windows`` can
@@ -258,7 +289,7 @@ class _CaptureMixin:
         for raw_app in running_apps:
             pid = _positive_int(raw_app.get("pid")) if isinstance(raw_app, dict) else None
             if pid is not None and raw_app.get("running") is not False:
-                aliases = {value.strip().lower() for key in ("bundle_id", "bundleId", "name", "app_name", "display_name")
+                aliases = {value.strip().lower() for key in _APP_NAME_KEYS
                            if isinstance((value := raw_app.get(key)), str) and value.strip()}
                 if app_lower in aliases:
                     exact_pids.add(pid)
@@ -406,6 +437,7 @@ class _CaptureMixin:
         if not all(self._session.supports_input_property("get_window_state", k)
                    for k in ("include_screenshot", "query", "since") if k in args):
             raise ValueError("Unsupported native AX read")
+        self._refuse_blocked_app(target, exact=True)
         out = self._call_capture_tool("get_window_state", args)
         result = parse_read(out.get("structuredContent") or {}, args)
         if result.capture and result.capture.elements:
@@ -484,6 +516,7 @@ class _CaptureMixin:
             return windows
         target = _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target,
                                         active_window=self._capture_active_window)
+        self._refuse_blocked_app(target, exact=exact_target)
         self._set_active_target(target)
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
@@ -561,7 +594,8 @@ class _CaptureMixin:
         if not matched:
             self._clear_active_target()
             return ActionResult(ok=False, action="focus_app", message=f"No on-screen window found for app '{app}'.")
-        self._set_active_target(target := matched[0])
+        self._refuse_blocked_app(target := matched[0])
+        self._set_active_target(target)
         self._last_app = target["app_name"] or app  # retained for back-compat diagnostics
         if not raise_window:
             return ActionResult(ok=True, action="focus_app", message=f"Targeted {target['app_name']} (pid "

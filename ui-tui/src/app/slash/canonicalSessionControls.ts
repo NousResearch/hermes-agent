@@ -20,10 +20,10 @@ const pending = new WeakMap<MutationGateway, Map<string, Record<string, unknown>
 
 function modelPayload(arg: string) {
   const parts = arg.trim().split(/\s+/)
-  const model = parts.shift()!
-  const payload: Record<string, string> = { model }
+  const model = [parts.shift()!]
+  const payload: Record<string, string> = {}
 
-  if (model.startsWith('--')) {
+  if (model[0]!.startsWith('--')) {
     throw new Error(t('canonical.controls.modelUsage'))
   }
 
@@ -48,10 +48,20 @@ function modelPayload(arg: string) {
       continue
     }
 
+    // Model ids can contain spaces (local OpenAI-compatible servers append quant labels such as
+    // "NVFP4"); the classic CLI joins every non-flag token into the model name
+    // (hermes_cli/model_switch.py::parse_model_flags_detailed). Keep the same rule here instead of
+    // refusing the second word as an unknown option (#171061). Unknown --flags still refuse.
+    if (!flag.startsWith('--')) {
+      model.push(flag)
+
+      continue
+    }
+
     throw new Error(t('canonical.controls.unsupportedModelOption', flag))
   }
 
-  return payload
+  return { model: model.join(' '), ...payload }
 }
 
 export type CanonicalOperation = 'model' | 'branch' | 'compress' | 'delete' | 'rename' | 'rewind' | 'reasoning'

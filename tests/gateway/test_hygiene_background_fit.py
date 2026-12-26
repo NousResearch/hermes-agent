@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from agent.compression_lock_attestation import deferred_session
+from agent.compaction.compression_lock_attestation import deferred_session
 from gateway.run_compression_hold import CompressionLockRead
 from tests.gateway.test_session_hygiene_turnhold_adoption import (
     _drain_deferred, _hygiene_agent, _make_event, _make_history, _setup,

@@ -35,7 +35,16 @@ SHAPES = {
              "|Package size|unchanged|\n\n**Conclusion:** the build is ready to release.",
     # Stopped in its last call, with no final message.
     "stopped": "Checking the build first. > sleep 1 ; echo built | Lint passes. Starting the slow tests. > sleep 1 ; sleep 60 | Never said.",
-    # A full report, one more check, a short closer: the report folds.
+    # A long answer, one more check, a short closer: the answer stays in view, with a line on each side.
+    "answer": "Checking the build first. > sleep 1 ; echo built | ## Build report\n\nThe build is ready to publish. Nothing in it"
+              " blocks the release, and one small problem is already fixed.\n\n|Check|Result|\n|---|---|\n|Compile|42 seconds, no errors|\n"
+              "|Lint|0 warnings in 318 files|\n|Unit tests|214 passed, none skipped|\n|Docs links|1 stale link, fixed|\n"
+              "|Package size|8.1 MB, unchanged|\n\n**What changed:** the install guide pointed at a page that moved last month. It now"
+              " points at the new page, and every other link in the docs still resolves.\n\n**Worth doing later:** the archive round trip"
+              " is still the slowest test at 6 seconds, a third of the whole run. Splitting it in two would bring the suite under 15"
+              " seconds.\n\n**Next step:** publish when you are ready. The release notes are written and the version number is already set."
+              " > sleep 1 ; echo ok | Done.",
+    # The same with a report of a few sentences: it reads as one more note, so it folds.
     "report": "Checking the build first. > sleep 1 ; echo built | Here is the full build report. The compile step finished clean in 42 seconds."
               " Lint reported 0 warnings across 318 files. All 214 unit tests passed and none were skipped. The docs build found one stale"
               " link, which I fixed. The package size is unchanged at 8.1 MB. The slowest test is still the archive round trip at 6 seconds,"
@@ -74,6 +83,8 @@ LINE = '[data-slot="aui_turn-work-summary"]'
 LINE_TOP = f"document.querySelector('{LINE}').getBoundingClientRect().top"
 CARET = """(() => { const c = document.querySelector('[data-slot="aui_turn-work-summary"] button > span:last-child');
   return c ? getComputedStyle(c).opacity : null })()"""
+UNCOVERED = """(() => { const e = document.querySelector('[data-rig-toggle]'), r = e.getBoundingClientRect();
+  return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) })()"""
 LAST_TOGGLE = "[...document.querySelectorAll('[data-slot=\"aui_turn-work-summary\"] [aria-expanded]')].at(-1)"
 
 
@@ -102,6 +113,13 @@ def _toggle_all(leg, open_: bool) -> None:
           e.dataset.rigToggle = ''; return true }})()""")
         if not closed:
             break
+        top = leg.eval(LINE_TOP)
+        for _ in range(8):  # under the pinned prompt or off screen: scroll up to it, as a reader would
+            if leg.eval(UNCOVERED):
+                break
+            leg.cdp("Input.dispatchMouseEvent", type="mouseWheel", x=980, y=450, deltaX=0, deltaY=-120)
+            time.sleep(0.4)
+        before += leg.eval(LINE_TOP) - top
         leg.click(selector="[data-rig-toggle]")
         time.sleep(0.5)
     time.sleep(1)
@@ -147,6 +165,8 @@ def _run_shape(leg, name: str, steps: str) -> None:
     leg.record(f"{name}_opened_gaps", leg.eval(GAPS))
     leg.shot(f"{name}-3-opened")
     _toggle_all(leg, open_=False)
+    leg.record(f"{name}_closed", leg.eval(ORDER))
+    leg.shot(f"{name}-3b-closed")
 
     _reload(leg)
     leg.record(f"{name}_reloaded", leg.eval(ORDER))

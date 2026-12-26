@@ -59,14 +59,16 @@ def _str_attr(agent: Any, name: str) -> str:
 
 
 def _preflight_request_tokens(
-    agent: Any, messages: list[dict[str, Any]], system_prompt: str
+    agent: Any, messages: list[dict[str, Any]], system_prompt: str, *, anchored: bool = True
 ) -> int:
     """Token estimate for automatic preflight compression: a valid provider usage anchor,
-    else the checkpoint-pruned native wire payload, else the generic estimator."""
-    anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
-    agent._request_pressure_anchored = anchored is not None
-    if anchored is not None:
-        return anchored
+    else the checkpoint-pruned native wire payload, else the generic estimator. ``anchored=False``
+    skips the anchor (and leaves ``_request_pressure_anchored`` alone): the rough figure only."""
+    if anchored:
+        reading = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
+        agent._request_pressure_anchored = reading is not None
+        if reading is not None:
+            return reading
     tools = getattr(agent, "tools", None) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
@@ -1236,7 +1238,7 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     the search with ``""``. A multimodal turn's injected context sits in its parts, so its ask is read from
     the ``TYPED_ASK`` stamp; an older row without one has only the memory fence stripped."""
     from agent.context_compressor import user_originated_turn_view
-    from agent.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
+    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding, without_merged_todo_snapshot
     from agent.prompt_builder import STEER_MARKER_OPEN
     from gateway.message_timestamps import strip_leading_message_timestamps
 
@@ -1731,7 +1733,7 @@ def build_turn_context(
             agent, messages=messages, system_message=system_message,
             active_system_prompt=active_system_prompt, conversation_history=conversation_history,
             current_turn_user_idx=current_turn_user_idx, user_message=user_message,
-            effective_task_id=effective_task_id,
+            effective_task_id=effective_task_id, plugin_user_context=plugin_user_context,
         )
     except PreflightCompressionTimedOut as exc:
         _withdraw_refused_input(agent, exc, pending_cli_message)
@@ -1956,7 +1958,7 @@ def build_api_messages(
 
     # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
     # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.
-    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
     apply_cached_image_shrinks(agent, api_messages)
 
     # A provider-rejected Anthropic signature is suppressed outside canonical history and

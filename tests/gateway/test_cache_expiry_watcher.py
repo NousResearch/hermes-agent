@@ -330,7 +330,7 @@ def test_an_off_turn_compaction_moves_the_viewers_context_meter():
     attached CLI's bar to the compacted size (and cold), priced with the session's own tools, or the
     bar keeps showing the old 481K."""
     from agent.context_breakdown import context_display_source
-    from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.conversation_compression_manual import estimate_request_tokens
     from agent.usage_anchor import anchored_context_tokens
     from gateway.session_usage import publish_compacted_context
     from hermes_cli.gateway_agent import GatewayAgent

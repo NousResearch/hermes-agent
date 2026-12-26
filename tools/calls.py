@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
-from agent.compression_marker import elide
+from agent.compaction.compression_marker import elide
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware

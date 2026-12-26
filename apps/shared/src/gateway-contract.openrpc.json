@@ -14904,7 +14904,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,

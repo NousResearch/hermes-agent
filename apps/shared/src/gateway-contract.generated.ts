@@ -4138,7 +4138,7 @@ export interface SessionCompressResult {
   host_ack?: Record<string, unknown> | null
   [key: string]: unknown
 }
-/** ``agent.manual_compression_feedback.summarize_manual_compression``. */
+/** ``agent.compaction.manual_compression_feedback.summarize_manual_compression``. */
 export interface CompressionSummary {
   noop?: boolean
   aborted?: boolean

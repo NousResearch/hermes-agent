@@ -750,6 +750,9 @@ class SessionTranscriptMixin(SessionStoreHost):
                 logger.debug("rewind_session: rewind failed: %s", e)
                 return None
             self._clear_dirty_transcript(session_id)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(session_id, session_id=session_id)
             from agent.checkpoints.undo_hint import undo_span_start
             return {"rewound_count": outcome.rewound_count, "turns_undone": outcome.turns_undone,
                     "target_text": outcome.live_text,

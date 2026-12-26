@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
-from agent.compression_marker import (
+from agent.compaction.compression_marker import (
     ELISION_MARKER_MAX_LEN,
     _elision_marker,
     elide,
@@ -31,29 +31,32 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
-from agent.context_compressor_durable import DurableStateMixin
-from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
-from agent.context_compressor_prellm import PreLlmSkipMixin
+from agent.compaction.context_compressor_durable import DurableStateMixin
+from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
+from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
-from agent.context_compressor_sampling import SummaryInputSamplingMixin
-from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
-from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
-from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
+from agent.compaction.context_compressor_sampling import SummaryInputSamplingMixin
+from agent.compaction.context_compressor_prompt_rules import (
+    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
+    format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
+)
+from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
-from agent.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
-from agent.micro_compaction import MicroCompactionMixin
+from agent.compaction.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
     CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
@@ -374,7 +377,7 @@ def _archive_watermark_for(session_db: Any, session_id: str, held: list[dict[str
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.conversation_compression_watermark import held_archive_watermark
+    from agent.compaction.conversation_compression_watermark import held_archive_watermark
     return held_archive_watermark(session_db, session_id, start_watermark, held, stale_raises=True,
                                   persistence=persistence)
 
@@ -687,7 +690,8 @@ _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary (a prune-only one may carry the rule) or a lean-tail demotion stub."""
-    return (s := without_skill_safety_rule(content)).startswith("[") and (" chars)" in s or " chars result)" in s) and len(s) < 400 or is_demoted_stub(s)
+    s = without_skill_safety_rule(content)
+    return is_outcome_stub(s) or is_demoted_stub(s) or (s.startswith("[") and len(s) < 400 and (" chars)" in s or " chars result)" in s))
 
 
 def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
@@ -744,8 +748,8 @@ def _skill_view_failed(content: Any) -> bool:
     """True for a ``skill_view`` that loaded nothing: the raw failure payload or its ``[skill_view] … FAILED`` stub."""
     if not isinstance(content, str):
         return False
-    return bool(_result_failure_suffix(content)) or (
-        content.startswith("[skill_view] ") and " FAILED" in content.split(" (", 1)[0])
+    return bool(_result_failure_suffix(content) or unfinished_outcome("skill_view", content)) or (
+        content.startswith("[skill_view] ") and (is_outcome_stub(content) or " FAILED" in content.split(" (", 1)[0]))
 
 
 def _collect_ghosted_skill_names(turns: list[dict[str, Any]]) -> list[str]:
@@ -817,11 +821,13 @@ def _typed_user_text(content: str) -> str:
     return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
 
 
-def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
+def _build_verbatim_user_section(turns: list[dict[str, Any]], *, opening_only: bool = False) -> str:
+    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
+    ``opening_only``: just a short quote of the ones older than the previous summary."""
+    budget, cap = (_ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2) if opening_only else (_LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS)
     collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or (opening_only and not is_before_summary(msg)):
             continue
         row = _turns._strip_context_summary_handoff_message(msg) if _turns._is_context_summary_message(msg) else msg
         if row is None:
@@ -832,25 +838,17 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         content = _typed_user_text(verdict.human_text)
         if not verdict.explicit_user and _synthetic_user_row(content):
             continue
-        remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
+        remaining = budget - used
         if remaining <= 0:
             break
-        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
+        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(cap, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
-        text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        text = elide(text, min(cap, remaining))
         quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
-        collected.append("> " + text.replace("\n", "\n> "))
+        collected.append((f"{OLD_QUOTE_LABEL}\n" if is_before_summary(msg) else "") + "> " + text.replace("\n", "\n> "))
         used += len(text)
-    if not collected:
-        return ""
-    return (
-        "\n\n" + _LEAN_USER_MESSAGES_HEADING + "\n"
-        + "\n\n".join(collected)
-        + "\n(Every real user message from the compacted region, quoted "
-        "verbatim. These are the user's actual words and override any "
-        "paraphrase of them above.)"
-    )
+    return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
 
 
 def _build_recovery_footer(session_id: str, region_len: int) -> str:
@@ -1460,10 +1458,10 @@ def _str_arg(args: dict, key: str, default: str = "") -> str:
     return val if isinstance(val, str) else default if val is None else str(val)
 
 
-def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """1-line summary of a tool call + result. Never raises: a malformed historical call must not crash-loop compression."""
     try:
-        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content)
+        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content, disposition)
     except Exception as exc:
         logger.debug("Tool-result summary failed for %s: %s", tool_name, exc)
         _len = len(tool_content) if isinstance(tool_content, str) else 0
@@ -1753,12 +1751,8 @@ _TOOL_RESULT_SUMMARIZERS = {
 }
 
 
-def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
-    """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
-    ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
-    ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
-    drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
-    so later prune passes keep it."""
+def _summarize_refused_tool_result(tool_name: str, args: dict, content: str, disposition: str | None = None) -> str | None:
+    """Preserve non-completion and no-retry instructions before any tool-specific success summary."""
     payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
@@ -1770,18 +1764,20 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
         outcome = "BLOCKED, not run"
         if "NOT consented" in error:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
-    else:
+    elif (outcome := unfinished_outcome(tool_name, content, disposition)) is None:
         return None
     target = _str_arg(args, "command") or _str_arg(args, "path")
+    if not target and not outcome.startswith(("BLOCKED", "awaiting")):
+        target = stub_arguments(args).strip()
     target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 
 
-def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
     content = without_loop_text(tool_name, tool_content or "")
-    if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
+    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
         return refused
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)
@@ -2928,7 +2924,7 @@ class ContextCompressor(
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:
@@ -3105,7 +3101,7 @@ class ContextCompressor(
                 )
                 content += block
             parts.append(f"[{role.upper()}]: {content}")
-        return parts
+        return label_records_before_summary(turns, parts)
 
     def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
@@ -3152,11 +3148,11 @@ class ContextCompressor(
                 turn_text = f"{prefix}; {turn_text}" if turn_text else prefix
             turn_label = "INTERNAL CONTEXT" if synthetic_user else str(role).upper()
             if turn_text.strip():
-                last_dropped_turns.append(f"{turn_label}: {turn_text.strip()}")
+                last_dropped_turns.append((f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else "") + f"{turn_label}: {turn_text.strip()}")
                 del last_dropped_turns[:-8]
             if len(text) > 600:
                 text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
-            if role == "user" and text and not synthetic_user:
+            if role == "user" and text and not synthetic_user and not is_before_summary(msg):
                 user_asks.append(text)
             elif role == "assistant":
                 if tool_names:
@@ -3184,7 +3180,7 @@ class ContextCompressor(
         anchors = self._fallback_anchors(turns_to_summarize)
         user_asks = anchors["user_asks"]
         completed = anchors["completed"]
-        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else _NO_USER_TASK_SENTINEL
+        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
             previous_summary = redact_sensitive_text(self._previous_summary.strip())
@@ -3252,9 +3248,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
-        """Append deterministic lean-mode sections to a summary; no-op in legacy mode."""
+        """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         if getattr(self, "tail_mode", "lean") != "lean":
-            return summary
+            if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
+                return summary
+            return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
         for heading, build in (
             (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
@@ -3435,6 +3433,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         else:
             typed_turns = []
             content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+        content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
@@ -3450,7 +3449,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
+            summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
@@ -4043,7 +4042,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
         ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
         """
-        from agent.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx
@@ -4509,7 +4508,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
         keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
-        window = [_window_row(i, messages[i]) for i in range(compress_start, summary_idx)]
+        window = mark_rows_before_summary([_window_row(i, messages[i]) for i in range(compress_start, summary_idx)], messages[summary_idx])
         if not keeps_calls:
             window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]

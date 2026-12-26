@@ -12,7 +12,7 @@ import contextlib
 import logging
 from typing import Any, Optional
 
-from agent.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry
+from agent.compaction.conversation_compression_telemetry import _emit_bypassed_attempt_telemetry
 from agent.session_activity import compaction_persists_session_activity
 
 logger = logging.getLogger("agent.conversation_compression")

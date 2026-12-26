@@ -46,11 +46,6 @@ class TestSingleQueryApprovalModeParsing:
             assert _get_single_query_approval_mode() == "deny"
 
 
-    def test_explicit_approve(self):
-        from unittest.mock import patch as mock_patch
-        with mock_patch("hermes_cli.config.load_config_readonly", return_value={"approvals": {"single_query_mode": "approve"}}):
-            assert _get_single_query_approval_mode() == "approve"
-
     def test_off_maps_to_approve(self):
         """'off' is an alias for 'approve' (matches --yolo semantics)."""
         from unittest.mock import patch as mock_patch

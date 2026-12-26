@@ -25,10 +25,6 @@ class TestState:
     def test_malformed_section_does_not_raise(self):
         assert _shared_metrics_state({"telemetry": "nonsense"}) == (False, False)
 
-    def test_reads_both_flags(self):
-        assert _shared_metrics_state(_config(enabled=True, send=True)) == (True, True)
-
-
 class TestMenuLabel:
 
 

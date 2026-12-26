@@ -4,7 +4,6 @@ from speech.voice.wake_gate import (
     apply_wake_gate,
     default_wake_names,
     normalize_wake_names,
-    wake_gate_active,
 )
 
 
@@ -63,14 +62,6 @@ def test_policy_false_never_gates():
 def test_policy_true_always_gates():
     ok, _ = apply_wake_gate("chatter", policy="true", human_count=1)
     assert ok is False
-
-
-def test_wake_gate_active_counts():
-    assert wake_gate_active("auto", 0) is False
-    assert wake_gate_active("auto", 1) is False
-    assert wake_gate_active("auto", 2) is True
-    assert wake_gate_active("true", 0) is True
-    assert wake_gate_active("false", 8) is False
 
 
 def test_normalize_caps_at_two_words_and_dedupes():

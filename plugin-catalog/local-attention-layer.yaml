@@ -1,20 +1,20 @@
 name: local-attention-layer
 repo: https://github.com/Mesh-Node/ctx-hop-plugin
-sha: 824eb1cc432c7184786f81ed12744d4a6ccf43de
+sha: 280787a965c68b51705e4bd3101620993ed15e37
 subdir: ""
 title: Local Attention Layer
-description: "Keeps recent messages and a short index in the active context window while leaving the stored transcript intact. The default threshold is 80% of the model window. Starts in dry run. To enable, choose context.engine: local-attention-layer and disable normal compression. Disclosure — The engine runs locally. Even in dry run it saves cursor state and rotating frame logs in the profile, including excerpts of user requests and assistant replies. Active mode changes what the model receives, not the transcript. slide_fetch can return text from a specified stored session, including archived or rewound messages and nearby rows, to the model. The Desktop pane polls local status. The optional installer can select this engine and disable normal compression; uninstall with purge removes plugin data."
+description: "Keeps recent messages and a short index in the active context window while leaving the stored transcript intact. The default threshold is 80% of the model window. To enable, choose context.engine: local-attention-layer and disable normal compression. It then runs active unless mode: dry_run is saved, which logs each slide and leaves every request unchanged. A bundled setup skill tells agents to ask before selecting the engine. Disclosure — The engine runs locally. Once you select it, it runs active and changes what the model receives, not the stored transcript. Updating from 0.4.2 or earlier also switches a profile that already selected it, but never saved a mode, from dry run to active; save mode: dry_run before updating to keep requests unchanged. Even in dry run it saves cursor state and rotating frame logs in the profile, including excerpts of user requests and assistant replies. slide_fetch can return text from a specified stored session, including archived or rewound messages and nearby rows, to the model. The Desktop pane opens once after install or update and polls local status. The optional installer can select this engine and disable normal compression; uninstall with purge removes plugin data."
 maintainer: GarageAGI
 tier: community
 category: memory
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/Mesh-Node/ctx-hop-plugin#readme
-version: "0.4.2"
-image: https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/824eb1cc432c7184786f81ed12744d4a6ccf43de/docs/media/banner.png
+version: "0.4.3"
+image: https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/280787a965c68b51705e4bd3101620993ed15e37/docs/media/banner.png
 readme: true
 capabilities:
   provides_tools:
-    - slide_fetch
+  - slide_fetch
   provides_hooks: []
   provides_middleware: []
   requires_env: []

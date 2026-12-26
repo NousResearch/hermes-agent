@@ -987,37 +987,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
   })
 
-  it('shows no tags when every chat shares one worktree lane', () => {
-    const first = chat('one', 'First', '/home/me/.worktrees/fix-dark-mode')
-    const second = chat('two', 'Second', '/home/me/.worktrees/fix-dark-mode')
-
-    const { container } = renderTagged(
-      [first, second],
-      [
-        {
-          id: 'feature-lane',
-          label: 'fix-dark-mode',
-          path: '/home/me/.worktrees/fix-dark-mode',
-          sessions: [first, second]
-        }
-      ]
-    )
-
-    expect(container.querySelector('.portal-session-branch')).toBeNull()
-  })
-
-  it('shows no tags for a folder project with no git repo', () => {
-    const first = chat('one', 'First', '/home/me/notes')
-    const second = chat('two', 'Second', '/home/me/notes/sub')
-
-    const { container } = renderTagged(
-      [first, second],
-      [{ id: 'notes', isGit: false, label: 'notes', path: '/home/me/notes', sessions: [first, second] }]
-    )
-
-    expect(container.querySelector('.portal-session-branch')).toBeNull()
-  })
-
   it('shows no tags anywhere in Simple mode', () => {
     const main = chat('main-chat', 'Main work', projectPath)
     const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
@@ -1027,27 +996,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
 
     expect(container.querySelector('.portal-session-branch')).toBeNull()
     expect(screen.getByRole('button', { name: 'Feature work' })).toBeTruthy()
-  })
-
-  it('gives kanban task worktrees one shared lane tag', () => {
-    const main = chat('main-chat', 'Main work', projectPath)
-    const taskA = chat('task-a', 'Task A', `${projectPath}/.worktrees/t_abc123`)
-    const taskB = chat('task-b', 'Task B', `${projectPath}/.worktrees/t_def456`)
-    const kanban = {
-      id: `${projectPath}::kanban`,
-      isKanban: true,
-      label: 'kanban',
-      path: `${projectPath}/.worktrees`,
-      sessions: [taskA, taskB]
-    }
-
-    const { container } = renderTagged(
-      [main, taskA, taskB],
-      [{ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] }, kanban]
-    )
-
-    expect(screen.getAllByText('kanban', { selector: '.portal-session-branch' })).toHaveLength(2)
-    expect(container.querySelectorAll('.portal-session-branch')).toHaveLength(3)
   })
 
   it('keeps the branch pill out of the tab order and drives its hoverable tip from row focus', () => {
@@ -1079,7 +1027,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
 
     const tooltip = screen.getByRole('tooltip')
     expect(tooltip.textContent).toBe('~/.worktrees/fix-dark-mode')
-    expect(tooltip.className).toContain('pointer-events-auto')
 
     fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
 

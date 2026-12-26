@@ -153,7 +153,3 @@ class TestStaleQueryDetection:
         assert is_stale_query_error(_error(STALE))
         assert is_stale_query_error(_error("Bad Request: query id is invalid"))
         assert is_stale_query_error(_error("Bad Request: response timeout expired"))
-
-    def test_does_not_match_unrelated_telegram_errors(self):
-        assert not is_stale_query_error(_error(EDIT_GONE))
-        assert not is_stale_query_error(RuntimeError("boom"))

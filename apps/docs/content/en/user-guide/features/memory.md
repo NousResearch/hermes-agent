@@ -54,13 +54,30 @@ The format includes:
 - Individual entries separated by `§` (section sign) delimiters
 - Entries can be multiline
 
-**Frozen snapshot pattern:** The system prompt injection is captured once at session start and never changes mid-session. This is intentional — it preserves the LLM's prefix cache for performance. When the agent adds/removes memory entries during a session, the changes are persisted to disk immediately but won't appear in the system prompt until the next session starts. Tool responses always show the live state.
+**Frozen snapshot pattern:** The system prompt injection is captured once at session start and never changes mid-session. This is intentional — it preserves the LLM's prefix cache for performance. When the agent adds/removes memory entries during a session, the changes are persisted to disk immediately but won't appear in the system prompt until the next session starts or the conversation is compacted. Tool responses always show the live state.
+
+### Changes made while a chat is open
+
+An open chat still hears about memory that changed somewhere else: saved from another chat, edited by hand in `MEMORY.md` or `USER.md`, or approved with `/memory approve`. The next message you send in that chat carries a short note for the model listing only the entries that were added, removed or changed:
+
+```
+[System: Saved memory changed after you last saw it in this conversation. What changed is listed below and supersedes the earlier copy.]
+Changed in memory: "Staging uses port 8080" -> "Staging uses port 9090"
+Added to user profile: "Birthday is 3 May"
+```
+
+- Each change is sent once, including after a restart or when you resume an old chat. If you undo the message that carried it, your next message carries it again.
+- Nothing is added when nothing changed, or when this chat's own agent made the change with the `memory` tool.
+- If most entries changed and listing the changes would be longer than the file, the note gives the current entries of that file instead.
+- The note is for the model only. It isn't shown in the chat, and undo, retry and session search see just what you typed.
+
+Chats on the Codex app-server runtime don't get the note; they pick up the change in a new session.
 
 ## Memory Needs Session Boundaries
 
 The whole memory system is built around the moment a session **ends**: `MEMORY.md` and `USER.md` carry the essentials into the next session, and `session_search` fills the gaps once the old context is gone. Inside a single session none of that machinery has a reason to run — everything important is still in the live context, so the agent rarely consults `session_search` and mostly compacts memory entries instead of curating them.
 
-This matters on messaging platforms (Telegram, Discord, etc.), where a chat is deliberately [one continuous session](../sessions.mdx#session-continuity) that survives restarts, gateway crashes, and machine reboots. Shutting the machine down overnight does **not** end the session — the next message picks it up exactly where it left off. If you never reset, a chat can run for weeks as a single session: convenient, but it grows expensive (compaction runs repeatedly over an ever-longer history) and the learning loop of *forget → recall from memory → search past sessions* almost never gets to fire. Fresh memory entries also stay invisible to the running session because of the frozen snapshot above.
+This matters on messaging platforms (Telegram, Discord, etc.), where a chat is deliberately [one continuous session](../sessions.mdx#session-continuity) that survives restarts, gateway crashes, and machine reboots. Shutting the machine down overnight does **not** end the session — the next message picks it up exactly where it left off. If you never reset, a chat can run for weeks as a single session: convenient, but it grows expensive (compaction runs repeatedly over an ever-longer history) and the learning loop of *forget → recall from memory → search past sessions* almost never gets to fire. The running chat also keeps the memory block it started with, plus a note for each later change, until it is compacted.
 
 **Practice:** run `/new` at natural boundaries — a finished task, a change of topic, the start of a day. Each boundary is when memory pays off: the agent re-reads the updated `MEMORY.md`/`USER.md` snapshot, starts from a cheap short context, and reaches for `session_search` when it actually needs history. On the CLI this mostly takes care of itself (every invocation is a new session); on gateways the boundary is yours to create.
 
@@ -83,7 +100,7 @@ The most common report looks like this: you tell the agent where something lives
 
 4. **Check memory is enabled.** `memory.memory_enabled: false` (or `memory` under `agent.disabled_toolsets`) removes the tool entirely — the model cannot save anything, whatever it says. See [Configuration](#configuration).
 
-5. **Remember the snapshot is frozen at session start.** A fact saved in the current session is visible to the *next* session, not to another session that was already running. Start a new session (`/new`, or a fresh CLI invocation) after the write.
+5. **Send a message in the other chat.** A chat that was already open learns about a fact saved elsewhere with the next message you send in it, not before. See [Changes made while a chat is open](#changes-made-while-a-chat-is-open).
 
 Two things that do **not** make the agent remember: variables in `.env` (those are credentials and settings, not memory) and facts mentioned in passing without asking for them to be saved. For a location the agent needs on every run of a recurring task, a [skill](./skills.md) is often the better home than a memory entry — it loads only when relevant and does not compete for the 2,200-character budget.
 
@@ -95,7 +112,7 @@ The agent uses the `memory` tool with these actions:
 - **patch** — Replace one span inside an existing entry and keep the rest (`old_text` is the span, `content` its replacement)
 - **remove** — Remove an entry that's no longer relevant (uses substring matching via `old_text`)
 
-There is no `read` action — memory content is automatically injected into the system prompt at session start. The agent sees its memories as part of its conversation context.
+There is no `read` action — memory content is automatically injected into the system prompt at session start, and later changes made elsewhere arrive with your next message. The agent sees its memories as part of its conversation context.
 
 Every tool call requires a top-level `target`: `"memory"` for agent notes or `"user"`
 for the user profile. A batch uses that one target for every operation:
@@ -199,6 +216,34 @@ The agent then reissues one `operations` batch that frees at least the stated nu
 characters (removes, or shortening `patch`es) and adds the new entry; the limit
 is checked only on the batch's final result. A `patch`/`remove` whose `old_text` matches no
 entry fails the same way, with the entries it most resembles under `closest_entries`.
+
+### Long references that can never fit
+
+A single entry longer than the whole store's limit (a full checklist, a long
+reference) cannot fit however much is removed, so the tool does not ask for
+compaction. This applies to every write: an add, a `patch` that grows an entry
+past the limit, or an `operations` batch. A batch is judged on its final result,
+so an entry added and then shortened in the same batch is fine.
+
+The tool saves nothing, never truncates the text, and tells the agent it can
+shorten the entry. The space shown assumes the retry includes the same other
+changes, including any removals. If even one character per entry cannot fit,
+the message reports the extra space needed, including separators. For a reusable
+procedure or reference in `memory`, it also offers a way to keep the full text:
+
+1. Save the full text as a skill with `skill_manage`. A skill shows up as one line
+   in the next session's skills list and loads in full only when needed.
+2. Read it back with `skill_view` to confirm it was saved.
+3. Only then add a short pointer to memory, e.g. `Release checklist: see skill
+   release-checklist`, so memory never points to a note that failed to save.
+
+Personal facts do not belong in a skill, so the `user` store is only told to
+shorten the entry.
+
+If only built-in memory is selected, the message also suggests
+`hermes memory setup`, which can add a provider that stores long notes outside
+the system prompt. If an external provider is configured, the message names it as
+an option when its tools are available in the session.
 
 **Best practice:** When memory is above 80% capacity (visible in the system prompt header), consolidate entries before adding new ones. For example, merge three separate "project uses X" entries into one comprehensive project description entry.
 
@@ -311,16 +356,16 @@ The inverse configuration advertises only `memory` and rejects `USER.md` writes.
 ### External recall size
 
 External memory providers return their full prefetched context by default,
-up to a safety ceiling of 10× `hooks.output_spill.max_chars` (at least 100,000
-characters); recall above that still spills so a runaway provider can't overflow
+up to a safety ceiling of 100,000 characters, or 10× `hooks.output_spill.max_chars`
+when you set that and it is more; recall above that still spills so a runaway provider can't overflow
 the context window.
 `memory.prefetch_spill_enabled: true` opts the active agent into replacing
 oversized recall with a head/tail preview and a file path. This can reduce
 replayed context, but the relevance-ranked middle is no longer immediately
 visible to the model. Prefer your provider's own recall budget when available.
 
-The opt-in uses the shared `hooks.output_spill` threshold, preview lengths, and
-directory; `hooks.output_spill.enabled: false` still disables it. Normal plugin
+The opt-in spills recall over 10,000 characters, or over `hooks.output_spill.max_chars`
+when you set it, and shares that block's preview lengths and directory; `hooks.output_spill.enabled: false` still disables it. Normal plugin
 hooks continue to spill by default, independently of the memory opt-in. Settings
 are captured at provider registration: restart Hermes after changing them.
 See [oversized prefetch results](../../developer-guide/memory-provider-plugin.md#oversized-prefetch-results)
@@ -513,7 +558,8 @@ auxiliary:
 | `never` | Old behavior everywhere: spawn immediately at turn end, even on the managed local GPU. |
 
 Queued reviews coalesce per session (a newer turn's snapshot replaces the
-older one — the review replays the whole conversation, so nothing is lost),
+older one — the review replays the whole conversation, so nothing is lost —
+and a queued memory review and skill review become one review of both),
 a review preempted by a new prompt is re-queued instead of discarded, and a
 review that has waited longer than `defer_max_age_s` runs even if the machine
 never goes idle. Explicit `/refine` always runs immediately. The queue is

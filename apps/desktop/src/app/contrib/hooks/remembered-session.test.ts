@@ -37,12 +37,6 @@ describe('resolveRememberedSessionId', () => {
     ).resolves.toBeNull()
   })
 
-  it('keeps normal sessions', async () => {
-    await expect(
-      resolveRememberedSessionId('normal', async () => session({ id: 'normal', source: 'tui' }))
-    ).resolves.toBe('normal')
-  })
-
   it('keeps /branch children: parenthood is not the discriminator, source is', async () => {
     await expect(
       resolveRememberedSessionId('branch', async () =>

@@ -6,6 +6,7 @@ over two messages (or a photo burst) ran as separate turns. Real GatewayRunner, 
 SessionAuthority and drain over SQLite; the running user turn is a stand-in holding the slot.
 """
 import asyncio
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,8 @@ CASES = [
      [('first half\nsecond half', 0, None)]),
     ('photo-burst', [('42', 'look', True), ('42', '', True)], [('look', 2, None)]),
     # Different senders never merge, and arrival order holds.
+    ('photo-sender-switch', [('42', 'mine', True), ('42', '', True), ('43', 'theirs', True), ('42', 'last', True)],
+     [('mine', 2, None), ('theirs', 1, None), ('last', 1, None)]),
     ('two-senders', [('42', 'mine', False), ('43', 'theirs', False)], [('mine', 0, None), ('theirs', 0, None)]),
     # One merged turn keeps one reply: replies to different messages stay separate turns, and a
     # plain message joined by a reply keeps that reply.
@@ -56,9 +59,11 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
     runner._wire_adapter_handlers(adapter, busy_text_mode='queue')
     running, finish = asyncio.Event(), asyncio.Event()
     executed = []
+    delivered_photos = []
 
     async def turn(event, source, quick_key, run_generation):
         executed.append(event.text)
+        delivered_photos.extend((source.user_id, Path(path).read_bytes()) for path in event.media_urls)
         if event.text == 'A':
             running.set()
             await finish.wait()
@@ -98,4 +103,6 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
     finish.set()
     await async_wait_until(lambda: len(executed) >= 1 + len(expected), timeout=10, what='every merged turn executed')
     assert executed[1:] == [text for text, _, _ in expected]  # run in arrival order, not only queued in it
+    # Match each original image to its sender after capture and drain, even when the album sizes agree.
+    assert delivered_photos == [(spec[0], PNG + bytes([n])) for n, spec in enumerate(follow_ups, 1) if spec[2]]
     await asyncio.to_thread(runner.session_store.close_all_db_handles)

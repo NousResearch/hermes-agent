@@ -112,6 +112,31 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
+# Families that 400 on ``tool_choice`` ``any``/``tool`` on Messages, Batches and token counting (the list in
+# Anthropic's "Forcing tool use" docs). Opt-IN, the opposite asymmetry to the mandatory-thinking set: a missing
+# entry 400s loudly naming the field, a spurious one silently strips forced tool use. Opus 5, Sonnet 5, Fable 5
+# and Mythos 5 still accept it, so the minor version in each entry is load-bearing.
+_NO_FORCED_TOOL_CHOICE_CLAUDE_SUBSTRINGS = (
+    "claude-opus-5-5", "claude-opus-5.5", "claude-opus-5-6", "claude-opus-5.6",
+    "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-sonnet-5-6", "claude-sonnet-5.6",
+    "claude-fable-5-1", "claude-fable-5.1", "claude-fable-5-2", "claude-fable-5.2",
+    "claude-mythos-5-1", "claude-mythos-5.1", "claude-mythos-5-2", "claude-mythos-5.2",
+)
+# Models already reported for the forced-tool_choice downgrade (bounded by id set, not volume).
+_forced_tool_choice_downgrade_logged: set = set()
+
+
+def _log_forced_tool_choice_downgrade(model: str) -> None:
+    """Report the ``any``/``tool`` -> ``auto`` substitution once per model."""
+    if model in _forced_tool_choice_downgrade_logged:
+        return
+    _forced_tool_choice_downgrade_logged.add(model)
+    logger.info(
+        "Anthropic %s rejects a forced tool_choice (HTTP 400) — sending tool_choice=auto instead. "
+        "The model may now answer in text where the caller required a tool call; prompt for the "
+        "tool explicitly if that matters.",
+        model,
+    )
 
 
 def _is_claude_model(model: str | None) -> bool:
@@ -213,6 +238,14 @@ def _is_pre_thinking_haiku(model: str) -> bool:
         return False
     parsed = claude_family_version(model)
     return parsed is None or parsed[0] != "haiku" or parsed[1] < (5, 5)
+
+
+def _accepts_forced_tool_choice(model: str) -> bool:
+    """False when ``model`` rejects ``tool_choice`` ``any``/``tool`` (Opus/Sonnet 5.5+, Fable/Mythos 5.1+);
+    ``build_anthropic_kwargs`` then sends ``auto``. Scoped to Claude and opt-in within it:
+    third-party Anthropic-Messages endpoints have their own tool contract, and an unknown future
+    Claude keeps forced tool choice (a missing entry 400s loudly; a spurious one is silent)."""
+    return not (_is_claude_model(model) and _model_matches(model, _NO_FORCED_TOOL_CHOICE_CLAUDE_SUBSTRINGS))
 
 
 def _forbids_sampling_params(model: str) -> bool:
@@ -821,6 +854,13 @@ def build_anthropic_kwargs(
         kwargs["tools"] = anthropic_tools
         if tool_choice == "none":
             kwargs.pop("tools", None)  # no Anthropic "none" — omit tools to prevent use
+        elif isinstance(tool_choice, str) and tool_choice != "auto" and not _accepts_forced_tool_choice(model):
+            # Both forced shapes 400 on this family. The documented replacement is "auto + strict
+            # tool use"; ``strict`` is deliberately NOT injected: the registry's tool schemas do
+            # not fit the strict JSON-Schema subset (no ``additionalProperties: false``, and
+            # ``minimum``/``maximum``/``minItems``), so it would 400 every tool-bearing request.
+            kwargs["tool_choice"] = {"type": "auto"}
+            _log_forced_tool_choice_downgrade(model)
         elif tool_choice is None or isinstance(tool_choice, str):
             # A forced tool name goes through the OAuth normalizer too: every tools[] entry is
             # mcp__-prefixed/aliased there, so the literal would leak and name a nonexistent tool.

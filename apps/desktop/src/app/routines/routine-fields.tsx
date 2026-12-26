@@ -170,6 +170,8 @@ function ScheduleDetail({ pick, set }: { pick: SchedulePick; set: (patch: Partia
 
 interface DeliveryFieldProps {
   profile: string
+  /** A script-only routine writes no run session, so the Inbox (which files one) is not offered. */
+  scriptOnly?: boolean
   source: RoutineSource
   value: string
   onChange: (deliver: string) => void
@@ -177,7 +179,7 @@ interface DeliveryFieldProps {
 
 /** Send results to: the agent's own chat and the messaging channels its machine has connected,
  *  as checkboxes. Nothing checked keeps today's save-only behaviour: every run is kept in Runs. */
-export function DeliveryField({ onChange, profile, source, value }: DeliveryFieldProps) {
+export function DeliveryField({ onChange, profile, scriptOnly = false, source, value }: DeliveryFieldProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
   const agentLabel = useAgentLabel()
@@ -195,7 +197,11 @@ export function DeliveryField({ onChange, profile, source, value }: DeliveryFiel
   const offered = (targets.data ?? []).filter(target => {
     const chat = agentChatTarget(target.id)
 
-    return target.id !== 'local' && (chat === null || chat === '' || chat === profile)
+    if (target.id === 'local' || (scriptOnly && target.id === 'inbox')) {
+      return false
+    }
+
+    return chat === null || chat === '' || chat === profile
   })
 
   const options = [

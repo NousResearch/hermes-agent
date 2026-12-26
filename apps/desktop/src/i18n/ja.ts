@@ -2385,6 +2385,7 @@ export const jaOverrides = {
     },
     deliveryLabels: {
       local: 'このデスクトップ',
+      inbox: '受信トレイ',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

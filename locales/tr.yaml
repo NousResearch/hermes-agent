@@ -210,7 +210,7 @@ gateway:
     saved: "⚡ ✓ Priority Processing: **{label}** (yapılandırmaya kaydedildi)\n_(sonraki mesajda geçerli olur)_"
     session_only: "⚡ ✓ Priority Processing: **{label}** (yalnızca bu oturum)"
     label_fast: "HIZLI"
-    label_normal: "NORMAL"
+    label_normal: "Normal"
     status_fast: "hızlı"
     status_normal: "normal"
     picker_title: "⚡ **Priority Processing**\n\nMevcut mod: `{mode}`\n\nBir seçenek seçin:"
@@ -222,7 +222,7 @@ gateway:
     ultrafast_not_supported: "⚡ Ultrafast bu hesapta veya rotada `{model}` için kullanılamıyor."
   footer:
     status: "📎 Çalışma zamanı altbilgisi: **{state}**\nAlanlar: `{fields}`\nPlatform: `{platform}`"
-    usage: "Kullanım: `/footer [on|off|status]`"
+    usage: "Kullanım: `/footer [açık|kapalı|durum]`"
     saved: "📎 Çalışma zamanı altbilgisi: **{state}**{example}\n_(genel olarak kaydedildi — sonraki mesajda geçerli olur)_"
     example_line: "\nÖrnek: `{preview}`"
     state_on: "AÇIK"
@@ -1834,7 +1834,7 @@ cli:
     org_line_role: "Kuruluş: {org} · {role}"
     bar_plan_label: "plan"
     bar_topup_label: "yükleme"
-    bar_pct_used: " · %{pct} kullanıldı"
+    bar_pct_used: " · {pct}% kullanıldı"
     bar_plan: "{label}[{bar}]  ${total} içinden ${remaining} kaldı{pct}"
     bar_topup: "{label}[{bar}]  ${remaining} · süresi dolmaz"
     total_spendable: "Toplam harcanabilir: ${amount}"
@@ -2387,7 +2387,7 @@ cli:
   render:
     response_transformed: "[Yanıt akıştan sonra dönüştürüldü]"
     banner_tagline: "{name} - Yapay Zekâ Ajan Çerçevesi"
-    banner_version: "Hermes Agent v{version} ({date})"
+    banner_version: "Hermes Aracı v{version} ({date})"
   subagents:
     cannot_steer_process: "Arka plan süreçleri yönlendirilemez; durdurun veya günlüğü okuyun."
     count_live: "{count} canlı"
@@ -2522,7 +2522,7 @@ cli:
     bell_input_needed: "giriş gerekiyor"
     bell_turn_complete: "tur tamamlandı"
   palette:
-    category_skill: "Skill"
+    category_skill: "Beceri"
   secret:
     bell_sudo: "sudo parolası"
     sudo_timeout: "⏱ Zaman aşımı — sudo olmadan devam ediliyor"
@@ -2702,7 +2702,7 @@ cli:
     status_auth: "kimlik doğrulama: {source}"
     reasoning_display_suffix: " (görüntü: {state})"
     yolo_bypass_suffix: " (YOLO atlaması etkin)"
-    ctx_left_prefix: "%{percent} kaldı · "
+    ctx_left_prefix: "{percent}% kaldı · "
     ctx_tokens_used: "{left}{used} / {max} token kullanıldı"
     status_title: "Hermes CLI Durumu"
     label_reasoning: "Akıl yürütme"
@@ -2768,7 +2768,7 @@ cli:
   status_bar:
     vim_insert: "EKLE"
     vim_replace: "DEĞİŞTİR"
-    vim_normal: "NORMAL"
+    vim_normal: "Normal"
     battery_none: "bu makinede pil algılanmadı"
     battery_none_nothing_shown: "pil algılanmadı, bu yüzden burada bir şey gösterilmeyecek"
     battery_currently: " — şu an {reading}"
@@ -2886,9 +2886,9 @@ cli:
     fast:
       not_supported: "(._.) /fast yalnızca hızlı modu destekleyen modellerde kullanılabilir (OpenAI Priority Processing veya Anthropic Fast Mode)."
       feature_generic: "Hızlı mod"
-      feature_anthropic: "Anthropic Fast Mode"
-      feature_openai: "Priority Processing"
-      feature_ultrafast: "OpenAI Ultrafast"
+      feature_anthropic: "Anthropic Hızlı Mod"
+      feature_openai: "Öncelikli İşleme"
+      feature_ultrafast: "OpenAI Ultra Hızlı"
       ultrafast_not_supported: "(._.) Ultrafast bu hesapta veya rotada {model} için kullanılamıyor."
       usage: "Kullanım: /fast [normal|fast|auto|cold|ultrafast|status] [--global]"
       status: "{feature}: {status}"
@@ -3273,11 +3273,11 @@ cli:
     toggle:
       save_failed: "{setting} ayarı config.yaml dosyasına kaydedilemedi"
     footer:
-      usage: "/footer [on|off|status]"
+      usage: "/footer [açık|kapalı|durum]"
       label: "Çalışma zamanı alt bilgisi"
       fields: "Alanlar: {fields}"
     timestamps:
-      usage: "/timestamps [on|off|status]"
+      usage: "/timestamps [açık|kapalı|durum]"
       label: "Mesaj zaman damgaları"
     update:
       managed_action: "Hermes Agent'ı güncelle"
@@ -3613,7 +3613,7 @@ display:
       recall: "hatırla"
       memory: "bellek"
       skills: "skill'ler"
-      skill: "skill"
+      skill: "beceri"
       create: "oluştur"
       speak: "konuş"
       send: "gönder"
@@ -3657,7 +3657,7 @@ display:
     skill_patched_verbose: "📝 '{name}' skill'i yamalandı: \"{old}\" → \"{new}\""
     skill_changed_verbose: "📝 '{name}' skill'i {verb}: {description}"
     skill_message_verbose: "📝 {message}"
-    skill_action: "Skill {action}"
+    skill_action: "Beceri {action}"
     label_updated: "{label} güncellendi"
     skill_result: "'{name}' skill'i {verb}{path}"
     skill_verb:
@@ -3668,7 +3668,7 @@ display:
       removed: "kaldırıldı"
       deleted: "silindi"
     label:
-      skill: "Skill"
+      skill: "Beceri"
       memory: "Bellek"
       user: "Kullanıcı profili"
     summary_cli: "  💾 Kendini geliştirme incelemesi: {summary}"
@@ -4109,7 +4109,7 @@ tips:
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 account_usage:
   persistent:
-    summary: "{label}: %{used} kullanıldı (%{remaining} kaldı)"
+    summary: "{label}: {used}% kullanıldı ({remaining}% kaldı)"
     reset: "{time} sıfırlanır"
     shares: "Modele göre kullanım payı:"
     unavailable: "Kullanım geçici olarak kullanılamıyor"

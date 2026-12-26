@@ -381,7 +381,7 @@ def _restore_or_park_autostash(git_cmd, auto_stash_ref, gw_input_fn, _windows_ga
     if _git_stdout(git_cmd, ["status", "--porcelain", "--untracked-files=no"], root) == "":
         _m()._restore_stashed_changes(
             git_cmd, root, auto_stash_ref, prompt_user=False,
-            input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume))
+            input_fn=gw_input_fn, checkout_move=_moves_for(_windows_gateway_resume), code_updated=False)
     else:
         _park_autostash(auto_stash_ref, _clear_pending_autostash)
 

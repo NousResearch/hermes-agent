@@ -787,8 +787,12 @@ def _drop_restored_stash(git_cmd: list[str], cwd: Path, stash_ref: str) -> None:
 
 def _restore_stashed_changes(
     git_cmd: list[str], cwd: Path, stash_ref: str, prompt_user: bool = False, input_fn=None, *,
-    checkout_move=None,
+    checkout_move=None, code_updated: bool = True,
 ) -> bool:
+    """Re-apply the pre-update stash and drop it; False when it stays parked.
+
+    ``code_updated=False`` is for exits that stopped before any update landed.
+    """
     from hermes_cli.update_cmd import _critical_module_import_failures, _git_untracked_paths, _restored_python_paths, _validate_python_files_syntax
     if prompt_user and not _confirm_restore(stash_ref, input_fn):
         _record_stash_disposition("parked", stash_ref, "restore declined", chosen=True)
@@ -836,7 +840,10 @@ def _restore_stashed_changes(
         return False
     _drop_restored_stash(git_cmd, cwd, stash_ref)
     _record_stash_disposition("restored", stash_ref)
-    print("⚠ Local changes were restored on top of the updated codebase.")
+    if code_updated:
+        print("⚠ Local changes were restored on top of the updated codebase.")
+    else:
+        print("⚠ Local changes were restored; no code update was applied.")
     print("  Review `git diff` / `git status` if Hermes behaves unexpectedly.")
     return True
 

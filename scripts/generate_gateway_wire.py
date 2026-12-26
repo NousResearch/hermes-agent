@@ -47,7 +47,7 @@ def generate(input_path: Path) -> str:
         "--no-use-annotated",
         "--use-default-kwarg",
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", check=True, timeout=120)
     return result.stdout
 
 

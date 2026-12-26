@@ -19,6 +19,10 @@ _ALLOW_IT = (
 _ASK_ELSEWHERE = (
     "tell the user that the server {why}, so signing in again will not help: the server's documentation or its admin "
     "has to say which permission this tool needs.")
+APPROVAL_PENDING_MSG = (
+    "The call to MCP server '{s}' timed out while it waited for the user to allow more access in the browser. The "
+    "outcome is UNKNOWN: if they approve now, the call may still run. Do NOT call it again before checking whether it "
+    "took effect.")
 # The server wrote these names and the user is asked to run them, so only plain ones reach a command.
 _PLAIN_SCOPES = re.compile(r"[\w.:/+*@ -]{1,1000}", re.ASCII)
 

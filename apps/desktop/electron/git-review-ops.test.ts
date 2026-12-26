@@ -1156,6 +1156,18 @@ test('reviewCreatePr falls back to the generic message when gh reports no stderr
   await assert.rejects(reviewCreatePr(dir, 'git', 'gh'), /is gh installed and authenticated\?/)
 })
 
+test('reviewShipInfo is ready when only a spare gh account is stale', async () => {
+  const dir = makeRepo()
+
+  // `gh auth status` fails over the stale account while the login this repository uses works.
+  ;(mockExecFile as unknown as { mockImplementation: (impl: unknown) => unknown }).mockImplementation(
+    (_bin: string, args: string[], _opts: object, callback: ExecFileCallback) =>
+      callback(args[0] === 'repo' ? null : new Error('command failed'), '', '')
+  )
+
+  assert.deepEqual(await reviewShipInfo(dir, 'gh', 'git'), { ghReady: true, pr: null })
+})
+
 test('gitBin=null degrades reads and refuses mutations without spawning git or gh', async () => {
   const dir = makeRepo()
 

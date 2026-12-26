@@ -674,3 +674,65 @@ async def test_relative_file_path_without_base_warns_once(caplog):
     assert dispatched[1].media_urls == ["voice_2.m4a"]
     warnings = [r for r in caplog.records if "files_folder" in r.getMessage()]
     assert len(warnings) == 1
+
+
+# ---------------------------------------------------------------------------
+# Late outbound delivery status logging (chatItemsStatusesUpdated)
+# ---------------------------------------------------------------------------
+
+def _status_update_event(item_status: dict, *, item_id: int = 101, contact_id: int = 42, display_name: str = "Alice Secret") -> dict:
+    return {
+        "resp": {
+            "type": "chatItemsStatusesUpdated",
+            "chatItems": [{
+                "chatInfo": {"contact": {"contactId": contact_id, "localDisplayName": display_name}},
+                "chatItem": {"meta": {"itemId": item_id, "itemStatus": item_status}},
+            }],
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_items_statuses_updated_logs_failures_without_user_text(caplog):
+    import logging as _logging
+
+    adapter = _adapter_with_ws()
+    with caplog.at_level(_logging.INFO, logger=_simplex.__name__):
+        await adapter._handle_event(
+            _status_update_event(
+                {"type": "sndError", "agentError": {"type": "other", "sndError": "secret relay detail"}},
+                item_id=101,
+                contact_id=42,
+                display_name="Alice Secret",
+            )
+        )
+        await adapter._handle_event(_status_update_event({"type": "sndErrorAuth"}, item_id=102, contact_id=42))
+        await adapter._handle_event(_status_update_event({"type": "sndWarning"}, item_id=103, contact_id=42))
+
+    warnings = [r for r in caplog.records if r.levelno == _logging.WARNING]
+    infos = [r for r in caplog.records if r.levelno == _logging.INFO]
+    assert len(warnings) == 2
+    assert "item=101" in warnings[0].getMessage()
+    assert "status=sndError" in warnings[0].getMessage()
+    assert "reason=other" in warnings[0].getMessage()
+    assert "secret relay detail" not in warnings[0].getMessage()
+    assert "Alice Secret" not in warnings[0].getMessage()
+    assert "chat=42" not in warnings[0].getMessage()
+    assert "item=102" in warnings[1].getMessage()
+    assert "reason=auth" in warnings[1].getMessage()
+    assert len(infos) == 1
+    assert "item=103" in infos[0].getMessage()
+    assert "status=sndWarning" in infos[0].getMessage()
+    assert "reason=unknown" in infos[0].getMessage()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_type", ["sndNew", "sndSent", "sndRcvd"])
+async def test_chat_items_statuses_updated_ignores_non_error_statuses(caplog, status_type):
+    import logging as _logging
+
+    adapter = _adapter_with_ws()
+    with caplog.at_level(_logging.INFO, logger=_simplex.__name__):
+        await adapter._handle_event(_status_update_event({"type": status_type}))
+
+    assert caplog.records == []

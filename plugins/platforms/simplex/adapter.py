@@ -36,7 +36,7 @@ from gateway.platforms._shared import (
 from gateway.config import Platform, PlatformConfig
 from hermes_constants import hermes_home_key
 from gateway.platforms.base import BasePlatformAdapter, SendResult, cache_image_from_url, describe_proxy_error, env_proxy_for_redaction
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, hash_for_log
 from gateway.platforms.event import MessageEvent, MessageType, shared_sender_suffix
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,11 @@ _MEDIA_KIND_PRECEDENCE = (("audio/", MessageType.VOICE), ("image/", MessageType.
 _FILE_WAIT_SECONDS = 45.0  # stalled XFTP transfer: deliver the caption without the file after this
 _INCOMPLETE_FILE_STATUSES = frozenset({"rcvInvitation", "rcvAccepted", "rcvProgress"})
 _TERMINAL_FAILED_FILE_STATUSES = frozenset({"rcvCancelled", "rcvAborted"})
+_SND_FAILURE_LEVELS = {
+    "sndError": logging.WARNING,
+    "sndErrorAuth": logging.WARNING,
+    "sndWarning": logging.INFO,
+}
 
 
 def _parse_comma_list(value: str) -> list[str]:
@@ -502,9 +507,34 @@ class SimplexAdapter(BasePlatformAdapter):
         logger.info("SimpleX: file %s received, delivering", file_id)
         await self._safe_handle_chat_item(item, "SimpleX: error processing deferred file message")
 
+    async def _on_chat_items_statuses_updated(self, resp: dict) -> None:
+        """Log late outbound failures reported after the daemon already accepted a send.
+        Direct chats only (group aggregate statuses omit member errors). Log only — resending
+        here could duplicate a message the peer actually received."""
+        for item in resp.get("chatItems") or []:
+            meta = _as_dict(_as_dict(_as_dict(item).get("chatItem")).get("meta"))
+            status = _as_dict(meta.get("itemStatus"))
+            status_type = status.get("type")
+            level = _SND_FAILURE_LEVELS.get(status_type)
+            if level is None:
+                continue
+            contact_id = _as_dict(_as_dict(_as_dict(item).get("chatInfo")).get("contact")).get("contactId")
+            reason = _as_dict(status.get("agentError")).get("type") or (
+                "auth" if status_type == "sndErrorAuth" else "unknown"
+            )
+            logger.log(
+                level,
+                "SimpleX: delivery status item=%s chat=%s status=%s reason=%s",
+                meta.get("itemId"),
+                hash_for_log(contact_id),
+                status_type,
+                reason,
+            )
+
     _EVENT_HANDLERS = {
         "contactRequest": _on_contact_request, "rcvFileDescrReady": _on_rcv_file_descr_ready,
         "newChatItems": _on_new_chat_items, "newChatItem": _on_new_chat_item, "rcvFileComplete": _on_rcv_file_complete,
+        "chatItemsStatusesUpdated": _on_chat_items_statuses_updated,
     }
 
     async def _safe_handle_chat_item(self, item: dict, err_msg: str) -> None:

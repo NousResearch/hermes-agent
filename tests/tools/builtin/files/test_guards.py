@@ -345,6 +345,22 @@ def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
         assert not renv.wrote
 
 
+@pytest.mark.parametrize("native", ["1", "0"], ids=["native", "shell"])
+def test_write_file_on_a_directory_names_it_and_leaves_it_untouched(tmp_path, monkeypatch, native):
+    """The shell lane's ``mv tmp dir`` moved the temp file into the directory and reported success."""
+    _bind_local(monkeypatch, tmp_path)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", native)
+    adir = tmp_path / "adir"
+    adir.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(adir)
+    for target in (adir, link):
+        res = _j(write_file_tool(str(target), "x\n", task_id="tdir"))
+        assert f"{adir} is a directory" in (res.get("error") or ""), res
+        assert "files_modified" not in res
+    assert list(adir.iterdir()) == []
+
+
 def test_atomic_write_surrogates_eol_bom_verification_and_input_validation(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))

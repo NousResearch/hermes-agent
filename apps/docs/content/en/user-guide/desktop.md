@@ -149,6 +149,8 @@ When the sign-in gate is active, `hermes webapp` opens the Webapp's address dire
 
 **What plain HTTP loses.** Browsers disable secure-context APIs on plain HTTP outside loopback (`http://localhost` and `http://127.0.0.1` count as secure): the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications. `hermes webapp` and `hermes webapp --status` print a reminder whenever the address is plain HTTP on another host. To keep those features, serve the Webapp over HTTPS (`webapp.public_url`) or tunnel over SSH to `127.0.0.1`.
 
+**Notifications need an open tab or app window.** The Webapp shows browser notifications (approvals, questions, finished replies) only while one of its tabs, or the installed app window, is open, even in the background. After you close the last one, nothing reaches that browser: the Webapp has no Web Push. For alerts while the Webapp is closed, keep [Hermes Desktop](#install) running and connected to the same agent, with notifications turned on in **Settings → Notifications**. The browser notifications row in that page says the same in every permission state.
+
 :::warning[Treat Webapp access like shell access on the host]
 A signed-in Webapp user can run arbitrary commands as the OS account running Hermes, invoke agent tools, read host files and Git repositories, and access that account's environment and credentials. Never expose it without a sign-in provider, and prefer HTTPS over an SSH tunnel, Tailscale, or another trusted VPN.
 :::

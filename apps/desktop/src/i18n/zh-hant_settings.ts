@@ -281,6 +281,8 @@ export const zhHantSettings = {
       browserPermission: {
         title: '瀏覽器通知',
         allow: '允許',
+        closedTab:
+          '瀏覽器提醒需要保持此分頁或已安裝的應用程式視窗開啟。關閉最後一個後，此瀏覽器將收不到任何提醒。如需在關閉時接收提醒，請讓 Hermes Desktop 保持執行並連線到此智慧體，同時開啟通知。',
         states: {
           default: '分頁在背景時由此瀏覽器顯示提醒。在你允許之前，只有分頁標題會閃爍。',
           granted: '已允許。此分頁在背景時會顯示提醒，分頁標題也會閃爍。',

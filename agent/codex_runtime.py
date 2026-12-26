@@ -621,6 +621,12 @@ def _codex_model_provider(agent) -> str | None:
     return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or ""))
 
 
+def _codex_subscription(agent) -> bool:
+    from agent.codex_headers import is_official_codex_base_url
+    base = getattr(agent, "base_url", None)
+    return getattr(agent, "provider", None) == "openai-codex" and (not base or is_official_codex_base_url(base))
+
+
 def _codex_wire_model(agent, model_provider: str | None) -> str | None:
     """The slug codex should run. ``-900k`` picker variants are Hermes-side aliases the backend rejects
     ("not supported when using Codex with a ChatGPT account"); codex applies the catalog's extended window
@@ -683,13 +689,15 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
+    subscription = _codex_subscription(agent)
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an
         # in-place switch to or from a named custom provider retires the thread too.
         recorded = getattr(agent, "_codex_session_prompt", None)
         if recorded is None or (recorded == developer_instructions
-                                and getattr(agent, "_codex_session_model_provider", None) == model_provider):
+                                and getattr(agent, "_codex_session_model_provider", None) == model_provider
+                                and agent._codex_session.chatgpt_subscription == subscription):
             return
         _close_codex_session(agent)
     resume_thread_id = None if getattr(agent, "_codex_session_prompt", None) is not None else _stored_codex_thread_id(agent)
@@ -737,6 +745,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         on_event=make_codex_app_server_event_bridge(agent),
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
+        chatgpt_subscription=subscription,
         resume_thread_id=resume_thread_id, history_seed=history_seed,
     )
 
@@ -861,10 +870,13 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        # The gateway/TUI already scoped this choice to the owner's own turn. Never read the
+        # profile default here: it also serves messaging, cron and delegated conversations.
+        daybreak = getattr(agent, "daybreak", None) if _codex_subscription(agent) else None
         turn = agent._codex_session.run_turn(
             user_input=user_message,
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
-            service_tier=_codex_turn_service_tier(agent))
+            service_tier=_codex_turn_service_tier(agent), daybreak=daybreak)
     except Exception as exc:
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)

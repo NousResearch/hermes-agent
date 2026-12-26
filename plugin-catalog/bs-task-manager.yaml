@@ -1,0 +1,30 @@
+name: bs-task-manager
+repo: https://github.com/estrellametal1/bs-task-manager
+sha: 9f5492a3ef29cb6bc4b962503a9fcc8fe19e28d1
+subdir: hermes-plugin
+description: >-
+  Loopback-only Hermes tools for a running local BS Task Manager (BrainSlayer OS)
+  desktop dashboard: instance status, live CPU/GPU/memory metrics, Ancilla AI
+  health, and a clean browser launch of the local dashboard. Disclosure - talks
+  HTTP only to a loopback host (127.0.0.1, localhost, ::1) taken from config; any
+  non-loopback host is rejected in code before a socket opens; read-only GETs with
+  a fixed timeout; the launch tool opens the local dashboard in the default browser
+  on explicit invocation only; no shell, no subprocesses beyond that browser, no
+  credentials, no environment reads, no telemetry, no analytics; stdlib-only Python;
+  MIT license compatible with the source repository.
+maintainer: Estrella Metal Productions
+tier: community
+category: tools
+docs_url: https://github.com/estrellametal1/bs-task-manager/blob/9f5492a3ef29cb6bc4b962503a9fcc8fe19e28d1/hermes-plugin/README.md
+version: "1.0.0"
+platforms: []
+requires_hermes: ">=0.21.5"
+capabilities:
+  provides_tools:
+    - bs_task_manager_status
+    - bs_task_manager_metrics
+    - bs_task_manager_ancilla
+    - bs_task_manager_launch
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

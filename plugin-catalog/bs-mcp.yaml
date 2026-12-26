@@ -1,0 +1,25 @@
+name: bs-mcp
+repo: https://github.com/estrellametal1/bs-mcp
+sha: 94b09dada4e33deed1d3c318f0c79bd2e333636f
+description: >-
+  BS MCP - Brain Slayer MCP Connector: local-first Model Context Protocol gateway
+  (durable job dispatcher, peer message broker, isolated Windows executor,
+  owner-consented OAuth device authorization) exposing the cc_* tool family over
+  loopback streamable HTTP. Disclosure - binds 127.0.0.1 by default and can
+  execute local filesystem/shell/browser-read jobs ONLY for explicitly enrolled
+  devices with per-work-class grants issued by the owner; the owner console is
+  local-only (no public approval endpoint); optional Cloudflare Tunnel exposure
+  is disabled by default and is the only egress path; the Hermes package declares
+  its server untrusted so every tool call is approval-gated; stdlib-only Python;
+  MIT license.
+maintainer: Estrella Metal Productions
+tier: community
+category: tools
+docs_url: https://github.com/estrellametal1/bs-mcp#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,0 +1,15 @@
+name: pricilla
+title: Pricilla
+repo: https://github.com/PricillaHQ/pricilla-examples
+sha: 9b6bd5202458ce86457256aab2da540ae3467e6e
+version: "1.0.0"
+description: "Check if a special at an Australian shop is a real saving, using recorded price history. Shows the product at every shop that sells it. Free, no API key. Disclosure: ships one skill, which sends the product name and state you ask about to pricilla.dev."
+maintainer: PricillaHQ
+tier: community
+category: tools
+docs_url: https://pricilla.dev/was-price
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -7496,8 +7496,11 @@ def _failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> tuple[Opt
 
 def _recover_failure_pool(route: _LadderRoute, failure: aux_errors.Failure) -> bool:
     pool_provider, failed_api_key = _failure_pool(route, failure)
-    return bool(pool_provider) and _recover_provider_pool(
+    recovered = bool(pool_provider) and _recover_provider_pool(
         pool_provider, failure.error, failed_api_key=failed_api_key, verdict=failure.verdict, base_url=str(getattr(_failure_sender(route, failure), "base_url", "") or ""))
+    if recovered:  # an ``auto`` client is cached under ``auto``: left there, the retry sends the spent key again
+        _evict_cached_clients(route.resolved_provider)
+    return recovered
 
 
 def _ladder_credential_rungs(
@@ -7516,10 +7519,7 @@ def _ladder_credential_rungs(
         refresh_kwargs = ({"failed_api_key": getattr(client, "api_key", "")}
                           if auth_refresh_provider == "anthropic" else {})
         if _refresh_provider_credentials(auth_refresh_provider, **refresh_kwargs):
-            if auth_refresh_provider != _normalize_aux_provider(resolved_provider):
-                # The stale client is cached under the route label (e.g. "auto"), not the
-                # concrete backend we refreshed.
-                _evict_cached_clients(resolved_provider)
+            _evict_cached_clients(resolved_provider)  # cached under the route label (e.g. "auto"), not the backend we refreshed
             logger.info("Auxiliary %s%s: refreshed %s credentials after auth error, retrying",
                         task or "call", tag, auth_refresh_provider)
             step = _LadderStep(

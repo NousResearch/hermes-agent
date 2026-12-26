@@ -1,10 +1,17 @@
 """Regression coverage for provider-scoped auxiliary cache eviction (#113022)."""
 
+import json
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 import agent.auxiliary_client as aux
+from agent.credential_pool import load_pool
+from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests.agent.test_credential_pool_codex_singleton_isolation import _iso, _jwt, _write_store
 
 
 def _cache_entry() -> tuple[MagicMock, str, None]:
@@ -80,3 +87,44 @@ def test_pool_rotation_evicts_client_built_with_revoked_credential(monkeypatch):
 
     assert stale_key not in aux._client_cache
     pool.mark_exhausted_and_rotate.assert_called_once()
+
+
+@pytest.mark.parametrize("turns", [0, 1], ids=["one-login", "other-login"])
+def test_auto_route_leaves_a_login_that_reached_its_limit(turns, monkeypatch, tmp_path):
+    """An ``auto`` client is cached under ``auto`` and keyed on the chat's login, but Codex builds it with the pool's next pick.
+    When that login ran out, rotation dropped only ``openai-codex`` clients: the retry sent the spent login again."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_CODEX_BASE_URL", raising=False)
+    monkeypatch.setattr(aux, "_client_cache", {})
+    now = time.time()
+    first, second = (_jwt(name, name, now + 7200) for name in ("first", "second"))
+    _write_store(tmp_path, {"access_token": first, "refresh_token": "rt-1"}, _iso(now), {"access_token": second, "refresh_token": "rt-2"})
+    (tmp_path / "config.yaml").write_text(json.dumps({
+        "model": {"provider": "openai-codex", "default": "gpt-5"}, "credential_pool_strategies": {"openai-codex": "round_robin"}}), encoding="utf-8")
+    sent, spent = [], set()
+
+    def send(client, kwargs, **_route):
+        sent.append(client.api_key)
+        if client.api_key in spent:
+            error = Exception("Error code: 429 - The usage limit has been reached")
+            error.status_code = 429
+            error.body = {"error": {"type": "usage_limit_reached", "message": "The usage limit has been reached", "resets_at": int(now) + 3600}}
+            raise error
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="summary", tool_calls=None), finish_reason="stop")])
+
+    def summarize():
+        return aux.call_llm(task="compression", messages=[{"role": "user", "content": "hi"}], main_runtime={
+            "provider": "openai-codex", "model": "gpt-5", "base_url": DEFAULT_CODEX_BASE_URL, "api_key": first, "api_mode": "codex_responses"})
+
+    monkeypatch.setattr(aux, "_relay_sync_completion", send)
+    for _ in range(turns):  # another session's turn moves round_robin on
+        load_pool("openai-codex").select()
+    summarize()
+    spent.add(sent[-1])
+    del sent[:]
+
+    assert summarize().choices[0].message.content == "summary"
+    assert sent[-1] not in spent
+    del sent[:]
+    summarize()
+    assert not spent & set(sent), "a later call went back to the spent login"

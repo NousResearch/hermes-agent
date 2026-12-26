@@ -12,7 +12,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone, UTC
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 # Monotonic counter for jitter-seed uniqueness within a process; locked
 # because concurrent gateway sessions retry simultaneously.
@@ -449,6 +449,44 @@ LIVE_RETRY_WAIT_CAP_S = 60.0
 # Anthropic Tier 1 input-token buckets reset in ~171s, so a 120s cap re-tripped the limit; 600s
 # covers realistic provider windows while still rejecting pathological values (#26293).
 RETRY_AFTER_CAP_S = 600.0
+
+
+# SSL names keep provider-wrapped SSL errors (chain lost) as transport, not
+# unknown; OpenAI SDK errors are not subclasses of Python builtins.
+_TRANSPORT_ERROR_TYPES = frozenset({
+    "ReadTimeout", "ConnectTimeout", "PoolTimeout", "ConnectError", "RemoteProtocolError",
+    "ConnectionError", "ConnectionResetError", "ConnectionAbortedError", "BrokenPipeError",
+    "TimeoutError", "ReadError", "ServerDisconnectedError", "ProtocolError",  # urllib3: connection cut mid-body
+    "SSLError", "SSLZeroReturnError", "SSLWantReadError", "SSLWantWriteError", "SSLEOFError", "SSLSyscallError",
+    "APIConnectionError", "APITimeoutError",
+})
+# Class-name markers of a status-less SDK transport error (botocore EndpointConnectionError, ...).
+_TRANSPORT_TYPE_MARKERS = ("Connection", "Timeout", "DNS", "SSL")
+
+
+def is_transport_exception(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    return (
+        name in _TRANSPORT_ERROR_TYPES
+        or any(m in name for m in _TRANSPORT_TYPE_MARKERS)
+        or isinstance(exc, (TimeoutError, ConnectionError, OSError))
+    )
+
+
+def iter_explicit_causes(error: BaseException, *, max_depth: int = 5) -> Iterator[BaseException]:
+    """Yield *error* and its explicit ``__cause__`` chain (up to *max_depth*, cycle-safe).
+
+    Follows only explicit ``raise ... from exc`` chaining, never implicit ``__context__``
+    (which can hold an unrelated exception active while another error was raised).
+    """
+    seen: set[int] = set()
+    current: Optional[BaseException] = error
+    for _ in range(max_depth):
+        if current is None or id(current) in seen:
+            break
+        seen.add(id(current))
+        yield current
+        current = getattr(current, "__cause__", None)
 
 
 def _from_cause_chain(error: Exception, pick: Callable[[Any], Any], default: Any) -> Any:

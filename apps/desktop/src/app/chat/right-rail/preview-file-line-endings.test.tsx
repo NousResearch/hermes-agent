@@ -3,6 +3,9 @@ import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import type { HermesApiRequest, HermesConnection } from '@/global'
+import { $connection } from '@/store/session'
+
 import { LocalFilePreview } from './preview-file'
 
 vi.mock('@/components/chat/shiki-highlighter', () => ({
@@ -11,6 +14,7 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
 
 afterEach(() => {
   cleanup()
+  $connection.set(null)
   vi.unstubAllGlobals()
 })
 
@@ -62,4 +66,54 @@ it.each<[string, string, (view: EditorView) => void, string]>([
 
   await waitFor(() => expect(disk).not.toBe(before))
   expect(disk).toBe(after)
+})
+
+// Desktop and gateway update separately. Windows text mode writes every "\n" as "\r\n".
+it.each(['old', 'new'])('keeps CRLF over two saves and an overwrite through the %s Windows gateway', async gateway => {
+  const path = 'C:\\work\\notes.txt'
+  const textMode = (content: string) => content.replace(/\n/g, '\r\n')
+  let disk = 'a\r\nb\r\n'
+
+  $connection.set({ connectionId: 'windows-box', mode: 'remote', profile: 'default' } as HermesConnection)
+  vi.stubGlobal('hermesDesktop', {
+    api: async (request: HermesApiRequest) => {
+      if (request.path.startsWith('/api/fs/read-text?')) {
+        return { binary: false, path, text: disk, truncated: false, ...(gateway === 'new' && { exactWrites: true }) }
+      }
+
+      if (request.path === '/api/fs/write-text') {
+        const { content, exact } = request.body as { content: string; exact?: boolean }
+        disk = gateway === 'new' && exact ? content : textMode(content)
+
+        return { ok: true, path }
+      }
+
+      return { root: null }
+    }
+  })
+
+  const { container } = render(
+    <LocalFilePreview
+      reloadKey={0}
+      target={{ kind: 'file', label: 'notes.txt', path, previewKind: 'text', source: path, url: 'file:///C:/work/notes.txt' }}
+    />
+  )
+
+  const typeX = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const view = EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-content')!)!
+    act(() => type(view, 1, 'X'))
+  }
+
+  for (const after of ['aX\r\nb\r\n', 'aXX\r\nb\r\n']) {
+    await typeX()
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+    await waitFor(() => expect(disk).toBe(after))
+  }
+
+  await typeX()
+  disk = 'changed elsewhere\r\n'
+  fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+  fireEvent.click(await screen.findByRole('button', { name: /Overwrite/i }))
+  await waitFor(() => expect(disk).toBe('aXXX\r\nb\r\n'))
 })

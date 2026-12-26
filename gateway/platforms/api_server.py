@@ -8,6 +8,7 @@ http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import hashlib
 import itertools
@@ -112,7 +113,10 @@ except ImportError:
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
+    api_server_files_routes as _files_routes,
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
+from gateway.platforms.api_server_session_message import (
+    _request_turn_author, _session_chat_user_message, _session_chat_user_message_async)
 from gateway.platforms import api_server_drain as _api_drain, docker_media_paths as _docker_media
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
@@ -387,12 +391,8 @@ _FILE_PART_TYPES = frozenset({"file", "input_file"})
 
 
 def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) -> Any:
-    """Validate multimodal content: a plain string when text-only, else canonical ``text`` /
-    ``image_url`` parts (native OpenAI vision shape; Anthropic conversion happens downstream).
-    ``allow_audio`` also keeps ``input_audio`` parts (core Chat shape; a native-audio model only).
-
-    Raises ``ValueError("<code>:<message>")`` with codes ``unsupported_content_type`` (file
-    parts, non-image data URLs, unknown types), ``invalid_image_url``, ``invalid_content_part``.
+    """Return plain text or canonical Chat parts; files and noncanonical audio become async markers.
+    Callers enabling audio must check native support after routing. Errors use ``ValueError("code:message")``.
     """
     if content is None:
         return ""
@@ -414,13 +414,22 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
             text = part.get("text")
             if text is not None and str(text):
                 normalized_parts.append({"type": "text", "text": str(text)})
-        elif part_type in _IMAGE_PART_TYPES or (allow_audio and part_type == "input_audio"):
-            from gateway.platforms.api_server_media_parts import normalize_audio_part, normalize_image_part
-            normalized_parts.append((normalize_image_part if part_type in _IMAGE_PART_TYPES else normalize_audio_part)(part))
-        elif part_type in _FILE_PART_TYPES:
-            raise ValueError(
-                "unsupported_content_type:Inline image inputs are supported, "
-                "but uploaded files and document inputs are not supported on this endpoint.")
+        elif part_type == "file":
+            from gateway.platforms.api_server_attachments import parse_chat_part
+            normalized_parts.append({"type": "__attachment__", "attachment": dataclasses.asdict(parse_chat_part(part, files_store=None))})
+        elif part_type == "input_file" or (part_type == "input_image" and part.get("file_id")):
+            from gateway.platforms.api_server_attachments import parse_responses_part
+            normalized_parts.append({"type": "__attachment__", "attachment": dataclasses.asdict(parse_responses_part(part, files_store=None))})
+        elif part_type in _IMAGE_PART_TYPES:
+            from gateway.platforms.api_server_media_parts import normalize_image_part
+            normalized_parts.append(normalize_image_part(part))
+        elif allow_audio and part_type == "input_audio":
+            from gateway.platforms.api_server_attachments import try_parse_audio_marker
+            from gateway.platforms.api_server_media_parts import normalize_audio_part
+            marker = try_parse_audio_marker(part)
+            normalized_parts.append(
+                {"type": "__attachment__", "attachment": dataclasses.asdict(marker)}
+                if marker is not None else normalize_audio_part(part))
         else:
             raise ValueError(
                 f"unsupported_content_type:Unsupported content part type {raw_type!r}. "
@@ -442,19 +451,20 @@ def _content_has_visible_payload(content: Any) -> bool:
         for part in content:
             if isinstance(part, dict):
                 ptype = str(part.get("type") or "").strip().lower()
-                if ptype in _IMAGE_PART_TYPES or ptype == "input_audio" or (
-                        ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip()):
+                if (ptype in _IMAGE_PART_TYPES or ptype in _FILE_PART_TYPES or ptype == "__attachment__"
+                        or ptype == "input_audio"
+                        or (ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip())):
                     return True
     return False
 
 
 def _multimodal_validation_error(exc: ValueError, *, param: str) -> web.Response:
-    """Translate a ``_normalize_multimodal_content`` ValueError into a 400 response."""
+    """Translate a ``_normalize_multimodal_content`` ValueError into a 400 (404 for ``file_not_found``)."""
     raw = str(exc)
     code, _, message = raw.partition(":")
     if not message:
         code, message = "invalid_content_part", raw
-    return _error_response(message, 400, code=code, param=param)
+    return _error_response(message, 404 if code == "file_not_found" else 400, code=code, param=param)
 
 
 def _reap_disconnected_agent_processes(
@@ -521,28 +531,6 @@ def _clear_turn_process_ownership(agent: Any) -> None:
     agent._gateway_turn_process_task_id = ""
     agent._gateway_turn_process_baseline = frozenset()
     agent._gateway_turn_process_epoch = None
-
-
-def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") -> tuple[Any, Optional[web.Response]]:
-    """Parse and normalize session chat ``message`` / ``input`` like chat completions."""
-    user_message = body.get("message") or body.get("input")
-    if not _content_has_visible_payload(user_message):
-        return None, _error_response("Missing 'message' field", 400, code="missing_message")
-    try:
-        return _normalize_multimodal_content(user_message), None
-    except ValueError as exc:
-        return None, _multimodal_validation_error(exc, param=param)
-
-
-def _request_turn_author(body: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Normalized body ``author``, None when absent or null, ValueError when not an object. It only labels memory."""
-    raw = body.get("author")
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise ValueError("author must be an object")
-    from agent.turn_author import parse_turn_author
-    return parse_turn_author(raw)
 
 
 _USAGE_TOKEN_KEYS = ("input_tokens", "output_tokens", "total_tokens")
@@ -618,10 +606,11 @@ if AIOHTTP_AVAILABLE:
     async def body_limit_middleware(request, handler):
         """Reject overly large request bodies early based on Content-Length."""
         if request.method in {"POST", "PUT", "PATCH"}:
+            from gateway.platforms.api_server_attachments import request_body_max_bytes
             cl = request.headers.get("Content-Length")
-            if cl is not None:
+            if cl is not None and (limit := request_body_max_bytes()):
                 try:
-                    if int(cl) > MAX_REQUEST_BYTES:
+                    if int(cl) > limit:
                         return _error_response("Request body too large.", 413, code="body_too_large")
                 except ValueError:
                     return _error_response("Invalid Content-Length header.", 400, code="invalid_content_length")
@@ -1536,6 +1525,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs/{job_id}/pause", self._handle_pause_job),
             ("POST", "/api/jobs/{job_id}/resume", self._handle_resume_job),
             ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
+        routes.extend(_files_routes._http_routes(self))
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
         if _CRON_AVAILABLE:
@@ -2350,6 +2340,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response("Failed to enumerate toolsets", 500, err_type="server_error")
         return web.json_response({"object": "list", "platform": "api_server", "data": data})
 
+
     # -- /api/sessions: thin client/session resource API -------------------------------
 
     @staticmethod
@@ -2696,10 +2687,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({"object": "hermes.session", "session": self._session_response(fork)}, status=201)
 
     async def _prepare_session_chat(self, request: web.Request) -> tuple:
-        """Shared prelude for /api/sessions/{id}/chat[/stream]: header/body validation, then
-        runtime selection — a Browser model lock (body ``require_model_lock`` or a confirmed
-        persisted lock) wins; else the session-persisted model routes via model_routes when an
-        alias or threads through as ``session_model`` when raw, then body values.
+        """Validate session chat and select its runtime before audio admission.
+        A requested or confirmed model lock wins, then a stored alias or raw model, then body values.
         Returns ``(ctx, None)`` or ``(None, error)``; ``ctx["run_kwargs"]`` feeds ``_run_agent``."""
         gateway_session_key, key_err = self._parse_session_key_header(request)
         if key_err is not None:
@@ -2711,7 +2700,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         body, err = await self._read_json_body(request)
         if err:
             return None, err
-        user_message, err = _session_chat_user_message(body)
+        user_message, err = await _session_chat_user_message_async(body)
         if err is not None:
             return None, err
         try:
@@ -2725,9 +2714,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return None, lock_error
-        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
-            return None, _error_response(
-                "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         lock_active = bool(runtime_request.get("require_model_lock"))
         if lock_active:
             route = runtime_request.get("route")
@@ -2751,6 +2737,18 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 requested_provider=agent_overrides.get("requested_provider"), route=route)
             if selection_error:
                 return None, _error_response(selection_error, 400)
+        from gateway.platforms.api_server_media_parts import audio_refusal
+        refused = await audio_refusal(
+            self, [{"role": "user", "content": user_message}],
+            lambda: _error_response("Audio input requires a native-audio model.", 400,
+                                    code="unsupported_content_type"),
+            route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id,
+            session_model=session_model, confirmed_runtime_lock=lock_active)
+        if refused is not None:
+            return None, refused
+        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+            return None, _error_response(
+                "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         run_kwargs = dict(
             user_message=user_message, ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, route=route, session_model=session_model,
@@ -3823,7 +3821,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             mws = [mw for mw in (  # the config guard outermost: entering a profile scope reads config
                 config_unavailable_middleware, self._make_profile_prefix_middleware(), cors_middleware,
                 body_limit_middleware, security_headers_middleware) if mw is not None]
-            self._app = web.Application(middlewares=mws, client_max_size=MAX_REQUEST_BYTES)
+            from gateway.platforms.api_server_attachments import request_body_max_bytes
+            self._app = web.Application(middlewares=mws, client_max_size=request_body_max_bytes())
             assert self._app is not None
             # Native routes + multiplex /p/<profile>/ mirrors (the prefix middleware validates and
             # scopes config/credentials when multiplexing is on).

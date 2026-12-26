@@ -45,6 +45,7 @@ def _compacted(content, media):
 
 # A settled admission keeps no inline audio: nothing replays it, and a clip can be tens of MiB.
 AUDIO_OMITTED = {'type': 'text', 'text': '[audio omitted: not kept after the request settled]'}
+IMAGE_OMITTED = {'type': 'text', 'text': '[image omitted: not kept after the request settled]'}
 
 
 def _without_audio(content):
@@ -63,17 +64,30 @@ def carries_audio(payload):
             _without_audio(m.get(k)) is not None for k in ('content', 'api_content')) for m in history))
 
 
+def _without_inline_media(content):
+    if not isinstance(content, list):
+        return None
+    parts = _without_audio(content)
+    for i, part in enumerate(content):
+        if not isinstance(part, dict) or part.get('type') != 'image_url':
+            continue
+        image = part.get('image_url')
+        url = image.get('url') if isinstance(image, dict) else image
+        if isinstance(url, str) and url[:5].lower() == 'data:':
+            if parts is None:
+                parts = list(content)
+            parts[i] = dict(IMAGE_OMITTED)
+    return parts
+
+
 def history_without_audio(history):
-    """``history`` with every message's inline ``input_audio`` (``content`` and the ``api_content``
-    sidecar) replaced by :data:`AUDIO_OMITTED`; unchanged rows are the same objects. Applies to a
-    settled admission's kept history and to every stored Responses snapshot: a chained follow-up
-    replays the marker, since the model already answered about that clip."""
+    """Replace inline audio and images in settled history and Responses snapshots, including sidecars."""
     if not isinstance(history, list):
         return history
     out = []
     for m in history:
         if isinstance(m, dict):
-            changes = {k: s for k in ('content', 'api_content') if (s := _without_audio(m.get(k))) is not None}
+            changes = {k: s for k in ('content', 'api_content') if (s := _without_inline_media(m.get(k))) is not None}
             m = {**m, **changes} if changes else m
         out.append(m)
     return out

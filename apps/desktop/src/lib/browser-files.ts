@@ -94,7 +94,7 @@ export function createBrowserFilesBridge({
     return { api: <T>(request: HermesApiRequest) => browserApi<T>(target, request), bootstrap: target }
   }
 
-  const downloadUrl = async (url: string, filename = '') => {
+  const downloadUrl = async (url: string, filename = '', imageName = '') => {
     const target = new URL(url, window.location.href)
 
     // Cross-origin anchors ignore download and navigate the current tab.
@@ -103,10 +103,10 @@ export function createBrowserFilesBridge({
       const image = await fetchBrowserImage(target)
 
       // A blob URL carries no name of its own; unnamed, the file saves as its UUID.
-      downloadBlob(image, filename || downloadFilename(target.href, image.type))
+      downloadBlob(image, filename || downloadFilename(target.href, image.type, imageName))
     } else {
       // An empty name lets the server's Content-Disposition name gateway files.
-      clickDownloadLink(target.href, filename)
+      clickDownloadLink(target.href, filename || imageName)
     }
 
     return true
@@ -175,9 +175,11 @@ export function createBrowserFilesBridge({
         )
       }
     },
-    saveImageFromUrl: async (url: string) => {
+    saveImageFromUrl: async payload => {
+      const { url, suggestedName } = typeof payload === 'string' ? { url: payload, suggestedName: undefined } : payload
+
       try {
-        return await downloadUrl(url)
+        return await downloadUrl(url, '', suggestedName)
       } catch (error) {
         // Context-menu consumers fire and forget; surface failures here.
         notifyError(error, translateNow('fileMenu.downloadFailed'))

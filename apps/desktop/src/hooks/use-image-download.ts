@@ -10,7 +10,7 @@ function isMissingIpcHandler(error: unknown): boolean {
   return message.includes("No handler registered for 'hermes:saveImageFromUrl'")
 }
 
-async function startBrowserDownload(src: string) {
+async function startBrowserDownload(src: string, preferredFilename?: string) {
   const response = await fetch(src)
 
   if (!response.ok) {
@@ -18,12 +18,12 @@ async function startBrowserDownload(src: string) {
   }
 
   const blob = await response.blob()
-  downloadBlob(blob, downloadFilename(src, blob.type))
+  downloadBlob(blob, downloadFilename(src, blob.type, preferredFilename))
 }
 
 /** Save an image to disk via the desktop IPC bridge, falling back to a browser
  *  download when the handler is unavailable (older shell / web preview). */
-export function useImageDownload(src?: string) {
+export function useImageDownload(src?: string, preferredFilename?: string) {
   const { t } = useI18n()
   const copy = t.desktop
   const [saving, setSaving] = useState(false)
@@ -37,18 +37,20 @@ export function useImageDownload(src?: string) {
 
     try {
       if (window.hermesDesktop?.saveImageFromUrl) {
-        if (await window.hermesDesktop.saveImageFromUrl(src)) {
-          notify({ kind: 'success', title: copy.imageSaved, message: imageFilename(src) })
+        const payload = preferredFilename ? { url: src, suggestedName: preferredFilename } : src
+
+        if (await window.hermesDesktop.saveImageFromUrl(payload)) {
+          notify({ kind: 'success', title: copy.imageSaved, message: imageFilename(src, preferredFilename) })
         }
 
         return
       }
 
-      await startBrowserDownload(src)
+      await startBrowserDownload(src, preferredFilename)
     } catch (error) {
       if (isMissingIpcHandler(error)) {
         try {
-          await startBrowserDownload(src)
+          await startBrowserDownload(src, preferredFilename)
           notify({ kind: 'info', title: copy.downloadStarted, message: copy.restartToUseSaveImage })
         } catch (fallbackError) {
           notifyError(fallbackError, copy.restartToSaveImages)
@@ -61,7 +63,7 @@ export function useImageDownload(src?: string) {
     } finally {
       setSaving(false)
     }
-  }, [copy, saving, src])
+  }, [copy, preferredFilename, saving, src])
 
   return { download, saving }
 }

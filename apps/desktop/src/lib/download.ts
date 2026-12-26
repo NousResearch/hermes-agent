@@ -13,8 +13,13 @@ const KNOWN_IMAGE_EXTENSION_RE = /\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff?
 // release it only once the transfer has had ample time to start.
 const BLOB_URL_TTL_MS = 60_000
 
-export function imageFilename(src?: string): string {
-  if (!src) {
+export function imageFilename(src?: string, preferredFilename?: string): string {
+  // Already a filename: parsing it as a URL would percent-encode or truncate it.
+  if (preferredFilename) {
+    return preferredFilename
+  }
+
+  if (!src || src.startsWith('data:')) {
     return 'image'
   }
 
@@ -29,8 +34,8 @@ export function imageFilename(src?: string): string {
  *  etc.) often end in an extensionless content hash — without an extension the
  *  OS save dialog shows "All Files" and the saved file won't open by
  *  double-click, so append one derived from the blob's MIME type. */
-export function downloadFilename(src: string, mimeType?: string): string {
-  const base = imageFilename(src)
+export function downloadFilename(src: string, mimeType?: string, preferredFilename?: string): string {
+  const base = imageFilename(src, preferredFilename)
 
   if (KNOWN_IMAGE_EXTENSION_RE.test(base)) {
     return base

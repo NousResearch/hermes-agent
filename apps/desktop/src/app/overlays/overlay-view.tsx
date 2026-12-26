@@ -1,5 +1,13 @@
 import { useStore } from '@nanostores/react'
-import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
+import {
+  createContext,
+  type CSSProperties,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef
+} from 'react'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
 import { CompactNavRow } from '@/app/shell/compact-nav'
@@ -15,7 +23,6 @@ import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape
 import { triggerHaptic } from '@/lib/haptics'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
-
 
 /** True when an OverlayView-backed page (Routines, Agents, Settings) is mounted inside a split
  *  route tile rather than covering the full viewport. */
@@ -260,7 +267,6 @@ function PortalOverlayChrome({
   )
 }
 
-
 interface OverlayChromeProps {
   closeLabel: string
   edgeBadge?: ReactNode
@@ -273,7 +279,12 @@ interface OverlayChromeProps {
 
 /** The chrome that lives at the top of the overlay card: classic's drag band, or the compact page's
  *  one navigation row. */
-function OverlayCardChrome({ page, compact, inTile, ...props }: OverlayChromeProps & { compact: boolean; inTile: boolean; page: boolean }) {
+function OverlayCardChrome({
+  page,
+  compact,
+  inTile,
+  ...props
+}: OverlayChromeProps & { compact: boolean; inTile: boolean; page: boolean }) {
   if (!page && !inTile) {
     return (
       <ClassicOverlayTitlebar
@@ -303,7 +314,12 @@ function OverlayCardChrome({ page, compact, inTile, ...props }: OverlayChromePro
 
 /** The chrome beside the card: classic's straddling badge, or a redesigned page's floating rail at
  *  medium and wide widths (compact uses the row inside the card). */
-function OverlayFloatingChrome({ page, compact, inTile, ...props }: OverlayChromeProps & { compact: boolean; inTile: boolean; page: boolean }) {
+function OverlayFloatingChrome({
+  page,
+  compact,
+  inTile,
+  ...props
+}: OverlayChromeProps & { compact: boolean; inTile: boolean; page: boolean }) {
   if (!page && !inTile) {
     return props.edgeBadge ? (
       <div className="absolute left-1/2 top-0 z-20 -translate-x-1/2 -translate-y-1/2 [-webkit-app-region:no-drag]">

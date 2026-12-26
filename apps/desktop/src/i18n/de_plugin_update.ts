@@ -20,6 +20,8 @@ export const dePluginUpdate: PluginUpdateTranslations = {
   },
   updateToPin: sha => `Auf ${sha} aktualisieren`,
   updateFailed: name => `${name} konnte nicht aktualisiert werden`,
+  updateDesktopHalfFailed: (name, reason) =>
+    `${name} wurde in Hermes aktualisiert, aber die Seite in dieser App nicht: ${reason}`,
   updated: name =>
     `${name} wurde auf den aktuellen Katalog-Pin aktualisiert. Starten Sie das Gateway neu, damit es wirksam wird.`,
   updateConsentTitle: (name: string) => `${name} fordert mehr an`,

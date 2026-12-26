@@ -41,6 +41,15 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
+from agent.compaction.conversation_compression_fence import CompressionCommitFence
+from agent.compaction.conversation_compression_lease import (
+    _CompressionActivityHeartbeat,
+    _CompressionLease,
+    _CompressionLockLeaseRefresher,
+    _release_compression_lock,
+    _resolve_lock_api,
+)
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -404,246 +413,6 @@ def _restore_compressor_attempt_state(
             setattr(compressor, name, value)
 
 
-class CompressionCommitFence:
-    """Fence timeout cancellation against post-summary session mutation.
-    The sync worker thread cannot be killed; the fence makes the commit boundary deterministic: cancellation
-    wins before mutation starts, or waits for an already-started commit to finish completely."""
-
-    def __init__(self, total_ceiling_seconds: float | None = None) -> None:
-        self._lock = threading.Lock()
-        self._cancelled = False
-        self._commit_started = False
-        # Readable WITHOUT the lock (begin_commit holds it until finish_commit): hosts see a hung commit.
-        # Lock-free commit-phase marker (#76354 review F1). ``begin_commit`` RETAINS ``self._lock`` until
-        # ``finish_commit``, so any host-side observation that needs the lock (``try_cancel_before_commit``)
-        # blocks/space-outs for the whole commit. This Event is set inside ``begin_commit`` while the lock
-        # is held but is READABLE WITHOUT the lock, so a host can observe "a commit was admitted and may be
-        # in flight" even while the commit itself is hung — which is exactly when the overrun warning must
-        # be able to fire.
-        self._commit_phase = threading.Event()
-        # Set on ANY host unwind without the fence lock so FUTURE commits are blocked; bool store is atomic.
-        # Lock-free admission revocation (#76354 review F2). Set by :meth:`revoke_commit_admission` on ANY
-        # host unwind (KeyboardInterrupt, cancellation, unexpected exception) without touching the fence
-        # lock, so a host that cannot afford to block behind an in-flight commit can still guarantee no
-        # FUTURE commit is admitted.
-        self._admission_revoked = False
-        # Holder-scoped release published by the worker once it owns the durable lock (no ABA on a NEW holder).
-        # Holder-qualified durable-lock release hook (#76354 review F4; transplanted from PR #71569 by
-        # @ciabata-git). The worker publishes an idempotent, holder-scoped release callable once it owns the
-        # durable compression lock; a timed-out host invokes it to free the lease without racing a NEW
-        # holder (DB release is holder-qualified, so a stale release can never delete a replacement's row —
-        # no ABA).
-        self._lock_release_guard = threading.Lock()
-        self._cancelled_lock_release: Optional[Callable[[], None]] = None
-        self._cancelled_lock_release_requested = False
-        # Touched per streamed token so waiters tell SLOW-but-alive from HUNG (no fixed wall-clock kill).
-        self.clock = CompressionClock(time.monotonic)
-        self._last_progress = time.monotonic()
-        self._progress_observed = False
-        self._deadline: float | None = None
-        self._hard_deadline: float | None = None
-        self._retain_cancelled_lock_until_worker_done = False
-        # Set once the active-row watermark is captured: later rows survive as tail, so hosts may keep admission.
-        self._commit_watermark_fenced = False
-        if total_ceiling_seconds is not None:
-            self.set_total_ceiling_seconds(total_ceiling_seconds)
-
-    def set_total_ceiling_seconds(self, seconds: float) -> None:
-        """Arm the wall-clock deadline shared by the host and worker."""
-        seconds = float(seconds)
-        if seconds <= 0:
-            raise ValueError("total compression ceiling must be positive")
-        self._deadline = self._capped(time.monotonic() + seconds)
-
-    def set_precommit_deadline_monotonic(self, deadline: float) -> None:
-        """Arm one absolute pre-commit deadline shared across route attempts (primary + stall retry)."""
-        deadline = float(deadline)
-        if deadline <= 0:
-            raise ValueError("compression deadline must be positive")
-        self._deadline = self._capped(deadline)
-
-    def cap_deadline_monotonic(self, hard_deadline: float | None) -> None:
-        """Outer limit (``context_hard_ceiling_seconds``) that no arm or prompt-reading extension passes."""
-        with self._lock:
-            self._hard_deadline = hard_deadline
-            self._deadline = None if self._deadline is None else self._capped(self._deadline)
-
-    def _capped(self, deadline: float) -> float:
-        return deadline if self._hard_deadline is None else min(deadline, self._hard_deadline)
-
-    def extend_deadline(self, seconds: float) -> bool:
-        """Push the armed deadline back by *seconds* (time llama-server spent reading the prompt). A cancelled
-        attempt or a passed deadline stays final, so a late progress chunk can't revive it; while a commit or a
-        cancellation holds the lock there is nothing to extend."""
-        if seconds <= 0 or not self._lock.acquire(blocking=False):
-            return False
-        try:
-            alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
-            if alive:
-                self._deadline = self._capped(self._deadline + seconds)
-            return alive
-        finally:
-            self._lock.release()
-
-    def touch_progress(self) -> None:
-        """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
-        self._last_progress = time.monotonic() - self.clock.credit()
-        self._progress_observed = True
-
-    @property
-    def progress_observed(self) -> bool:
-        """Whether semantic provider progress was reported for this attempt."""
-        return self._progress_observed
-
-    @property
-    def deadline_exceeded(self) -> bool:
-        deadline = self.deadline_monotonic
-        return deadline is not None and time.monotonic() >= deadline
-
-    @property
-    def deadline_monotonic(self) -> float | None:
-        """Live absolute deadline, including prompt reading and loopback suspend credit."""
-        return None if self._deadline is None else self._deadline + self.clock.credit()
-
-    def seconds_since_progress(self) -> float:
-        """Seconds since the worker last reported forward progress."""
-        return max(0.0, time.monotonic() - self.clock.credit() - self._last_progress)
-
-    def cancel_before_commit(self, cancel_event: Any = None) -> bool:
-        """Cancel a pending commit (``True``), or block until an active commit finishes (``False``)."""
-        with self._lock:
-            if not self._commit_started:
-                self._cancelled = True
-            if cancel_event is not None:
-                cancel_event.set()
-            return not self._commit_started
-
-    def try_cancel_before_commit(self) -> Optional[bool]:
-        """Non-blocking :meth:`cancel_before_commit`; ``None`` while an active commit owns the fence."""
-        if not self._lock.acquire(blocking=False):
-            return None
-        try:
-            if not self._commit_started:
-                self._cancelled = True
-            return not self._commit_started
-        finally:
-            self._lock.release()
-
-    def begin_commit(self, cancel_event: Any = None) -> bool:
-        """Atomically admit commit unless a hard cancellation already won."""
-        self._lock.acquire()
-        if self.is_cancelled or self._admission_revoked or (cancel_event is not None and bool(cancel_event.is_set())):
-            self._cancelled = True
-            self._lock.release()
-            if self._admission_revoked:
-                # A revoke that lost the fence-lock race deferred its lease release; commit refused: release now.
-                self.release_cancelled_compression_lock()
-            return False
-        self._commit_started = True
-        # Set under the fence lock so commit_in_flight is never True for a commit that lost to cancellation.
-        self._commit_phase.set()
-        return True
-
-    def finish_commit(self) -> None:
-        """Leave a commit boundary entered by :meth:`begin_commit`."""
-        self._commit_phase.clear()
-        self._lock.release()
-        if self._admission_revoked:
-            # A revoke during THIS commit deferred its lease release (never free mid-mutation); release now.
-            self.release_cancelled_compression_lock()
-
-    @property
-    def commit_in_flight(self) -> bool:
-        """Lock-free read: an admitted commit is in progress (hosts reach the overrun loop on a hung commit)."""
-        return self._commit_phase.is_set()
-
-    @property
-    def is_cancelled(self) -> bool:
-        """True after cancellation won before the commit boundary."""
-        return self._cancelled or self._admission_revoked or self.deadline_exceeded
-
-    def retain_compression_lock_until_worker_done(self) -> None:
-        """Prevent a timed-out live worker from overlapping a retry."""
-        self._retain_cancelled_lock_until_worker_done = True
-
-    def mark_commit_watermark_fenced(self) -> None:
-        """Record a watermark-bounded commit (later rows survive as tail); a detached worker may keep admission.
-
-        Called by the compression worker right after it captures ``get_active_message_watermark()`` under
-        the durable compression lock (#75316/#87484). A watermark-fenced commit archives ONLY rows at or
-        below the watermark; rows appended later — e.g. the user turn the host released at the turn-hold
-        boundary (#97963) — are cloned as live concurrent tail. That is exactly the property a host needs
-        before letting a detached worker keep its commit admission.
-        """
-        self._commit_watermark_fenced = True
-
-    @property
-    def commit_watermark_fenced(self) -> bool:
-        """Lock-free read: the worker's commit is watermark-bounded."""
-        return self._commit_watermark_fenced
-
-    def allow_cancelled_lock_release(self) -> None:
-        """Undo :meth:`retain_compression_lock_until_worker_done` once a bounded join proved the worker exited."""
-        self._retain_cancelled_lock_until_worker_done = False
-
-    def revoke_commit_admission(self) -> None:
-        """Revoke FUTURE commit admission without blocking on the fence lock.
-        An in-flight commit is never abandoned (``begin_commit`` re-checks the flag under the lock). The lease
-        release must not run mid-commit: released now if the lock is free, else deferred to
-        ``finish_commit``/refusal (holder-qualified)."""
-        self._admission_revoked = True
-        if self._lock.acquire(blocking=False):
-            try:
-                self.release_cancelled_compression_lock()
-            finally:
-                self._lock.release()
-
-    # ── Holder-qualified durable-lease cancellation: release is DELETE WHERE
-    # holder = ?, so a stale release can never free a NEW holder's lease (no ABA).
-
-    # ── Holder-qualified durable-lease cancellation (#76354 F4) ────────── Transplanted from PR #71569
-    # (@ciabata-git): the worker publishes an idempotent, holder-scoped release hook once it owns the
-    # durable compression lock, and the host invokes it after winning cancellation. ABA safety comes from
-    # SessionDB.release_compression_lock being holder-qualified (DELETE ... WHERE holder = ?), so a stale
-    # release can never free a NEW holder's lease.
-    def begin_lock_setup(self) -> bool:
-        """Hold the fence across lock acquisition + release-hook publication so a timeout cannot win between."""
-        self._lock.acquire()
-        if self.is_cancelled or self._admission_revoked:
-            self._lock.release()
-            return False
-        return True
-
-    def finish_lock_setup(self) -> None:
-        """Leave a lock setup boundary entered by :meth:`begin_lock_setup`."""
-        self._lock.release()
-
-    def register_cancelled_lock_release(self, release: Callable[[], None]) -> bool:
-        """Publish the worker's holder-qualified release; if cleanup was already requested, run it and return True."""
-        with self._lock_release_guard:
-            self._cancelled_lock_release = release
-            requested = self._cancelled_lock_release_requested
-        if requested:
-            release()
-        return requested
-
-    def clear_cancelled_lock_release(self, release: Callable[[], None]) -> None:
-        """Forget ``release`` after the worker's normal cleanup finishes."""
-        with self._lock_release_guard:
-            if self._cancelled_lock_release is release:
-                self._cancelled_lock_release = None
-
-    def release_cancelled_compression_lock(self) -> None:
-        """After cancellation won: release the worker's lock (a request ahead of hook publication is retained)."""
-        if self._retain_cancelled_lock_until_worker_done:
-            return
-        with self._lock_release_guard:
-            self._cancelled_lock_release_requested = True
-            release = self._cancelled_lock_release
-        if release is not None:
-            release()
-
-
 # Unlike explicit_interrupt, a /stop after the stall window arms the durable backoff (no automatic re-entry).
 # Distinct from ``explicit_interrupt``: a /stop that arrived after the summary stream had already crossed
 # the no-progress stall window (#96775). Ordinary early /stop stays cooldown-neutral; this class arms the
@@ -936,7 +705,7 @@ def _run_pinned_compression_retry(
             "compression stall-fallback retry running on an unpublished fence; "
             "hard-interrupt admission will read the aborted attempt's fence rather than the retry's commit boundary"
         )
-        retry_fence = CompressionCommitFence()
+        retry_fence = CompressionCommitFence(monotonic=lambda: time.monotonic())
     idle = float(route.get("timeout") or idle_timeout_seconds)
     if deterministic:
         # No provider call to stall on: its own budget, not the leftover the stalled routes left.
@@ -1160,7 +929,7 @@ def run_compress_context_with_progress_timeout(
             fence.revoke_commit_admission()
         return messages, _resolve_fallback_prompt()
     idle = min(idle, ceiling)
-    fence = fence if fence is not None else CompressionCommitFence()
+    fence = fence if fence is not None else CompressionCommitFence(monotonic=lambda: time.monotonic())
     fence.cap_deadline_monotonic(hard_deadline_monotonic)
     fence.set_precommit_deadline_monotonic(precommit_deadline_monotonic)
     # Read BEFORE this attempt runs: the host's ``stalled`` record and the cancelled worker's
@@ -1663,112 +1432,6 @@ def _supported_compression_kwargs(
     return {name: value for name, value in candidates.items() if name in parameters}
 
 
-class _CompressionActivityHeartbeat:
-    """Refresh the agent inactivity tracker while compression blocks in an aux call."""
-
-    def __init__(
-        self, agent: Any, interval_seconds: float | None = None, *, emit_client_status: bool = False,
-        commit_fence: Optional[CompressionCommitFence] = None, persist_activity: bool = True,
-    ) -> None:
-        self._agent, self._commit_fence, self._persist_activity = agent, commit_fence, persist_activity
-        # Latched once host cancel/timeout wins or a terminal stamp is observed,
-        # so a later UNKNOWN rewrite cannot re-arm a detached zombie heartbeat.
-        self._suppressed = False
-        if interval_seconds is None:
-            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", 60.0)
-        try:
-            interval_seconds = float(interval_seconds or 60.0)
-            if not math.isfinite(interval_seconds):
-                interval_seconds = 60.0
-        except (TypeError, ValueError):
-            interval_seconds = 60.0
-        self._interval_seconds = max(0.1, interval_seconds)
-        # Only a compression that opened a VISIBLE compaction phase (the
-        # routine start status was emitted) keeps it alive with heartbeats;
-        # quiet context engines emit neither (#98371 follow-up).
-        self._emit_client_status = emit_client_status
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="compression-activity-heartbeat", daemon=True)
-
-    def start(self) -> _CompressionActivityHeartbeat:
-        # A new compression episode always republishes agent.compression even
-        # if a prior timeout/cooldown stamp is still on the agent.
-        self._suppressed = False
-        self._touch("context compression started", allow_terminal_overwrite=True)
-        self._thread.start()
-        return self
-
-    def stop(self, desc: str = "context compression completed") -> None:
-        self._stop.set()
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
-            self._thread.join(timeout=1.0)
-        # Host timeout already owns the terminal stamp; a detached worker's
-        # late stop must not republish agent.compression / "completed".
-        if self._should_suppress():
-            return
-        # Force persist: /compress never hits run_conversation's turn-end clear, so
-        # durable labels would stay "in progress" for the 60s persist window.
-        self._touch(desc, force_persist=True)
-
-    def _should_suppress(self) -> bool:
-        if not self._suppressed and self._commit_fence is not None and self._commit_fence.is_cancelled:
-            self._suppressed = True
-        return self._suppressed
-
-    def _touch(self, desc: str, *, allow_terminal_overwrite: bool = False, force_persist: bool = False) -> None:
-        with _swallow('compression activity heartbeat touch failed', exc_info=True):
-            if not allow_terminal_overwrite:
-                if self._should_suppress():
-                    return
-                current = normalize_activity_provenance(getattr(self._agent, "_last_activity_provenance", None))
-                if current in _TERMINAL_COMPRESSION_PROVENANCES:
-                    self._suppressed = True
-                    return
-            touch = getattr(self._agent, "_touch_activity", None)
-            if callable(touch):
-                # Re-check after reading provenance: host may cancel/stamp
-                # TIMEOUT between the earlier guard and the write.
-                if not allow_terminal_overwrite and self._should_suppress():
-                    return
-                touch(desc, provenance=ActivityProvenance.AGENT_COMPRESSION, force_persist=force_persist,
-                      **({} if self._persist_activity else {"persist": False}))
-
-    def _emit_progress_status(self) -> None:
-        """Re-publish the compacting status so remote transports see progress.
-
-        Compression can stream for minutes with no deltas, tool events, or
-        status lines reaching remote transports. Idle-progress watchdogs on
-        those clients (e.g. the Android relay app's 180s turn watchdog)
-        treat the silence as a dead turn and fire ``session.interrupt`` —
-        killing a healthy compression mid-flight and rolling back its work,
-        which retriggers on the next prompt and loops forever on sessions
-        near the context ceiling (#98371).
-
-        Routed through ``agent._emit_status`` like every other compaction
-        status: same "lifecycle" key (gateways re-tag the marked text to
-        ``compacting``; Telegram edits one bubble per key), same chat-platform
-        filter, same CLI print path.
-        """
-        if not self._emit_client_status:
-            return
-        emit = getattr(self._agent, "_emit_status", None)
-        if not callable(emit):
-            return
-        try:
-            emit(COMPACTION_HEARTBEAT_STATUS)
-        except Exception:
-            logger.debug(
-                "status emit error in compression heartbeat", exc_info=True
-            )
-
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval_seconds):
-            if self._should_suppress():
-                return
-            self._touch("context compression in progress")
-            self._emit_progress_status()
-
-
 def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, Any]]:
     """Return direct user/assistant evidence safe for memory checkpointing.
     Summaries, tool rows and system messages are omitted; assistant prose is kept with ``tool_calls``
@@ -1790,68 +1453,6 @@ def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, An
             message = {k: v for k, v in message.items() if k != "tool_calls"}
         direct_messages.append(message)
     return direct_messages
-
-
-class _CompressionLockLeaseRefresher:
-    def __init__(
-        self, db: Any, session_id: str, holder: str, ttl_seconds: float, refresh_interval_seconds: float | None = None,
-        store: Any = None,
-    ) -> None:
-        self._db = db
-        self._store = store  # the writer handle beside ``db``; the refresh goes through it when set
-        self._session_id = session_id
-        self._holder = holder
-        self._ttl_seconds = ttl_seconds
-        if refresh_interval_seconds is None:
-            refresh_interval_seconds = max(1.0, min(60.0, ttl_seconds / 2.0))
-        self._refresh_interval_seconds = max(0.1, float(refresh_interval_seconds))
-        # Tolerate transient refresh failures for at most one TTL so the lease cannot
-        # outlive its TTL; floor 1 so interval >= ttl still tolerates one blip.
-        self._max_consecutive_failures = max(1, int(self._ttl_seconds / self._refresh_interval_seconds))
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="compression-lock-refresh", daemon=True)
-
-    def start(self) -> _CompressionLockLeaseRefresher:
-        self._thread.start()
-        return self
-
-    def stop(self) -> None:
-        self._stop.set()
-        # join() timing out mid-UPDATE is safe: daemon thread, and a late refresh on a
-        # released lock is a rowcount-0 no-op. stop() does not guarantee quiescence.
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
-            self._thread.join(timeout=1.0)
-
-    def _run(self) -> None:
-        # A single falsy refresh (transient DB blip) must not kill the lease; only
-        # ttl/interval consecutive failures do, so a stuck refresher never outlives TTL.
-        consecutive_failures = 0
-        # Refresh immediately: work between try_acquire() and start() is charged to the
-        # first lease, so on a short TTL it could expire before tick #1.
-        first = True
-        while first or not self._stop.wait(self._refresh_interval_seconds):
-            if first:
-                first = False
-                if self._stop.is_set():
-                    break
-            refreshed = False
-            with _swallow("compression lock refresh raised: %s"):
-                if self._store is not None:
-                    refreshed = self._store.coordination.refresh_compression_lock(
-                        session_id=self._session_id, holder=self._holder, ttl_seconds=self._ttl_seconds)
-                else:
-                    refreshed = self._db.refresh_compression_lock(
-                        self._session_id, self._holder, ttl_seconds=self._ttl_seconds)
-            if refreshed:
-                consecutive_failures = 0
-                continue
-            consecutive_failures += 1
-            if consecutive_failures >= self._max_consecutive_failures:
-                logger.debug(
-                    "compression lock refresh failed %d times in a row; stopping lease refresher for session %s",
-                    consecutive_failures, self._session_id,
-                )
-                break
 
 
 def _emit_feasibility_notice(agent: Any, msg: str) -> None:
@@ -2105,15 +1706,8 @@ def conversation_history_after_compression(
 
 
 def _is_real_user_message(message: Any) -> bool:
-    """Distinguish human intent from user-role runtime scaffolding.
-    A compaction summary flipped to ``role="user"`` for alternation is scaffolding and must not short-circuit
-    anchor restoration."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    if is_user_role_scaffolding(message) or not _message_text(message).strip():
-        return False
-    from agent.context_compressor import ContextCompressor
-    return not ContextCompressor._is_synthetic_compression_user_turn(message)
+    """Distinguish human intent from user-role runtime scaffolding."""
+    return _row_is_real_user_message(message)
 
 
 _STEER_FALLBACK_OPEN = "[OUT-OF-BAND USER MESSAGE"
@@ -2379,126 +1973,6 @@ def finalize_context_engine_compression_notification(agent: Any, *, committed: b
     pending = getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
     setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
     return pending.settle(committed) if isinstance(pending, DeferredEngineNotice) else False
-
-
-class _CompressionLease:
-    """Durable lock (holder=None if unlocked). Watermark advances from initial MAX(id) to the adopted
-    snapshot; None means archive everything, with no concurrent-tail protection."""
-
-    def __init__(
-        self, agent: Any, *, db: Any, sid: str, ttl: float, refresh_interval: Any,
-        commit_fence: Optional[CompressionCommitFence], lifecycle: CompactionLifecycle, store: Any = None,
-    ) -> None:
-        self._agent = agent
-        self.db = db
-        self.store = store  # the writer handle beside ``db``: the lock and reads go through it when set
-        self.sid = sid
-        self.ttl = ttl
-        self._refresh_interval = refresh_interval
-        self._commit_fence = commit_fence
-        self._lifecycle = lifecycle
-        self.holder: Optional[str] = None
-        self.watermark: Optional[int] = None
-        self.covered_ids: Optional[list[int]] = None  # exact rows to archive (``_cover_unseen_rows``)
-        self.attest_bound: Optional[compression_lock_attestation.LeaseBound] = None
-        self._refresher: Optional[_CompressionLockLeaseRefresher] = None
-        self._released = False
-        self._release_guard = threading.Lock()
-        # Fence acquisition through release-hook publication against host timeout.
-        self._lock_setup_entered = False
-
-    @property
-    def status_emitted(self) -> bool:
-        """True when the routine compaction start status was shown (heartbeats may follow it)."""
-        return self._lifecycle.status_emitted
-
-    def begin_lock_setup(self) -> bool:
-        if self._commit_fence is None:
-            return True
-        self._lock_setup_entered = self._commit_fence.begin_lock_setup()
-        return self._lock_setup_entered
-
-    def finish_lock_setup(self) -> None:
-        if not self._lock_setup_entered or self._commit_fence is None:
-            return
-        self._lock_setup_entered = False
-        self._commit_fence.finish_lock_setup()
-
-    def start_refresher(self) -> None:
-        if self.holder is None:
-            return
-        candidate = _CompressionLockLeaseRefresher(
-            self.db, self.sid, self.holder, self.ttl, self._refresh_interval, store=self.store)
-        # Serialize with cancellation so a released lock never starts a refresher.
-        with self._release_guard:
-            if not self._released:
-                self._refresher = candidate.start()
-
-    def attest_in_place_fenced(self) -> None:
-        """Register under the release guard so a concurrent release cannot leave stale credit."""
-        with self._release_guard:
-            bound = self.attest_bound  # None unless this lease claimed the lock itself
-            if not self._released and self.holder is not None and self.watermark is not None and bound is not None:
-                compression_lock_attestation.attest_in_place_fenced(self.holder, bound)
-
-    def release_holder_only(self) -> None:
-        """Stop this holder's refresher and release only its durable lock. Holder-qualified and idempotent:
-        safe for the host after a timeout, since a stale release can never delete a newer holder's lease."""
-        with self._release_guard:
-            if self._released:
-                return
-            self._released = True
-            if self.holder is not None:
-                compression_lock_attestation.withdraw(self.holder)
-            if getattr(self._agent, "_active_compression_lock_holder", None) == self.holder:
-                self._agent._active_compression_lock_holder = None
-            if self._refresher is not None:
-                with _swallow('compression lock refresher stop failed: %s'):
-                    self._refresher.stop()
-            if self.db is not None and self.sid and self.holder:
-                with _swallow('compression lock release failed: %s'):
-                    _release_compression_lock(self)
-
-    def release(self) -> None:
-        """Finish lifecycle cleanup and release the OLD session lock once."""
-        try:
-            self._lifecycle.complete()
-        finally:
-            try:
-                self.release_holder_only()
-            finally:
-                try:
-                    if self._commit_fence is not None:
-                        self._commit_fence.clear_cancelled_lock_release(self.release_holder_only)
-                finally:
-                    self.finish_lock_setup()
-
-
-def _release_compression_lock(lease: _CompressionLease) -> None:
-    """Release ``lease``'s holder-qualified durable lock, through the handle when it has one."""
-    if lease.store is not None:
-        lease.store.coordination.release_compression_lock(session_id=lease.sid, holder=lease.holder)
-    else:
-        lease.db.release_compression_lock(lease.sid, lease.holder)
-
-
-def _resolve_lock_api(lock_db: Any, store: Any = None) -> tuple[Any, Optional[Exception]]:
-    """Return ``(try_acquire_compression_lock, lookup_error)`` for ``lock_db`` (the handle's lock when ``store``,
-    the writer handle beside it, is given). ``(None, None)`` = no db (fail open); ``(None, exc)`` = lookup itself
-    failed (caller fails closed)."""
-    if lock_db is None:
-        return None, None
-    if store is not None:
-        def try_acquire(sid: str, holder: str, *, ttl_seconds: float) -> bool:
-            return store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=ttl_seconds)
-        return try_acquire, None
-    try:
-        try_acquire = lock_db.try_acquire_compression_lock
-    except Exception as exc:
-        return None, exc
-    if not callable(try_acquire):
-        return None, TypeError("compression lock API is present but not callable")
-    return try_acquire, None
 
 
 def _abort_lease(

@@ -81,7 +81,7 @@ def test_update_model_resets_rapid_refill_pause():
 
 def test_provider_overflow_preflight_bypasses_rapid_refill_pause():
     from types import SimpleNamespace
-    from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+    from agent.compaction.turn_preflight import PreflightGateVerdict, run_preflight_compression
 
     cc = _compressor()
     for _ in range(3):

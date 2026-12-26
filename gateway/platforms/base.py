@@ -3712,31 +3712,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def cancel_session_processing(self, session_key: str, *, release_guard: bool = True,
                                         discard_pending: bool = True) -> None:
-        """Cancel in-flight processing for one session. ``release_guard=False`` keeps the guard so
-        reset-like commands finish atomically; the await is bounded (5s) so a wedged finally can't
-        stall."""
-        self._requeue_counts.pop(session_key, None)
-        task = self._session_tasks.pop(session_key, None)
-        if task is not None and not task.done():
-            logger.debug("[%s] Cancelling active processing for session %s", self.name, session_key)
-            self._expected_cancelled_tasks.add(task)
-            task.cancel()
-            try:
-                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
-            except asyncio.CancelledError:
-                pass
-            except TimeoutError:
-                logger.warning("[%s] Cancelled task for %s did not exit within 5s; "
-                               "unblocking dispatch and letting the task unwind in the background",
-                               self.name, session_key)
-            except Exception:
-                logger.debug("[%s] Session cancellation raised while unwinding %s", self.name,
-                             session_key, exc_info=True)
-        if discard_pending:
-            self._pending_messages.pop(session_key, None)
-            self._discard_text_debounce(session_key)
-        if release_guard:
-            self._release_session_guard(session_key)
+        """Cancel in-flight processing for one session (``base_session_command.cancel_session_processing``)."""
+        from gateway.platforms.base_session_command import cancel_session_processing
+        await cancel_session_processing(self, session_key, release_guard=release_guard, discard_pending=discard_pending)
 
     async def _drain_pending_after_session_command(
         self, session_key: str, command_guard: asyncio.Event) -> None:

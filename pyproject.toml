@@ -191,6 +191,8 @@ dependencies = [
   # libs required for the codecs we use, so it's safe to ship in the base
   # install rather than gating it behind an extra + a mid-session lazy install
   # (which deadlocked the CLI under prompt_toolkit — see #40490).
+  # Pillow 13.0.0 is the latest release; GHSA-rr9w-vmjp-9cg9 has no patched
+  # version yet. Revisit when a fixed release ships.
   "Pillow==13.0.0; python_version >= '3.14'",
   # HEIF/HEIC/AVIF decode for the vision tools. iPhone photos and screenshots
   # are HEIC (frequently mislabeled .jpg by upload pipelines); Pillow has no

@@ -22,7 +22,10 @@ export function Markdown({
   const caret = streaming ? <StreamingCaret /> : null;
 
   return (
-    <div className="text-sm text-foreground leading-relaxed space-y-2">
+    <div
+      lang={hasJapaneseProse(blocks) ? "ja" : undefined}
+      className="text-sm text-foreground leading-relaxed space-y-2"
+    >
       {blocks.map((block, i) => (
         <Block
           key={i}
@@ -280,6 +283,25 @@ function parseInline(text: string): InlineNode[] {
   }
 
   return nodes;
+}
+
+// Han alone cannot distinguish Japanese from Chinese. Only prose kana is
+// evidence: examples in code or a URL must not relabel the surrounding text.
+function hasJapaneseProse(blocks: BlockNode[]): boolean {
+  return blocks.some((block) => {
+    if (block.type === "code" || block.type === "hr") return false;
+    const texts = block.type === "list" ? block.items : [block.content];
+    return texts.some((text) =>
+      parseInline(text).some((node) => {
+        if (node.type === "code" || node.type === "br") return false;
+        const prose = node.type === "link" ? node.text : node.content;
+        return (
+          !/^(https?:|mailto:)/i.test(prose) &&
+          /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose)
+        );
+      }),
+    );
+  });
 }
 
 function InlineContent({

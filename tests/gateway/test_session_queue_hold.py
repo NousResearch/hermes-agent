@@ -409,6 +409,56 @@ async def _restarted_drain(tmp_path, name):
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_landing_during_the_drains_read_does_not_strand_the_rows_behind_the_held_head(
+        tmp_path, monkeypatch):
+    """The drain reads the FIFO, then decides on the held head. A cancel that commits during that
+    off-loop read withdraws the head but leaves its request id in the hold's view: the drain's
+    snapshot still names it, so a plain re-check exits on a row that no longer exists, and the
+    follower queued behind (one the Stop did not hold: a non-person input does not resume the hold)
+    waits for an unrelated wake or a restart. The schedule the cancel commits must be re-read, not
+    lost at that exit; the cancelled head itself never runs."""
+    import threading
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = StoppableTurn(monkeypatch)
+    conn = _connection(authority)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        held = await _submit(authority, 'held')
+        stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                              execution_generation=authority._handle(REF).execution_generation)
+        assert 'error' not in stopped, stopped
+        await _settled(authority)
+        # A producer that is not the person (automation, a bot, the API): queued behind the held
+        # rows, it neither is held nor resumes the hold.
+        await _submit(authority, 'follower')
+        await _settled(authority)
+        assert turn.ran == ['running'], 'the held head should park the follower'
+
+        admissions, loop = authority.persistence.admissions, asyncio.get_running_loop()
+        read, entered, go, armed = admissions.list, asyncio.Event(), threading.Event(), [True]
+
+        def read_then_wait(*args, **kwargs):  # the drain's FIFO snapshot, held as the cancel commits
+            snapshot = read(*args, **kwargs)
+            if armed[0]:
+                armed[0] = False
+                loop.call_soon_threadsafe(entered.set)
+                go.wait(30)
+            return snapshot
+        monkeypatch.setattr(admissions, 'list', read_then_wait)
+        authority._schedule(REF)
+        await asyncio.wait_for(entered.wait(), 30)
+        reply = await _call(conn, 'prompt.cancel', admission_id=held.admission_id)
+        assert 'error' not in reply, reply
+        go.set()
+        await _settled(authority)
+    assert turn.ran == ['running', 'follower'], 'the cancel stranded the rows behind the withdrawn head'
+    assert ('held', 'terminal', 'cancelled') in _ledger(authority.persistence)
+    assert held.admission_id not in authority.cancel_obligations
+
+
+@pytest.mark.asyncio
 async def test_a_stop_holds_the_queue_across_restarts_an_edit_and_a_cancel(tmp_path, monkeypatch):
     """The hold is stored: no later owner runs a held row, an edit's replacement or the rows a cancel
     left, until the person resumes the queue."""

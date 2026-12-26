@@ -796,6 +796,13 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
             if record is None:
                 raise HTTPException(status_code=404, detail=_NOT_FOUND)
             session = record.as_session_row()
+        # Storage rows carry SQLite integers — `_row_cells` emits `int(self.archived)` and
+        # `int(self.pinned)` — and the list route normalises both before serialising. Without the
+        # same cast here the one session answers `archived: 0, pinned: 1` from the detail route and
+        # `archived: false, pinned: true` from the list route: typed clients and truthiness checks
+        # read the integer form differently from the boolean one.
+        session["archived"] = bool(session.get("archived"))
+        session["pinned"] = bool(session.get("pinned"))
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)

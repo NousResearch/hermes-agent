@@ -356,6 +356,7 @@ _WAITS_ON_USER = (
     # Shapes the stall guard sees first.
     "Once you approve, I will now inspect the repo.",
     "Next, I will fix the repo files after you confirm.",
+    "Next, I will need your approval before I inspect the repo.",
     "I will wait for your decision. Next, I will run the project tests.",
 )
 _STILL_ANNOUNCES = (

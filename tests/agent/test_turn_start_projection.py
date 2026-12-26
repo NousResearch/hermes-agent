@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from agent import turn_context as tc
 from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
-from agent.turn_context_compaction import run_turn_start_compaction
+from agent.compaction.turn_context_compaction import run_turn_start_compaction
 from agent.usage_anchor import capture_usage_anchor
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession

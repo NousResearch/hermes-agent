@@ -13,6 +13,14 @@ plugin lands in the host log instead of corrupting the wire.
 
 from __future__ import annotations
 
+# Spawned as a bare ``sys.executable -P -m``: in a PM install that interpreter carries no dependencies
+# until hermes_bootstrap selects the committed environment, so it must be the first import.
+try:
+    import hermes_bootstrap
+except ModuleNotFoundError as exc:
+    if exc.name != "hermes_bootstrap" and not "hermes_bootstrap".startswith(f"{exc.name}."):
+        raise
+
 import asyncio
 import contextvars
 import functools
@@ -958,7 +966,6 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     import json
     reader, writer = _take_protocol_streams()
     del reader
-    import hermes_bootstrap
     try:
         payload = {"profiles": [_extraction_entry(p) for p in capture_profiles(path, module_name)]}
     except Exception as exc:
@@ -977,7 +984,6 @@ def _leave_interrupt_to_hermes(_signum: int, _frame: Optional[types.FrameType]) 
 def main() -> int:
     signal.signal(signal.SIGINT, _leave_interrupt_to_hermes)
     reader, writer = _take_protocol_streams()
-    import hermes_bootstrap
     from agent.ssl_verify import install_truststore
     install_truststore()
     from hermes_logging import DisplayNameFormatter

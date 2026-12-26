@@ -366,7 +366,7 @@ gateway:
     restarting: "♻ Gateway yeniden başlatılıyor. 60 saniye içinde bildirim almazsanız konsoldan `hermes gateway restart` ile yeniden başlatın."
   resume:
     db_unavailable: "Oturum veritabanı kullanılamıyor."
-    parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."
+    parse_error: "⚠️ `/resume` bağımsız değişkenleri ayrıştırılamadı: {error}.\nBoşluk içeren başlıkları tırnak içine alın, örneğin: `/resume \"Project A Plan\"`."
     matrix_no_named_sessions: "Bu Matrix odası için adlandırılmış oturum bulunamadı. Güncel oda oturumunu adlandırmak için `/title My Session`, tüm Matrix oturumlarını listelemek için `/resume --all`, oda sınırlarını açıkça aşmak için ise `/resume --cross-room <oturum adı>` komutunu kullanın."
     matrix_blocked_no_origin: "⚠️ Matrix /resume engellendi: bu adlandırılmış oturumun kayıtlı bir oda kökeni yok, bu yüzden Hermes onu varsayılan olarak mevcut odada sürdürmez. Oda sınırlarını bilerek aşmak istiyorsanız `/resume --cross-room {name}` kullanın."
     matrix_blocked_other_room: "⚠️ Matrix /resume engellendi: bu oturum farklı bir Matrix odasına ({room}) ait. Onu bilerek burada sürdürmek istiyorsanız `/resume --cross-room {name}` kullanın."
@@ -3290,10 +3290,10 @@ cli:
       cancelled: "🟡 /update iptal edildi."
       launching: "☤ Güncelleme başlatılıyor..."
     voice:
-      unknown_subcommand: "Bilinmeyen voice alt komutu: {subcommand}"
+      unknown_subcommand: "Bilinmeyen ses alt komutu: {subcommand}"
       usage: "Kullanım: /voice [on|off|tts|status]"
     wake:
-      unknown_subcommand: "Bilinmeyen wake alt komutu: {subcommand}"
+      unknown_subcommand: "Bilinmeyen uyandırma alt komutu: {subcommand}"
       usage: "Kullanım: /wake [on|off|status]"
       enabled_in_config: "Uyandırma sözcüğü yapılandırmada etkinleştirildi (wake_word.enabled: true)."
       disabled_in_config: "Uyandırma sözcüğü yapılandırmada devre dışı bırakıldı (wake_word.enabled: false)."
@@ -3325,7 +3325,7 @@ cli:
     google_vertex_oauth: "Google OAuth (Vertex AI)"
     key_cmd_token: "key_cmd token (command)"
     minimax_oauth: "MiniMax OAuth"
-    token_provider: "Token provider"
+    token_provider: "Token sağlayıcı"
     api_key_not_set: "Ayarlanmamış!"
     value_not_set: "ayarlanmamış"
     section_model: "Model"

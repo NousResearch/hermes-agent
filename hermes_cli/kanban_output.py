@@ -20,6 +20,7 @@ _TASK_DICT_FIELDS = (
     "skills", "max_runtime_seconds", "max_retries", "model_override", "provider_override",
     "session_id", "workflow_template_id", "current_step_key", "completion_contract", "last_failure_error",
     "scheduled_until",
+    "completion_state", "completion_evidence", "requires_live_verification", "verification_owner_id",
 )
 _SHOW_RUN_FIELDS = (
     "id", "profile", "step_key", "status", "outcome", "summary", "error",

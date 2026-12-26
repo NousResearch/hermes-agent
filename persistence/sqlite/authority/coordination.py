@@ -38,7 +38,7 @@ from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from ..gateway._hosted_rooms_common import table_exists
-from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, recover_subagents
+from .subagents import KEEP_PROTECTED_ROUTES_SQL, SubagentLedgerVerbs, ensure_subagent_indexes, recover_subagents
 
 __all__ = ["SQLiteCoordinationRepository", "reserve_report_slot"]
 
@@ -549,7 +549,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
         (``KEEP_PROTECTED_ROUTES_SQL``)."""
         cutoff = time.time() - DELEGATION_RETENTION_SECONDS
         keep = KEEP_PROTECTED_ROUTES_SQL
-        settled = "state!='running' AND delivery_state!='pending'" + keep
+        # Two ranges, not ``!=``: they read the state from idx_async_delegations_delivery, not past each row's reports.
+        settled = "state!='running' AND (delivery_state<'pending' OR delivery_state>'pending')" + keep
         def _do(conn):
             conn.execute(
                 "DELETE FROM async_delegations WHERE delivery_state='delivered' AND updated_at < ?" + keep, (cutoff,))
@@ -561,6 +562,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                                   updated_at ASC LIMIT ?
                        )""", (settled_count - DELEGATION_MAX_RETAINED_TERMINAL,))
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             self._ledger_write(_do)
 
     # The finished state, event and result; a ``pending`` completion then waits for delivery, a ``delivered`` one
@@ -620,6 +622,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                 recovered += cursor.rowcount
             return recovered
         with translated():
+            self._ledger_setup(ensure_subagent_indexes)
             return self._ledger_write(_do)
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:

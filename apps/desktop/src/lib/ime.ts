@@ -68,19 +68,28 @@ export function installImeEscapeGuard(target: Window = window): () => void {
 }
 
 const CHARACTER_KEY =
-  /^(Key[A-Z]|Digit\d|Comma|Period|Slash|Backslash|Semicolon|Quote|Bracket(Left|Right)|Backquote|Minus|Equal)$/
+  /^(Key[A-Y]|Digit\d|Comma|Period|Slash|Backslash|Semicolon|Quote|Bracket(Left|Right)|Backquote|Minus|Equal)$/
+
+const NATIVE_EDITS: Record<string, 'copy' | 'cut' | 'paste' | 'selectAll'> = {
+  KeyA: 'selectAll',
+  KeyC: 'copy',
+  KeyV: 'paste',
+  KeyX: 'cut'
+}
 
 /**
  * macOS: run a ⌘ shortcut pressed while a syllable is still being composed.
  *
  * Korean and Vietnamese keyboards keep the last syllable "in composition" until
- * the next key, so the first ⌘K after typing arrives with `isComposing` set and
+ * the next key, so the first ⌘K or ⌘V after typing arrives with `isComposing` set and
  * every shortcut handler skips it; the user has to press it twice. macOS ends
  * the composition right after that keydown, so the chord is repeated once then.
  * Acting on the first keydown instead would move focus mid-composition, and the
  * unfinished syllable would be typed into whatever gained focus.
  *
  * Letters, digits and punctuation only: ⌘Enter and ⌘arrows may be the IME's own.
+ * Not ⌘Z: the composer's undo history has no entry for the committed syllable,
+ * so an undo here would drop the draft before it.
  * Not for Windows or Linux, where IMEs bind Ctrl chords themselves (#41079).
  */
 export function installImeShortcutReplay(target: Window = window): () => void {
@@ -94,7 +103,8 @@ export function installImeShortcutReplay(target: Window = window): () => void {
     const chord = held
     held = null
 
-    if (!chord) {
+    // The terminal handles ⌘V during a composition itself and cancels the event.
+    if (!chord || chord.defaultPrevented) {
       return
     }
 
@@ -103,9 +113,18 @@ export function installImeShortcutReplay(target: Window = window): () => void {
       const { altKey, code, ctrlKey, key, metaKey, shiftKey } = chord
       const focused = document.activeElement ?? document.body
 
-      focused.dispatchEvent(
+      const unclaimed = focused.dispatchEvent(
         new KeyboardEvent('keydown', { altKey, bubbles: true, cancelable: true, code, ctrlKey, key, metaKey, shiftKey })
       )
+
+      // A scripted keydown never triggers the browser's own editing, so run it.
+      if (unclaimed && !altKey && !ctrlKey && !shiftKey) {
+        const edit = NATIVE_EDITS[code]
+
+        if (edit) {
+          void window.hermesDesktop?.contextMenuEdit?.(edit)
+        }
+      }
     }, 0)
   }
 

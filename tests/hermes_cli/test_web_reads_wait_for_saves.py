@@ -106,6 +106,46 @@ def test_env_keys_of_one_tool_appear_together(client, pool, pause, monkeypatch):
     assert [env[key]["is_set"] for key in keys] == [True, True]
 
 
+@pytest.fixture
+def browserbase(monkeypatch):
+    """``browserbase(home)``: a config there that refers to both Browserbase keys, saved as "old"."""
+    def install(home):
+        home.mkdir(parents=True, exist_ok=True)
+        (home / ".env").write_text("BROWSERBASE_API_KEY=old\nBROWSERBASE_PROJECT_ID=old\n", encoding="utf-8")
+        refs = {"key": "${BROWSERBASE_API_KEY}", "project": "${BROWSERBASE_PROJECT_ID}", "vault": "${NOTES_VAULT_KEY}"}
+        (home / "config.yaml").write_text(
+            yaml.safe_dump({"mcp_servers": {"bb": {"command": "bb", "env": refs}}}), encoding="utf-8")
+
+    for name in ("BROWSERBASE_API_KEY", "BROWSERBASE_PROJECT_ID"):
+        monkeypatch.setenv(name, "old")
+    return install
+
+
+@pytest.mark.parametrize("profile", ["", "p1"])
+def test_config_values_read_from_env_change_together(client, pool, pause, monkeypatch, browserbase, profile):
+    from hermes_cli import config
+    browserbase(get_hermes_home() / "profiles" / profile if profile else get_hermes_home())
+    query = f"?profile={profile}" if profile else ""
+    pause(config, "save_env_value", before=2)
+    seen, saved = _read_during(client, pool, pause, monkeypatch, lambda: client.put(
+        f"/api/tools/toolsets/browser/env{query}",
+        json={"env": {"BROWSERBASE_API_KEY": "new", "BROWSERBASE_PROJECT_ID": "new"}}), f"/api/config{query}")
+    assert saved.status_code == 200, saved.text
+    env = seen["mcp_servers"]["bb"]["env"]
+    assert (env["key"], env["project"]) == ("new", "new")
+
+
+def test_a_config_read_keeps_what_the_secret_sources_supplied_without_a_second_pull(client, monkeypatch, browserbase):
+    from hermes_cli import env_loader
+    home, pulls = get_hermes_home() / "profiles" / "p1", []
+    browserbase(home)
+    monkeypatch.setattr(env_loader, "hydrate_profile_secret_sources", lambda home: pulls.append(home) or {})
+    monkeypatch.setattr(env_loader, "get_secret_source_record", lambda _home: ({"NOTES_VAULT_KEY": "kept"}, frozenset()))
+    response = client.get("/api/config?profile=p1")
+    assert response.json()["mcp_servers"]["bb"]["env"]["vault"] == "kept"
+    assert pulls == [home]  # the scope entry's
+
+
 def test_messaging_platform_keys_appear_together(client, pool, pause, monkeypatch):
     from hermes_cli import config
     from hermes_cli.web_routers import messaging

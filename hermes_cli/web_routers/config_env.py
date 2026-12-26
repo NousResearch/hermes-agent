@@ -17,6 +17,8 @@ from hermes_cli.web_routers._common import (
     redacted_credential_preview, scoped_to_thread,
 )
 from hermes_cli.web_routers.save_gate import SAVE_GATE
+from agent.secret_scope import refresh_installed_secret_scope
+from hermes_constants import get_hermes_home
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
@@ -88,6 +90,9 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     # holder stalled every page that loads the config. SAVE_GATE only waits out a save in progress.
     def _read():
         with SAVE_GATE.read():
+            # The scope read .env before the gate, maybe between two writes of a save. Read it again so
+            # ``${VAR}`` values match the config; what the secret sources supplied is kept, not pulled again.
+            refresh_installed_secret_scope(get_hermes_home())
             # Opt in to saved values so clients can distinguish user choices from defaults.
             config = load_config() if include_defaults else read_raw_config()
         return _normalize_config_for_web(config)

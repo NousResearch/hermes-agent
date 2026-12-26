@@ -1,9 +1,11 @@
 """Tool-argument type coercion: repair string-typed values the model emitted against a tool's JSON Schema.
 
 Models emit "42" for integers, "true" for booleans, JSON-encoded strings for
-arrays/objects (also nested inside containers), and bare scalars where an array
-is expected (wrapped in a one-element list). Coercion is schema-guided and
-conservative: originals are kept whenever a repair is not unambiguous.
+arrays/objects (also nested inside containers), bare scalars where an array
+is expected (wrapped in a one-element list), and ``null``, ``{}`` or ``""`` for
+optional fields they mean to leave unset (dropped so the tool default applies).
+Coercion is schema-guided and conservative: originals are kept whenever a repair
+is not unambiguous.
 """
 
 import json
@@ -38,6 +40,7 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # pragma: no cover — never break dispatch
         pass
 
+    required = parameters["required"] if isinstance(parameters.get("required"), list) else ()
     entry = registry.get_entry(tool_name)
     strict = entry is not None and entry.strict_args
 
@@ -47,6 +50,10 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
+        if not strict and key not in required and _is_unset_placeholder(value, prop_schema, expected):
+            del args[key]
+            logger.debug("coerce_tool_args: dropped %r placeholder for optional %s.%s", value, tool_name, key)
+            continue
         if strict and isinstance(expected, list) and "null" in expected:
             non_null = [kind for kind in expected if kind != "null"]
             if len(non_null) == 1:
@@ -100,6 +107,26 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
                 )
 
     return args
+
+
+def _is_unset_placeholder(value: Any, schema: dict, expected: str | list | None) -> bool:
+    """True when *value* is how a model that fills every optional slot spells "unset" (#72036), and
+    *schema* provably rejects it, so passing it on can only break the handler.
+
+    ``""`` where only numbers or booleans fit (*expected*, so unions count); ``null``, or ``{}`` for a
+    non-object, at a bare single-type property. Compositions, ``nullable`` and an enum naming ``null``
+    may accept ``null``, and an object field may mean ``{}``: those keep the value.
+    """
+    if isinstance(value, str):
+        types = {expected} if isinstance(expected, str) else set(expected or ())
+        return not value.strip() and bool(types & _SCALAR_TYPES) and not types & {"string", "object"}
+    if value is not None and value != {}:
+        return False
+    if not isinstance(expected, str) or expected == "null" or schema.get("nullable") is True:
+        return False
+    if any(key in schema for key in ("anyOf", "oneOf", "allOf", "const")) or None in (schema.get("enum") or ()):
+        return False
+    return value is None or expected != "object"
 
 
 def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
@@ -180,7 +207,12 @@ def _normalize_json_strings_for_schema(
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
         if not ((expects_array and trimmed.startswith("[")) or (expects_object and trimmed.startswith("{"))):
-            return value
+            # A nested scalar ("2" for an integer sub-field) follows the top-level rule.
+            expected = schema.get("type") or _union_branch_types(schema, root_schema)
+            types = {expected} if isinstance(expected, str) else set(expected or ())
+            if keep_strings or not types & _SCALAR_TYPES or "string" in types:
+                return value
+            return _coerce_value(value, expected, schema=schema)
         try:
             parsed = json.loads(trimmed)
         except (ValueError, TypeError):
@@ -303,6 +335,8 @@ def _coerce_boolean(value: str):
     """Parse "true"/"false" (case-insensitive); original string otherwise."""
     return {"true": True, "false": False}.get(value.strip().lower(), value)
 
+
+_SCALAR_TYPES = {"integer", "number", "boolean"}
 
 # JSON-Schema scalar/container type -> coercer; "null" and unions are handled in _coerce_value.
 _SCALAR_COERCERS = {

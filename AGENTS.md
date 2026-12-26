@@ -21,9 +21,9 @@ gateway per host serves every profile and client; never add a per-profile gatewa
   Slash commands that change system-prompt state defer to the next session, with an opt-in `--now`.
 - **The core is a narrow waist; capability lives at the edges.** Every model tool is sent on
   every API call, so the bar for a new *core* tool is high (footprint ladder below).
-- **Never lose the user's work or words.** Updates and restarts wait for running turns, subagents
-  and processes unless forced; output over a platform limit is split or sent as a file, not cut.
-- **Features work without setup.** Infer sensible defaults; a config key is an override, not a step.
+- **Never lose the user's work or words.** Unless forced, updates and restarts wait for turns,
+  subagents and watched processes; split oversized output or send a file, never cut it.
+- **Avoid needless setup.** Infer defaults; config overrides them. Credentials may be required.
 
 A change to the stock system prompt or `tools[]` fails `tests/ci/test_prompt_surface.py` until
 `scripts/ci/prompt_surface.py render` is committed with it, and that snapshot
@@ -44,7 +44,8 @@ orchestrator); salvage by cherry-pick so authorship survives.
 non-secret config (`.env` is secrets only, behaviour goes in `config.yaml`); a new core tool when
 terminal + file or a skill already does the job; `offset`/`limit` pagination on instructional tools;
 "fixes" that destroy the feature they secure; outbound telemetry without an opt-in gate; new repair
-passes or argument aliases for malformed model tool calls; sending the model no tools; user-facing
+passes or argument aliases for malformed model tool calls; dropping enabled tools; per-task subagent model routing in core (an
+installed plugin's job); user-facing
 `max_tokens` settings; plugins that edit core or patch it at runtime; third-party products in the
 core tree (publish a plugin repo and list it in `plugin-catalog/`).
 

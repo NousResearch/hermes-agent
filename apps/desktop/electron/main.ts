@@ -621,6 +621,7 @@ import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './re
 import { fetchRosterSourceData } from './roster-source-fetch'
 import { rosterSourceStatus } from './roster-source-status'
 import { registerSaveDialogIpc } from './save-text-file'
+import { dropOldScriptCache, privilegedSchemes } from './script-cache'
 import {
   classifyStoredSecret,
   readSecretStoragePolicy,
@@ -1814,17 +1815,7 @@ app.setAboutPanelOptions({
 // from this machine; remote paths are proxied through the configured gateway
 // with main-process authentication. This avoids whole-file data URLs and keeps
 // playback seekable and Range-aware. Must be registered before app readiness.
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: MEDIA_PROTOCOL,
-    privileges: {
-      secure: true,
-      standard: true,
-      stream: true,
-      supportFetchAPI: true
-    }
-  }
-])
+protocol.registerSchemesAsPrivileged(privilegedSchemes(MEDIA_PROTOCOL))
 
 function registerMediaProtocol(): void {
   const handler: ReturnType<typeof createMediaProtocolHandler> = createMediaProtocolHandler({
@@ -16743,6 +16734,13 @@ app.whenReady().then(async () => {
   applyQuickEntrySettings(readQuickEntrySettings())
   const bootRenderer = DEV_SERVER ? null : resolveRendererIndexWithMissing()
   const bootRendererUrl = DEV_SERVER || pathToFileURL(bootRenderer!.index).toString()
+
+  if (bootRenderer) {
+    void dropOldScriptCache(session.defaultSession, app.getPath('userData'), bootRenderer.index).catch(error =>
+      rememberLog(`[renderer] old compiled script not cleared: ${errorMessage(error)}`)
+    )
+  }
+
   installCommandScreenshot({ rendererUrl: bootRendererUrl })
   installHudModifierTap({
     rendererUrl: bootRendererUrl,

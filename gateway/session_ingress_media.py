@@ -189,7 +189,9 @@ def admit_attachments(attachments, *, admitted=None):
     ``None``): a lost-ACK retry whose disposable staging file is gone reconciles against it."""
     if attachments is None:
         return {}
-    if (not isinstance(attachments, list) or not attachments or len(attachments) > _ATTACHMENT_LIMIT
+    if isinstance(attachments, list) and len(attachments) > _ATTACHMENT_LIMIT:
+        raise AuthorityRefusal('invalid_params', field='attachments', detail=f'limit is {_ATTACHMENT_LIMIT} images per message')
+    if (not isinstance(attachments, list) or not attachments
             or any(not isinstance(item, dict) or set(item) != {'path', 'mime'}
                    or not isinstance(item['path'], str) or not _admissible_mime(item['mime'])
                    for item in attachments)):

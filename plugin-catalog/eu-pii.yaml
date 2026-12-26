@@ -1,12 +1,12 @@
 name: eu-pii
 version: "0.1.0"
-description: "Beta (v0.1): Local zero-egress EU PII and secret privacy gate (INT8 ONNX + deterministic checksums, fail-closed policy, privacy-safe JSONL receipts). Disclosure — writes receipts.jsonl, receipts.jsonl.1, receipt_hmac.key, manifest.verified.json and model files under <HERMES_HOME>/plugin-data/eu-pii/; downloads pinned model files from huggingface.co only on `hermes eu-pii fetch-model` or explicit Desktop click; on a route_local verdict POSTs the original conversation to the operator's local_base_url (loopback or RFC1918 only). Optional persist_vault adds encrypted vault.db and vault.key in that directory (the at-rest PII store; receipts stay zero-PII). `hermes eu-pii ui` serves a local UI on 127.0.0.1 only."
-requires_hermes: ">=0.22.0"
+description: "Beta (v0.1): Local zero-egress EU PII and secret privacy gate (INT8 ONNX + deterministic checksums, fail-closed policy, privacy-safe JSONL receipts). Disclosure — installs ~200 MB Python deps (onnxruntime, tokenizers, numpy, pyyaml, cryptography); downloads ~295 MB pinned model files from huggingface.co only on `hermes eu-pii fetch-model` or explicit Desktop click; hooks can block/mask/rewrite messages and tool arguments; writes receipts.jsonl, receipts.jsonl.1, receipt_hmac.key, manifest.verified.json and model files under <HERMES_HOME>/plugin-data/eu-pii/; settings changes write the active Hermes profile config.yaml via `hermes config set`; on a route_local verdict POSTs the original conversation to the operator's local_base_url (loopback or RFC1918 only). Optional persist_vault adds encrypted vault.db and vault.key in that directory (receipts stay zero-PII). `hermes eu-pii ui` serves a local UI on 127.0.0.1 only."
+requires_hermes: ">=0.22.6"
 repo: "https://github.com/vgenev/hermes-eu-pii"
 readme: true
-image: "https://raw.githubusercontent.com/vgenev/hermes-eu-pii/b74975f2c3b59316c3633b800a9f3d4a4cf24397/docs/cover.png"
-docs_url: "https://github.com/vgenev/hermes-eu-pii/blob/main/docs/EXAMPLES.md"
-sha: "b74975f2c3b59316c3633b800a9f3d4a4cf24397"
+image: "https://raw.githubusercontent.com/vgenev/hermes-eu-pii/c4b406ff2d50669ae88f1e24399c8e11314b1b0e/docs/cover.png"
+docs_url: "https://github.com/vgenev/hermes-eu-pii/blob/c4b406ff2d50669ae88f1e24399c8e11314b1b0e/docs/EXAMPLES.md"
+sha: "c4b406ff2d50669ae88f1e24399c8e11314b1b0e"
 maintainer: "vgenev"
 tier: community
 category: tools

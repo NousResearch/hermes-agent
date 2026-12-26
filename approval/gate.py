@@ -11,7 +11,7 @@ Leaves read facade-owned state (``_lock``, queues, denial breaker) back through 
 call time; sibling-defined names are imported from their defining module.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import importlib
 import logging
@@ -1266,8 +1266,8 @@ def _code_gate(tool: str) -> _GateSpec:
 
 _EXECUTE_CODE_GATE = _code_gate("execute_code")
 _BROWSER_EXEC_GATE = _code_gate("browser_exec")
-# Plugin-escalated tool calls / protected writes: no transport, no breaker,
-# no user_approved marker (parity with the historical gate).
+# computer_use, protected writes and approvals.tools asks: no transport, no breaker, no user_approved marker.
+# A plugin ``approve`` escalation is the same gate plus the selected approval transport (#133946).
 _ACTION_GATE = _GateSpec(
     noun="action", transport=False, user_approved=False, redact_cli=False, pending_keys=False,
     notify_failed="BLOCKED: Failed to send approval request to user. Do NOT retry.",
@@ -1282,6 +1282,8 @@ _ACTION_GATE = _GateSpec(
     ),
     smart_log="",
 )
+_PLUGIN_RULE_GATE = replace(_ACTION_GATE, transport=True, transport_denied=(
+    "BLOCKED: User denied this action through the selected approval transport." + _STOP_ACTION))
 
 
 def _smart_gate(spec: _GateSpec, command: str, description: str, pattern_key: str,
@@ -1601,22 +1603,21 @@ def _presence(approval_callback=None) -> tuple:
 
 def _run_approval_gate(
     *, pattern_key: str, description: str, display_target: str, approval_callback=None,
-    subject: str = "", noun: str = "flagged actions",
+    subject: str = "", noun: str = "flagged actions", gate: _GateSpec = _ACTION_GATE,
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
     pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
-    :func:`request_tool_approval` and the file-tool write gates.
+    :func:`request_tool_approval` and the file-tool write gates; ``gate`` is the human-decision flavor.
 
     Order: yolo bypass → session-cache short-circuit → interactive/gateway/unattended branch →
     prompt → persistence. Input-shape checks (hardline, allowlist, pattern detection) are the
     caller's job. ``fail_closed_when_no_human``: a non-interactive, non-gateway context with no
-    unattended context and no ask bridge BLOCKS instead of auto-approving, so a
-    plugin-flagged action never runs ungated. An active unattended context resolves
-    first: any deny blocks, and an approve (including ``single_query_mode: approve``)
-    skips that fail-closed branch.
+    unattended context and no ask bridge BLOCKS instead of auto-approving, so a plugin-flagged action
+    never runs ungated. An active unattended context resolves first: any deny blocks, and an approve
+    (including ``single_query_mode: approve``) skips that fail-closed branch.
     Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
     an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
@@ -1678,7 +1679,7 @@ def _run_approval_gate(
         return _approved()
 
     return _human_decision(
-        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
+        gate, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         effect=effect, once_only=once_only,
@@ -1754,13 +1755,12 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
                           effect=None) -> dict:
     """Escalate an arbitrary tool call to the human-approval gate.
 
-    Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``:
-    it asks the SAME human gate as Tier-2 dangerous shell patterns (session/permanent
-    allowlist, CLI prompt, gateway pending, once/session/always/deny, timeout fail-closed), so
-    the LLM cannot skip it. Cron honors ``approvals.cron_mode``; any OTHER non-interactive
-    context without an approval bridge fails CLOSED. ``rule_key`` controls the ``[a]lways``
-    allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT reasons
-    on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
+    Entry point for a plugin ``pre_tool_call`` hook returning ``{"action": "approve", ...}``: it asks the SAME human
+    gate as Tier-2 dangerous shell patterns (the selected approval transport, session/permanent allowlist, CLI
+    prompt, gateway pending, once/session/always/deny, timeout fail-closed), so the LLM cannot skip it. Cron honors
+    ``approvals.cron_mode``; any OTHER non-interactive context without an approval bridge fails CLOSED. ``rule_key``
+    controls the ``[a]lways`` allowlist grain; when empty it is ``tool_name`` + a hash of ``reason`` so DISTINCT
+    reasons on the same tool persist independently. Returns the ``check_dangerous_command`` result shape.
 
     ``effect`` (``tools/connectors/effects.py::Effect``) is what a connector call will do, read from
     its arguments: the card shows it, and its fingerprint joins the rule key, so a session or
@@ -1783,7 +1783,7 @@ def request_tool_approval(tool_name: str, reason: str, *, rule_key: str = "", ap
     return _run_approval_gate(
         # Namespaced so plugin-rule approvals share the allowlist machinery without ever colliding with a real
         # command pattern key; the display target is a synthetic label for the display/allowlist layer.
-        pattern_key=f"plugin_rule:{grant_key}", description=description,
+        pattern_key=f"plugin_rule:{grant_key}", description=description, gate=_PLUGIN_RULE_GATE,
         display_target=f"<{tool_name}> (plugin approval rule)", approval_callback=approval_callback, subject=subject,
         single_query_deny_message=plugin_deny(_SINGLE_QUERY_CTX.clause),
         cron_deny_message=plugin_deny(_CRON_CTX.clause),

@@ -375,6 +375,7 @@ export async function extractBridgeEvent({
   writeMediaFile,
   cacheDirs = {},
   lookupQuotedMedia,
+  isOwnMessageId,
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
@@ -383,6 +384,11 @@ export async function extractBridgeEvent({
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
   const quotedRemoteJid = normalizeWhatsAppId(contextInfo?.remoteJid || '') || null;
   const hasQuotedMessage = !!contextInfo?.quotedMessage;
+  // A quoted stanza ID this bridge sent proves the reply targets the bot,
+  // even when contextInfo.participant is missing or an alias botIds lacks.
+  const quotedIsOwnMessage = Boolean(
+    quotedMessageId && typeof isOwnMessageId === 'function' && isOwnMessageId(quotedMessageId),
+  );
   let quotedText = textFromQuotedMessage(contextInfo?.quotedMessage);
   let quotedMediaUrls = [];
   let quotedMediaType = '';
@@ -584,6 +590,7 @@ export async function extractBridgeEvent({
     quotedMediaUrls,
     quotedMediaType,
     hasQuotedMessage,
+    quotedIsOwnMessage,
     botIds,
     readReceiptKey: {
       remoteJid: msg.key.remoteJid || chatId,

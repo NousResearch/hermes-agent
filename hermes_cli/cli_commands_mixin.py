@@ -615,8 +615,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return print(f"  {_t('export.usage')}")
         name = parts[0] if parts else (get_active_profile_name() or "default")
         try:
-            result = export_profile(name, output or str(get_profile_export_path(name)))
+            left_out: list[str] = []
+            result = export_profile(name, output or str(get_profile_export_path(name)), left_out=left_out)
             _pr(f"  {_t('export.exported', name=name, path=result)}", f"  {_t('export.share_hint')}")
+            if left_out:
+                _pr(f"  {_t('export.left_out')}", *(f"    {link}" for link in left_out))
         except (ValueError, FileNotFoundError, OSError) as e:
             print(f"  {_t('shared.error', error=e)}")
 

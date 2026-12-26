@@ -1353,7 +1353,8 @@ class TestExportImport:
         ``shutil.copytree``'s default is ``symlinks=False``, which follows
         symlinks and crashes on broken ones. Use ``symlinks=True`` so stale
         symlinks inside *allowed* artifacts (e.g. ``skills/``) survive as
-        symlinks; the link and its target are both retained.
+        symlinks; the link and its target are both retained. (A link that points
+        outside the profile is left out: test_archive_safe_symlinks.py.)
         """
         # Same reason as above: never resolve the operator's real default home from a test.
         default_dir = profile_env / ".hermes"
@@ -1364,7 +1365,7 @@ class TestExportImport:
         # following and crashing.
         broken_dir = default_dir / "skills" / "with-broken-links"
         broken_dir.mkdir(parents=True)
-        (broken_dir / "broken_link").symlink_to("/nonexistent/path")
+        (broken_dir / "broken_link").symlink_to("nonexistent")
         # Valid symlink for comparison
         (broken_dir / "valid_target.txt").write_text("real data", encoding="utf-8")
         (broken_dir / "valid_link").symlink_to(

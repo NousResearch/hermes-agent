@@ -490,8 +490,13 @@ def _profile_export(args):
     name = args.profile_name
     try:
         output = args.output or str(get_profile_export_path(name))
-        result_path = export_profile(name, output)
+        left_out: list[str] = []
+        result_path = export_profile(name, output, left_out=left_out)
         print(f"✓ Exported '{name}' to {result_path}")
+        if left_out:
+            print("⚠ Left out these links, which point outside the agent's directory:")
+            for link in left_out:
+                print(f"    {link}")
     except (ValueError, FileNotFoundError, OSError) as e:
         _die(f"Error: {e}")
 

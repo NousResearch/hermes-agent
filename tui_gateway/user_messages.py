@@ -14,8 +14,8 @@ from typing import Any
 
 from persistence import StoreContention
 
-# Provider-layer failure codes → (title, hint). Codes are ``agent.error_classifier.FailoverReason``
-# values carried in ``error_surface.code``; anything unlisted falls back on the layer table.
+# Turn failure codes from ``error_surface.code`` map to (title, hint).
+# Anything unlisted falls back on the layer table.
 _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "auth": ("The model provider rejected the API key", "Fix the key with /model, then /retry."),
     "auth_permanent": ("The model provider rejected the API key", "Fix the key with /model, then /retry."),
@@ -30,6 +30,11 @@ _TURN_ERROR_CODE_COPY: dict[str, tuple[str, str]] = {
     "timeout": ("The model provider did not answer in time", "Try /retry; if it keeps happening, switch with /model."),
     "context_overflow": ("The conversation is too long for this model", "Run /compress, then /retry."),
     "payload_too_large": ("The request was too large for this model", "Run /compress, then /retry."),
+    "compression_auth_failure": (
+        "The compression provider rejected the request",
+        "Check the provider credentials, quota, or auxiliary.compression in config.yaml. "
+        "Then run /compress or start fresh with /new.",
+    ),
     "model_not_found": ("The model provider does not know this model", "Pick another model with /model."),
     "content_policy_blocked": ("The model provider refused this request (content policy)", "Rephrase and send again."),
     "provider_policy_blocked": ("The model provider refused this request (account policy)", "Switch with /model."),

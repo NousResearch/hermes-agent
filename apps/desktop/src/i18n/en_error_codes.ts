@@ -65,6 +65,10 @@ export const enErrorCodes: ThreadCopy['errorCodes'] = {
     body: provider =>
       `The request, including attachments, is over ${provider}'s size limit. Compress the conversation or remove attachments.`
   },
+  compression_auth_failure: {
+    title: "Couldn't compress this chat",
+    body: 'The compression model returned a credentials, quota, or access error. Choose another compression model or start a new chat.'
+  },
   model_not_found: {
     title: (_provider, model) => `${model || 'This model'} isn't available`,
     body: (provider, model) =>

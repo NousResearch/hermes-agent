@@ -31,6 +31,7 @@ from agent.model_metadata import (
     parse_available_output_tokens_from_error,
 )
 from agent.process_transport import is_local_server
+from agent.redact import redact_sensitive_text
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_interrupt_exit import (
     end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression,
@@ -75,6 +76,32 @@ def _payload_too_large_verdict(user_dominates: bool) -> dict[str, Any]:
         "compression_exhausted": not user_dominates,
         "reason": (FailoverReason.payload_too_large if user_dominates else FailoverReason.context_overflow).value,
     }
+
+
+def _summary_auth_failure_detail(agent: Any) -> Optional[str]:
+    """Only show a provider error confirmed by the current compression attempt."""
+    try:
+        compressor = agent.context_compressor
+        if compressor._last_compress_aborted is not True or compressor._last_summary_auth_failure is not True:
+            return None
+        attempt_id = agent._compression_attempt_id
+        telemetry = compressor._last_compression_telemetry
+    except AttributeError:
+        # Plugin context engines need not report summary attempts.
+        return None
+    if (
+        not isinstance(attempt_id, str) or not attempt_id
+        or not isinstance(telemetry, dict)
+        or telemetry.get("attempt_id") != attempt_id
+        or telemetry.get("failure_class") != "summary_auth_failure"
+    ):
+        return None
+    try:
+        error = compressor._last_summary_error
+    except AttributeError:
+        error = None
+    raw = str(error or "").strip()
+    return redact_sensitive_text(raw, force=True).strip() if raw else "compression provider credentials or quota unavailable"
 
 
 def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
@@ -447,6 +474,19 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         return st.done("continue")
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
+    if (auth_detail := _summary_auth_failure_detail(agent)) is not None:
+        return st.fail_turn(
+            site_copy("payload_too_large_compression_auth_failure", model=agent.model, detail=auth_detail),
+            notices=(
+                f"❌ Payload too large and compression aborted on a provider access/quota error: {auth_detail}",
+                "   💡 Check credentials, quota, or auxiliary.compression in config.yaml, then run /compress (or /new).",
+            ),
+            log=("%s413 payload too large and compression aborted on access/quota error: %s", agent.log_prefix, auth_detail),
+            compression_exhausted=False,
+            reason=(FailoverReason.payload_too_large if user_dominates else FailoverReason.context_overflow).value,
+            compression_auth_error=auth_detail,
+        )
+
     return st.fail_turn(
         site_copy("payload_too_large", model=agent.model),
         notices=("❌ Payload too large and cannot compress further.", _RETRY_HINT),
@@ -624,6 +664,22 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         # count alone doesn't prove system/tool-inclusive pressure fell.
         st.provider_overflow_recovery_pending = True
         return st.done("break")
+
+    if (auth_detail := _summary_auth_failure_detail(agent)) is not None:
+        return st.fail_turn(
+            site_copy("compression_auth_failure", model=agent.model, detail=auth_detail),
+            notices=(
+                f"❌ Context too long ({new_tokens:,} tokens) and compression aborted on a provider access/quota error: {auth_detail}",
+                "   💡 Check credentials, quota, or auxiliary.compression in config.yaml, then run /compress (or /new).",
+            ),
+            log=(
+                "%sContext length exceeded (%s tokens) and compression aborted on access/quota error: %s",
+                agent.log_prefix, f"{new_tokens:,}", auth_detail,
+            ),
+            compression_exhausted=False,
+            reason=FailoverReason.context_overflow.value,
+            compression_auth_error=auth_detail,
+        )
 
     # Can't compress further and already at minimum tier.
     return st.fail_turn(

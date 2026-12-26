@@ -10,7 +10,18 @@ from __future__ import annotations
 
 import pytest
 
-from tui_gateway.user_messages import agent_init_failed_message
+from tui_gateway.user_messages import agent_init_failed_message, turn_error_text
+
+
+def test_compression_auth_failure_points_to_compression_provider_settings():
+    surface = {"layer": "gateway", "code": "compression_auth_failure", "retryable": False}
+    message = turn_error_text("403 quota exceeded", surface)
+    title, detail, hint = message.splitlines()
+    assert "compression provider" in title.lower()
+    assert "403 quota exceeded" in detail
+    assert "credentials" in hint and "quota" in hint
+    assert "auxiliary.compression" in hint and "config.yaml" in hint
+    assert "/new" in hint and "/retry" not in hint
 
 
 @pytest.mark.parametrize("exc_text", [

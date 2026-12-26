@@ -32,6 +32,7 @@ from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
+from tools.mcp.wire_repair import install as install_lenient_json
 from tools.mcp.call_failures import _unwrap_exception_group
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
@@ -1518,6 +1519,8 @@ def _ensure_mcp_sdk() -> bool:
         LATEST_PROTOCOL_VERSION = getattr(types_mod, "LATEST_PROTOCOL_VERSION", LATEST_PROTOCOL_VERSION)
         LATEST_HANDSHAKE_VERSION = getattr(session_mod, "LATEST_HANDSHAKE_VERSION", LATEST_PROTOCOL_VERSION)
         _JSONRPC_METHOD_NOT_FOUND = getattr(types_mod, "METHOD_NOT_FOUND", _JSONRPC_METHOD_NOT_FOUND)
+        # A lone surrogate in one server reply must not drop it and stall its request to the timeout.
+        install_lenient_json()
         for sym in _MCP_TYPE_EXPORTS:
             if hasattr(types_mod, sym):
                 globals()[sym] = getattr(types_mod, sym)

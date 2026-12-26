@@ -3,7 +3,8 @@
 
 Type inference per cell (disable with --no-infer):
   int, float, bool ("true"/"false", case-insensitive), ISO date
-  (YYYY-MM-DD) and ISO datetime; everything else stays a string.
+  (YYYY-MM-DD) and ISO datetime; everything else stays a string, as do zero-padded
+  codes (02134) and ids of 16+ digits.
 
 Styling applied by default (disable with --plain):
   bold header row with a light fill, frozen top row, autofilter over the
@@ -19,6 +20,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import re
 import sys
 from datetime import date, datetime
 
@@ -29,6 +31,9 @@ from openpyxl.utils import get_column_letter
 MAX_COL_WIDTH = 60
 COL_PADDING = 2
 DEFAULT_COL_WIDTH = 8
+# Zero-padded codes (ZIP 02134) and ids past Excel's 15 significant digits are text:
+# stored as a number they would lose characters.
+CODE_RE = re.compile(r"[+-]?(?:0\d+|\d{16,})")
 
 
 def infer(text):
@@ -37,6 +42,8 @@ def infer(text):
     low = text.lower()
     if low in ("true", "false"):
         return low == "true"
+    if CODE_RE.fullmatch(text.strip()):
+        return text
     for caster in (int, float):
         try:
             return caster(text)

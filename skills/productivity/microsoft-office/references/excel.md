@@ -115,7 +115,8 @@ Author the JSON spec with `write_file`, inspect script JSON output with
    prints a JSON report including a `not_shifted` list. Rules and
    limits: `references/restructuring.md`.
 6. **CSV interop**: `csv_to_xlsx.py` infers int/float/bool/ISO-date
-   per cell and styles the header row; `xlsx_to_csv.py` writes ISO
+   per cell (zero-padded codes like `02134` and ids of 16+ digits stay
+   text) and styles the header row; `xlsx_to_csv.py` writes ISO
    dates and blank strings for empty cells. Both default to UTF-8 and
    accept `--encoding` (e.g. `utf-8-sig` for Excel-friendly BOM,
    `cp1252` for legacy Windows exports).

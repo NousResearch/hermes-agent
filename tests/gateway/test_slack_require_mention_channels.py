@@ -157,3 +157,26 @@ async def test_forced_channel_wake_checks_still_apply(adapter):
     adapter.handle_message.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_free_response_channel_message_is_tracked_for_reactions(adapter):
+    """An unmentioned message in an explicit free-response channel is admitted as a
+    work request, so it gets the same eyes lifecycle as a mention."""
+    adapter.config.extra["require_mention"] = True
+    adapter.config.extra["free_response_channels"] = CHANNEL_ID
+
+    await adapter._handle_slack_message(_event("status please", ts="102.000"))
+
+    assert "102.000" in adapter._reacting_message_ids
+    adapter.handle_message.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_unmentioned_non_free_channel_message_is_not_tracked_for_reactions(adapter):
+    """The free-response widening does not make ordinary unmentioned channel traffic
+    reaction-noisy; it is still dropped by the mention gate before tracking."""
+    adapter.config.extra["require_mention"] = True
+
+    await adapter._handle_slack_message(_event("status please", ts="103.000"))
+
+    assert "103.000" not in adapter._reacting_message_ids
+    adapter.handle_message.assert_not_called()

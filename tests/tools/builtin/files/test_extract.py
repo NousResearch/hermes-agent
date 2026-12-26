@@ -4,6 +4,8 @@ import json
 import os
 import shlex
 import sqlite3
+import struct
+import tracemalloc
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -136,6 +138,86 @@ def test_long_and_wide_xlsx_sheets_are_read_whole_or_say_what_is_missing(tmp_pat
     lines = text.splitlines()
     assert "first 256 of this sheet's 16,384 columns" in lines[1] and "16,128 are missing" in lines[1]
     assert lines[2:] == ["1"] * 10
+
+
+def test_office_part_over_the_unpacked_limit_is_refused_by_name(tmp_path, monkeypatch):
+    pytest.importorskip("defusedxml")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    monkeypatch.setattr(read_extract, "MAX_PART_BYTES", 64 * 1024)
+    filler = "x" * (80 * 1024)
+    para = "<w:p><w:r><w:t>{}</w:t></w:r></w:p>"
+
+    doc = tmp_path / "big.docx"
+    _write_docx(doc, f'<w:document xmlns:w="{_NS_W}"><w:body>{para.format(filler)}</w:body></w:document>')
+    result = json.loads(read_file_tool(str(doc), task_id="tbigdocx"))
+    assert "content" not in result
+    assert "word/document.xml" in result["error"] and "limit is 65,536" in result["error"]
+
+    # A part just under the limit still reads.
+    _write_docx(doc, f'<w:document xmlns:w="{_NS_W}"><w:body>{para.format("x" * 60_000)}</w:body></w:document>')
+    assert "x" * 60_000 in extract_document_text(str(doc))
+
+    # Both workbook part kinds: a sheet, and the shared-strings table (an optional part, but not a skippable one).
+    row = '<row><c t="inlineStr"><is><t>{}</t></is></c></row>'
+    with pytest.raises(ExtractionError, match=r"xl/worksheets/sheet1\.xml unpacks to .* \(limit is 65,536 per part\)"):
+        extract_document_text(_one_sheet_xlsx(tmp_path / "bigsheet.xlsx", [row.format(filler)]))
+    wb = _one_sheet_xlsx(tmp_path / "bigshared.xlsx", [row.format("kept")])
+    with zipfile.ZipFile(wb, "a") as z:
+        z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{_NS_S}"><si><t>{filler}</t></si></sst>')
+    with pytest.raises(ExtractionError, match=r"xl/sharedStrings\.xml unpacks to"):
+        extract_document_text(wb)
+
+
+def test_office_part_is_never_unpacked_past_its_declared_size(tmp_path):
+    pytest.importorskip("defusedxml")
+    # The directory entry says 100 bytes; the stream holds 16 MiB. The package is refused (its checksum
+    # cannot match) without the stream being unpacked in full first.
+    doc = tmp_path / "understated.docx"
+    with zipfile.ZipFile(doc, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="{_NS_W}">' + " " * (16 * 1024 * 1024) + "</w:document>")
+    raw = bytearray(doc.read_bytes())
+    struct.pack_into("<I", raw, raw.rindex(b"PK\x01\x02") + 24, 100)  # central directory: uncompressed size
+    doc.write_bytes(raw)
+    tracemalloc.start()
+    try:
+        with pytest.raises(ExtractionError, match="Not a valid DOCX"):
+            extract_document_text(str(doc))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 * 1024 * 1024
+
+
+def test_office_part_declaring_no_content_over_a_real_stream_is_refused(tmp_path):
+    pytest.importorskip("defusedxml")
+    # Declared size 0 over a non-empty stream is a broken package, not an empty part: reading it as empty
+    # would drop every shared string and still report a successful read.
+    wb = _one_sheet_xlsx(tmp_path / "zero.xlsx", ['<row><c t="s"><v>0</v></c><c><v>42</v></c></row>'])
+    with zipfile.ZipFile(wb, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{_NS_S}"><si><t>word</t></si></sst>')
+    assert extract_document_text(wb).splitlines()[1] == "word\t42"
+    raw = bytearray(Path(wb).read_bytes())
+    struct.pack_into("<I", raw, raw.rindex(b"PK\x01\x02") + 24, 0)  # last directory entry: the shared strings
+    Path(wb).write_bytes(raw)
+    with pytest.raises(ExtractionError, match="Not a valid XLSX"):
+        extract_document_text(wb)
+
+    # A part that really is empty stays what it was: malformed XML.
+    _write_docx(tmp_path / "empty.docx", "")
+    with pytest.raises(ExtractionError, match=r"Malformed XML in word/document\.xml"):
+        extract_document_text(str(tmp_path / "empty.docx"))
+
+
+def test_office_part_packed_with_another_method_is_refused(tmp_path):
+    pytest.importorskip("defusedxml")
+    # Stored and deflate are the two methods an Office package uses; others are not unpacked at all.
+    odd = tmp_path / "bzip2.docx"
+    with zipfile.ZipFile(odd, "w", zipfile.ZIP_BZIP2) as z:
+        z.writestr("word/document.xml", f'<w:document xmlns:w="{_NS_W}"><w:body><w:p><w:r><w:t>hi</w:t></w:r></w:p></w:body></w:document>')
+    with pytest.raises(ExtractionError, match=r"word/document\.xml is packed with a method other than stored or deflate"):
+        extract_document_text(str(odd))
 
 
 def test_notebook_extraction_outputs_truncation_and_recovery_path(tmp_path, monkeypatch):

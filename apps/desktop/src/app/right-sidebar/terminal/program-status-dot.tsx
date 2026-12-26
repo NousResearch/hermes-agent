@@ -101,7 +101,7 @@ export function TerminalProgramStatusDot({
       aria-label={programStatusLabel(summary, t)}
       className={cn('pointer-events-none shrink-0', DOT[summary.state], className)}
       data-program-status={summary.state}
-      role="status"
+      role="img"
     />
   )
 }

@@ -30,7 +30,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
-from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.attempt import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -270,7 +270,7 @@ class HandoffAndInflightMixin:
     @classmethod
     def _derive_auto_focus_topic(cls, messages: list[dict[str, Any]]) -> Optional[str]:
         """Infer a compact focus hint from the most recent real user turns."""
-        from agent.compaction.context_compressor_budget import _redact_compaction_text
+        from agent.compaction.attempt import _redact_compaction_text
 
         candidates: list[str] = []
         for msg in reversed(messages):
@@ -300,7 +300,7 @@ class HandoffAndInflightMixin:
         The summarizer must not invent the active-task anchor from a prompt example or a stale prior
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
-        from agent.compaction.context_compressor_budget import _authored_request_text, _redact_compaction_text
+        from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
         from agent.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
@@ -382,7 +382,7 @@ class HandoffAndInflightMixin:
     @staticmethod
     def _get_tool_call_id(tc) -> str:
         """Canonical call ID for logging only; matching must use _tool_call_id_variants."""
-        from agent.compaction.context_compressor_budget import _tc_get
+        from agent.compaction.attempt import _tc_get
 
         return (_tc_get(tc, "call_id") or _tc_get(tc, "id") or "").strip()
 
@@ -602,7 +602,7 @@ class HandoffAndInflightMixin:
             # carrier itself, after the marker. Already actionable.
             return compressed
 
-        from agent.compaction.context_compressor_budget import (
+        from agent.compaction.attempt import (
             _append_text_to_content, _request_text_as_typed, _restated_request_text,
         )
 
@@ -744,8 +744,8 @@ class HandoffAndInflightMixin:
             return False
 
     def _native_anthropic_budget(self):
-        """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
-        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
+        """Tail prices on a preserved-thinking native Anthropic route, else None (``agent.compaction.attempt``)."""
+        from agent.compaction.attempt import native_anthropic_tail_prices
         return native_anthropic_tail_prices(self)
 
     def _find_tail_cut_by_tokens(
@@ -757,7 +757,7 @@ class HandoffAndInflightMixin:
         multi-user) anchors and their atomic tool groups may exceed it; tool groups are never split.
         ``allow_split_turn`` is disabled by rolling micro-compaction, which consumes complete
         exchanges only; batch/manual compaction enables it so an oversized active turn can progress."""
-        from agent.compaction.context_compressor_budget import _estimate_msg_budget_tokens, _is_text_only_content
+        from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
 
         use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
         if token_budget is None:

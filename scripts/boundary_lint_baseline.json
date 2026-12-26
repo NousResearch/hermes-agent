@@ -657,7 +657,6 @@
   "reflection": {
     "agent/compaction/compression_facade.py getattr": 7,
     "agent/compaction/conversation_compression_anchors.py getattr": 3,
-    "agent/compaction/conversation_compression_attempt.py getattr": 8,
     "agent/compaction/conversation_compression_codex.py getattr": 13,
     "agent/compaction/conversation_compression_codex.py hasattr": 1,
     "agent/compaction/conversation_compression_context_engine.py getattr": 5,

@@ -148,9 +148,12 @@ MOVES: dict[str, str] = {
     "agent.compaction.context_compressor_handoff_drive": "agent.compaction.assembly",
     # Same collapse; a process on main since the compaction package move imports it lazily (agent/turn_context.py).
     "agent.compaction.replay_cleanup": "agent.compaction.assembly",
+    # Collapsed into agent.compaction.attempt; a canary process that outlived an update imports them lazily.
+    "agent.compaction.context_compressor_durable": "agent.compaction.attempt",
+    "agent.compaction.context_compressor_refill": "agent.compaction.attempt",
     "agent.context_compressor_summary": "agent.compaction.summary",
-    "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
-    "agent.context_compressor_window": "agent.compaction.context_compressor_window",
+    "agent.context_compressor_tail": "agent.compaction.attempt",
+    "agent.context_compressor_window": "agent.compaction.attempt",
     "agent.context_compressor_prune": "agent.compaction.stubs",
     "agent.prepared_compaction": "agent.compaction.prepared_compaction",
     "agent.turn_context_compaction": "agent.compaction.turn_context_compaction",

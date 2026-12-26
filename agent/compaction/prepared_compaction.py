@@ -753,7 +753,7 @@ class PreparedCompaction:
                 token = self._pending = _PendingPass(window)
             # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
             # archives what it replaces once its summary is adopted (summarize first, archive after).
-            from agent.compaction.context_compressor_window import summary_view
+            from agent.compaction.attempt import summary_view
 
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the first copy

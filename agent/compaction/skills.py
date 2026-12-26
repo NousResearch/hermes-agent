@@ -13,14 +13,13 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
-from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
+from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
 from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
     OLD_QUOTE_LABEL,
     _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_tail import is_demoted_stub
 from agent.compaction.stubs import (
     ELISION_MARKER_MAX_LEN,
     _extract_pruned_skill_names,

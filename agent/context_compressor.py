@@ -36,7 +36,18 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
-from agent.compaction.context_compressor_durable import DurableStateMixin
+from agent.compaction.attempt import (
+    DurableStateMixin, _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
+    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS, _append_text_to_content,
+    _authored_request_text, _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
+    _content_length_for_budget, _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
+    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
+    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars, _redact_compaction_text,
+    _request_text_as_typed, _restated_request_text, _serialized_length_for_budget, _tc_get, _tool_calls_by_id,
+    resolve_model_threshold, RAPID_REFILL_REASON, RefillWatch, CompactionWindowMixin, summary_tail_offset,
+    summary_view, demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
+    elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
+)
 from agent.compaction.media import (
     _MAX_KEEP_TOOL_IMAGES,
     _content_has_images,
@@ -54,17 +65,6 @@ from agent.compaction.media import (
     _tool_result_parts,
     evict_stale_outbound_tool_images,
 )
-from agent.compaction.context_compressor_budget import (
-    _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
-    _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
-    _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions,
-    _collect_paths_from_jsonish, _compact_fallback_turn, _content_length_for_budget,
-    _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
-    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
-    _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
-    _redact_compaction_text, _request_text_as_typed, _restated_request_text,
-    _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
-)
 from agent.compaction.assembly import (
     OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
     HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
@@ -79,8 +79,6 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
     _skill_view_call_sites, _synthetic_user_row, format_user_quotes, skill_view_names_by_call_id,
 )
-from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
-from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.compaction.summary import (
     _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
     _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,
@@ -102,10 +100,6 @@ from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,
 )
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
-from agent.compaction.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
-    elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
-)
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,

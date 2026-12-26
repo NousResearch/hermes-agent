@@ -10,7 +10,7 @@ One owner for everything between "these turns must be folded" and "here is the s
    ``SummaryGenerationMixin`` (prompt assembly, the aux call, static fallback, failure handling).
 
 Row-ordering marks (``is_before_summary`` and friends) live in ``assembly`` and
-``_last_index_with_role`` in ``context_compressor_budget``: both modules sit below this one, so
+``_last_index_with_role`` in ``agent.compaction.attempt``: both modules sit below this one, so
 importing them here keeps the dependency graph acyclic.
 """
 
@@ -33,16 +33,10 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
-from agent.compaction.context_compressor_budget import (
-    _bullets,
-    _collect_path_mentions,
-    _collect_paths_from_jsonish,
-    _compact_fallback_turn,
-    _extract_tool_call_name_and_args,
-    _last_index_with_role,
-    _memory_provider_section,
-    _redact_compaction_text,
-    _tc_get,
+from agent.compaction.attempt import (
+    _bullets, _collect_path_mentions, _collect_paths_from_jsonish, _compact_fallback_turn,
+    _extract_tool_call_name_and_args, _last_index_with_role, _memory_provider_section, _redact_compaction_text,
+    _tc_get, demote_stale_tail_tools, elide_keeping_skill_safety_rule,
 )
 from agent.compaction.assembly import (
     AFTER_SUMMARY_LABEL,
@@ -63,7 +57,6 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
 )
-from agent.compaction.context_compressor_tail import demote_stale_tail_tools, elide_keeping_skill_safety_rule
 from agent.compaction.stubs import (
     _MAX_PRUNED_SKILL_MARKERS,
     _PRUNE_MIN_CHARS,

@@ -787,9 +787,9 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if reset_id := session.pop("reasoning_reset", None):
         session.pop("create_reasoning_override", None)
         session["reasoning_inherit"] = True
-        agent.reasoning_config = _load_reasoning_config(agent.model)
-        _persist_live_session_runtime(session)
-        _emit_session_info(sid, session)
+        agent.reasoning_config = _load_reasoning_config(agent.model)  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        _persist_live_session_runtime(session)  # ty: ignore[unresolved-reference]  # bound by method_ctx
+        _emit_session_info(sid, session)  # ty: ignore[unresolved-reference]  # bound by method_ctx
         session["reasoning_reset_applied"] = reset_id
     _sync_agent_daybreak(agent)
     # Snapshot after the model sync: a deferred switch's history mutation belongs to this turn.

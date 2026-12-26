@@ -422,7 +422,6 @@ def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_gl
     if one_turn or not isinstance(session, dict):
         return
     session["reasoning_inherit"] = False
-    session.pop("reasoning_reset", None)
     if persist_global:
         _write_config_key("agent.reasoning_effort", effort)
         session.pop("create_reasoning_override", None)  # global wins; see _set_reasoning

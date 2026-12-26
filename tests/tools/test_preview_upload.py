@@ -18,6 +18,24 @@ def staged(tmp_path, monkeypatch):
     return path, grant
 
 
+def test_inline_executor_forwards_upload_alias(staged):
+    from types import SimpleNamespace
+
+    from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+
+    calls = []
+    agent = SimpleNamespace(
+        drive_preview_callback=lambda p: calls.append(p) or '{"success":true}'
+    )
+    result = INLINE_TOOL_EXECUTORS["drive_preview"](
+        agent,
+        {"action": "upload", "upload": "sample"},
+        InlineToolContext(effective_task_id="test"),
+    )
+    assert json.loads(result) == {"success": True}
+    assert calls[0]["upload"]["name"] == "sample.pdf"
+
+
 def send(**kwargs):
     calls = []
     result = drive_preview_tool(

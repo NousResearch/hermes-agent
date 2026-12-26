@@ -1053,15 +1053,22 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     else:
         enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
 
-    _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
+    # An explicitly saved empty list means zero toolsets (#171901): no plugin
+    # toolset merge, no MCP merge, and no platform-native recovery either. A
+    # future non-configurable native toolset on this platform must not widen a
+    # surface that was closed on purpose. Keep one flag so every
+    # "empty means empty" check agrees.
+    explicit_empty = explicitly_configured and not toolset_names
+    if not explicit_empty:
+        _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
+    if plugin_ts_keys and not explicit_empty:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
     # An explicitly saved empty list means zero toolsets with no MCP merge
     # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
+    if not explicit_empty:
         enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
@@ -1080,7 +1087,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # The active engine's tools come with the engine, not a switch: a saved list without ``context_engine``
     # and an ``agent.disabled_toolsets`` entry for it (both written by the old toggles) cannot turn them
     # off, so this runs after the suppression list. An explicit EMPTY list still means no tools at all.
-    if _context_engine_active(config) and not (explicitly_configured and not toolset_names):
+    if _context_engine_active(config) and not explicit_empty:
         enabled_toolsets.add("context_engine")
 
     if explicitly_configured and toolset_names:
@@ -1114,7 +1121,8 @@ def _prune_toolsets_stripped_by_disabled(enabled_toolsets: set[str], disabled_na
 
 def _recover_platform_native_toolsets(enabled_toolsets: set[str], platform: str, *, skip: set[str]) -> None:
     """Add non-configurable platform toolsets (discord, a plugin platform's own) in place: in the default composite but not in
-    CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches."""
+    CONFIGURABLE_TOOLSETS, so never in a checklist or saved list. Runs for BOTH ``_get_platform_tools`` branches,
+    except an explicitly saved empty list, whose caller skips this entirely (``explicit_empty``)."""
 
     platform_tool_universe = set(resolve_toolset(_platform_default_toolset(platform)))
     configurable_tool_universe = {t for ts_key, _, _ in CONFIGURABLE_TOOLSETS for t in resolve_toolset(ts_key)}

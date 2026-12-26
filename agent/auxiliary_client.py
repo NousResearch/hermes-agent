@@ -3220,15 +3220,14 @@ def _is_structured_output_rejection(exc: Exception) -> bool:
 
 
 def _is_reasoning_field_rejection(exc: Exception) -> bool:
-    """Provider 400 rejecting a reasoning wire control by name (``reasoning_effort``, ``reasoning``,
-    ``thinking``/``think``). Chat-only models behind OpenAI-compatible relays reject the top-level
-    ``reasoning_effort: none`` a disabled ``reasoning_config`` projects on the custom profile
-    ("Unrecognized request argument supplied: reasoning_effort", #112781); the route default is
-    the right answer for such a model, so the reaction is one retry without any reasoning field."""
+    """Provider 400/422 rejecting a reasoning wire control by name: chat-only models behind OpenAI-compatible
+    relays reject the ``reasoning_effort: none`` a disabled ``reasoning_config`` projects (#112781); NVIDIA
+    names no field. The route default is right for such a model, so the reaction is one retry without it."""
     status = getattr(exc, "status_code", None)
     if status is not None and status not in {400, 422}:
         return False
-    return is_reasoning_field_rejection(str(exc))
+    return is_reasoning_field_rejection(str(exc)) or (
+        status == 422 and aux_errors.is_nvidia_reasoning_rejection(str(exc)))
 
 
 def _is_reasoning_required_rejection(exc: Exception) -> bool:

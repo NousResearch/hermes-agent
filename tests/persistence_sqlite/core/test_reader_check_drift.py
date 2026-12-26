@@ -57,3 +57,47 @@ def test_an_up_to_date_store_opens_with_check_drift():
     path = _store("alpha")
     with open_persistence_reader(path, check_drift=True) as reader:
         assert reader.sessions.first_session_started_at() is not None
+
+
+def _ready(path):
+    with open_persistence_reader(path, check_drift=True) as reader:
+        reader.ready()
+
+
+def test_an_unchanged_store_is_checked_once(monkeypatch):
+    from persistence.sqlite import _holder
+
+    path, checks, real = _store("alpha"), [], _holder.declared_schema_drift
+    monkeypatch.setattr(_holder, "declared_schema_drift", lambda *a: checks.append(a) or real(*a))
+    for _ in range(3):
+        _ready(path)
+    assert len(checks) == 1
+
+
+def test_a_store_that_starts_lagging_after_a_clean_check_is_refused_until_caught_up():
+    path = _store("alpha")
+    _ready(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_sessions_effective_activity")
+        omit_session_list_revision(conn)
+        conn.execute("ALTER TABLE sessions DROP COLUMN last_read_at")
+        conn.commit()
+    for _ in range(2):
+        with pytest.raises(DeclarativeDrift):
+            _ready(path)
+    open_store_admin(path, read_only=False).reconcile_drift_for_browse()
+    _ready(path)
+
+
+def test_a_lagging_file_put_in_place_of_a_checked_store_is_refused():
+    path, other = _store("alpha"), _lagging("beta")
+    _ready(path)
+    with closing(sqlite3.connect(path)) as conn:
+        version = conn.execute("PRAGMA schema_version").fetchone()[0]
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with closing(sqlite3.connect(other)) as conn:
+        conn.execute(f"PRAGMA schema_version = {version}")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    other.replace(path)
+    with pytest.raises(DeclarativeDrift):
+        _ready(path)

@@ -10,6 +10,7 @@ import base64
 import binascii
 import os
 import re
+import stat as _stat
 import sys
 import difflib
 import hashlib
@@ -38,6 +39,7 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
+from tools.builtin.files.native_io import open_native_read
 
 logger = logging.getLogger(__name__)
 
@@ -268,15 +270,25 @@ class Shell:
             getattr(self.env, "host_cwd_mount", None) or "/workspace",
         )
 
-    def native_read_enabled(self) -> bool:
-        """Whether ``read_file`` and ``search_files`` may bypass the shell: only POSIX + a backend whose
-        files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
-        Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
+    def native_read_enabled(self, *, display_path: str | None = None) -> bool:
+        """On Windows only a display read with a resolved drive path may bypass Git Bash.
+        Raw reads, write probes and searches still use their existing POSIX-only gate.
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
         flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-        if flag in ("0", "false", "no", "off"):
+        if flag in ("0", "false", "no", "off") or not self.host_fs:
             return False
-        return sys.platform != "win32" and self.host_fs
+        if sys.platform != "win32":
+            return True
+        # The registry already resolves relative paths and MSYS drive spellings
+        # against the session cwd. Never reinterpret a backend path on the host.
+        if not display_path or not re.match(r"^[A-Za-z]:[\\/]", display_path):
+            return False
+        # Without long-path support, stat can report an existing file as missing.
+        if len(display_path.encode("utf-16-le", "surrogatepass")) >= 260 * 2:
+            return False
+        if sys.version_info >= (3, 13):
+            return not os.path.isreserved(display_path)
+        return ":" not in display_path[2:] and not Path(display_path).is_reserved()
 
     def native_path(self, path: str) -> str:
         """``path`` resolved the way the shell resolves it: against the live backend cwd."""
@@ -1049,13 +1061,13 @@ class ShellFileOperations(FileOperations):
         One shell round-trip answers every question the read needs (existence, size,
         binary sample, page, line count, trailing newline; see ``_read_probe_cmd``).
         An unparseable reply falls back to ``_read_file_sequential`` (one probe per
-        question), so an exotic shell can never do worse than before. On a local
-        POSIX environment the read never touches the shell (``_read_file_native``).
+        question), so an exotic shell can never do worse than before. Eligible
+        local files use ``_read_file_native`` instead.
         """
         path = self._expand_path(path)  # before shell escaping: ~ doesn't expand in quotes
         offset, limit = normalize_read_pagination(offset, limit)
 
-        if self._native_read_enabled():
+        if self.shell.native_read_enabled(display_path=path):
             return self._read_file_native(path, offset, limit)
 
         # Images / known-binary extensions never inline content; the sequential
@@ -1160,6 +1172,39 @@ class ShellFileOperations(FileOperations):
         offset = tail_offset(self, path, lines, 1)
         return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
 
+    @staticmethod
+    def _native_read_digest():
+        # Windows path and handle timestamps can disagree. Leave versioning to
+        # the same tracker as shell reads instead of seeding dedup from stat alone.
+        if sys.platform == "win32":
+            return None, (lambda _chunk: None)
+        digest = hashlib.sha256()
+        return digest, digest.update
+
+    @staticmethod
+    def _attach_native_snapshot(result: ReadResult, st: os.stat_result, digest) -> None:
+        if digest is not None:
+            result._snapshot = (
+                st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest(),
+            )
+
+    def _native_read_path(self, path: str) -> str:
+        return path if os.path.isabs(path) else os.path.join(self.shell.cwd, path)
+
+    def _stat_native_read_target(self, full: str, path: str, offset: int, limit: int):
+        """Return ``(stat_result, None)`` for a readable regular file, else ``(None, ReadResult)``."""
+        try:
+            st = os.stat(full)
+        except (FileNotFoundError, NotADirectoryError):
+            if os.path.islink(full):  # dangling: an entry, not an absent path (``_probe_regular_file``)
+                return None, self._not_regular_error(path)
+            return None, self._read_file_missing(path, offset, limit)
+        except OSError:
+            return None, self._read_file_sequential(path, offset, limit)
+        if not _stat.S_ISREG(st.st_mode):
+            return None, self._not_regular_error(path)
+        return st, None
+
     def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
         """``read_file`` without a shell — same contract as the shell path, byte for
         byte. ``os.stat`` is the ``[ -f ]`` guard (a stat, never an open, so FIFOs and
@@ -1172,20 +1217,10 @@ class ShellFileOperations(FileOperations):
         unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
         the last N lines of the bytes present at open; a result without ``_tail_offset``
         means that tail could not be read here."""
-        import stat as _stat
-
-        full = path if os.path.isabs(path) else os.path.join(
-            self.shell.cwd, path)
-        try:
-            st = os.stat(full)
-        except (FileNotFoundError, NotADirectoryError):
-            if os.path.islink(full):  # dangling: an entry, not an absent path (``_probe_regular_file``)
-                return self._not_regular_error(path)
-            return self._read_file_missing(path, offset, limit)
-        except OSError:
-            return self._read_file_sequential(path, offset, limit)
-        if not _stat.S_ISREG(st.st_mode):
-            return self._not_regular_error(path)
+        full = self._native_read_path(path)
+        st, early = self._stat_native_read_target(full, path, offset, limit)
+        if early is not None:
+            return early
         file_size = st.st_size
         if self._is_image(path):
             return self._image_redirect_result(file_size)
@@ -1200,9 +1235,9 @@ class ShellFileOperations(FileOperations):
         kept = bytearray()      # first ``clamp`` bytes of that line
         have_partial = False    # that line has bytes but no newline yet
         last_byte = b""
-        digest = hashlib.sha256()
+        digest, update_digest = self._native_read_digest()
         try:
-            with open(full, "rb") as fh:
+            with open_native_read(full) as fh:
                 sample = fh.read(1000)
                 st = self._page_stat(fh, st, tail)
                 file_size = st.st_size
@@ -1210,7 +1245,7 @@ class ShellFileOperations(FileOperations):
                 if binary is not None:
                     return binary
                 for prefix, chunk in page_chunks(fh, file_size, tail, sample):
-                    digest.update(chunk)
+                    update_digest(chunk)
                     last_byte = chunk[-1:]
                     if prefix:
                         total_lines += chunk.count(b"\n")
@@ -1254,6 +1289,9 @@ class ShellFileOperations(FileOperations):
             page.append(bytes(kept) + b"\n")
 
         read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
+        if sys.platform == "win32":
+            # Match Git Bash transport without changing the raw digest or file size.
+            read_output = read_output.replace("\r\n", "\n")
         result = self._assemble_read_result(
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
@@ -1261,7 +1299,7 @@ class ShellFileOperations(FileOperations):
         if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
             return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
         result._tail_offset = offset if tail is not None else None
-        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
+        self._attach_native_snapshot(result, st, digest)
         return result
 
     @staticmethod

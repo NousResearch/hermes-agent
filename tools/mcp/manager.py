@@ -25,6 +25,7 @@ from tools.mcp import models as _models
 from tools.mcp import runtime as _lifecycle
 from tools.mcp import runtime as _loop
 from tools.mcp import runtime as _runtime
+from tools.mcp import schema as _schema
 from tools.mcp import transport as _config
 from tools.mcp.models import (
     MCPRuntimeStore,
@@ -431,14 +432,10 @@ def _register_lazy_from_cache(new_servers: dict[str, dict]) -> tuple[dict[str, d
     eager_servers: dict[str, dict] = dict(new_servers)
     lazy_registered = 0
     lazy_server_count = 0
-    try:
-        from tools.mcp.schema import config_fingerprint, get_cached_entry
-    except Exception:  # pragma: no cover - cache module missing
-        return eager_servers, 0, 0
     for name, cfg in new_servers.items():
         if not _resolve_server_lazy(name, cfg):
             continue
-        entry = get_cached_entry(name, config_fingerprint(cfg))
+        entry = _schema.get_cached_entry(name, _schema.cache_fingerprint(cfg))
         if not entry:
             continue
         with _store.lock:

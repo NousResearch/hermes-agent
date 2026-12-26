@@ -71,6 +71,7 @@ import { Delete as PxDelete } from 'pixelarticons/react/Delete.js'
 import { Dock as PxDock } from 'pixelarticons/react/Dock.js'
 import { Dog as PxDog } from 'pixelarticons/react/Dog.js'
 import { Download as PxDownload } from 'pixelarticons/react/Download.js'
+import { Expand as PxExpand } from 'pixelarticons/react/Expand.js'
 import { ExternalLink as PxExternalLink } from 'pixelarticons/react/ExternalLink.js'
 import { Eye as PxEye } from 'pixelarticons/react/Eye.js'
 import { EyeOff as PxEyeOff } from 'pixelarticons/react/EyeOff.js'
@@ -381,6 +382,7 @@ export const PIXEL_ICONS = {
   dock: PxDock,
   dog: PxDog,
   download: PxDownload,
+  expand: PxExpand,
   'external-link': PxExternalLink,
   eye: PxEye,
   'eye-off': PxEyeOff,

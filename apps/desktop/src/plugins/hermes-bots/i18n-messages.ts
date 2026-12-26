@@ -370,6 +370,12 @@ export type BotsMessages = {
     streamLost: string
     reconnect: string
     takeOver: string
+    keyboard: string
+    keyboardHint: string
+    touchpad: string
+    touchpadHint: string
+    fullscreen: string
+    exitFullscreen: string
     handBack: string
     handBackForce: string
     handBackForceHint: string

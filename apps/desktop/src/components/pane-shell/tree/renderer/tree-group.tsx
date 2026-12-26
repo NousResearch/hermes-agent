@@ -44,7 +44,7 @@ import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
-import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
+import { isBrowserOwnedTouch, isContextGestureOwnerHold } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
@@ -335,19 +335,23 @@ interface ZoneBodyMenuProps extends Omit<ZoneMenuProps, 'allowOpen' | 'includeAp
 
 /** The body's zone menu, app actions included. A touch hold on message text,
  *  an editable, a link or media keeps the browser's selection/paste callout;
- *  the hold opens this menu only on plain pane chrome. */
+ *  one inside an element that owns its context gestures (a remote screen)
+ *  stays that element's; the hold opens this menu only on plain pane chrome. */
 function ZoneBodyMenu({ children, label, ...menu }: ZoneBodyMenuProps) {
-  // Whether the touch now down landed on browser-owned body content.
-  const touchOwnedByBrowser = useRef(false)
+  // Whether the touch now down belongs to the browser or to a context-gesture owner in the body.
+  const touchOwnedElsewhere = useRef(false)
 
   return (
-    <ZoneMenu {...menu} allowOpen={() => !touchOwnedByBrowser.current} includeAppActions>
+    <ZoneMenu {...menu} allowOpen={() => !touchOwnedElsewhere.current} includeAppActions>
       <div
         aria-label={label}
         data-zone-body={menu.nodeId}
-        onPointerCancel={() => void (touchOwnedByBrowser.current = false)}
-        onPointerDown={event => void (touchOwnedByBrowser.current = isBrowserOwnedTouch(event.nativeEvent))}
-        onPointerUp={() => void (touchOwnedByBrowser.current = false)}
+        onPointerCancel={() => void (touchOwnedElsewhere.current = false)}
+        onPointerDown={event =>
+          void (touchOwnedElsewhere.current =
+            isBrowserOwnedTouch(event.nativeEvent) || isContextGestureOwnerHold(event.nativeEvent))
+        }
+        onPointerUp={() => void (touchOwnedElsewhere.current = false)}
         style={{ display: 'contents' }}
       >
         {children}

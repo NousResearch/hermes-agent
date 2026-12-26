@@ -27,7 +27,7 @@ import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
-import { $dirtyPreviewUrls } from './preview-edit'
+import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -1291,7 +1291,7 @@ export function applyPreparedPreviewTarget(
   expectedUrl: string,
   prepared: Pick<PreviewTarget, 'dataUrl' | 'renderMode' | 'transient'>
 ): void {
-  if ($dirtyPreviewUrls.get()[expectedUrl]) {
+  if ($dirtyPreviewUrls.get()[tabId]) {
     return
   }
 
@@ -1358,7 +1358,7 @@ function retargetSinglePreviewTab(
   tab: PreviewTab,
   oldNorm: string,
   newNorm: string,
-  dirtyUrls: Record<string, boolean>,
+  dirtyTabs: Record<string, boolean>,
   remote: boolean
 ): { nextTab: PreviewTab; pendingHtml?: RetargetedHtmlTab } | null {
   const key = canonicalFileKey(tab.target)
@@ -1379,7 +1379,7 @@ function retargetSinglePreviewTab(
         : tab.target.source
   const extChanged = exact && fileExtension(key) !== fileExtension(nextPath)
   const reclassified = extChanged ? classifyLocalPreviewFile(nextPath) : null
-  const keepSourceWhileEditing = Boolean(dirtyUrls[tab.target.url])
+  const keepSourceWhileEditing = Boolean(dirtyTabs[tab.id])
   const deferRemoteHtml = Boolean(remote && reclassified?.previewKind === 'html')
 
   const nextTarget: PreviewTarget = {
@@ -1431,7 +1431,7 @@ export function retargetPreviewTabsForRename(
   const isActiveScope = ownerScope?.isActiveScope ?? isViewBucket
   const allowUnownedForeground = isViewBucket && isActiveScope
   const targetConnectionId = ownerScope?.connectionId?.trim() || undefined
-  const dirtyUrls = isViewBucket ? $dirtyPreviewUrls.get() : {}
+  const dirtyTabs = isViewBucket ? $dirtyPreviewUrls.get() : {}
   const remote = Boolean(ownerScope?.remote)
   const current = isViewBucket ? $previewTabs.get() : (tabsByProfile.get(targetProfileKey) ?? [])
   const pendingHtml: RetargetedHtmlTab[] = []
@@ -1445,7 +1445,7 @@ export function retargetPreviewTabsForRename(
       return tab
     }
 
-    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyUrls, remote)
+    const retargeted = retargetSinglePreviewTab(tab, oldNorm, newNorm, dirtyTabs, remote)
 
     if (!retargeted) {
       return tab
@@ -1724,15 +1724,32 @@ export function prunePreviewTabsForSession(sessionId: string): void {
   }
 
   $previewTabs.set($previewTabs.get().filter(keep))
+  forgetOrphanedDrafts()
+}
+
+/** A draft whose tab is gone from every profile has nothing to come back to;
+ *  drop it so reopening that file later starts from disk. */
+function forgetOrphanedDrafts() {
+  prunePreviewDrafts(new Set([...tabsByProfile.values()].flatMap(tabs => tabs.map(tab => tab.id))))
 }
 
 export function closeRightRailTab(tabId: string) {
   closeRightRailTabs(new Set([tabId]))
 }
 
-/** Close `tabIds` in one write, then re-home the selection once. */
-function closeRightRailTabs(tabIds: ReadonlySet<string>) {
+/** Close a tab that holds an unsaved spot-editor draft, throwing the draft
+ *  away — the discard confirmation's answer. */
+export function discardDraftAndCloseTab(tabId: string) {
+  closeRightRailTabs(new Set([tabId]), { discardDrafts: true })
+}
+
+/** Close the `requested` tabs in one write, then re-home the selection once. A
+ *  tab with an unsaved spot-editor draft never closes silently, whoever asks
+ *  (the tab ✕, ⌘W, Close others/all, an agent's close_preview): it stays open
+ *  and joins the discard confirmation queue. */
+function closeRightRailTabs(requested: ReadonlySet<string>, { discardDrafts = false } = {}) {
   const current = $previewTabs.get()
+  const tabIds = discardDrafts ? requested : holdDraftedTabs(requested)
 
   if (!current.some(tab => tabIds.has(tab.id))) {
     return
@@ -1752,6 +1769,7 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
 
   for (const tabId of tabIds) {
     forgetBrowserPage(tabId)
+    setPreviewDraft(tabId, null)
   }
 
   const closesActive = Boolean(activeId && tabIds.has(activeId))

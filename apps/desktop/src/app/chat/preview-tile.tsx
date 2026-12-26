@@ -34,9 +34,10 @@ import {
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { translateNow } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
 import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
@@ -51,6 +52,7 @@ import {
   adoptPersistedBrowserTab,
   type BrowserPage,
   closeRightRailTab,
+  discardDraftAndCloseTab,
   forgetBrowserPage,
   isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
@@ -61,6 +63,7 @@ import {
   type PreviewTarget,
   setPreviewTabPinned
 } from '@/store/preview'
+import { $dirtyPreviewUrls, $pendingPreviewDiscards, dequeuePreviewDiscard } from '@/store/preview-edit'
 import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
@@ -232,7 +235,26 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
     return <ToolIcon className="opacity-70" name="globe" size="0.6875rem" />
   }
 
-  return <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
+  return (
+    <span className="relative flex items-center">
+      <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
+      <PreviewDraftDot tabId={tabId} />
+    </span>
+  )
+}
+
+/** The "modified" dot on a file tab whose spot editor holds an unsaved draft. */
+function PreviewDraftDot({ tabId }: { tabId: string }) {
+  const dirty = useStore($dirtyPreviewUrls)[tabId]
+
+  return dirty ? (
+    <span
+      aria-label={translateNow('preview.unsavedChanges')}
+      className="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-ds-warning"
+      data-slot="preview-draft-dot"
+      role="img"
+    />
+  ) : null
 }
 
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
@@ -489,21 +511,59 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   lifecycleKeepAlive: keepsLiveBody,
   // The body's own Close (an error state's way out) is the tab's ✕, verbatim.
   render: tabId => <PreviewTilePane onClose={() => closeTabPane(previewPaneId(tabId))} tabId={tabId} />,
-  close: tabId => {
-    const paneId = previewPaneId(tabId)
-    const wasInPanel = inDeveloperToolPanel(paneId)
-    const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
-
-    forgetBrowserPage(tabId)
-    forgetPreviewConsole(tabId)
-    closeRightRailTab(tabId)
-
-    // A page opened into the side panel must leave a usable panel behind:
-    // closing its last page fronts the pinned Overview rather than an empty
-    // strip (a visible sibling tool stays put).
-    if (wasInPanel && lastDocked && !$developerToolShown.get()) {
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-    }
-  }
+  close: tabId => closePreviewTile(tabId, closeRightRailTab)
 })
+
+function closePreviewTile(tabId: string, close: (tabId: string) => void) {
+  const paneId = previewPaneId(tabId)
+  const wasInPanel = inDeveloperToolPanel(paneId)
+  const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
+
+  close(tabId)
+
+  // A tab holding an unsaved draft stays open until the discard is confirmed.
+  if (targetFor(tabId)) {
+    return
+  }
+
+  forgetBrowserPage(tabId)
+  forgetPreviewConsole(tabId)
+
+  // A page opened into the side panel must leave a usable panel behind:
+  // closing its last page fronts the pinned Overview rather than an empty
+  // strip (a visible sibling tool stays put).
+  if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+    openOverviewPane()
+    revealTreePane(OVERVIEW_PANE_ID)
+  }
+}
+
+/** Mounted once at the shell root: "Discard unsaved changes?" for a preview
+ *  tab whose close was held back because its spot editor has a draft. Cancel
+ *  keeps the tab and the draft; Discard closes the tab and forgets it. */
+export function PreviewDiscardConfirm() {
+  const { t } = useI18n()
+  const pending = useStore($pendingPreviewDiscards)
+  const tabs = useStore($previewTabs)
+  // A queued tab that closed some other way (its session was deleted) is skipped.
+  const tab = pending.map(id => tabs.find(item => item.id === id)).find(Boolean)
+  const tabId = tab?.id ?? null
+
+  return (
+    <ConfirmDialog
+      confirmLabel={t.previewDraft.discardConfirm}
+      description={t.previewDraft.discardBody(tab?.target.label || t.preview.unsavedChanges)}
+      destructive
+      dismissOnConfirm
+      onClose={() => tabId && dequeuePreviewDiscard(tabId)}
+      onConfirm={() => {
+        if (tabId) {
+          dequeuePreviewDiscard(tabId)
+          closePreviewTile(tabId, discardDraftAndCloseTab)
+        }
+      }}
+      open={tabId !== null}
+      title={t.previewDraft.discardTitle}
+    />
+  )
+}

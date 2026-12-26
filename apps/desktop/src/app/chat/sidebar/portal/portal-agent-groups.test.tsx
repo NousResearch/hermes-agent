@@ -1358,6 +1358,7 @@ it('HADESK-439: merges null and local into one device heading and keeps DOM node
   const view = mount([nullDefault], {}, onToggle, '', new Map(), null)
   const initialGroup = view.container.querySelector('[data-slot="gateway-group"]')
   const initialCard = view.container.querySelector('[data-slot="agent-group"]')
+  expect(initialCard?.getAttribute('data-agent-profile')).toBe('default') // displayed as Hermes
   expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
 
   fireEvent.click(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('This device') })[0]!)

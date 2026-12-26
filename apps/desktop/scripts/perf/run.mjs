@@ -160,7 +160,11 @@ async function main() {
   if (liveNames.length) {
     const connection = flags.spawn
       ? await startIsolatedInstance({ port, devPort, prod })
-      : await attach({ port, match: prod ? undefined : String(devPort) })
+      : await attach({
+          port,
+          match: prod ? undefined : String(devPort),
+          driverTimeoutMs: Number(flags['driver-timeout-ms'] ?? 180000)
+        })
 
     const { cdp, teardown } = connection
 

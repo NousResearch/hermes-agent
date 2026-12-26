@@ -114,8 +114,29 @@ export async function buildProdRenderer() {
 }
 
 /** Attach to a renderer already listening on `port` (launched via perf:serve or with --remote-debugging-port). */
-export async function attach({ port = 9222, match } = {}) {
+export async function attach({ port = 9222, match, driverTimeoutMs = 180000 } = {}) {
   const cdp = await CDP.connect({ port, match })
+  // A dev renderer that just started may still be optimizing deps and reloading (over a minute on a
+  // loaded host); wait, bounded, for the driver before calling the renderer unusable.
+  const deadline = Date.now() + driverTimeoutMs
+  let page = null
+
+  while (Date.now() < deadline) {
+    page = await cdp
+      .eval('({ driver: !!(window.__PERF_DRIVE__ && window.__PERF_DRIVE__.stream), readyState: document.readyState })')
+      .catch(error => ({ driver: false, error: String(error?.message ?? error) }))
+
+    if (page.driver) {
+      break
+    }
+
+    await sleep(500)
+  }
+
+  if (!page?.driver) {
+    console.error(`perf driver not on the page after ${driverTimeoutMs} ms: ${JSON.stringify(page)}`)
+  }
+
   await requireDriver(cdp)
 
   return { cdp, teardown: () => cdp.close() }
@@ -211,6 +232,50 @@ function stopIsolatedGateway(home, mayHaveStarted) {
 
   // /T takes its MCP servers and tool children with it.
   spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
+}
+
+const TEARDOWN_GRACE_MS = 5000
+
+// Whether a child we spawned has exited, read without the event loop (a synchronous teardown cannot see
+// the 'exit' event): an unreaped child is a zombie, which counts as exited.
+function childExited(pid) {
+  if (process.platform === 'linux') {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').startsWith('Z')
+    } catch {
+      return true
+    }
+  }
+
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+
+  return state === '' || state.startsWith('Z')
+}
+
+/** After SIGTERM: wait up to `graceMs` for `children` to exit, then SIGKILL the ones still running. */
+export function killSurvivors(children, graceMs = TEARDOWN_GRACE_MS) {
+  if (process.platform === 'win32') {
+    return // child.kill() already terminates the process there
+  }
+
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  const deadline = Date.now() + graceMs
+  let live = children.filter(child => child.pid && child.exitCode === null && child.signalCode === null)
+
+  while (live.length && Date.now() < deadline) {
+    Atomics.wait(pause, 0, 0, 100)
+    live = live.filter(child => !childExited(child.pid))
+  }
+
+  for (const child of live) {
+    console.warn(`[perf] pid ${child.pid} still running ${graceMs} ms after SIGTERM (quit guard: a chat still mid-turn?); killing it`)
+
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
 }
 
 // gateway/status.py's start-time fingerprint: /proc/<pid>/stat field 22 on
@@ -326,6 +391,11 @@ export async function startIsolatedInstance({
         // already gone
       }
     }
+
+    // Electron's quit guard holds a SIGTERM while a chat is mid-turn (a scenario that could not hand the
+    // app back idle says so first). This instance is the harness's own: after a bounded grace, kill what
+    // is still there rather than leave it running.
+    killSurvivors(children)
 
     if (!electronShortcutPreexisted) {
       try {

@@ -295,6 +295,7 @@ function AgentCard({
     <div
       aria-current={selected ? 'true' : undefined}
       aria-label={qualifiedAgentLabel(agent.label, agent.gateway)}
+      data-agent-profile={agent.profile}
       data-slot="agent-group"
       role="group"
     >

@@ -2,6 +2,7 @@ import { Profiler, type ProfilerOnRenderCallback, type ReactNode } from 'react'
 
 import { $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
+import { readActiveTerminal, setActiveTerminalId, type TerminalReadOptions } from '@/app/right-sidebar/terminal/buffer'
 import {
   $activeTerminalId,
   $terminals,
@@ -10,9 +11,23 @@ import {
   selectTerminal,
   type TerminalEntry
 } from '@/app/right-sidebar/terminal/terminals'
+import { isTargetSessionBusy } from '@/app/session/hooks/use-prompt-actions/utils'
 import { $repoStatusByCwd } from '@/store/coding-status'
+import { $focusedAgentProfile } from '@/store/focused-agent'
 import { $gateway } from '@/store/gateway'
-import { $currentCwd, $freshDraftKey, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $reviewOpen, closeReview, openReviewFor } from '@/store/review'
+import {
+  $activeSessionId,
+  $currentCwd,
+  $freshDraftKey,
+  $messages,
+  $sessionsLoading,
+  setBusy,
+  setCurrentCwdTransient,
+  setMessages
+} from '@/store/session'
+import { $sessionStates, $workingSessionIds } from '@/store/session-states'
 
 type Sample = {
   id: string
@@ -52,7 +67,10 @@ declare global {
       /** Mount files + multiple xterms for the synthetic right-pane scenario. */
       /** `open: false` seeds the terminals closed, so a caller can time the open itself. */
       rightPaneSetup: (opts: { cwd: string; open?: boolean; terminals?: number }) => {
+        /** The last agent terminal's process id (kept for existing callers). */
         procId: string
+        /** Every agent terminal's process id, in tab order. */
+        procIds: string[]
         terminalIds: string[]
       }
       rightPaneGit: (path: string, kind?: 'added' | 'conflicted' | 'modified') => void
@@ -63,6 +81,37 @@ declare global {
       snapshotMsgs: () => number
       /** Key rotated by New chat. The nav harness waits for it to change. */
       freshDraftKey: () => string
+      // Read/act on the live app for the timing scenarios (first-progress, busy-workspace). They run in a
+      // production perf build too, where the renderer loads from file:// and `/src/...` modules cannot be
+      // imported from the page; this module is in that build only when VITE_PERF_PROBE=1 (main.tsx).
+      /** Whether the session list is still loading its first page. */
+      sessionsLoading: () => boolean
+      /** Every session mid-turn (the input of Electron's quit guard). */
+      workingSessions: () => string[]
+      /** The gateway session of the chat in front (`prompt.submit`'s `session_id` for a send from it). */
+      activeSession: () => null | string
+      /** Whether that gateway session is mid-turn, wherever it is shown (the send guard's per-session read). */
+      sessionBusy: (sessionId: string) => boolean
+      /** Call `listener` whenever `activeSession()` or any `sessionBusy()` may have changed; returns the unsubscribe. */
+      onSessionChange: (listener: () => void) => () => void
+      /**
+       * The messages of the turn the chat in front started with send `submissionId` (its user message, live
+       * `user-<id>` or stored with that submission id), up to the next user message: each assistant message's
+       * id and its parts' kinds, no text. Null when the chat in front holds no such send.
+       */
+      turnParts: (submissionId: string) => null | { id: string; parts: { kind: 'other' | 'text' | 'tool'; empty: boolean }[] }[]
+      /** Re-dial the gateway the way the Reconnect action does. */
+      reconnect: (opts?: { forceRevalidate?: boolean }) => Promise<void>
+      /** The text each terminal in `ids` holds (null where none is mounted); `activeAfter` is selected again. */
+      readTerminals: (ids: string[], opts: TerminalReadOptions, activeAfter: null | string) => (null | string)[]
+      /** The profile of the agent in front. */
+      focusedAgentProfile: () => null | string
+      /** Point the chat at `cwd` without persisting it (as rightPaneSetup does). */
+      setCwd: (cwd: string) => void
+      reviewClose: () => void
+      /** Open the review the way ⌘G does (`openReviewFor(null)`). */
+      reviewOpenFor: (requester: null | string) => void
+      reviewOpen: () => boolean
     }
   }
 }
@@ -204,6 +253,62 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
   window.__PERF_DRIVE__ = {
     snapshotMsgs: () => $messages.get().length,
     freshDraftKey: () => $freshDraftKey.get(),
+    sessionsLoading: () => $sessionsLoading.get(),
+    workingSessions: () => [...$workingSessionIds.get()],
+    activeSession: () => $activeSessionId.get(),
+    sessionBusy: sessionId => isTargetSessionBusy($sessionStates.get(), sessionId, false),
+    turnParts: submissionId => {
+      const messages = $messages.get()
+
+      const start = messages.findIndex(
+        m =>
+          m.role === 'user' &&
+          (m.id === `user-${submissionId}` || m.submissionId === submissionId || Boolean(m.submissionIds?.includes(submissionId)))
+      )
+
+      if (start < 0) {
+        return null
+      }
+
+      const end = messages.findIndex((m, i) => i > start && m.role === 'user')
+
+      return messages
+        .slice(start + 1, end < 0 ? undefined : end)
+        .filter(m => m.role === 'assistant')
+        .map(m => ({
+          id: m.id,
+          parts: m.parts.map(part => ({
+            kind: part.type === 'text' ? ('text' as const) : part.type === 'tool-call' ? ('tool' as const) : ('other' as const),
+            empty: part.type !== 'text' || !part.text.trim()
+          }))
+        }))
+    },
+    onSessionChange: listener => {
+      const offStates = $sessionStates.listen(() => listener())
+      const offActive = $activeSessionId.listen(() => listener())
+
+      return () => {
+        offStates()
+        offActive()
+      }
+    },
+    reconnect: opts => reconnectGateway(opts),
+    readTerminals: (ids, opts, activeAfter) => {
+      const texts = ids.map(id => {
+        setActiveTerminalId(id)
+
+        return readActiveTerminal(opts)?.text ?? null
+      })
+
+      setActiveTerminalId(activeAfter)
+
+      return texts
+    },
+    focusedAgentProfile: () => $focusedAgentProfile.get() || null,
+    setCwd: cwd => setCurrentCwdTransient(cwd),
+    reviewClose: closeReview,
+    reviewOpenFor: openReviewFor,
+    reviewOpen: () => $reviewOpen.get() === true,
     connected: () => {
       try {
         return $gateway.get()?.connectionState === 'open'
@@ -254,16 +359,19 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
 
       setCurrentCwdTransient(cwd)
       const terminalIds = [createTerminal(cwd)]
-      let procId = ''
+      const procIds: string[] = []
 
       for (let index = 1; index < Math.max(1, terminals); index += 1) {
-        procId = `right-pane-perf-${Date.now()}-${index}`
+        const procId = `right-pane-perf-${Date.now()}-${index}`
         const id = ensureAgentTerminal(procId, `perf output ${index}`)
 
         if (id) {
+          procIds.push(procId)
           terminalIds.push(id)
         }
       }
+
+      const procId = procIds.at(-1) ?? ''
 
       if (procId) {
         selectTerminal(terminalIds.at(-1) ?? terminalIds[0])
@@ -272,7 +380,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
       // ensureAgentTerminal opens the terminal too: set the final state last.
       setTerminalTakeover(open)
 
-      return { procId, terminalIds }
+      return { procId, procIds, terminalIds }
     },
     rightPaneWrite: (procId, chunk) => writeAgentTerminalChunk(procId, chunk),
     loadTranscript: (turns = 200) => {

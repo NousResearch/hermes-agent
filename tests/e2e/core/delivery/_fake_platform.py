@@ -105,6 +105,22 @@ class PlatformMessage:
     edits: int = 0
 
 
+def send_provenance(metadata: Optional[dict[str, Any]]) -> str:
+    """Why the gateway sent a message, from the markers its send paths put in ``metadata`` (never text):
+
+    * ``interim`` - ``_interim_send``: a mid-turn status send (the long-running heartbeat, status bubbles);
+    * ``final``   - ``notify``: the turn-final reply (the plain final send, a stream's fresh final);
+    * ``stream``  - ``expect_edits``: the first send of a streamed answer, edited as it grows;
+    * ``plain``   - no marker: progress lines (tool progress) and anything else unmarked.
+    """
+    meta = metadata or {}
+    if meta.get("_interim_send"):
+        return "interim"
+    if meta.get("notify"):
+        return "final"
+    return "stream" if meta.get("expect_edits") else "plain"
+
+
 class FakePlatformServer:
     """What the chat service holds. Thread-safe; journaled so it survives the gateway process."""
 
@@ -139,19 +155,21 @@ class FakePlatformServer:
         self._apply(rec)
 
     def post(self, platform: str, chat_id: str, thread_id: Optional[str], text: str,
-             reply_to: Optional[str]) -> str:
+             reply_to: Optional[str], via: Optional[str] = None) -> str:
+        """``via``: how the gateway sent it (``send_provenance``), journaled beside the text."""
         with self._lock:
             mid = f"pm-{os.getpid()}-{len(self.order) + 1}"
             self._commit({"kind": "post", "message_id": mid, "platform": platform, "chat_id": str(chat_id),
-                          "thread_id": thread_id, "text": text, "reply_to": reply_to})
+                          "thread_id": thread_id, "text": text, "reply_to": reply_to,
+                          **({"via": via} if via else {})})
             return mid
 
-    def edit(self, message_id: str, text: str) -> bool:
+    def edit(self, message_id: str, text: str, *, finalize: bool = False) -> bool:
         with self._lock:
             msg = self.messages.get(message_id)
             if msg is None or msg.deleted:
                 return False
-            self._commit({"kind": "edit", "message_id": message_id, "text": text})
+            self._commit({"kind": "edit", "message_id": message_id, "text": text, "finalize": finalize})
             return True
 
     def delete(self, message_id: str) -> bool:
@@ -243,7 +261,7 @@ def _adapter_class():
             return {"name": f"chat-{chat_id}", "type": "dm", "chat_id": chat_id}
 
         async def send_typing(self, chat_id: str, metadata=None) -> None:
-            return None
+            self.world.record_op({"platform": self.pname, "op": "typing", "chat_id": str(chat_id)})
 
         # faults
         async def _fault(self, op: str, content: str, accept: Callable[[], Any],
@@ -290,7 +308,8 @@ def _adapter_class():
 
             def accept() -> None:
                 for chunk in chunks:
-                    posted.append(self.world.server.post(self.pname, chat_id, thread_id, chunk, reply_to))
+                    posted.append(self.world.server.post(self.pname, chat_id, thread_id, chunk, reply_to,
+                                                         send_provenance(metadata)))
 
             faulted = await self._fault("send", content, accept, str(chat_id))
             if faulted is not None:
@@ -306,11 +325,12 @@ def _adapter_class():
                 return SendResult(success=False, error="Not supported")
             if len(content) > self.MAX_MESSAGE_LENGTH:
                 return SendResult(success=False, error="Bad Request: message is too long", error_kind="too_long")
-            faulted = await self._fault("edit", content, lambda: self.world.server.edit(message_id, content),
+            faulted = await self._fault("edit", content,
+                                        lambda: self.world.server.edit(message_id, content, finalize=finalize),
                                         str(chat_id))
             if faulted is not None:
                 return faulted
-            if not self.world.server.edit(message_id, content):
+            if not self.world.server.edit(message_id, content, finalize=finalize):
                 return SendResult(success=False, error="Bad Request: message to edit not found",
                                   error_kind="not_found")
             return SendResult(success=True, message_id=message_id)
@@ -371,6 +391,7 @@ class ChildWorld:
 
     def record_op(self, op: dict) -> None:
         op["pid"] = os.getpid()
+        op["t"] = time.time()
         _append_jsonl(self.spool / "ops.jsonl", op)
 
 

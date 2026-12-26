@@ -49,6 +49,12 @@ production renderer *with the probe included* (`VITE_PERF_PROBE=1`) and measure
 minified React — the representative shipped numbers. The committed baseline is
 captured with `--prod`.
 
+A production renderer loads from `file://`, with no Vite server: scenario code that runs in the page
+reaches the app only through `window.__PERF_DRIVE__` (`src/app/chat/perf-probe.tsx`, in the bundle only
+when `VITE_PERF_PROBE=1`), never by importing `/src/...` modules. A scenario checks up front that the
+methods it uses are there and refuses a renderer without them (a normal production build, or one built
+from an older tree) before it types anything.
+
 ## Why isolation matters
 
 The measurement this harness exists to run was historically blocked: a running
@@ -82,6 +88,8 @@ displays, so a platform-selection relaunch cannot contend for the CDP port.
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |
 | `first-token` | backend | Enter → first assistant token painted (TTFT) | (new) |
+| `busy-workspace` | backend | type, switch chats twice, reopen the pending review: busy (code stream + background output) vs quiet in one run; fails if the draft, active chat or scroll pin is lost | (new) |
+| `first-progress` | backend | Enter → acknowledgement, first evidence of the work, complete answer, paint lag (tool-first replay) | (new) |
 | `submit` | backend | Enter → cleared → user msg painted, scroll jump | measure-submit, measure-jump |
 | `session-switch` | backend | route → first-paint → settle | profile-session-switch |
 | `session-load` | backend | how far a session's transcript moves after first paint | (new) |
@@ -95,6 +103,94 @@ backend (and `--spawn` or a real session/credits) and are report-only.
 CPU profiling is a cross-cutting `--cpuprofile` flag on any scenario (it wraps
 the run in `Profiler.start/stop` and prints a top-self-time table), replacing
 every standalone `profile-*` script.
+
+## First useful progress
+
+`first-token` stops at the first growth of an assistant row, and a "Waiting for …" placeholder
+satisfies that in ~100 ms however long the real work takes. `first-progress` replays a tool-first
+turn and reports, per fixture, durations only:
+
+- `ack` — the new turn first painted (the echo, a waiting row): the app heard the user;
+- `evidence` — first paint of text only this turn's work produces (the tool row naming the
+  replayed command, or the answer); placeholders never count;
+- `final` — the complete answer painted; `paint_lag` — how long after the model finished
+  (`--provider-log`, stamped when the answer's last text chunk was written), so a held delivery
+  is never read as a slow model; `paint_lag_raw` is the same difference unfloored, so a negative
+  value exposes a clock or log offset instead of reading as zero;
+- `blank_episodes` / `blank_ms` — how often, and for how long in total, the new turn vanished again
+  after it was acknowledged.
+
+Only the measured turn is sampled: its chat is the session of the app's own `prompt.submit` carrying
+the turn's generated `[turn:<id>]` tag, its pair is the one whose user message holds that tag, read only
+while that chat is in front, and "working" is that session's own busy state. Another chat in front (even
+one with the same prompt and answer) or a newer pair is never read in its place; switching away shows
+nothing of the turn until it is back in front. `final` is the answer in the assistant's reply text, never
+a tool row, status line or reasoning that happens to hold the same text (that is `evidence`). Which reply
+text is the final answer is decided once the turn has settled: the turn's last text part, after its last
+tool call, identified by the turn's message parts in the app's store (not by its text). Each frame records
+what it painted (which reply parts of which message held the answer); once the turn settles each frame is
+mapped to segments with the latest part structure seen for its message (the store can lag the paint), and
+`final` is the first frame that painted the final segment, so a note written before a tool call (folded into "Worked for" once the turn settles) is never
+credited, even when it says the same thing as the final text. A tag that
+reached `prompt.submit` more than once or in more than one chat, or two pairs holding it, rejects the turn.
+
+Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's
+re-dial) and opt-in `stalled` (the re-dialled socket holds the turn's own answer frames `--hold-ms`; a
+sample whose hold never fired on that answer is rejected).
+A failed turn (deadline, missing completion, a log read) is rejected only after the app is idle again:
+it may settle for `--cleanup-ms` (default 90000); if it is still mid-turn, the scenario stops its own
+run and waits `--stop-wait-ms` (default 30000). Its run is the one the gateway started for the admission
+of the tagged `prompt.submit` (its `message.start` carries the execution generation); the stop is
+`session.interrupt` fenced to that generation, without `hold_queue`, sent on the submitting socket in the
+same renderer task as the check, so a later run in that chat (the user's follow-up) is refused by the
+gateway and the chat's queue is never parked. Once that run ended, a later run started, or the chat got
+other input, nothing is stopped. Anything else, or work still live after that, fails as
+`cleanup failed, the app is NOT idle: …`, naming the original failure (`lib/owned-turn.mjs`).
+An isolated instance's teardown then kills whatever Electron's quit guard still holds 5 s after SIGTERM.
+Spend-free against a `just desktop-rig` leg, whose fake model replays `[replay:tool-first]`:
+
+```bash
+node scripts/perf/run.mjs first-progress --port <leg cdp> --dev-port <leg vite> \
+  --provider-log <rig run dir>/requests.jsonl --fixtures cold,warm,reconnect,stalled
+```
+
+The messaging twin, through the real gateway and a fake platform, is
+`tests/e2e/core/delivery/_progress_timeline.py` (same definitions; typing and generic heartbeats
+are acknowledgement, a rate-limited final send is delivery stall).
+
+## Busy workspace
+
+`busy-workspace` runs one action sequence twice in the same run, `quiet` then `busy`: type a draft
+into chat A, switch to chat B and back, then reopen the pending review (⌘G's path, until the
+uncommitted file in `--review-cwd` is listed). In `busy`, chat A is streaming a long code block
+from the backend and two right-pane terminals receive output every 50 ms. Per mode it reports
+keystroke → paint latency, frame-interval p50/p95/p99 and frames over 50 ms, each action's time,
+and whether the exact draft, the active chat and A's scroll pin survived; losing any of those
+fails the run. Use an isolated `just desktop-rig` leg with the tool-heavy replay provider. Set
+`RIG_DIR` to the run directory printed by `up`, `LEG` to its leg name and `CDP_PORT` and `VITE_PORT`
+to that leg's ports. The second local profile must be visible in the sidebar before measuring.
+Use the profile directory name, not its display label. From `apps/desktop`:
+
+```bash
+: "${RIG_DIR:?}" "${LEG:?}" "${CDP_PORT:?}" "${VITE_PORT:?}"
+LEG_HOME="$RIG_DIR/legs/$LEG/home/.hermes"
+test -d "$LEG_HOME" || exit 1
+mkdir -p "$LEG_HOME/profiles/second"
+test -f "$LEG_HOME/profiles/second/config.yaml" || cp "$LEG_HOME/config.yaml" "$LEG_HOME/profiles/second/config.yaml"
+# Reload the rig window so the sidebar lists the new profile.
+REVIEW=$(mktemp -d "$RIG_DIR/review.XXXXXX")
+git init -q "$REVIEW"
+mkdir "$REVIEW/src"
+printf 'export const sample = 1\n' > "$REVIEW/src/pending-change.ts"
+git -C "$REVIEW" add src/pending-change.ts
+git -C "$REVIEW" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm baseline
+printf 'export const sample = 2\n' > "$REVIEW/src/pending-change.ts"
+node scripts/perf/run.mjs busy-workspace --port "$CDP_PORT" --dev-port "$VITE_PORT" \
+  --review-cwd "$REVIEW" --profile second --provider-log "$RIG_DIR/requests.jsonl"
+```
+
+Timing tails are report-only: on a shared host one run in five showed a 3x busy tail that the next
+runs did not reproduce. Repeat and compare quiet vs busy within each run before calling a regression.
 
 ## Adding a scenario
 

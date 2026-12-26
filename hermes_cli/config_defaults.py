@@ -594,10 +594,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # A prune only commits when it reclaims at least this many tokens, then waits for a
         # trigger-sized runway to regrow before rearming. 0 = no minimum-savings gate.
         "proactive_prune_min_reclaim_tokens": 4096,
-        # micro_compact: opt-in — after each turn fold the oldest un-absorbed exchange into a
-        # rolling summary, amortizing compression cost. Off by default because every pass rewrites
-        # sent history and breaks the prompt-cache prefix EVERY turn; enable only if the amortized
-        # stall beats the cached-prefix discount. See apps/docs/content/en/developer-guide/micro-compaction.md.
+        # Deprecated: keep these three settings for existing profiles. Leave micro_compact
+        # off to use normal compression without an extra post-turn history rewrite.
         "micro_compact": False,
         # Cadence: run a pass every Nth completed turn (1 = one cache break per turn, 5 = a fifth of
         # the breaks). Clamped >= 1; ignored unless micro_compact is true.

@@ -1427,7 +1427,23 @@ class TestDoctorDeprecatedConfigAndEnv:
     modern replacements as non-failing warnings — without auto-migrating.
     """
 
+    @pytest.mark.parametrize("value", ["true", "'yes'"])
+    def test_micro_compaction_opt_in_warns_without_migrating(self, tmp_path, capsys, value):
+        path = tmp_path / "config.yaml"
+        original = f"compression:\n  micro_compact: {value}\n  micro_compact_every_n_turns: 5\n"
+        path.write_text(original, encoding="utf-8")
+        finding = doctor_config.Finding()
+        doctor_config._drift_deprecations(finding, True, path)
+        output = capsys.readouterr().out
+        assert "Deprecated: compression.micro_compact" in output
+        assert "compression.micro_compact: false" in output
+        assert finding == doctor_config.Finding()
+        assert path.read_text(encoding="utf-8") == original
 
+    @pytest.mark.parametrize("value", [False, "false", None])
+    def test_inactive_micro_compaction_is_quiet(self, value):
+        config = {"compression": {"micro_compact": value, "micro_compact_every_n_turns": 5}}
+        assert doctor_config.collect_deprecated_config_keys(config) == []
 
     def test_collect_deprecated_env_vars_ignores_empty(self):
         assert doctor_config.collect_deprecated_env_vars({"TERMINAL_CWD": "  "}) == []

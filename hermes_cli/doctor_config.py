@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 import os
+from utils import is_truthy_value
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -36,8 +37,13 @@ def collect_deprecated_config_keys(raw_config: dict | None) -> list[tuple[str, s
     """``(legacy_path, replacement)`` for deprecated keys in the on-disk YAML (empty containers still count)."""
     if not isinstance(raw_config, dict):
         return []
-    return [(f"{section}.{key}", replacement) for section, key, replacement in _DEPRECATED_CONFIG_KEYS
-            if isinstance(raw_config.get(section), dict) and key in raw_config[section]]
+    findings = [(f"{section}.{key}", replacement) for section, key, replacement in _DEPRECATED_CONFIG_KEYS
+                if isinstance(raw_config.get(section), dict) and key in raw_config[section]]
+    # Generated configs include the disabled switch and its tuning keys. Only flag an opt-in.
+    compression = raw_config.get("compression")
+    if isinstance(compression, dict) and is_truthy_value(compression.get("micro_compact")):
+        findings.append(("compression.micro_compact", "compression.micro_compact: false"))
+    return findings
 
 
 def collect_deprecated_env_vars(env_map: dict | None) -> list[tuple[str, str]]:

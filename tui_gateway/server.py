@@ -557,6 +557,34 @@ def _default_session_cwd() -> str:
     return _launch_configured_cwd() or os.getenv("TERMINAL_CWD") or os.getcwd()
 
 
+def _headless_server_log_frame(obj: dict) -> dict:
+    """Return a log-safe copy of a frame bound for stdio when stdio is a server log sink, not a client."""
+    # _stdio_is_rpc_channel (below) is set only by tui_gateway.entry (`hermes --tui`); in-process hosts
+    # (`hermes dashboard`, `hermes serve`) leave it False because their stdout is a server log sink.
+    if _stdio_is_rpc_channel or obj.get("method") != "event":
+        return obj
+    params = obj.get("params")
+    if not isinstance(params, dict) or params.get("type") != "session.info":
+        return obj
+    payload = params.get("payload")
+    if not isinstance(payload, dict) or "system_prompt" not in payload:
+        return obj
+
+    safe_payload = dict(payload)
+    safe_payload["system_prompt"] = "[redacted from hermes serve log]"
+    safe_params = dict(params)
+    safe_params["payload"] = safe_payload
+    return {**obj, "params": safe_params}
+
+
+def _write_session_frame(transport: Transport, obj: dict, line: str | None) -> bool:
+    """:func:`write_stamped`, but a frame headed for a stdio log sink is redacted first."""
+    if transport is _stdio_transport and (safe := _headless_server_log_frame(obj)) is not obj:
+        # ``line`` is the pre-encoded original, prompt included: drop it so the copy is what gets written.
+        return write_stamped(transport, safe, None)
+    return write_stamped(transport, obj, line)
+
+
 def write_json(obj: dict) -> bool:
     """Emit one JSON frame via the most-specific transport: (1) event frames with a session id → that
     session's transport (async events reach the owner even from threads with no contextvar binding);
@@ -573,8 +601,8 @@ def write_json(obj: dict) -> bool:
         project_room_member_activity(obj, _sessions)
         sid = ((params or {}).get("session_id")) if isinstance(params, dict) else ""
         if sid and (t := (_sessions.get(sid) or {}).get("transport")) is not None:
-            return write_stamped(t, obj, line)
-    return write_stamped(current_transport() or _stdio_transport, obj, line)
+            return _write_session_frame(t, obj, line)
+    return _write_session_frame(current_transport() or _stdio_transport, obj, line)
 
 
 def _event_frame(event: str, sid: str, payload: dict | None = None) -> dict:

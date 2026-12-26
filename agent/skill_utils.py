@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import re
+import stat
 import sys
 from pathlib import Path, PurePath
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -1037,10 +1038,18 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
+def _is_regular(path: str) -> bool:
+    try:
+        return stat.S_ISREG(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
-    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An entry that is
+    not a regular file (a FIFO, socket, or link to a device) is skipped: reading it would never end."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
@@ -1078,7 +1087,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        matches += [os.path.join(root, name) for name in filenames if name in files]
+        matches += [path for name in filenames if name in files and _is_regular(path := os.path.join(root, name))]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))

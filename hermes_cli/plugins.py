@@ -1201,6 +1201,8 @@ def _delivery_manager() -> PluginManager:
             manager._discovery_lock.release()
             if not manager._discovered:  # that sweep failed and un-cached itself: run our own
                 manager.discover_and_load()
+    from agent.shell_hooks import arm_routed_home  # lazy: avoids import cycle
+    arm_routed_home()
     return manager
 
 

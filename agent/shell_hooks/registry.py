@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import logging
 import threading
+from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home
 
 from agent.shell_hooks import consent, rewake
 from agent.shell_hooks.consent import (
@@ -33,6 +34,9 @@ _sync_lock = threading.Lock()
 _launch_consent: set[tuple[str, str, str]] = set()
 
 _skip_logged: set[tuple[str, str, str]] = set()
+
+# Routed homes (never the process's own) -> the (allowlist, config.yaml) state last synced on delivery.
+_armed_homes: dict[str, tuple] = {}
 
 
 def _home_key() -> str:
@@ -135,6 +139,35 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
         logger.info("shell hook unregistered (removed from config or allowlist): %s -> %s", event, command)
 
 
+def arm_routed_home() -> None:
+    """Sync the active home's hooks before a delivery through its manager, when that home is not the
+    process's own. Startup registers only the launch home, and only the gateway re-syncs the homes it
+    serves; any other in-process turn under a routed home (the desktop cron ticker, a pooled backend)
+    would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or
+    ``config.yaml`` changes; a failed sync is reported, left unrecorded and retried."""
+    home_key = _home_key()
+    if home_key == str(get_routing_process_hermes_home().expanduser().resolve()):
+        return
+    state = tuple(_file_state(path) for path in (allowlist_path(), get_hermes_home() / "config.yaml"))
+    if _armed_homes.get(home_key) == state:
+        return
+    from hermes_cli.config import load_config
+    try:
+        sync_from_config(load_config)
+    except Exception:  # health: allow BLE001 -- arming never breaks the delivery, and never fails silently
+        logger.warning("shell hooks could not be armed for %s; retrying on the next delivery", home_key, exc_info=True)
+        return
+    _armed_homes[home_key] = state
+
+
+def _file_state(path: Path) -> Optional[tuple[int, int, int]]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+
 def record_consent_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = False) -> list[ShellHookSpec]:
     """First-use consent without registering anything, for a client whose turns run in a gateway that
     has no TTY: the prompt (or an opt-in) for each configured hook not yet allowlisted. The gateway
@@ -224,4 +257,5 @@ def reset_for_tests() -> None:
         _registered.clear()
     _launch_consent.clear()
     _skip_logged.clear()
+    _armed_homes.clear()
     consent._process_accept = False

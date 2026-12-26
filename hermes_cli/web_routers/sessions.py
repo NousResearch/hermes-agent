@@ -157,6 +157,40 @@ def _is_active(row: dict, now: float) -> bool:
     return session_is_active(row.get("ended_at"), last_active, now)
 
 
+def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
+    """Serialize a list payload to compact UTF-8 JSON bytes and its raw SHA-256 hex digest.
+
+    Encoded identically to FastAPI's default JSON response (trying ``json.dumps`` directly
+    for plain-JSON payloads and falling back to ``jsonable_encoder`` only on ``TypeError``).
+    Storing the raw digest without the ``-gzip`` suffix lets one cached encoding serve both
+    compressed and identity callers.
+    """
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
+    except TypeError:
+        encoded = ""
+    # jsonable_encoder defaults to sqlalchemy_safe=True and strips dict keys starting with "_sa".
+    # Scan the encoded text in C; fall back only when `"_sa` appears (matches nested keys verbatim).
+    if not encoded or '"_sa' in encoded:
+        encoded = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
+                             indent=None, separators=(",", ":"))
+    body = encoded.encode("utf-8")
+    return body, hashlib.sha256(body).hexdigest()
+
+
+def _conditional_response_from_encoded(request: Optional[Request], body: bytes, digest: str) -> Response:
+    """Build a 200 or 304 response from pre-encoded bytes and their SHA-256 hex digest."""
+    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
+    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
+    etag = f'"{digest}{variant}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+
+    if _if_none_match_hits(request, etag):
+        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
+
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
 def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
     """Serialize a list payload with a content ETag; honor If-None-Match (#165247).
 
@@ -172,17 +206,8 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     the saved ETag is exactly the cheap path this route offers. The body is
     encoded exactly as FastAPI's default JSON response would encode it.
     """
-    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
-                      indent=None, separators=(",", ":")).encode("utf-8")
-    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
-    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
-    etag = f'"{hashlib.sha256(body).hexdigest()}{variant}"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-
-    if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
-
-    return Response(content=body, media_type="application/json", headers=headers)
+    body, digest = _encode_conditional_list(payload)
+    return _conditional_response_from_encoded(request, body, digest)
 
 
 def _if_none_match_hits(request: Optional[Request], etag: str) -> bool:
@@ -829,7 +854,7 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         return session
 
     detail = await asyncio.to_thread(_detail_with_repo_root)
-    return detail if request is None else _conditional_list_response(request, detail)
+    return detail if request is None else await asyncio.to_thread(_conditional_list_response, request, detail)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -1134,7 +1159,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
-    return payload if request is None else _conditional_list_response(request, payload)
+    return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:

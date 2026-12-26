@@ -220,24 +220,29 @@ def _transcript(start: int) -> list[dict[str, Any]]:
     ]
 
 
-def test_every_rotation_in_one_turn_is_marked_on_that_turn(relay, tmp_path, monkeypatch):
-    """With ``compression.in_place: false`` each commit moves the agent to a child session, and the child has
-    no Relay scope while the turn that rotated into it is still running. A second rotation in that turn (a
-    multi-pass preflight) must still be marked on the live turn, not dropped."""
-    from agent.agent_runtime_helpers import note_turn_persisted, note_turn_start
+def _agent(tmp_path, monkeypatch, session_id):
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
+    from tests.fixtures.storage_seed import seed_session
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    store = open_persistence(profile_scope(home=tmp_path))
+    seed_session(store, session_id, "cli", model="test/model")
+    return AIAgent(
+        api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
+        persistence=store, session_id=session_id, skip_context_files=True, skip_memory=True,
+    )
+
+
+def test_every_compaction_in_one_turn_is_marked_on_that_turn(relay, tmp_path, monkeypatch):
+    """Compaction runs in place, so a multi-pass preflight commits twice to the same session inside one turn;
+    each commit is marked on the live turn."""
+    from agent.agent_runtime_helpers import note_turn_persisted, note_turn_start
 
     fake, runtime, coordinator = relay
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    agent = AIAgent(
-        api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-        persistence=open_persistence(profile_scope(home=tmp_path)), session_id="rotating-session",
-        skip_context_files=True, skip_memory=True,
-    )
-    agent.compression_in_place = False
+    agent = _agent(tmp_path, monkeypatch, "live-session")
     agent.context_compressor.tail_token_budget = 10
-    lease = coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="rotating-session", platform="cli")
+    lease = coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="live-session", platform="cli")
     turn = coordinator.begin_turn(lease, turn_id="t1", task_id="task")
     note_turn_start(agent, "t1")
     try:
@@ -246,44 +251,34 @@ def test_every_rotation_in_one_turn_is_marked_on_that_turn(relay, tmp_path, monk
                 [{"role": "system", "content": "sys"}, *_transcript(0)], "sys", approx_tokens=80_000,
                 trigger="turn_start_threshold",
             )
-            child = agent.session_id
             agent._compress_context(first + _transcript(10), "sys", approx_tokens=80_000, trigger="turn_start_threshold")
     finally:
         note_turn_persisted(agent)
         coordinator.end_turn(turn, outcome="success")
         agent.close()
 
-    assert "rotating-session" != child != agent.session_id
+    assert agent.session_id == "live-session"
     marks = [event for event in fake.scope.events if event["name"].startswith("compaction")]
     assert [(mark["name"], mark["data"]["session_id"]) for mark in marks] == [
-        ("compaction", "rotating-session"), ("compaction", child),
+        ("compaction", "live-session"), ("compaction", "live-session"),
     ]
     assert all(mark["handle"] is turn.handle for mark in marks)
-    assert all(mark["data"]["split_status"] == "rotated_committed" for mark in marks)
+    assert all(mark["data"]["split_status"] == "in_place_committed" for mark in marks)
 
 
-def test_a_post_turn_micro_compaction_in_a_rotated_child_is_marked_on_the_turn(relay, tmp_path, monkeypatch):
-    """A rotating commit moves the agent to a child session with no Relay scope. The micro-compaction pass the
-    finalizer then runs in that child, before the turn ends, must be marked on the live turn like the
-    rotation itself, not dropped."""
+def test_a_post_turn_micro_compaction_after_a_compaction_is_marked_on_the_turn(relay, tmp_path, monkeypatch):
+    """The micro-compaction pass the finalizer runs after an in-place compaction, before the turn ends, is
+    marked on the live turn like the compaction itself."""
     import logging
 
     from agent.agent_runtime_helpers import note_turn_persisted, note_turn_start
     from agent.turn_finalizer import _micro_compact_after_turn
-    from persistence_assembly import open_persistence, profile_scope
-    from run_agent import AIAgent
 
     fake, runtime, coordinator = relay
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
-    agent = AIAgent(
-        api_key="test-key", base_url="https://openrouter.ai/api/v1", model="test/model", quiet_mode=True,
-        persistence=open_persistence(profile_scope(home=tmp_path)), session_id="rotating-session",
-        skip_context_files=True, skip_memory=True,
-    )
-    agent.compression_in_place = False
+    agent = _agent(tmp_path, monkeypatch, "live-session")
     compressor = agent.context_compressor
     compressor.tail_token_budget = 10
-    lease = coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="rotating-session", platform="cli")
+    lease = coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="live-session", platform="cli")
     turn = coordinator.begin_turn(lease, turn_id="t1", task_id="task")
     note_turn_start(agent, "t1")
     try:
@@ -292,7 +287,6 @@ def test_a_post_turn_micro_compaction_in_a_rotated_child_is_marked_on_the_turn(r
                 [{"role": "system", "content": "sys"}, *_transcript(0)], "sys", approx_tokens=80_000,
                 trigger="turn_start_threshold",
             )
-        child = agent.session_id
         compressor._micro_compact_enabled = True
         with patch.object(compressor, "_micro_summarize_one", return_value="ROLLING SUMMARY"):
             _micro_compact_after_turn(
@@ -303,6 +297,6 @@ def test_a_post_turn_micro_compaction_in_a_rotated_child_is_marked_on_the_turn(r
         coordinator.end_turn(turn, outcome="success")
         agent.close()
 
-    assert child != "rotating-session"
-    micro = [event for event in fake.scope.events if event["data"]["kind"] == "micro_summarize"]
-    assert [(mark["data"]["session_id"], mark["handle"]) for mark in micro] == [(child, turn.handle)]
+    assert agent.session_id == "live-session"
+    micro = [event for event in fake.scope.events if event["data"].get("kind") == "micro_summarize"]
+    assert [(mark["data"]["session_id"], mark["handle"]) for mark in micro] == [("live-session", turn.handle)]

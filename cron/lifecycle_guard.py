@@ -1369,7 +1369,7 @@ def _pending_written_bodies(
 _READER_REASONS = {
     script_reader.REASON_SIZE: "is larger than the scan can read (1 MiB per script, less when the command's scan budget is nearly spent)",
     script_reader.REASON_SPECIAL: "is not a regular file (a device, FIFO or socket)",
-    script_reader.REASON_CLOUD: "lives on a cloud-synced path (iCloud Drive / ~/Library/CloudStorage) that the guard refuses to open",
+    script_reader.REASON_CLOUD: "is an online-only (not downloaded) file on a cloud-synced path (iCloud Drive / ~/Library/CloudStorage), which the guard refuses to open",
 }
 
 
@@ -1389,16 +1389,18 @@ def _read_referenced_script(
 def _read_referenced_script_checked(
     path: Path, *, max_bytes: Optional[int] = None, budget: Optional[_LifecycleScanBudget] = None,
 ) -> tuple[Optional[str], bool, Optional[str]]:
-    """``(text, unsafe, reason)``. Cloud paths and live SQLite paths are refused without being
-    opened; missing paths and directories are nothing to scan; anything else is read by a reader
-    process under a per-read time limit. *reason* names why an unsafe read was refused."""
+    """``(text, unsafe, reason)``. Live SQLite paths are refused without being opened; missing
+    paths and directories are nothing to scan; anything else is read by a reader process under a
+    per-read time limit. Cloud (FileProvider) paths are not touched here, not even with stat(): the
+    reader child checks whether the item is downloaded and refuses a dataless one unopened.
+    *reason* names why an unsafe read was refused."""
     from hermes_cli.sqlite_safe_read import has_live_connection
 
     try:
-        if _on_cloud_path(path):
-            return None, True, f"`{path}` {_READER_REASONS[script_reader.REASON_CLOUD]}"
         if has_live_connection(path):
             return None, True, f"`{path}` is a SQLite database open in this gateway process"
+        if _on_cloud_path(path):
+            return _read_referenced_script_isolated(path, max_bytes=max_bytes, budget=budget)
         # Avoid spawning a reader for missing paths or directories. The reader still checks its
         # actual descriptor: the path can change between here and open().
         try:
@@ -1629,11 +1631,10 @@ def _contains_unsafe_gateway_action(
         bodies = _pending_written_bodies(written, budget.body_levels, resolved, int(body_run))
         if _scan_written_bodies(bodies, recurse, cwd, body_run):
             return True
-        # Do not touch a FileProvider path even to discover whether the file is hydrated.
-        if _on_cloud_path(script_path):
-            if candidate_executed:
-                return _refuse_unreadable(
-                    budget, script_path, f"`{script_path}` {_READER_REASONS[script_reader.REASON_CLOUD]}")
+        # Never touch a FileProvider path from this process, not even to learn whether it is
+        # downloaded: an executed one goes to the reader child, which refuses a dataless item
+        # unopened; a mere mention is not read at all.
+        if _on_cloud_path(script_path) and not candidate_executed:
             continue
         if candidate_executed:
             need = _CHECKED_AS_SHELL if by_shell else _CHECKED_AS_RUN
@@ -1735,23 +1736,19 @@ def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None)
     refusal: Optional[str] = None
     if script:
         resolved_script = _resolve_script_path(script)
-        # Attribute the refusal correctly: not a lifecycle command, but a cloud path never opened.
-        if resolved_script is not None and _on_cloud_path(resolved_script):
+        python_script = resolved_script is not None and resolved_script.suffix == ".py"
+        script_text, refusal = _read_script_for_scanning(script)
+        # Attribute the refusal correctly: not a lifecycle command, but an online-only cloud file
+        # the reader refused to open (#88052). A downloaded cloud file is scanned like any other.
+        if refusal and refusal.endswith(_READER_REASONS[script_reader.REASON_CLOUD]):
             raise GatewayLifecycleBlocked(
-                # Attribute the refusal correctly: the script is not known to contain a lifecycle command —
-                # it lives on a cloud-synced FileProvider path (iCloud Drive / ~/Library/CloudStorage) that
-                # the guard refuses to open because an evicted placeholder can hang preflight indefinitely
-                # (#88052). Fail closed with the real reason instead of implying a dangerous lifecycle
-                # command.
-                "Blocked: the cron script lives on a cloud-synced path "
+                "Blocked: the cron script is an online-only file on a cloud-synced path "
                 "(iCloud Drive / ~/Library/CloudStorage). Opening an "
                 "evicted FileProvider placeholder can hang the guard's "
                 "preflight scan indefinitely, so it is refused without "
-                "being read. Move the script to a local, non-cloud path "
-                "(e.g. ~/.hermes/scripts/) and recreate the job."
+                "being read. Download it (keep it on this Mac) or move it to a local, "
+                "non-cloud path (e.g. ~/.hermes/scripts/) and recreate the job."
             )
-        python_script = resolved_script is not None and resolved_script.suffix == ".py"
-        script_text, refusal = _read_script_for_scanning(script)
         if script_text:
             combined = f"{combined}\n{script_text}"
 

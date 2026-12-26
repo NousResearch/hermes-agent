@@ -1044,6 +1044,11 @@ def _index_healed_rows_for_trigram(holder: StoreHolder, cursor: sqlite3.Cursor, 
     indexed every row already; a missing table or tokenizer has nothing to keep consistent."""
     if _db_has_legacy_inline_fts(cursor) or not _fts_table_probe(holder, cursor, "messages_fts_trigram"):
         return
+    # The content-only trigram layout (no tool_name column, #170557) has no tool_name to write; its
+    # legacy triggers already index every row, so there is nothing to heal into it.
+    columns = {row[1] for row in cursor.execute("SELECT * FROM pragma_table_info('messages_fts_trigram')")}
+    if "tool_name" not in columns:
+        return
     marks = ", ".join("?" for _ in session_ids)
     cursor.execute(
         "INSERT INTO messages_fts_trigram(rowid, content, tool_name) "

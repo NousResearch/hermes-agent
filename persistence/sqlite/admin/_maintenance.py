@@ -32,8 +32,8 @@ from .._schema_ddl import (
 )
 from ..conversation._store.search import (
     _BASE_BOUNDARY_SWEEP_SQL, _CHUNK_INSERT_SQL, _HOLDER_SCAN_INTERVAL_S, _OPTIMIZE_CHUNK_ATTEMPTS,
-    _TRIGRAM_BOUNDARY_SWEEP_SQL, _TRIGRAM_CHUNK_INSERT_SQL, _VACUUM_TICK_S, _backfill_progress, _BackfillProgress,
-    fts_rebuild_status,
+    _VACUUM_TICK_S, _backfill_progress, _BackfillProgress, fts_rebuild_status, trigram_boundary_sweep_sql,
+    trigram_chunk_insert_sql,
 )
 from . import _reconcile
 from ._base import AdminFile
@@ -220,7 +220,7 @@ class _FtsStorageOptimizer:
                 hw = int(hw_row[0])
                 conn.execute(_BASE_BOUNDARY_SWEEP_SQL, (FTS_TOOL_CONTENT_PREFIX_CHARS, hw - 1000, hw + 1000))
                 if self._holder._trigram_available:
-                    conn.execute(_TRIGRAM_BOUNDARY_SWEEP_SQL, (hw - 1000, hw + 1000))
+                    conn.execute(trigram_boundary_sweep_sql(conn), (hw - 1000, hw + 1000))
             _delete_meta(conn, "fts_rebuild_high_water", "fts_rebuild_progress")
         self._holder._execute_write(_do)
         logger.info("Deferred FTS rebuild complete — all messages indexed.")
@@ -232,9 +232,7 @@ class _FtsStorageOptimizer:
         the caller decides whether to retry). *progress* gains the messages the chunk covered."""
         if not self._holder._fts_enabled:
             return False
-        inserts = [_CHUNK_INSERT_SQL]
-        if self._holder._trigram_available:
-            inserts.append(_TRIGRAM_CHUNK_INSERT_SQL)
+        trigram = self._holder._trigram_available
         high_water_raw = self._holder.get_meta("fts_rebuild_high_water")
         if high_water_raw is None:
             return False
@@ -259,6 +257,9 @@ class _FtsStorageOptimizer:
             if nth is None and progress is not None:  # the last, short window (< chunk rows)
                 covered = conn.execute("SELECT COUNT(*) FROM messages WHERE id > ? AND id <= ?",
                                        (done, upper)).fetchone()[0]
+            inserts = [_CHUNK_INSERT_SQL]
+            if trigram:
+                inserts.append(trigram_chunk_insert_sql(conn))
             for sql in inserts:
                 conn.execute(sql, (done, upper))
             # Progress lands in the same transaction as its rows (crash-atomic).

@@ -8,7 +8,7 @@ Partial indexes would be the plain answer, but ``CREATE INDEX`` holds the write 
 
 This side table lists those rows as ``(session_id, kind, id)``. Two triggers keep it current for every writer, and
 :func:`backfill_rare_rows` walks existing history newest first in short steps on the housekeeping tick: the scan
-holds no lock, only the ids found are written. The entry with the empty session id holds the first row id the walk
+holds no lock, only the ids found are written. The entry with the empty session id holds the first rowid the walk
 has covered. A read takes the listed rows and looks at the chat's uncovered rows itself (:func:`rare_ids_sql`), so
 it is complete at any point. Entries only say where to look: a reader repeats its own predicate on the row, so an
 entry whose row changed or went away is harmless.
@@ -17,7 +17,8 @@ entry whose row changed or went away is harmless.
 from __future__ import annotations
 
 import time
-from typing import Any
+from functools import partial
+from typing import Any, Callable
 
 from persistence.sqlite.conversation._store.messages_sql import logger
 
@@ -45,7 +46,7 @@ _CREATE_SQL = (
     "(session_id TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (session_id, kind, id)) WITHOUT ROWID",
     _trigger_sql("messages_rare_rows_insert", "INSERT"),
     _trigger_sql("messages_rare_rows_update", "UPDATE OF session_id, role, tool_name, absorbed_message_uids"),
-    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, kind, id) SELECT '', '', (SELECT COALESCE(MAX(id) + 1, 0) FROM messages) "
+    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, kind, id) SELECT '', '', (SELECT COALESCE(MAX(rowid) + 1, 0) FROM messages) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {RARE_ROWS_TABLE} WHERE session_id = '')",
 )
 
@@ -59,11 +60,11 @@ def create_rare_rows(conn) -> None:
         conn.execute(sql)
 
 
-def covered_from(conn) -> int:
-    """The first row id the table covers: 0 once the walk is done, past every id before it starts."""
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (RARE_ROWS_TABLE,)).fetchone() is None:
+def covered_from(conn, table: str = RARE_ROWS_TABLE) -> int:
+    """The first rowid *table* covers: 0 once the walk is done, past every rowid before it starts."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is None:
         return _MAX_ID
-    row = conn.execute(f"SELECT id FROM {RARE_ROWS_TABLE} WHERE session_id = ''").fetchone()
+    row = conn.execute(f"SELECT id FROM {table} WHERE session_id = ''").fetchone()
     return _MAX_ID if row is None else int(row[0])
 
 
@@ -79,35 +80,46 @@ def rare_ids_query(conn, sessions: str, *kinds: str) -> tuple[str, int]:
     listed = f"SELECT id FROM {RARE_ROWS_TABLE} WHERE session_id IN ({sessions}) AND kind IN ({names})"
     if not covered:
         return listed, 1
-    uncovered = (f"SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({sessions}) "
-                 f"AND id < {covered} AND {_is_rare_sql(kinds=kinds)}")
+    # A converted store's text ids: the union must not mix them with the listed integers, or one half matches nothing.
+    uncovered = (f"SELECT {'id' if covered == _MAX_ID else 'CAST(id AS INTEGER)'} FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({sessions}) "
+                 f"AND rowid < {covered} AND {_is_rare_sql(kinds=kinds)}")
     return (uncovered, 1) if covered == _MAX_ID else (f"{listed} UNION {uncovered}", 2)
 
 
 def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> None:
-    """One step of the walk over existing history (a no-op once done); a busy store is retried on the next tick."""
+    """One step of the walk over existing history (a no-op once done)."""
+    flags = ", ".join(sql.format("") for sql in _KIND_SQL.values())
+    walk_history(holder, RARE_ROWS_TABLE, covered_from, create_rare_rows,
+                 f"SELECT session_id, id, {flags} FROM messages WHERE rowid >= ? AND rowid < ? AND {_is_rare_sql()}",
+                 lambda found: [(sid, kind, row_id) for sid, row_id, *is_kind in found
+                                for kind, flag in zip(_KIND_SQL, is_kind) if flag], budget_s=budget_s)
+
+
+def walk_history(holder: Any, table: str, covered_by: Callable[[Any], int], create: Callable[[Any], None],
+                 scan_sql: str, entries: Callable[[list[Any]], list[tuple]], *, budget_s: float = _BACKFILL_STEP_S) -> None:
+    """One step of side table *table*'s walk, newest rows first. The scan reads message bodies and holds no lock;
+    each chunk's *entries* are a short write of their own. A busy store is retried on the next tick.
+
+    Keyed on ``rowid``, which ``id`` is an alias of, except in a store converted from JSONL: its ``id TEXT`` compares
+    as text, so a walk by ``id`` skipped rows (#141467)."""
     if getattr(holder, "read_only", False):
         return
     try:
-        covered = holder._read_retrying_ioerr(covered_from)
-        if not covered:
-            return
+        covered = holder._read_retrying_ioerr(covered_by)
         if covered == _MAX_ID:
-            holder._execute_write(create_rare_rows)
-            covered = holder._read_retrying_ioerr(covered_from)
-        found, deadline = [], time.monotonic() + budget_s
+            holder._execute_write(create)
+            covered = holder._read_retrying_ioerr(covered_by)
+        deadline = time.monotonic() + budget_s
         while covered and time.monotonic() < deadline:
             low = max(0, covered - _BACKFILL_CHUNK)
-            found += [tuple(row) for row in holder._read_all(
-                f"SELECT session_id, id, {', '.join(sql.format('') for sql in _KIND_SQL.values())} FROM messages WHERE id >= ? AND id < ? AND {_is_rare_sql()}", (low, covered))]
+            rows = entries(holder._read_all(scan_sql, (low, covered)))
+            holder._execute_write(partial(_record, table=table, rows=rows, covered=low))
             covered = low
-        holder._execute_write(lambda conn: _record(conn, found, covered))
-    except Exception:  # health: allow BLE001 -- an optional speedup; reads look at the uncovered rows themselves
-        logger.debug("rare-row backfill step skipped", exc_info=True)
+    except Exception:  # health: allow BLE001 -- an optional speedup; reads have a complete path without the table
+        logger.debug("%s backfill step skipped", table, exc_info=True)
 
 
-def _record(conn, found: list[tuple], covered: int) -> None:
-    conn.executemany(f"INSERT OR IGNORE INTO {RARE_ROWS_TABLE}(session_id, kind, id) VALUES (?, ?, ?)",
-                     [(sid, kind, row_id) for sid, row_id, *flags in found for kind, flag in zip(_KIND_SQL, flags) if flag])
+def _record(conn, *, table: str, rows: list[tuple], covered: int) -> None:
+    conn.executemany(f"INSERT OR IGNORE INTO {table} VALUES (?, ?, ?)", rows)
     # Another gateway on this store may have walked further.
-    conn.execute(f"UPDATE {RARE_ROWS_TABLE} SET id = ? WHERE session_id = '' AND id > ?", (covered, covered))
+    conn.execute(f"UPDATE {table} SET id = ? WHERE session_id = '' AND id > ?", (covered, covered))

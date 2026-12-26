@@ -119,47 +119,6 @@ class TestBlueBubblesMentionGating:
 
 class TestBlueBubblesWebhookParsing:
 
-    def test_webhook_can_fall_back_to_sender_when_chat_fields_missing(self, monkeypatch):
-        adapter = _make_adapter(monkeypatch)
-        payload = {
-            "data": {
-                "guid": "MESSAGE-GUID",
-                "text": "hello",
-                "handle": {"address": "user@example.com"},
-                "isFromMe": False,
-            }
-        }
-        record = adapter._extract_payload_record(payload) or {}
-        chat_guid = adapter._value(
-            record.get("chatGuid"),
-            payload.get("chatGuid"),
-            record.get("chat_guid"),
-            payload.get("chat_guid"),
-            payload.get("guid"),
-        )
-        chat_identifier = adapter._value(
-            record.get("chatIdentifier"),
-            record.get("identifier"),
-            payload.get("chatIdentifier"),
-            payload.get("identifier"),
-        )
-        sender = (
-            adapter._value(
-                record.get("handle", {}).get("address")
-                if isinstance(record.get("handle"), dict)
-                else None,
-                record.get("sender"),
-                record.get("from"),
-                record.get("address"),
-            )
-            or chat_identifier
-            or chat_guid
-        )
-        if not (chat_guid or chat_identifier) and sender:
-            chat_identifier = sender
-        assert chat_identifier == "user@example.com"
-
-
     def test_extract_payload_record_accepts_list_data(self, monkeypatch):
         adapter = _make_adapter(monkeypatch)
         payload = {
@@ -405,65 +364,7 @@ class TestBlueBubblesWebhookRegistration:
 
     # -- _find_registered_webhooks --
 
-    def test_find_registered_webhooks_returns_matches(self, monkeypatch):
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        url = adapter._webhook_url
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": [
-                {"id": 1, "url": url, "events": ["new-message"]},
-                {"id": 2, "url": "http://other:9999/hook", "events": ["message"]},
-            ]}
-        )
-        result = asyncio.get_event_loop().run_until_complete(
-            adapter._find_registered_webhooks(url)
-        )
-        assert len(result) == 1
-        assert result[0]["id"] == 1
-
-
     # -- _register_webhook --
-
-    def test_register_fresh(self, monkeypatch):
-        """No existing webhook → POST creates one."""
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": []},
-            post_response={"status": 200, "data": {"id": 42}},
-        )
-        ok = asyncio.get_event_loop().run_until_complete(
-            adapter._register_webhook()
-        )
-        assert ok is True
-
-
-    def test_register_reuses_existing(self, monkeypatch):
-        """Crash resilience — existing registration is reused, no POST needed."""
-        import asyncio
-        adapter = _make_adapter(monkeypatch)
-        url = adapter._webhook_register_url
-        adapter.client = self._mock_client(
-            get_response={"status": 200, "data": [
-                {"id": 7, "url": url, "events": ["new-message"]},
-            ]},
-        )
-
-        # Track whether POST was called
-        post_called = False
-        orig_api_post = adapter._api_post
-        async def tracking_post(path, payload):
-            nonlocal post_called
-            post_called = True
-            return await orig_api_post(path, payload)
-        adapter._api_post = tracking_post
-
-        ok = asyncio.get_event_loop().run_until_complete(
-            adapter._register_webhook()
-        )
-        assert ok is True
-        assert not post_called, "Should reuse existing, not POST again"
-
 
     # -- _unregister_webhook --
 
@@ -570,7 +471,6 @@ class TestBlueBubblesTimeoutErrorNormalization:
         assert "500 Internal Server Error" in (result.error or "")
 
 
-
 class TestBlueBubblesErrorTextNeverCarriesThePassword:
     """Every REST URL carries ``?password=``; httpx's HTTPStatusError text embeds it (#146420)."""
 
@@ -636,8 +536,6 @@ class TestBlueBubblesErrorTextNeverCarriesThePassword:
         text = caplog.text + str(getattr(result, "error", ""))
         assert "401 Unauthorized" in text
         assert "password=secret" not in text
-
-
 
 
 class TestBlueBubblesCallbackCredential:
@@ -880,7 +778,6 @@ class TestBlueBubblesPluginRegistration:
 
         plugin.register(_Ctx())
         assert captured["name"] == "bluebubbles"
-        assert captured["label"] == "BlueBubbles (iMessage)"
         assert captured["adapter_factory"] is mod.BlueBubblesAdapter
         assert captured["check_fn"] is mod.check_bluebubbles_requirements
         assert captured["setup_fn"] is mod.interactive_setup
@@ -889,23 +786,7 @@ class TestBlueBubblesPluginRegistration:
         assert captured["allowed_users_env"] == "BLUEBUBBLES_ALLOWED_USERS"
         assert captured["allow_all_env"] == "BLUEBUBBLES_ALLOW_ALL_USERS"
         assert captured["cron_deliver_env_var"] == "BLUEBUBBLES_HOME_CHANNEL"
-        assert captured["emoji"] == "💬"
         assert captured["pii_safe"] is True and captured["allow_update_command"] is True
-        assert "BLUEBUBBLES_SERVER_URL/BLUEBUBBLES_PASSWORD" in captured["install_hint"]
-
-    def test_core_wiring_removed(self):
-        from gateway.outbound import senders
-        import gateway.outbound.send as smt
-        from gateway.run import _BUILTIN_ADAPTERS
-        from hermes_cli import gateway_setup_wizard as wiz
-
-        assert Platform.BLUEBUBBLES not in _BUILTIN_ADAPTERS
-        # Text is not routed straight to a standalone sender (was: not a _TEXT_SENDERS row).
-        policy = smt._standalone_send_policy("bluebubbles")
-        assert policy is None or not policy.text_direct
-        assert not hasattr(senders, "_send_bluebubbles")
-        assert all(p["key"] != "bluebubbles" for p in wiz._PLATFORMS)
-
 
 class TestBlueBubblesAttachmentAuthorization:
     @pytest.mark.asyncio

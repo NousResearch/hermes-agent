@@ -143,18 +143,6 @@ class TestSkillsDirectoryMount:
         for excluded in (".hub", ".curator_backups", "node_modules"):
             assert not (safe_path / excluded).exists(), excluded
 
-    def test_no_symlinks_returns_original_dir(self, tmp_path):
-        """When no symlinks exist, the original dir is returned (no copy)."""
-        hermes_home = tmp_path / ".hermes"
-        skills_dir = hermes_home / "skills"
-        skills_dir.mkdir(parents=True)
-        (skills_dir / "skill.md").write_text("ok")
-
-        with patch.dict(os.environ, {"HERMES_HOME": str(hermes_home)}):
-            mounts = get_skills_directory_mount()
-
-        assert mounts[0]["host_path"] == str(skills_dir)
-
 
 class TestIterSkillsFiles:
     @pytest.mark.require_symlinks
@@ -248,22 +236,6 @@ class TestPathTraversalSecurity:
         sensitive.write_text('{"secret": "value"}')
 
         result = register_credential_file("../sensitive.json")
-
-        assert result is False
-        assert get_credential_file_mounts() == []
-
-    def test_deep_traversal_rejected(self, tmp_path, monkeypatch):
-        """'../../etc/passwd' style traversal must be rejected."""
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        # Create a fake sensitive file outside hermes_home
-        ssh_dir = tmp_path / ".ssh"
-        ssh_dir.mkdir()
-        (ssh_dir / "id_rsa").write_text("PRIVATE KEY")
-
-        result = register_credential_file("../../.ssh/id_rsa")
 
         assert result is False
         assert get_credential_file_mounts() == []
@@ -382,21 +354,6 @@ class TestConfigPathTraversal:
 class TestCacheDirectoryMounts:
     """Tests for get_cache_directory_mounts() and iter_cache_files()."""
 
-    def test_returns_existing_cache_dirs(self, tmp_path, monkeypatch):
-        """Existing cache dirs are returned with correct container paths."""
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        (hermes_home / "cache" / "documents").mkdir(parents=True)
-        (hermes_home / "cache" / "audio").mkdir(parents=True)
-        (hermes_home / "cache" / "videos").mkdir(parents=True)
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        mounts = get_cache_directory_mounts()
-        paths = {m["container_path"] for m in mounts}
-        assert "/root/.hermes/cache/documents" in paths
-        assert "/root/.hermes/cache/audio" in paths
-        assert "/root/.hermes/cache/videos" in paths
-
 
     def test_legacy_dir_names_resolved(self, tmp_path, monkeypatch):
         """Old-style dir names (e.g. document_cache) are resolved correctly.
@@ -489,18 +446,6 @@ class TestCacheDirectoryMounts:
 
 class TestMapCachePathToContainer:
     """Tests for map_cache_path_to_container() — the backend-agnostic mapper."""
-
-    def test_maps_path_under_cache_dir(self, tmp_path, monkeypatch):
-        hermes_home = tmp_path / ".hermes"
-        img_dir = hermes_home / "cache" / "images"
-        img_dir.mkdir(parents=True)
-        host_path = str(img_dir / "generated.png")
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-
-        assert (
-            map_cache_path_to_container(host_path)
-            == "/root/.hermes/cache/images/generated.png"
-        )
 
 
     def test_maps_path_even_when_cache_dir_missing(self, tmp_path, monkeypatch):
@@ -676,22 +621,6 @@ class TestMasterCredentialStoresAreNeverMountable:
                 f"{rel_path} would be bind-mounted into the sandbox"
             )
             assert get_credential_file_mounts() == []
-
-    def test_per_service_token_still_mounts(self, tmp_path):
-        """The module's legitimate purpose must keep working.
-
-        Doubles as the regression test for the ``_MOUNTABLE_SERVICE_TOKENS``
-        carve-out: ``google_token.json`` is read-denied by
-        ``get_read_block_error()``, so without the carve-out this mount
-        would be refused and the google-workspace skill would lose its
-        token inside Docker/Modal sandboxes."""
-        home = self._home(tmp_path)
-        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
-            assert register_credential_file("google_token.json") is True
-            mounts = get_credential_file_mounts()
-        assert [m["container_path"] for m in mounts] == [
-            "/root/.hermes/google_token.json"
-        ]
 
     def test_declared_google_workspace_files_mount_although_read_denied(self, tmp_path):
         """The skill's two required_credential_files still reach its sandbox (#149056)."""

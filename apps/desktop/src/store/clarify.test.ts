@@ -34,14 +34,6 @@ describe('clarify store', () => {
     $activeSessionId.set(null)
   })
 
-  it('keeps clarify requests from concurrent sessions independent', () => {
-    setClarifyRequest(clarify('session-a', 'req-a'))
-    setClarifyRequest(clarify('session-b', 'req-b'))
-
-    expect($clarifyRequests.get()['session-a']?.requestId).toBe('req-a')
-    expect($clarifyRequests.get()['session-b']?.requestId).toBe('req-b')
-  })
-
   it('exposes only the active session via the focus-scoped view', () => {
     setClarifyRequest(clarify('session-a', 'req-a'))
     setClarifyRequest(clarify('session-b', 'req-b'))

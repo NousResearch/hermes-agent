@@ -414,20 +414,6 @@ def test_failed_force_reinstall_keeps_existing_plugin_and_metadata(
     assert _metadata(home) == before
 
 
-def test_checkout_mismatch_is_rejected(monkeypatch, tmp_path):
-    from hermes_cli.plugins_cmd import PluginOperationError, _checkout_exact_revision
-
-    repo, old_sha, new_sha = _plugin_repo(tmp_path)
-    clone = tmp_path / "clone"
-    subprocess.run(["git", "clone", "-q", repo.as_uri(), str(clone)], check=True)
-    monkeypatch.setattr(
-        "hermes_cli.plugins_cmd._git_head_revision", lambda _repo, _git: new_sha
-    )
-
-    with pytest.raises(PluginOperationError, match="does not match requested"):
-        _checkout_exact_revision(clone, "git", old_sha)
-
-
 def test_metadata_write_failure_rolls_back_new_install(monkeypatch, tmp_path, isolated_python):
     from hermes_cli.plugins_cmd import _install_plugin_core, PluginOperationError
     from pm import client

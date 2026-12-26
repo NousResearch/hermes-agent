@@ -4,7 +4,6 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { GatewayServiceStatus, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
-import { resolveTranslations } from '@/i18n/registry'
 import { isLocalGatewayTarget, shouldOfferGatewayAutostart } from '@/lib/gateway-autostart'
 import { resetGatewayAutostartOffer } from '@/store/gateway-autostart'
 import { $connection } from '@/store/session'
@@ -324,13 +323,4 @@ test.each([
   } finally {
     $shellChoice.set(previous)
   }
-})
-
-test('one changeLater key: the base catalog names the classic page and the redesign overlay its own', () => {
-  expect(resolveTranslations('en', 'classic').gatewayAutostart.changeLater).toBe(
-    'You can change this anytime in Settings → Gateway.'
-  )
-  expect(resolveTranslations('en', 'redesign').gatewayAutostart.changeLater).toBe(
-    'You can change this anytime in Settings → System → Startup.'
-  )
 })

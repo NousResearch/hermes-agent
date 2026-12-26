@@ -9,9 +9,9 @@ Which rows match, by route:
 - A ``tool`` role filter reads the stored rows by substring: words of one ``OR`` group must all appear (``AND`` ignored, ``NOT`` excludes the next word, quotes and ``*`` stripped from each word), matched ASCII-case-insensitively against content, tool name and tool-call JSON, where structured content never matches (its stored text starts with NUL).
 - CJK text: with three or more CJK characters in every CJK word and no filter reaching rows the substring index skips (``tool`` role, ``cron`` / ``subagent`` source), the words match as case-folded substrings of non-tool rows outside ``cron`` / ``subagent`` sessions and delegate children, combined by the operators (a word under three characters matches every row); otherwise any one word appearing as an ASCII-case-insensitive substring of content, tool name or tool-call JSON matches (operators ignored, trailing ``*`` dropped).
 
-An unhealthy index changes the route: a backend that keeps a derived index may answer from the stored rows by substring instead while that index is stale (another process failed it open) or corrupt, and while a deferred rebuild is pending it adds substring hits from the rows the rebuild has not reached, so stored rows stay findable during maintenance. Which rows match, their order and their snippets on those routes are the backend's, and the word and substring rules above hold for a healthy index.
+A backend may use substring search on the stored messages while a derived index is stale, corrupt or rebuilding. During a rebuild it orders and pages the whole result together so messages remain findable as indexing advances. Which rows match, their order and their snippets on those routes are the backend's, and the word and substring rules above hold for a healthy index.
 
-Filters apply on every route: rewound rows (neither active nor compaction-archived) are hidden unless ``include_inactive``; ``display_kind == "hidden"`` rows never match; ``source_filter`` keeps sessions of those sources (an empty sequence keeps none), ``exclude_sources`` drops them, a non-empty ``role_filter`` keeps those roles; ``after_ts`` (inclusive) and ``before_ts`` (exclusive) bound the owning session's ``started_at``; ``session_ids`` keeps rows of those sessions (an empty sequence keeps none). ``compacted_in_session`` keeps only the rows of that session that left its live transcript, in place of the rewound-row filter: compaction-archived rows, and a superseded original (``MessageStorageState.superseded``: a rewound row with an active or archived copy of the same ``message_uid`` holding different content), where a tool result demoted at compaction keeps its only full text.
+Filters apply on every route: rewound rows (neither active nor compaction-archived) are hidden unless ``include_inactive``; ``display_kind == "hidden"`` rows never match; ``source_filter`` keeps sessions of those sources (an empty sequence keeps none), ``exclude_sources`` drops them, a non-empty ``role_filter`` keeps those roles; ``after_ts`` (inclusive) and ``before_ts`` (exclusive) bound the owning session's ``started_at``; ``session_ids`` keeps rows of those sessions (an empty sequence keeps none); ``sender_scope`` keeps rows of sessions it admits (:class:`SenderScope`). ``compacted_in_session`` keeps only the rows of that session that left its live transcript, in place of the rewound-row filter: compaction-archived rows, and a superseded original (``MessageStorageState.superseded``: a rewound row with an active or archived copy of the same ``message_uid`` holding different content), where a tool result demoted at compaction keeps its only full text; several such rows of one ``message_uid`` with equal content and tool calls count once (the earliest archived, else the earliest rewound); a sequence of sessions returns each one's own page (``limit``, ``offset`` and the zero-result retries apply per session), joined in the given order.
 
 Order: ``NEWEST`` / ``OLDEST`` order by message timestamp; equal timestamps are ordered by relevance on the word and substring routes, by message id in the same direction on the ``tool`` role route, and not at all on the CJK any-word route. ``RELEVANCE`` order is the backend's. The ``tool`` role route orders newest first for ``RELEVANCE``; the CJK any-word route always orders newest first. ``limit`` and ``offset`` are applied after ordering (a negative limit is no limit, a negative offset is zero).
 
@@ -34,6 +34,7 @@ __all__ = [
     "SearchHit",
     "SearchIndexRebuildStatus",
     "SearchSort",
+    "SenderScope",
     "SessionSearch",
 ]
 
@@ -43,6 +44,29 @@ MAX_SEARCH_QUERY_CHARS = 2_048
 FTS_TOOL_CONTENT_PREFIX_CHARS = 8_192
 #: The hit fields ``fields`` may name, in their canonical order.
 SEARCH_RESULT_FIELDS = ("id", "session_id", "role", "snippet", "timestamp", "tool_name", "source", "model", "session_started", "context")
+
+
+@dataclass(frozen=True, slots=True)
+class SenderScope:
+    """Recall limited to one sender's sessions, judged by each session's stored origin columns.
+
+    A session is in scope when its stored ``source`` equals ``source``, its stored ``user_id``
+    equals ``user_id``, and either its stored ``chat_id`` equals ``chat_id`` or (``include_dms``)
+    its stored ``chat_type`` is ``"dm"``. A blank ``user_id`` admits nothing, and so does a
+    session with no stored ``user_id``: an unattributed row is never in anyone's scope.
+    """
+
+    source: str
+    user_id: str
+    chat_id: str
+    include_dms: bool = False
+
+    def admits(self, source: Optional[str], user_id: Optional[str], chat_id: Optional[str],
+               chat_type: Optional[str]) -> bool:
+        """Whether a session with these stored columns is in scope (the predicate the store applies)."""
+        if not self.user_id or not user_id or user_id != self.user_id or source != self.source:
+            return False
+        return chat_id == self.chat_id or (self.include_dms and chat_type == "dm")
 
 
 class SearchSort(Enum):
@@ -106,7 +130,7 @@ class SessionSearch(Protocol):
         """One non-blocking attempt to finish the index recovery this handle deferred at open; True only when the index was rebuilt and serves again. False when nothing was deferred, inside the backoff window (restarted when the set of other processes holding the store changes), when admission is denied, on a read-only or quarantined store, or when the attempt fails. Never raises."""
         ...
 
-    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: Optional[str] = None) -> tuple[SearchHit, ...]:
+    def search_messages(self, query: str, *, source_filter: Optional[Sequence[str]] = None, exclude_sources: Optional[Sequence[str]] = None, role_filter: Optional[Sequence[str]] = None, limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False, fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None, compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
         """The hits of ``query`` under the filters, ordered by ``sort`` and paged by ``limit`` / ``offset`` (module docstring). ``fields`` given as a string raises ``TypeError`` and naming an unknown field ``ValueError``, both before the query is read; a query matching nothing returns ``()``."""
         ...
 

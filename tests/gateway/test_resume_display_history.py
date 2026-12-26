@@ -141,6 +141,20 @@ async def test_an_undone_turn_stays_gone_after_a_rotated_compression(tmp_path, m
 
 
 @pytest.mark.asyncio
+async def test_desktop_resume_carries_the_display_fields_of_its_history_page(tmp_path, monkeypatch):
+    """Desktop paints a resume's ``messages`` like a REST page; other clients keep the stored rows untouched."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    carrier = f'{SUMMARY}\n\n{_SUMMARY_END_MARKER}\n\n{_INFLIGHT_TASK_REPLAY_HEADER}\nmake the chart'
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': carrier, '_compressed_summary': True},
+                  {'role': 'assistant', 'content': 'done'})
+    [shown, reply] = (await _resume(authority, actor, ref, source='desktop'))['messages']
+    [stored, _] = (await _resume(authority, actor, ref))['messages']
+    assert stored['content'] == carrier and 'display_content' not in stored
+    assert shown == {**stored, 'display_content': 'make the chart'} and reply['content'] == 'done'
+
+
+@pytest.mark.asyncio
 async def test_a_micro_compaction_merge_shows_its_prompts_once(tmp_path, monkeypatch):
     """A merged prompt row (``model_only``) stays a live undo target but is not painted next to its originals."""
     from hermes_cli.gateway_chat_commands import _rewind_to

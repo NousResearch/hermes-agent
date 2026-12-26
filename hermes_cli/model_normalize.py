@@ -6,6 +6,8 @@ import logging
 import re
 from typing import Optional
 
+from providers.base import is_ollama_endpoint
+
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
 _VENDOR_PREFIXES: dict[str, str] = {
@@ -117,6 +119,14 @@ def _normalize_provider_alias(provider_name: str) -> str:
         return raw
 
 
+def strip_ollama_prefix(model_name: str, base_url: Optional[str]) -> str:
+    """``ollama/<model>`` -> ``<model>`` when *base_url* is an Ollama endpoint, which 404s on the prefix
+    (#175788). Every other endpoint keeps it: a LiteLLM-style proxy serves real ``ollama/<id>`` ids.
+    Only that literal prefix goes, so ``hf.co/user/model`` and ``user/model`` stay whole."""
+    prefix, _, rest = (model_name or "").strip().partition("/")
+    return rest.strip() if rest.strip() and prefix.lower() == "ollama" and is_ollama_endpoint(base_url) else model_name
+
+
 def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
@@ -124,7 +134,8 @@ def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> st
     it reaches the wire and the Codex backend rejects it with HTTP 400 (#64787). Only the FIRST separator
     counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
     not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
-    only a literal ``custom/`` / ``custom:`` prefix is redundant there."""
+    only a literal ``custom/`` / ``custom:`` prefix is redundant there (callers that know the endpoint
+    apply ``strip_ollama_prefix`` first)."""
     cut = min((i for i in (model_name.find("/"), model_name.find(":")) if i >= 0), default=-1)
     if cut < 0:
         return model_name

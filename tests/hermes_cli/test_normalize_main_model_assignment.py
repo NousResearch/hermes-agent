@@ -22,6 +22,8 @@ prefix and reassigned to openrouter, even though it isn't in
 
 from unittest.mock import patch
 
+import pytest
+
 from hermes_cli.model_assignment import normalize_main_model_assignment
 
 
@@ -64,3 +66,11 @@ class TestStrayVendorPrefixFallbackStillWorks:
         assert normalize_main_model_assignment(
             "anthropic", "anthropic/claude-opus-4.6"
         ) == ("anthropic", "claude-opus-4-6")
+
+
+@pytest.mark.parametrize("api, saved", [
+    ("http://127.0.0.1:11434/v1", "muse:latest"), ("https://proxy.example.com/v1", "ollama/muse:latest")])
+def test_declared_ollama_saves_the_name_its_endpoint_serves(api, saved):
+    """#175788: a proxy declared as ``ollama`` keeps the ids it really serves."""
+    with patch("hermes_cli.config.load_config", return_value={"providers": {"ollama": {"api": api}}}):
+        assert normalize_main_model_assignment("ollama", "ollama/muse:latest") == ("ollama", saved)

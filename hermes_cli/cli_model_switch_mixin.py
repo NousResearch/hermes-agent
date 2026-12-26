@@ -513,10 +513,11 @@ class CLIModelSwitchMixin:
 
         try:
             from hermes_cli.model_normalize import (
-                _AGGREGATOR_PROVIDERS, normalize_model_for_provider)
+                _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix)
             if resolved_provider not in _AGGREGATOR_PROVIDERS:
                 _adopt(
-                    normalize_model_for_provider(current_model, resolved_provider),
+                    normalize_model_for_provider(
+                        strip_ollama_prefix(current_model, getattr(self, "base_url", "")), resolved_provider),
                     lambda new: t("cli.model.normalized_model", old=current_model, new=new, provider=resolved_provider))
         except Exception:
             pass

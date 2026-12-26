@@ -323,3 +323,42 @@ def test_a_published_module_moved_under_hermes_agent_is_public_in_every_spelling
     )})
 
     assert _private_warnings(validate_plugin_dir(plugin)) == []
+
+
+_DELEGATED_ACP_RUNTIME_HELPERS = (
+    ("agent.transports.delegated_mcp_uds", "acquire_listener"),
+    ("agent.transports.delegated_mcp_uds", "release_listener"),
+    ("agent.transports.delegated_mcp_uds", "register_child"),
+    ("agent.transports.delegated_mcp_uds", "unregister_child"),
+    ("agent.transports.delegated_mcp_uds", "bridge_path"),
+    ("agent.delegated_mcp_scope", "derive_caller_kind"),
+    ("agent.transports.hermes_tools_mcp_server", "HERMES_TOOLS_MCP_SERVER_NAME"),
+    ("approval.gate", "is_approval_bypass_active"),
+    ("approval.gate", "request_tool_approval"),
+    ("approval.gate", "check_all_command_guards"),
+    ("tools.context", "propagate_context_to_thread"),
+    ("gateway.session_finite", "finite_turn_required"),
+)
+
+
+def test_delegated_acp_runtime_helpers_are_public_but_unlisted_siblings_warn(tmp_path):
+    """The twelve delegated ACP runtime helpers import with no private-import warning
+    (under both canonical and moved-module shim spellings). An unlisted name from one of
+    those name-scoped modules still warns."""
+    imports = "".join(f"from {module} import {name}\n" for module, name in _DELEGATED_ACP_RUNTIME_HELPERS)
+    clean = _plugin(tmp_path / "delegated", {"bridge.py": imports})
+    assert _private_warnings(validate_plugin_dir(clean)) == []
+
+    compat = _plugin(tmp_path / "delegated_compat", {"bridge.py": (
+        "from tools.approval import is_approval_bypass_active, request_tool_approval, check_all_command_guards\n"
+        "from tools.thread_context import propagate_context_to_thread\n"
+    )})
+    assert _private_warnings(validate_plugin_dir(compat)) == []
+
+    lease = _plugin(tmp_path / "lease", {"scope.py": "from agent.delegated_mcp_scope import issue_lease\n"})
+    [warning] = _private_warnings(validate_plugin_dir(lease))
+    assert "agent.delegated_mcp_scope.issue_lease" in warning
+
+    floor = _plugin(tmp_path / "floor", {"guard.py": "from approval.gate import _floor_block\n"})
+    [warning] = _private_warnings(validate_plugin_dir(floor))
+    assert "approval.gate._floor_block" in warning

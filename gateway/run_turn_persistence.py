@@ -17,7 +17,7 @@ from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, 
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed, public_failure_notice, without_runtime_text
+from gateway.bot_peer_notices import automatic_notices_allowed, without_runtime_text
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -907,11 +907,6 @@ class GatewayTurnPersistenceMixin:
     }
 
     async def _hmwa_agent_error_reply(self, e, event, source, session_entry, session_key, prepared):
-        """The reply to a turn that raised: one neutral line on a public PR, else the error copy."""
-        reply = await self._hmwa_error_copy(e, event, source, session_entry, session_key, prepared)
-        return public_failure_notice() or reply
-
-    async def _hmwa_error_copy(self, e, event, source, session_entry, session_key, prepared):
         """``except Exception`` body of the agent turn: stop typing, log, persist the inbound user
         turn once, and build the sanitized user-facing error reply."""
         # Retain Slack thread/workspace routing so a failed turn cannot leave its status visible.

@@ -20,7 +20,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -31,15 +31,6 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 _QUEUED_TICK_GRACE_SECONDS = 30.0
 
 logger = logging.getLogger("gateway.run")
-
-
-def goal_round_key(state: Any) -> str:
-    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
-    goal text lands in an admission id."""
-    import hashlib
-    import json
-    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
-    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
 
 
 def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], ...]:
@@ -402,9 +393,12 @@ class GatewayGoalsMixin:
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
-                return mgr.evaluate_after_turn(
+                result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
+                if mgr.superseded:
+                    return mgr.continue_after_edit(result) or result
+                return result
         decision = await self._run_in_executor_with_context(
             judge,
         )
@@ -497,6 +491,9 @@ class GatewayGoalsMixin:
                     return "goal parked on a wait barrier"
             if count_active_delegations(sid):
                 return "a delegation of this session is still running"
+            if row_round and mgr.state.edited_round_key:
+                # The queued text predates the edit. Rebuild only this automatic wake, never user input.
+                event.text = mgr.next_continuation_prompt(queued=event.text)
             return ""
         try:
             reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)

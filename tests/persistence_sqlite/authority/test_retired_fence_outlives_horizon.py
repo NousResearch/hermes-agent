@@ -50,6 +50,29 @@ def test_a_deleted_session_is_never_recreated_after_the_horizon(store, tmp_path)
     assert get_session(holder, "s") is None
 
 
+def test_an_interrupted_steers_evidence_outlives_the_delete_and_ages_out_with_its_tombstone(store, tmp_path):
+    """EDGE-031: the delivery evidence an interrupted steer settled with is keyed by its admission id
+    outside ``session_admissions``. A delete keeps it beside the tombstone (an exact retry still
+    reconciles); the prune that reclaims the tombstone reclaims it too, so no row is orphaned."""
+    holder = store.holder()
+    epoch = begin_runtime_epoch(holder, instance_id="owner")
+    _create(store, "s", "cli")
+    head, *_ = store.admissions.admit(epoch=epoch, principal_id="p", session_id="s", request_id="r1",
+                                      payload={"text": "run"})
+    steered, *_ = store.admissions.admit(epoch=epoch, principal_id="p", session_id="s", request_id="r2",
+                                         payload={"text": "use port 9090"})
+    claimed = store.admissions.claim(epoch=epoch, session_id="s")
+    store.admissions.steer(epoch=epoch, admission_id=steered.admission_id, generation=claimed.generation)
+    store.admissions.settle(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                            outcome="interrupted", transfers={steered.admission_id: "needs_confirmation"})
+    _delete_8_days_ago(holder, epoch, "s")
+    assert store.admissions.steer_evidence(admission_id=steered.admission_id) == "needs_confirmation"
+    holder._execute_write(lambda conn: prune_retired_tombstones(conn))
+    assert store.admissions.steer_evidence(admission_id=steered.admission_id) is None
+    with holder._read_ctx() as conn:
+        assert conn.execute("SELECT count(*) FROM state_meta WHERE key LIKE 'gateway.steer_evidence.%'").fetchone()[0] == 0
+
+
 def test_a_deleted_bot_chat_generation_is_never_reissued(store, tmp_path):
     from gateway.session_bot import _bot_chat_creation_id
     from persistence.authority.bindings import local_session_id

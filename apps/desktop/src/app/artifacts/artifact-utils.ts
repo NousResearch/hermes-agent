@@ -10,6 +10,7 @@ import {
   mediaPathFromMarkdownHref,
   resolveMediaDisplaySrc
 } from '@/lib/media'
+import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
@@ -39,7 +40,11 @@ export interface ArtifactLoadResult {
   failures: ArtifactLoadFailure[]
 }
 
-const ARTIFACT_MESSAGE_PAGE_SIZE = 100
+// Match the backend's 500-message page cap (hermes_cli/web_routers/sessions.py,
+// already requested by getAllSessionMessages) so long transcripts take 5x fewer
+// serial round trips. Servers clamping lower report their limit in pagination.
+export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
+const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
@@ -186,26 +191,6 @@ function parseMaybeJson(value: string): unknown {
   } catch {
     return null
   }
-}
-
-function untrustedToolPayload(value: string): null | string {
-  const trimmed = value.trim()
-  const openTag = trimmed.match(/^<untrusted_tool_result\b[^>]*>\s*/)
-
-  if (!openTag) {
-    return null
-  }
-
-  const closeIndex = trimmed.lastIndexOf('</untrusted_tool_result>')
-
-  if (closeIndex <= openTag[0].length) {
-    return null
-  }
-
-  const wrapped = trimmed.slice(openTag[0].length, closeIndex).trim()
-  const payloadStart = wrapped.indexOf('\n\n')
-
-  return (payloadStart === -1 ? wrapped : wrapped.slice(payloadStart + 2)).trim()
 }
 
 function parseToolPayloads(text: string): unknown[] {
@@ -610,12 +595,14 @@ export function collectArtifactsForSession(session: SessionInfo, messages: Sessi
   return Array.from(found.values())
 }
 
+type SessionMessagePageLoader = (
+  session: SessionInfo,
+  page: { limit: number; offset: number }
+) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>
+
 export async function loadArtifactsForSessions(
   sessions: SessionInfo[],
-  loadPage: (
-    session: SessionInfo,
-    page: { limit: number; offset: number }
-  ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
+  loadPage: SessionMessagePageLoader,
   options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
@@ -627,37 +614,12 @@ export async function loadArtifactsForSessions(
   // be tens of megabytes, so retaining complete transcripts exhausts the
   // Desktop renderer even when transport requests are paginated.
   for (const [index, session] of sessions.entries()) {
-    try {
-      const sessionArtifacts = new Map<string, ArtifactRecord>()
-      let offset = 0
+    const read = await readSessionArtifacts(session, loadPage, { maxPageJsonChars })
 
-      while (true) {
-        const page = await loadPage(session, { limit: ARTIFACT_MESSAGE_PAGE_SIZE, offset })
-        const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
-
-        if (pageJsonChars > maxPageJsonChars) {
-          throw new Error(
-            'Session transcript page exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
-          )
-        }
-
-        for (const artifact of collectArtifactsForSession(session, page.messages)) {
-          if (!sessionArtifacts.has(artifact.id)) {
-            sessionArtifacts.set(artifact.id, artifact)
-          }
-        }
-
-        // Legacy backends ignore pagination and return the full transcript.
-        if (!page.pagination || page.messages.length === 0 || page.messages.length < page.pagination.limit) {
-          break
-        }
-
-        offset += page.messages.length
-      }
-
-      artifacts.push(...sessionArtifacts.values())
-    } catch (error) {
-      failures.push({ error, session })
+    if (read.failures.length) {
+      failures.push(...read.failures)
+    } else {
+      artifacts.push(...read.artifacts)
     }
 
     // Only publish complete sessions that added rows. A later page can still fail the safe-load check.
@@ -668,6 +630,173 @@ export async function loadArtifactsForSessions(
   }
 
   return { artifacts, failures }
+}
+
+export interface SessionArtifactReadResult {
+  artifacts: ArtifactRecord[]
+  failures: ArtifactLoadFailure[]
+  /** The rows were read from the cursor's overlap anchor, not from offset 0. */
+  incremental: boolean
+  /** Rows consumed when the backend paginated, for the next tail read's cursor. */
+  indexedCount?: number
+  lastRowId?: number
+}
+
+interface SessionPageScan {
+  artifacts: ArtifactRecord[]
+  indexedCount?: number
+  lastRowId?: number
+}
+
+function numericRowId(message: SessionMessage | undefined): number | undefined {
+  return typeof message?.id === 'number' && Number.isFinite(message.id) ? message.id : undefined
+}
+
+const UNSAFE_ARTIFACT_PAGE_MESSAGE =
+  'Session transcript page exceeds the Desktop safe-load limit; use the Web Dashboard export for this session.'
+
+/** Walk one session's oldest-first pages from `anchor - 1` (or offset 0 without an anchor),
+ *  collecting each page's unique items and the cursor a tail read resumes from. Returns null when
+ *  an anchored scan cannot prove append-only continuity; throws on an unsafe page. */
+function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean, pageSize: number, messageCount: number): null | number {
+  if (hasAnchor) {return null}
+  if (hasPagination && pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE && messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE) {
+    return FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+  }
+  throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+}
+
+function isRetryableLargePageError(error: unknown): boolean {
+  const message = String(error)
+
+  return (
+    message.includes('Timed out connecting to Hermes backend after') ||
+    message.includes('Response body exceeded maximum JSON size')
+  )
+}
+
+async function loadArtifactPageWithFallback(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  offset: number,
+  pageSize: number
+): Promise<{ page: Awaited<ReturnType<SessionMessagePageLoader>>; pageSize: number }> {
+  try {
+    return { page: await loadPage(session, { limit: pageSize, offset }), pageSize }
+  } catch (error) {
+    if (pageSize <= FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE || !isRetryableLargePageError(error)) {
+      throw error
+    }
+
+    return {
+      page: await loadPage(session, { limit: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE, offset }),
+      pageSize: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+    }
+  }
+}
+
+async function scanSessionPages(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  options: { anchor?: { indexedCount: number; lastRowId: number }; maxPageJsonChars: number }
+): Promise<null | SessionPageScan> {
+  const { anchor, maxPageJsonChars } = options
+  const found = new Map<string, ArtifactRecord>()
+  let pageSize = ARTIFACT_MESSAGE_PAGE_SIZE
+  let offset = anchor ? anchor.indexedCount - 1 : 0
+  let firstPage = true
+  let lastRowId = anchor?.lastRowId
+  let sawPagination = false
+
+  while (true) {
+    const loaded = await loadArtifactPageWithFallback(session, loadPage, offset, pageSize)
+    const { page } = loaded
+    pageSize = loaded.pageSize
+
+    const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
+
+    if (pageJsonChars > maxPageJsonChars) {
+      const next = resolveOversizedArtifactPage(Boolean(anchor), Boolean(page.pagination), pageSize, page.messages.length)
+      if (next === null) {return null}
+      pageSize = next
+      continue
+    }
+
+    if (anchor && firstPage) {
+      // Continuity proof requires pagination metadata + an exact anchor row id match at offset - 1.
+      // The overlap row stays in the scan so an updated tail row (e.g. recovered blank assistant
+      // reply) is re-indexed; duplicate records are dropped on insert.
+      if (!page.pagination || page.messages.length === 0 || numericRowId(page.messages[0]) !== anchor.lastRowId) {
+        return null
+      }
+    }
+
+    firstPage = false
+
+    for (const artifact of collectArtifactsForSession(session, page.messages)) {
+      if (!found.has(artifact.id)) {
+        found.set(artifact.id, artifact)
+      }
+    }
+
+    if (page.messages.length > 0) {
+      lastRowId = numericRowId(page.messages[page.messages.length - 1])
+    }
+    if (page.pagination) {
+      sawPagination = true
+    }
+
+    offset += page.messages.length
+
+    // Legacy backends ignore pagination and return the whole transcript.
+    if (!page.pagination || page.messages.length === 0 || page.messages.length < page.pagination.limit) {
+      break
+    }
+  }
+
+  return {
+    artifacts: Array.from(found.values()),
+    ...(sawPagination && lastRowId !== undefined ? { indexedCount: offset, lastRowId } : {})
+  }
+}
+
+/** Read one session's artifacts from oldest-first pages: the one reader behind the Library's paged
+ *  load and the item index's tail read. Without a `cursor` it scans from offset 0. With one, it
+ *  starts 1 row before the old tail to verify append-only continuity
+ *  (`page.messages[0].id === cursor.lastRowId`) and fetches only new rows; broken continuity
+ *  (compaction rewrite, rewind, delete) falls back to a full scan from offset 0. */
+export async function readSessionArtifacts(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  options: { cursor?: { indexedCount?: number; lastRowId?: number }; maxPageJsonChars?: number } = {}
+): Promise<SessionArtifactReadResult> {
+  const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
+  const cursor = options.cursor
+
+  // A tail read only pays off past one full page: a shorter chat re-reads from 0 in that same
+  // single request while also catching any earlier-row edit, so it never uses the cursor.
+  const anchor =
+    cursor?.indexedCount !== undefined &&
+    cursor.indexedCount >= ARTIFACT_MESSAGE_PAGE_SIZE &&
+    cursor.lastRowId !== undefined
+      ? { indexedCount: cursor.indexedCount, lastRowId: cursor.lastRowId }
+      : undefined
+
+  try {
+    if (anchor) {
+      const tail = await scanSessionPages(session, loadPage, { anchor, maxPageJsonChars })
+
+      if (tail) {
+        return { ...tail, failures: [], incremental: true }
+      }
+    }
+
+    const full = await scanSessionPages(session, loadPage, { maxPageJsonChars })
+
+    return full ? { ...full, failures: [], incremental: false } : { artifacts: [], failures: [], incremental: false }
+  } catch (error) {
+    return { artifacts: [], failures: [{ error, session }], incremental: false }
+  }
 }
 
 /** Page numbers to show for `page` of `pageCount`: all of them up to seven, else the first, the

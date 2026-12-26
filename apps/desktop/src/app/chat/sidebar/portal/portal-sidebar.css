@@ -1148,8 +1148,8 @@ button.portal-section-title:hover {
   height: var(--portal-sidebar-dot);
 }
 
-.portal-row-mark > span:not(.portal-indicator-dot),
-.portal-row-mark > span:not(.portal-indicator-dot) > span {
+.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer),
+.portal-row-mark > span:not(.portal-indicator-dot):not(.portal-indicator-layer) > span {
   display: block;
   width: 100%;
   height: 100%;

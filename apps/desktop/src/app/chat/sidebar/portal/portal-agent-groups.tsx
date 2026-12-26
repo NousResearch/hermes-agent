@@ -1017,7 +1017,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (
                       renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
+                    ) : machine.selected && machine.state !== 'open' ? null : (
                       <div className="portal-machine-empty" data-slot="gateway-empty">
                         <p className="portal-sidebar-empty">
                           {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}

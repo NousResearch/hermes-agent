@@ -191,7 +191,7 @@ def remember_rejected_thinking(agent: Any, api_messages: Any) -> int:
     }
     # The provider-visible history changed while the canonical content fingerprint did
     # not, so a previous prompt-token anchor is no longer valid for this request shape.
-    from agent.usage_anchor import set_usage_anchor
+    from agent.compaction.usage_anchor import set_usage_anchor
 
     set_usage_anchor(agent, None)
     if not current:

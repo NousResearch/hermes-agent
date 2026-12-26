@@ -15,6 +15,7 @@ import {
   useState
 } from 'react'
 
+import { isEmptySlashArgumentStage, slashMenuFinished } from '@/app/chat/composer/composer-utils'
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
 import {
@@ -27,7 +28,7 @@ import {
   releaseActiveComposer
 } from '@/app/chat/composer/focus'
 import { useAtCompletions } from '@/app/chat/composer/hooks/use-at-completions'
-import { rebuildAroundCaret, triggerKeyUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
+import { rebuildAroundCaret, triggerKeyUpHandler, triggerMouseUpHandler } from '@/app/chat/composer/hooks/use-composer-trigger'
 import { useComposerUndo } from '@/app/chat/composer/hooks/use-composer-undo'
 import { useEmojiCompletions } from '@/app/chat/composer/hooks/use-emoji-completions'
 import { useSlashCompletions } from '@/app/chat/composer/hooks/use-slash-completions'
@@ -318,7 +319,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     const before = textBeforeCaret(editor)
     const typed = detectTrigger(before ?? composerPlainText(editor))
     // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
-    const detected = typed?.kind === '/' && !slash.adapter ? null : typed
+    const detected = typed?.kind === '/' && (!slash.adapter || slashMenuFinished(typed.query)) ? null : typed
 
     if (detected) {
       const rect = editor.getBoundingClientRect()
@@ -437,7 +438,11 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
 
       // Bank BEFORE the insert — insertInlineRefsIntoEditor mutates in place, so
       // recording after it would snapshot the state we're trying to undo to.
-      const undone = withUndoPoint(() => insertInlineRefsIntoEditor(editor, refs) !== null)
+      const undone = withUndoPoint(beforeEdit => {
+        beforeEdit()
+
+        return insertInlineRefsIntoEditor(editor, refs) !== null
+      })
 
       if (!undone) {
         return false
@@ -845,7 +850,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // A typed link finished with a space chips like a pasted one.
-    if (withUndoPoint(() => chipTypedUrlOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -854,7 +859,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     }
 
     // Same for a bare `@path`.
-    if (withUndoPoint(() => chipTypedPathOnSpace(event))) {
+    if (withUndoPoint(beforeEdit => chipTypedPathOnSpace(event, beforeEdit))) {
       event.preventDefault()
       rememberInitialDraft()
       syncDraftFromEditor(event.currentTarget)
@@ -885,7 +890,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
           onDrop={handleDrop}
           ref={rootRef}
         >
-          {trigger && (
+          {trigger && !isEmptySlashArgumentStage(trigger, triggerItems.length > 0) && (
             <ComposerTriggerPopover
               activeIndex={triggerActive}
               items={triggerItems}
@@ -937,7 +942,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
               onInput={handleInput}
               onKeyDown={handleKeyDown}
               onKeyUp={handleKeyUp}
-              onMouseUp={refreshTrigger}
+              onMouseUp={triggerMouseUpHandler(refreshTrigger)}
               onPaste={handlePaste}
               ref={editorRef}
               role="textbox"

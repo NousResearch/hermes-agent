@@ -103,6 +103,9 @@ class ObligationLedger:
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "failed", error)
 
+    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+        self._update_state(obligation_id, "abandoned", error)
+
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
         if owner.started_at is None:
             return False

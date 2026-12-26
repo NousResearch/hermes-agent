@@ -543,6 +543,7 @@ class CLIInitMixin:
         """Per-run mutable UI state; must exist before any chat() call since -q never goes through run()."""
         from cli import CLI_CONFIG, _status_bar_visible_from_display_config
         self._pending_input = queue.Queue()
+        # The agent thread's end-of-turn wake puts a None here: consumers must skip falsy items.
         self._interrupt_queue = queue.Queue()
         self._agent_running = self._should_exit = False
         self._detach_on_exit = False  # Ctrl+D mid-turn: leave the gateway turn running (LC-6b)

@@ -581,14 +581,16 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix
             if not judged and (rel.split("/")[-1] == SKILL_ARCHIVE or "/" + SKILL_ARCHIVE + "/" in rel):
                 continue
             entry_judged = judged and not _is_bundled_skill(rel, profiles=profiles)
-            if _is_link(abs_path):
-                yield rel, abs_path, entry_judged
-                continue
-            if os.path.isdir(abs_path):
-                yield rel, abs_path, entry_judged
+            try:
+                descend = not _is_link(abs_path) and os.path.isdir(abs_path)
+            except FileNotFoundError:
+                # A live gateway can close its database between the listdir and here.
+                if _volatile_sidecar(rel):
+                    continue
+                raise
+            yield rel, abs_path, entry_judged
+            if descend:
                 stack.append(abs_path)
-            else:
-                yield rel, abs_path, entry_judged
 
 
 def in_flight_installs(home: str, profiles_dir: str | None = None) -> list[str]:

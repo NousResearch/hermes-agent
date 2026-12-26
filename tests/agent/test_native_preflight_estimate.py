@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens
-from agent.context_breakdown import compute_session_context_breakdown
+from agent.compaction.context_breakdown import compute_session_context_breakdown
 from agent.model_metadata import estimate_request_tokens_rough
 from agent.turn_context import _preflight_request_tokens
 
@@ -99,7 +99,7 @@ def test_context_breakdown_counts_only_a_replayable_checkpoint_and_preserves_the
 
 
 def test_checkpoint_invalidates_the_pre_compaction_meter_until_usage_arrives():
-    from agent.context_breakdown import context_usage_fields
+    from agent.compaction.context_breakdown import context_usage_fields
     from agent.context_compressor import ContextCompressor
 
     comp = ContextCompressor(model="fixture", config_context_length=100_000, quiet_mode=True)

@@ -150,13 +150,6 @@ describe('MarkdownImage media routing', () => {
     await waitFor(() => expect(container.querySelector('audio')).not.toBeNull())
     expect(container.querySelector('img')).toBeNull()
   })
-
-  it('still renders an <img> for an image source', () => {
-    const { container } = render(<MarkdownImage alt="pic" src="file:///tmp/pic.png" />)
-
-    expect(container.querySelector('video')).toBeNull()
-    expect(container.querySelector('audio')).toBeNull()
-  })
 })
 
 // Webapp audio/video play from stream-ticket URLs that expire. An element

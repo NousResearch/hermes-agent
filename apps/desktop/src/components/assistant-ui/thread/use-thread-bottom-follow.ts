@@ -131,7 +131,7 @@ interface ThreadBottomFollowOptions {
   isAtBottom: boolean
   isHistorical: boolean
   paneVisible: boolean
-  requestToLatest: () => void
+  requestToLatest: (source?: 'submit') => void
   scrollRef: RefObject<HTMLElement | null>
   scrollSessionId: string | null
   scrollToBottomUnlessSelecting: (...args: Parameters<ScrollToBottom>) => unknown

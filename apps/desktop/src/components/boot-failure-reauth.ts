@@ -1,4 +1,5 @@
 import type { DesktopAuthProvider, DesktopConnectionConfig } from '@/global'
+import { sshAttachMessage } from '@/lib/boot-copy'
 import { deriveRemoteAuthProviderShape } from '@/lib/desktop-remote-auth'
 import { shellCopy } from '@/lib/shell-copy'
 
@@ -148,7 +149,7 @@ export function sshBootFailureHeadline(
   copy: Parameters<typeof sshFailureMessage>[2],
   errorKind?: null | string
 ): string {
-  return isSshGatewayAttachErrorKind(errorKind) ? String(error || '') : sshFailureMessage(config, error, copy)
+  return isSshGatewayAttachErrorKind(errorKind) ? sshAttachMessage(String(error || '')) : sshFailureMessage(config, error, copy)
 }
 
 // True when the boot error is the app's own timeout or unreachable-gateway

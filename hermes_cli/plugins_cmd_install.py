@@ -468,6 +468,19 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     return head
 
 
+def _reviewed_link_pin(catalog: Optional[dict], record: dict, clone: Path) -> dict:
+    """``{"reviewed_pin": <pin>}`` for a pinned repo-link clone of a catalog entry checked out AT that
+    entry's reviewed pin (an annotated tag peeled in *clone*), else ``{}``. The link itself is computed on
+    every read; this one installer-recorded fact keeps the install following the catalog after its pin
+    moves, as ``install <name> --ref <pin>`` does, instead of reading as a deliberate off-pin hold."""
+    from hermes_cli.plugins_cmd_catalog import same_source_catalog
+    same = None if catalog or not record["pinned"] else same_source_catalog(str(record["source"]))
+    pin = str((same or {}).get("pin") or "")
+    git_exe = _pc()._resolve_git_executable() if pin else None
+    peeled = _pc()._git_resolve_commit(clone, git_exe, pin) if git_exe else pin
+    return {"reviewed_pin": pin} if pin and record["revision"] in (pin, peeled) else {}
+
+
 def _install_plugin_core(
     identifier: str,
     *,
@@ -617,6 +630,7 @@ def _install_plugin_core(
             "revision": installed_revision,
             "source": source,
         }
+        record.update(_reviewed_link_pin(catalog, record, tmp_clone))
         # Saved update_url tag (settled: claims vs provenance): the
         # manifest's update_url is COPIED into the row at install. Check
         # time compares manifest vs tag; a mismatch is needs-fixing and

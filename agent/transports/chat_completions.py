@@ -265,6 +265,18 @@ def _attr_or_model_extra(obj: Any, name: str) -> Any:
     return value
 
 
+def refusal_replaces_content(content: Any, refusal: Any, has_tool_calls: bool) -> bool:
+    """A nonblank structured refusal is the reply when no nonblank string content and no kept tool call
+    came with it (list content counts as none); ``normalize_response`` and the 5xx replay share this."""
+    return (isinstance(refusal, str) and bool(refusal.strip()) and not has_tool_calls
+            and not (isinstance(content, str) and content.strip()))
+
+
+def is_metered_empty_completion(response: Any) -> bool:
+    """A completed Chat reply with no choices, not a nonempty router timeout shim."""
+    return _attr_or_model_extra(response, "choices") == [] and bool(_attr_or_model_extra(response, "usage"))
+
+
 def _dump_extra_content(extra: Any) -> Any:
     """Plain-dict form of a pydantic ``extra_content``; older pydantic lacks ``warnings=``, so retry without it."""
     if hasattr(extra, "model_dump"):
@@ -439,8 +451,8 @@ def _sanitize_message(
                 strip_extra_content or not _has_replayable_thought_signature(tc["extra_content"])
             ):
                 keys.append("extra_content")
-            key = coalesce_tool_call_id(tc) if mistral_tool_ids else ""
-            mapped = _mistral_tool_id(key) if key else None
+            key = coalesce_tool_call_id(tc) if (mistral_tool_ids or (keys and not tc.get("id"))) else ""
+            mapped = _mistral_tool_id(key) if (mistral_tool_ids and key) else (key if (keys and not tc.get("id") and key) else None)
             if keys or (mapped is not None and mapped != tc.get("id")):
                 if copied_tool_calls is None:
                     copied_tool_calls = list(tool_calls)
@@ -450,6 +462,62 @@ def _sanitize_message(
         if copied_tool_calls is not None:
             out_msg["tool_calls"] = copied_tool_calls
     return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
+
+
+def _reconcile_chat_tool_ids(sanitized_pairs, *, mistral_tool_ids: bool = False):
+    """Reconcile tool_call_id spellings against serialized assistant wire ``id`` after stripping Responses fields."""
+    from session_rules.recovery import unique_variant_map
+    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+
+    active_variant_map: dict[str, str] = {}
+    unchanged_composites: set[str] = set()
+    reconciled = []
+    for orig, san in sanitized_pairs:
+        cur = orig if san is None else san
+        role = cur.get("role") if isinstance(cur, dict) else None
+        if role == "assistant":
+            active_variant_map = {}
+            unchanged_composites = set()
+            orig_tcs = orig.get("tool_calls") if isinstance(orig, dict) else None
+            cur_tcs = cur.get("tool_calls") if isinstance(cur, dict) else None
+            if isinstance(orig_tcs, list) and isinstance(cur_tcs, list) and len(orig_tcs) == len(cur_tcs):
+                pairs = [
+                    (tool_call_id_variants(o_tc), c_tc["id"])
+                    for o_tc, c_tc in zip(orig_tcs, cur_tcs)
+                    if isinstance(c_tc, dict) and isinstance(c_tc.get("id"), str) and c_tc["id"]
+                ]
+                active_variant_map = unique_variant_map(pairs)
+                if not mistral_tool_ids:
+                    unchanged_composites = {
+                        c_tc["id"]
+                        for o_tc, c_tc in zip(orig_tcs, cur_tcs)
+                        if isinstance(o_tc, dict) and isinstance(c_tc, dict)
+                        and isinstance(c_tc.get("id"), str) and "|" in c_tc["id"]
+                        and o_tc.get("id") == c_tc["id"]
+                    }
+        elif role == "tool" and active_variant_map:
+            orig_tid = orig.get("tool_call_id") if isinstance(orig, dict) else None
+            cur_tid = cur.get("tool_call_id")
+            mapped = active_variant_map.get(orig_tid) if isinstance(orig_tid, str) else None
+            if mapped is None and isinstance(orig_tid, str) and "|" in orig_tid:
+                targets = {active_variant_map[v] for v in tool_result_id_variants(orig_tid) if v in active_variant_map}
+                if len(targets) == 1:
+                    mapped = next(iter(targets))
+            if (
+                mapped
+                and mapped != cur_tid
+                and not (
+                    isinstance(cur_tid, str)
+                    and mapped in unchanged_composites
+                    and mapped.split("|", 1)[0] == cur_tid
+                )
+            ):
+                san = {**cur, "tool_call_id": mapped}
+        elif role != "tool":
+            active_variant_map = {}
+            unchanged_composites = set()
+        reconciled.append((orig, san))
+    return reconciled
 
 
 class ChatCompletionsTransport(ProviderTransport):
@@ -481,6 +549,7 @@ class ChatCompletionsTransport(ProviderTransport):
         sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
                                                  mistral_tool_ids=mistral_ids))
                            for m in messages]
+        sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
         if all(s is None for _, s in sanitized_pairs):
             return messages
         return [m if s is None else s for m, s in sanitized_pairs]
@@ -650,8 +719,7 @@ class ChatCompletionsTransport(ProviderTransport):
             provider_data["reasoning_details"] = msg.reasoning_details
         # Message-level carriers (Gemini text-turn signature, profile-declared reasoning keys):
         # agent/reasoning_carriers.py.
-        from agent.reasoning_carriers import declared_carrier_keys
-
+        from agent.reasoning_carriers import declared_carrier_keys, is_google_thought_delta
         opaque_keys, text_keys = declared_carrier_keys()
         for key in dict.fromkeys(("extra_content", *opaque_keys, *text_keys)):
             if (value := _attr_or_model_extra(msg, key)) is not None:
@@ -664,7 +732,7 @@ class ChatCompletionsTransport(ProviderTransport):
         if isinstance(refusal, str) and refusal.strip():
             provider_data["refusal"] = refusal
             # Terminal ``content_filter`` only when the refusal is the sole payload.
-            if not (isinstance(content, str) and content.strip()) and not tool_calls:
+            if refusal_replaces_content(content, refusal, bool(tool_calls)):
                 content = refusal
                 if finish_reason in (None, "stop"):
                     finish_reason = "content_filter"
@@ -675,6 +743,7 @@ class ChatCompletionsTransport(ProviderTransport):
             reasoning=getattr(msg, "reasoning", None) or next(
                 (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
             provider_data=provider_data or None,
+            reasoning_promotion_veto=is_google_thought_delta(msg),
         )
 
     def _normalize_tool_call(self, tc: Any) -> ToolCall | None:

@@ -13,6 +13,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from hermes_cli import web_server, web_server_files
+import hermes_cli.web_routers.chat_image_decode as _rt_chat_image_decode
 import hermes_cli.web_routers.files as _rt_files
 
 
@@ -1375,6 +1376,33 @@ def test_files_router_loads_and_guards_migration_stores_against_n1_file_safety(t
         assert files_mod._is_local_sensitive_path(readme) is False
 
 
+def test_a_listing_checks_every_store_when_file_safety_was_loaded_before_an_update(tmp_path, monkeypatch):
+    """A gateway updated in place mounts the new router on the ``agent.file_safety`` it loaded at boot."""
+    import agent
+    import agent.file_safety as real_file_safety
+
+    home = tmp_path / ".hermes"
+    (home / "backend_migration").mkdir(parents=True)
+    (home / "notes.txt").write_text("x", encoding="utf-8")
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "id").write_text("x", encoding="utf-8")
+    (tmp_path / ".ssh").symlink_to(keys)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    booted = ModuleType("agent.file_safety")
+    vars(booted).update({k: v for k, v in vars(real_file_safety).items() if k != "stores_near"})
+    monkeypatch.setitem(sys.modules, "agent.file_safety", booted)
+    monkeypatch.setattr(agent, "file_safety", booted)
+
+    with _without_files_router():
+        router = importlib.import_module("hermes_cli.web_routers.files")
+        assert [e["name"] for e in router._fs_list_entries(home)] == ["notes.txt"]
+        assert router._fs_list_entries(keys) == []
+
+
 def test_files_router_does_not_swallow_missing_file_safety_module(monkeypatch):
     monkeypatch.setitem(sys.modules, "agent.file_safety", None)
     with _without_files_router(), pytest.raises(ModuleNotFoundError):
@@ -1397,7 +1425,7 @@ def test_a_pasted_heic_photo_is_stored_as_png(size, expected):
     Image.new("RGB", size, (120, 90, 40)).save(heic, format="HEIF")
     data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
 
-    data, mime, ext = _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+    data, mime, ext = _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
 
     assert (mime, ext, data[:8]) == ("image/png", ".png", b"\x89PNG\r\n\x1a\n")
     with Image.open(BytesIO(data)) as image:
@@ -1416,13 +1444,13 @@ def test_a_heic_paste_over_the_pixel_cap_is_refused_before_decoding(monkeypatch)
     pillow_heif.register_heif_opener()
     heic = BytesIO()
     Image.new("RGB", (64, 64)).save(heic, format="HEIF")
-    monkeypatch.setattr(_rt_files, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
+    monkeypatch.setattr(_rt_chat_image_decode, "_HEIF_MAX_DECODE_PIXELS", 64 * 64 - 1)
     load_calls = []
     monkeypatch.setattr(pillow_heif.HeifImageFile, "load", lambda self: load_calls.append(self.size))
     monkeypatch.setattr(Image.Image, "load", lambda self: load_calls.append(self.size))
     data_url = "data:image/png;base64," + base64.b64encode(heic.getvalue()).decode()
 
     with pytest.raises(HTTPException) as refused:
-        _rt_files._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
+        _rt_chat_image_decode._decode_chat_image_upload(ChatImageUpload(data_url=data_url))
     assert refused.value.status_code == 400
     assert load_calls == []

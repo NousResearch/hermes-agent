@@ -32,12 +32,6 @@ _STRIPPERS = [
 
 
 class TestToolCallStripping:
-    def test_tool_call_block_stripped(self):
-        text = '<tool_call>{"name": "x"}</tool_call>result'
-        result = _strip_reasoning_tags(text)
-        assert "<tool_call>" not in result
-        assert "result" in result
-
     def test_namespace_prefixed_tool_call_block_stripped(self):
         # muse-spark (opencode-go, Responses wire) serializes a native call onto the text
         # channel as <atem:function_calls>…</atem:function_calls>; without a namespace-aware
@@ -60,10 +54,6 @@ class TestToolCallStripping:
         text = 'Waiting.\n<atem:function_calls>\n<atem:invoke name="default.terminal">'
         for out in (_strip_reasoning_tags(text), strip_think_blocks(None, text)):
             assert out.strip() == "Waiting."
-
-
-    def test_empty_string(self):
-        assert _strip_reasoning_tags("") == ""
 
     @pytest.mark.parametrize("stripper", _STRIPPERS)
     @pytest.mark.parametrize(

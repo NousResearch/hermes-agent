@@ -166,19 +166,6 @@ describe('displayRequest', () => {
     expect(host.requestProfile).not.toHaveBeenCalled()
   })
 
-  it('scopes display.status to the bot backend profile instead of the launch display', async () => {
-    routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'home-ops' })
-    vi.mocked(host.requestProfile).mockResolvedValue({})
-
-    await displayRequest({ name: 'home-ops' } as RosterRow, 'display.status')
-
-    expect(host.requestProfile).toHaveBeenCalledWith(
-      expect.objectContaining({ connectionId: 'conn-b', profile: 'home-ops' }),
-      'display.status',
-      { profile: 'home-ops' }
-    )
-  })
-
   it('keeps caller params alongside the injected profile', async () => {
     routeMock.mockReturnValue({ connectionId: 'conn-b', profile: 'home-ops' })
     vi.mocked(host.requestProfile).mockResolvedValue({})

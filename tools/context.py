@@ -93,6 +93,22 @@ _lock = threading.Lock()
 acting_for_tid: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "hermes_interrupt_acting_for_tid", default=None,
 )
+# Set once the runner gives up on the running tool call (deadline, Stop) and reports something else in
+# its place. Unlike the interrupt bit, which the next turn clears, it stays set for a worker that
+# finishes later, so state meaning "the model saw this" can be tied to the call that produced it.
+call_abandoned: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
+    "hermes_tool_call_abandoned", default=None,
+)
+
+
+@contextlib.contextmanager
+def bound_call_abandoned(event: threading.Event) -> Generator[None]:
+    """Make *event* the running call's ``call_abandoned`` for the block."""
+    token = call_abandoned.set(event)
+    try:
+        yield
+    finally:
+        call_abandoned.reset(token)
 
 
 def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | None = None) -> None:

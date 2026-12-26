@@ -11,7 +11,7 @@ import {
   Input,
   Tip
 } from '@hermes/plugin-sdk'
-import { useRef, useState } from 'react'
+import { type Ref, useImperativeHandle, useRef, useState } from 'react'
 
 import {
   type CanonicalDriverStatus,
@@ -121,6 +121,7 @@ interface CanonicalGroupHeaderProps {
   onDisband: () => Promise<void>
   onManageMembers?: (trigger: HTMLElement) => void
   onRename: (name: string) => void
+  startRenameRef?: Ref<() => void>
   onStop: () => void
   room?: CanonicalRoom
   stopping: boolean
@@ -145,6 +146,7 @@ export function CanonicalGroupHeader({
   onDisband,
   onManageMembers,
   onRename,
+  startRenameRef,
   onStop,
   room,
   statuses,
@@ -161,6 +163,7 @@ export function CanonicalGroupHeader({
   }
   const peerBadges = new Map(peerStates.map(({ member, status }) => [member.member_id, badges[status]]))
   const [renaming, setRenaming] = useState<null | string>(null)
+  useImperativeHandle(startRenameRef, () => () => setRenaming(room?.name ?? ''), [room?.name])
   const [ending, setEnding] = useState(false)
   const moreTriggerRef = useRef<HTMLButtonElement>(null)
   // A capability read that failed or has not answered yet is not a denial: keep the owner's

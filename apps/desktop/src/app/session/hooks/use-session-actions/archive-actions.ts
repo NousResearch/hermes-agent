@@ -87,13 +87,14 @@ function rollbackArchivedLocally(
   archived: SessionInfo | undefined,
   listed: { session: SessionInfo; slice: ListedSessionSlice } | undefined,
   archivedIds: Array<null | string | undefined>,
-  previousPinned: string[]
+  previousPinned: string[],
+  profile: string | undefined
 ): void {
   if (archived) {
     restoreListedSession(archived, listed?.slice)
   }
 
-  untombstoneSessions(archivedIds)
+  untombstoneSessions(archivedIds, archived ?? profile)
   withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 }
 
@@ -148,7 +149,7 @@ export function useArchiveActions({
           // Lift any optimistic eviction so the grouped tree shows it again,
           // and re-list through the slice router so a messaging/cron row lands
           // back in its own list, not the sessions one.
-          untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id])
+          untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id], archived)
           restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
         }
 
@@ -242,7 +243,7 @@ export function useArchiveActions({
 
             return !edit || (edit.rev === archivePinEdits.intents[id]?.rev && archivePinEdits.matches(edit))
           })
-          .forEach(forgetPinSyncState)
+          .forEach(id => forgetPinSyncState(id, archivePinEdits))
         // Archived rows never reach the sidebar, so their persisted unread can
         // only rot. Dropped after the RPC so a failed archive keeps it.
         forgetSessionUnread(archivedIds, profile)
@@ -287,7 +288,7 @@ export function useArchiveActions({
           return
         }
 
-        rollbackArchivedLocally(archived, listed, archivedIds, previousPinned)
+        rollbackArchivedLocally(archived, listed, archivedIds, previousPinned, profile)
         notifyError(err, copy.archiveFailed)
       } finally {
         // Ownership-scoped: a same-id archive started on the next gateway after

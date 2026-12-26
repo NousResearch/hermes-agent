@@ -427,8 +427,8 @@ def _installed_hub_identifiers(profile: Optional[str] = None) -> dict:
     unreadable.
 
     Keyed by ``HubLockFile.by_identifier``, so a ClawHub install also answers to the
-    ``clawhub/<slug>`` id a catalog card installs. Search lists a ClawHub skill by its bare
-    slug; a client looks such a hit up under that card id, going by the hit's source."""
+    ``clawhub/<slug>`` id a catalog card installs. A hit that still
+    carries a ClawHub skill's bare slug is looked up under that card id, going by its source."""
     try:
         from tools.skills_hub import HubLockFile
         if _is_current_profile(profile):

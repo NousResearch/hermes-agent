@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
-import { LARGE_PASTE_MAX_BYTES, LARGE_PASTE_TITLE_PREVIEW_CHARS, pasteSizeLabel } from '@/app/chat/composer/large-paste'
+import { LARGE_PASTE_TITLE_PREVIEW_CHARS, oversizedPasteBytes, pasteSizeLabel } from '@/app/chat/composer/large-paste'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
@@ -32,7 +32,7 @@ import { type DropFailure, dropWarning } from './drop-warning'
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
 // Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
-// hermes_cli/web_routers/files.py). Promoting SVG/ICO/TIFF from a mixed file picker would
+// hermes_cli/web_routers/chat_image_decode.py). Promoting SVG/ICO/TIFF from a mixed file picker would
 // fail on Send instead of attaching them as @file: references.
 const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
 
@@ -833,12 +833,14 @@ export function useComposerActions({
       const messagingRow = storedId && $messagingSessions.get().find(row => sessionMatchesStoredId(row, storedId))
 
       if (messagingRow && isMessagingSource(messagingRow.source)) {
-        if (new TextEncoder().encode(text).length <= LARGE_PASTE_MAX_BYTES) {
+        const oversized = oversizedPasteBytes(text)
+
+        if (oversized === null) {
           return false
         }
 
         // Over savePastedText's cap: drop it after the toast, as an attachable chat does.
-        notifyError(new Error(`Pasted text is too large (${pasteSizeLabel(text)})`), copy.pasteAttachFailed)
+        notifyError(new Error(`Pasted text is too large (${pasteSizeLabel(text, oversized)})`), copy.pasteAttachFailed)
 
         return true
       }

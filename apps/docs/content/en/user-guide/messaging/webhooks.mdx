@@ -237,9 +237,11 @@ Prompts use dot-notation to access nested fields in the webhook payload:
 
 - `{pull_request.title}` resolves to `payload["pull_request"]["title"]`
 - `{repository.full_name}` resolves to `payload["repository"]["full_name"]`
-- `{__raw__}` — special token that dumps the **entire payload** as indented JSON (truncated at 4000 characters). Useful for monitoring alerts or generic webhooks where the agent needs the full context.
+- `{__raw__}` — special token that dumps the **entire payload** as indented JSON. Useful for monitoring alerts or generic webhooks where the agent needs the full context.
 - Missing keys are left as the literal `{key}` string (no error)
-- Nested dicts and lists are JSON-serialized and truncated at 2000 characters
+- Nested dicts and lists are JSON-serialized
+- **Large payloads:** a prompt an agent reads is whole up to 100,000 characters. Beyond that, the largest JSON dumps (`{__raw__}`, `{data}`, nested objects) are replaced by a preview of both ends plus the path of a file with the full text. Text fields and your own instructions in the template are never cut. The events of one `batch` share the limit. The default webhook toolset cannot open files, so add `file` to the route's `toolsets` if the agent must read all of a very large payload
+- **`deliver_only` messages** go to people, so they stay short: `{__raw__}` is cut at 4,000 characters and a nested value at 2,000, with a visible `[cut: …]` note
 
 You can mix `{__raw__}` with regular template variables:
 
@@ -247,7 +249,7 @@ You can mix `{__raw__}` with regular template variables:
 prompt: "PR #{pull_request.number} by {pull_request.user.login}: {__raw__}"
 ```
 
-If no `prompt` template is configured for a route, the entire payload is dumped as indented JSON (truncated at 4000 characters).
+If no `prompt` template is configured for a route, the entire payload is dumped as indented JSON, by the same size rules.
 
 The same dot-notation templates work in `deliver_extra` values.
 

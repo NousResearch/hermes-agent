@@ -71,6 +71,8 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Открыть страницу подтверждения снова',
   copy: 'Копировать',
   defaultModel: 'Модель по умолчанию',
+  defaultReadyDesc: 'Модель по умолчанию можно изменить сейчас или в любой момент в поле ввода.',
+  defaultUnchangedDesc: 'Модель по умолчанию не изменена. Новые модели доступны в выборе моделей.',
   freeTier: 'Бесплатный тариф',
   pro: 'Pro',
   free: 'Free',

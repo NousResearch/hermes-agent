@@ -6,10 +6,39 @@ import {
   changesBackend,
   transitionProfileKey
 } from '@/store/backend-transition'
+import { $hermesStarting } from '@/store/boot'
+import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 
 import { shouldDisableComposerInput } from '../composer-utils'
+import { enterLocked } from '../paused-reply'
+
+/** A typed draft hides the placeholder. Explain a blocked Enter without clearing it. */
+export function composerEnterGuard({ disabled, replyPaused, sessionLoading, notice, placeholder, loading, title, blockPendingPaste }: {
+  disabled: boolean
+  replyPaused: boolean
+  sessionLoading: boolean
+  notice?: null | string
+  placeholder: string
+  loading: string
+  title: string
+  blockPendingPaste: () => boolean
+}) {
+  return (hasLivePayload: boolean) => {
+    const locked = enterLocked(disabled, replyPaused)
+
+    if (!locked && !sessionLoading) {
+      return blockPendingPaste()
+    }
+
+    if (hasLivePayload) {
+      notify({ id: 'composer-send-blocked', title, message: notice ?? (locked ? placeholder : loading) })
+    }
+
+    return true
+  }
+}
 
 /**
  * The composer's view of its connection. `gatewayDisabled` is the chat's own
@@ -33,6 +62,7 @@ export function useComposerConnection(
   connectionUnusable = false
 ) {
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($hermesStarting)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
@@ -43,7 +73,7 @@ export function useComposerConnection(
     // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
     // (the connection atoms still converging) fails closed.
     inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open' || connectionUnusable
+    reconnecting: !starting && (gatewayState !== 'open' || connectionUnusable)
   }
 }
 

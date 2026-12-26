@@ -105,7 +105,7 @@ const NO_CONVERSATION_ZONES: PortalConversationZones = Object.freeze({
 
 /** Visible conversation zones in the tree, classified exactly like `classifyConversation`:
  *  minimized zones, side panels, pages and header-veto panes are not conversations. */
-function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
+export function visibleConversationGroups(tree: LayoutNode | null): GroupNode[] {
   if (!tree) {
     return []
   }

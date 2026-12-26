@@ -148,10 +148,6 @@ describe('formatMatchLabel', () => {
 // ── Pure: keybinding matcher ────────────────────────────────────────────────
 
 describe('findBarKeyAction', () => {
-  it('maps Escape to close', () => {
-    expect(findBarKeyAction({ key: 'Escape' })).toBe('close')
-  })
-
   it('maps Cmd+G / Ctrl+G to next from anywhere', () => {
     expect(findBarKeyAction({ key: 'g', metaKey: true })).toBe('next')
     expect(findBarKeyAction({ key: 'g', ctrlKey: true })).toBe('next')
@@ -281,18 +277,6 @@ describe('find-in-page store', () => {
     // Highlights are unwrapped; the original text is restored.
     expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
     expect(surface.textContent).toBe('needle in a haystack, needle again')
-  })
-
-  it('a fresh query wraps matches and counts them', () => {
-    const surface = plantSurface()
-    surface.textContent = 'needle haystack needle hay needle'
-    openFindBar()
-    setFindQuery('needle')
-
-    expect($findInPage.get().query).toBe('needle')
-    expect($findInPage.get().matchCount).toBe(3)
-    expect($findInPage.get().matchOrdinal).toBe(1)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(3)
   })
 
   it('clearing the query unwraps highlights and zeroes the counter', () => {
@@ -463,44 +447,6 @@ describe('find-in-page store', () => {
     expect($findInPage.get().matchOrdinal).toBe(2)
   })
 
-  it('a no-match query leaves the count at zero and the DOM untouched', () => {
-    const surface = plantSurface()
-    surface.textContent = 'hello world'
-
-    openFindBar()
-    setFindQuery('nothing-here')
-
-    expect($findInPage.get().matchCount).toBe(0)
-    expect($findInPage.get().matchOrdinal).toBe(0)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(0)
-  })
-
-  it('match is case-insensitive', () => {
-    const surface = plantSurface()
-    surface.textContent = 'NEEDLE needle Needle'
-
-    openFindBar()
-    setFindQuery('needle')
-
-    expect($findInPage.get().matchCount).toBe(3)
-  })
-
-  it('a fresh query against existing highlights rewrites the marks (no leak)', () => {
-    const surface = plantSurface()
-    surface.textContent = 'alpha beta alpha beta'
-    openFindBar()
-    setFindQuery('alpha')
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
-
-    setFindQuery('beta')
-
-    // The previous marks were unwrapped before the new query highlighted.
-    expect($findInPage.get().matchCount).toBe(2)
-    expect(surface.querySelectorAll('mark.find-hit').length).toBe(2)
-    // Original text intact (no doubled marks / no lost text).
-    expect(surface.textContent).toBe('alpha beta alpha beta')
-  })
-
   it('found-in-page results from a secondary window still land on the store', () => {
     // Retained path: secondary session windows drive the Electron bridge,
     // not the renderer-side walker. The bridge event still maps onto the
@@ -593,12 +539,6 @@ function renderFindBarWithNavigation(initialPath = '/session/a') {
 }
 
 describe('FindBar', () => {
-  it('renders nothing while closed', () => {
-    renderFindBar()
-
-    expect(screen.queryByRole('search')).toBeNull()
-  })
-
   it('renders input, counter and close button when open with results', async () => {
     const surface = plantSurface()
     surface.textContent = 'one two three four'

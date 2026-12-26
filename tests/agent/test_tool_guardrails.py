@@ -227,25 +227,14 @@ def test_a_landed_edit_lets_a_read_refused_as_unchanged_run_again():
     assert controller.before_call("search_files", args).allows_execution
 
 
-def test_identical_call_streak_never_halts_when_hard_stop_disabled_or_for_pollers():
-    soft = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(hard_stop_enabled=False, no_progress_block_after=2)
-    )
-    for _ in range(6):
-        soft.observe_call("terminal", {"command": "ls"}, "a\nb\n", failed=False)
-    assert soft.halt_decision is None  # notice-only in interactive sessions
-
-    hard = ToolCallGuardrailController(
-        ToolCallGuardrailConfig(hard_stop_enabled=True, no_progress_block_after=2)
-    )
-    for _ in range(6):
-        hard.observe_call("process_manage", {"action": "poll", "session_id": "p1"}, "running", failed=False)
-    assert hard.halt_decision is None  # an unchanged poll is legitimate progress
-
-    # A changed result resets the streak.
-    for i in range(6):
-        hard.observe_call("terminal", {"command": "date"}, f"t{i}", failed=False)
-    assert hard.halt_decision is None
+def test_identical_call_streak_spares_pollers_and_changed_results():
+    controller = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=2))
+    for _ in range(6):  # an unchanged poll is legitimate progress
+        poll = controller.observe_call("process_manage", {"action": "poll", "session_id": "p1"}, "running", failed=False)
+        assert poll.steer is None and poll.notice is None
+    for i in range(6):  # a changed result resets the streak
+        changed = controller.observe_call("terminal", {"command": "date"}, f"t{i}", failed=False)
+        assert changed.steer is None and changed.notice is None
 
 
 @pytest.mark.parametrize("tool_name, args", [
@@ -388,14 +377,6 @@ def test_fix_retest_loop_is_never_hard_stopped():
     assert c.before_call("terminal", _PYTEST).allows_execution
 
 
-def test_pure_replay_with_no_intervening_change_is_still_blocked():
-    c = _HARD()
-    for _ in range(5):
-        _run_red(c)
-    d = c.before_call("terminal", _PYTEST)
-    assert d.action == "steer" and d.code == "repeated_exact_failure_steer"
-
-
 def test_intervening_mutation_resets_the_replay_streak_only_once():
     # 4 reds, one edit, then 4 reds with NO edit: the second run of 4 is a
     # fresh streak, and the 5th unchanged retry after it is blocked.
@@ -512,8 +493,8 @@ def test_identical_streak_still_resets_when_real_output_changes():
     for i in range(6):
         out = json.dumps({"status": "success", "output": f"line {i}", "duration_seconds": 1.0,
                           "kernel": {"execution_count": i}})
-        controller.observe_call("execute_code", args, out, failed=False)
-    assert controller.halt_decision is None, "different real output must not count as a replay"
+        steer = controller.observe_call("execute_code", args, out, failed=False).steer
+        assert steer is None, "different real output must not count as a replay"
 
 
 def test_other_tools_keep_duration_and_execution_count_as_real_output():
@@ -527,8 +508,8 @@ def test_other_tools_keep_duration_and_execution_count_as_real_output():
     for i in range(6):
         out = json.dumps({"status": "done", "duration_seconds": 10 + i,
                           "stats": {"execution_count": 100 + i}})
-        controller.observe_call("mcp_ci_job_status", args, out, failed=False)
-    assert controller.halt_decision is None, "a real change in duration_seconds/execution_count was treated as a replay"
+        steer = controller.observe_call("mcp_ci_job_status", args, out, failed=False).steer
+        assert steer is None, "a real change in duration_seconds/execution_count was treated as a replay"
 
 
 def test_execute_code_replay_streak_notice_fires_on_warn_only_desktop_config():

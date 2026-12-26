@@ -99,10 +99,10 @@ def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool)
     return None if fail_closed and root_is_mapping is not True else copy.deepcopy(effective)
 
 
-def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+def _effective(raw: dict[str, Any], *, home: Optional[Path] = None) -> dict[str, Any]:
     if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
         raw = {**raw, "agent": section_mapping(raw, "agent")}
-    expanded = _config._expand_env_vars(raw)
+    expanded = _config._expand_env_vars(raw, home=home)
     merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
@@ -209,7 +209,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         managed = managed_scope.load_managed_config()
         if managed:
             _config._env_ref_snapshot(managed, env_snapshot)
-        effective = _effective(raw)
+        effective = _effective(raw, home=config_path.parent)
         # A ``backup=False`` read leaves the shared caches untouched so a later default read of
         # the active home still writes its last-good copy.
         _store_effective_cache(path_key, cache_sig, effective, env_snapshot, root_is_mapping, recovered, backup)

@@ -116,6 +116,7 @@ export function ConfigSettings({
   subpage,
   agentModel,
   agentLayout,
+  embedded,
   onConfigSaved,
   onMainModelChanged,
   importInputRef
@@ -135,6 +136,7 @@ export function ConfigSettings({
       activeSectionId={activeSectionId}
       agentLayout={agentLayout}
       agentModel={agentModel}
+      embedded={embedded}
       importInputRef={importInputRef}
       key={JSON.stringify([connectionId, scopeProfile ?? '__active__'])}
       onConfigSaved={onConfigSaved}
@@ -150,6 +152,8 @@ interface ConfigSettingsProps {
   /** Undefined preserves the full section for existing embedded consumers. */
   agentModel?: boolean
   agentLayout?: boolean
+  /** Render only the section cards without page chrome, tabs, or profile scope bar. */
+  embedded?: boolean
   subpage?: string
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
@@ -181,6 +185,7 @@ interface ConfigLoadingProps {
   schemaLoaded: boolean
   configFailed: boolean
   schemaFailed: boolean
+  embedded?: boolean
   model: boolean
   subpage?: string
   onRetry: () => void
@@ -191,6 +196,7 @@ function ConfigLoading({
   schemaLoaded,
   configFailed,
   schemaFailed,
+  embedded,
   model,
   subpage,
   onRetry
@@ -213,6 +219,10 @@ function ConfigLoading({
         />
       </div>
     )
+  }
+
+  if (embedded) {
+    return <SettingsSkeleton inline sections={[{ rows: 4 }]} />
   }
 
   if (model) {
@@ -481,11 +491,16 @@ function modelDefaultsExtra(
   return renderUnifiedContextLength(unifiedGlobalModel, fields, renderField)
 }
 
+function ConfigPageFrame({ embedded, children, fullPage }: { embedded?: boolean; children: ReactNode; fullPage: ReactNode }) {
+  return embedded ? <>{children}</> : <>{fullPage}</>
+}
+
 function ConfigSettingsInner({
   activeSectionId,
   subpage,
   agentModel,
   agentLayout,
+  embedded,
   onConfigSaved,
   onMainModelChanged,
   importInputRef,
@@ -847,43 +862,50 @@ function ConfigSettingsInner({
   // Keep the model controller and pending MoA saves at a stable position when
   // selecting siblings or returning to the first page through the parent.
   const renderPage = (children: ReactNode, defaultsExtra?: ReactNode) => (
-    <SettingsContent>
-      <SettingsProfileScope badgeForProfile={modelBadgeForProfile} className="mb-5" />
-      <ModelSectionSlot
-        activeSectionId={activeSectionId}
-        agentModel={agentModel}
-        defaultsExtra={defaultsExtra}
-        fallbackSection={fallbackSection}
-        onMainModelChanged={onMainModelChanged}
-        onOpenSubpage={openModelSubpage}
-        scopeProfile={scopeProfile}
-        showModelSettings={showModelSettings}
-        subpage={subpage}
-        unifiedGlobalModel={unifiedGlobalModel}
-      >
-        {children}
-      </ModelSectionSlot>
-      <ConfigSubpageTabs
-        activeSectionId={activeSectionId}
-        enabled={!agentLayout && !owner}
-        onChange={page => {
-          const next = new URLSearchParams(searchParams)
-          next.set('page', page)
-          setSearchParams(next, { replace: true })
-        }}
-        subpage={subpage}
-      />
-      {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
-          agent page lays its blocks out itself (settings-editor.css). */}
-      {wrapGenericFields(agentModel, unifiedGlobalModel, compactAgent, children)}
-      <input
-        accept=".json,application/json"
-        className="hidden"
-        onChange={handleImport}
-        ref={importInputRef}
-        type="file"
-      />
-    </SettingsContent>
+    <ConfigPageFrame
+      embedded={embedded}
+      fullPage={
+        <SettingsContent>
+          <SettingsProfileScope badgeForProfile={modelBadgeForProfile} className="mb-5" />
+          <ModelSectionSlot
+            activeSectionId={activeSectionId}
+            agentModel={agentModel}
+            defaultsExtra={defaultsExtra}
+            fallbackSection={fallbackSection}
+            onMainModelChanged={onMainModelChanged}
+            onOpenSubpage={openModelSubpage}
+            scopeProfile={scopeProfile}
+            showModelSettings={showModelSettings}
+            subpage={subpage}
+            unifiedGlobalModel={unifiedGlobalModel}
+          >
+            {children}
+          </ModelSectionSlot>
+          <ConfigSubpageTabs
+            activeSectionId={activeSectionId}
+            enabled={!agentLayout && !owner}
+            onChange={page => {
+              const next = new URLSearchParams(searchParams)
+              next.set('page', page)
+              setSearchParams(next, { replace: true })
+            }}
+            subpage={subpage}
+          />
+          {/* Untitled blocks (device prefs, memory layers, the fields card) keep the page rhythm; an
+              agent page lays its blocks out itself (settings-editor.css). */}
+          {wrapGenericFields(agentModel, unifiedGlobalModel, compactAgent, children)}
+          <input
+            accept=".json,application/json"
+            className="hidden"
+            onChange={handleImport}
+            ref={importInputRef}
+            type="file"
+          />
+        </SettingsContent>
+      }
+    >
+      {children}
+    </ConfigPageFrame>
   )
 
   if (!config || !schema) {
@@ -891,6 +913,7 @@ function ConfigSettingsInner({
       <ConfigLoading
         configFailed={configLoadFailed}
         configLoaded={Boolean(config)}
+        embedded={embedded}
         model={showModelSettings}
         onRetry={() => {
           void refetchConfig()

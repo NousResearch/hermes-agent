@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useState } from 'react'
 
 import { restoreListedSession } from '@/app/session/hooks/use-session-actions/utils'
 import { Button } from '@/components/ui/button'
@@ -51,10 +51,11 @@ function newSessionShortcut(): null | string {
 }
 
 interface SessionsSettingsProps {
+  attachments?: ReactNode
   subpage?: string
 }
 
-export function SessionsSettings({ subpage }: SessionsSettingsProps = {}) {
+export function SessionsSettings({ attachments, subpage }: SessionsSettingsProps = {}) {
   useSettingDeepLink('sessions', page => subpage === undefined || page === subpage)
   const redesign = usePortalShell()
 
@@ -66,7 +67,12 @@ export function SessionsSettings({ subpage }: SessionsSettingsProps = {}) {
     )
   }
 
-  return <ArchivedSessionsSettings includeDefaultDirectory={redesign || subpage === undefined} />
+  return (
+    <ArchivedSessionsSettings
+      attachments={attachments}
+      includeDefaultDirectory={redesign || subpage === undefined}
+    />
+  )
 }
 
 function archivedSessionKey(session: Pick<SessionInfo, 'connection_id' | 'id' | 'profile'>): string {
@@ -104,7 +110,13 @@ function useArchivedSessions(wanted: boolean, failedLoad: string) {
   return { loaded, sessions, setLocalSessions }
 }
 
-function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultDirectory: boolean }) {
+function ArchivedSessionsSettings({
+  attachments,
+  includeDefaultDirectory
+}: {
+  attachments?: ReactNode
+  includeDefaultDirectory: boolean
+}) {
   const { t, locale } = useI18n()
   const pages = settingsPagesCopy(locale)
   const s = t.settings.sessions
@@ -313,6 +325,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
             <SettingsCard>
               <DefaultProjectDirSetting compact />
             </SettingsCard>
+          </SettingsGroup>
+        )}
+        {attachments && (
+          <SettingsGroup title={t.settings.subpages.chatAttachments}>
+            {attachments}
           </SettingsGroup>
         )}
       </SettingsOverview>

@@ -498,7 +498,7 @@ export function enumOptionsFor(
     return undefined
   }
 
-  const current = asText(value)
+  const current = asText(fieldDisplayValue(key, value))
 
   return current && !opts.includes(current) ? [...opts, current] : opts
 }
@@ -507,15 +507,27 @@ export function enumOptionsFor(
 // pickers saved. Mirrors `_BUILTIN_ENGINE_NAMES` in plugins/context_engine/__init__.py.
 const BUILTIN_ENGINE_ALIASES = new Set(['', 'compressor', 'default'])
 
+// Legacy `auxiliary` alias for `text` on audio/video/PDF attachment modes
+// (mirrors `_MODE_ALIASES` in agent/media_input.py and agent/native_media_routing.py).
+const AUXILIARY_INPUT_MODE_KEYS = new Set(['agent.audio_input_mode', 'agent.video_input_mode', 'agent.pdf_input_mode'])
+
 function contextEngineValue(value: unknown): string {
   const name = asText(value).trim()
 
   return BUILTIN_ENGINE_ALIASES.has(name.toLowerCase()) ? 'compressor' : name
 }
 
-/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor. */
+/** The value a config field shows: normalizes built-in aliases for `context.engine` and media input modes. */
 export function fieldDisplayValue(key: string, value: unknown): unknown {
-  return key === 'context.engine' ? contextEngineValue(value) : value
+  if (key === 'context.engine') {
+    return contextEngineValue(value)
+  }
+
+  if (AUXILIARY_INPUT_MODE_KEYS.has(key) && asText(value).trim().toLowerCase() === 'auxiliary') {
+    return 'text'
+  }
+
+  return value
 }
 
 // What an older backend's `context.engine` schema offered (it never listed the compressor): names no engine answers to.

@@ -237,3 +237,12 @@ describe('SessionsSettings default directory in a browser tab', () => {
     expect(settings.pickDefaultProjectDir).not.toHaveBeenCalled()
   })
 })
+
+describe('SessionsSettings attachments section', () => {
+  it('renders the Attachments group when an attachments slot is provided', async () => {
+    render(<SessionsSettings attachments={<div>Attachment controls</div>} />)
+
+    expect(await screen.findByText(en.settings.subpages.chatAttachments)).toBeTruthy()
+    expect(screen.getByText('Attachment controls')).toBeTruthy()
+  })
+})

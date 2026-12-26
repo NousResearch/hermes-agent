@@ -249,3 +249,23 @@ def test_classic_cli_asks_on_its_terminal_before_opening_the_session(home, tmp_p
     monkeypatch.setenv("HERMES_ACCEPT_HOOKS", "1")
     cli_init_mixin._record_shell_hook_consent()
     assert json.loads((home / shell_hooks.ALLOWLIST_FILENAME).read_text())["approvals"][-1]["command"] == other
+
+
+def test_editing_event_name_reaches_a_running_gateway(home, tmp_path):
+    """A gateway already running the hook picks up an added ``event_name`` at the next session open, in
+    the same registration: a malformed sibling entry (which suspends removals) must not leave two."""
+    from hermes_cli.plugins import get_plugin_manager
+    seen = tmp_path / "seen"
+    script = tmp_path / "log.sh"
+    script.write_text(f"#!/bin/sh\ncat >> {seen}\necho >> {seen}\n", encoding="utf-8")
+    script.chmod(0o755)
+    cfg = _cfg(str(script))
+    shell_hooks.record_approval("pre_tool_call", str(script))
+    for name in (None, "PreToolUse"):
+        if name:
+            cfg["hooks"]["pre_tool_call"][0]["event_name"] = name
+            cfg["hooks"]["pre_tool_call"].append({"command": ""})
+        shell_hooks.sync_from_config(lambda: cfg)
+        for callback in get_plugin_manager()._hooks["pre_tool_call"]:
+            callback(tool_name="terminal", args={})
+    assert [json.loads(line)["hook_event_name"] for line in seen.read_text(encoding="utf-8").splitlines()] == ["pre_tool_call", "PreToolUse"]

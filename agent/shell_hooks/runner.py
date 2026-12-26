@@ -34,9 +34,9 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
-            start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.event, kwargs))
+            start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.stdin_event, kwargs))
             return None
-        return _evaluate_result(spec, spawn_hook(spec, _serialize_payload(spec.event, kwargs)))
+        return _evaluate_result(spec, spawn_hook(spec, _serialize_payload(spec.stdin_event, kwargs)))
 
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
     return _callback
@@ -112,9 +112,9 @@ def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     An ``async_rewake`` hook runs in the foreground here, capped at the synchronous maximum, and reports
     the wake it would deliver."""
     if spec.async_rewake:
-        result = spawn_hook(replace(spec, timeout=min(spec.timeout, MAX_TIMEOUT_SECONDS)), _serialize_payload(spec.event, kwargs))
+        result = spawn_hook(replace(spec, timeout=min(spec.timeout, MAX_TIMEOUT_SECONDS)), _serialize_payload(spec.stdin_event, kwargs))
         result["parsed"] = {"wake": wake_output(result) if result["returncode"] == WAKE_EXIT_CODE else None}
         return result
-    result = spawn_hook(spec, _serialize_payload(spec.event, kwargs))
+    result = spawn_hook(spec, _serialize_payload(spec.stdin_event, kwargs))
     result["parsed"] = _evaluate_result(spec, result)
     return result

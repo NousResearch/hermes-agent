@@ -78,6 +78,13 @@ class ShellHookSpec(_ToolMatcherMixin):
     async_rewake: bool = False
     max_consecutive_wakes: int = DEFAULT_MAX_CONSECUTIVE_WAKES
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
+    # stdin ``hook_event_name`` when set (an imported script switching on its own agent's event names);
+    # never part of consent, which keys on the Hermes event + command.
+    event_name: Optional[str] = None
+
+    @property
+    def stdin_event(self) -> str:
+        return self.event_name or self.event
 
 
 def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
@@ -177,8 +184,13 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
     if fail_closed and rewake[0]:
         warn(".fail_closed=true is ignored with async_rewake: a background hook cannot block what fired it")
         fail_closed = False
+    event_name = raw.get("event_name")
+    if event_name is not None and (not isinstance(event_name, str) or not event_name.strip()):
+        warn(".event_name must be a non-empty string (got %r); sending %r", event_name, event)
+        event_name = None
     return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout,
-                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1])
+                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1],
+                         event_name=event_name.strip() if event_name else None)
 
 
 def _parse_rewake(event: str, raw: dict, warn: Callable[..., None]) -> Optional[tuple[bool, int]]:

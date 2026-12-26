@@ -329,3 +329,67 @@ class TestEnvPollerIncrementalRead:
         cmd = log_delta_command(q(log), 0, q(tmp_path / "bg.pid"), q(tmp_path / "bg.exit"))
         out = subprocess.run(["sh", "-c", cmd], capture_output=True, timeout=30, check=False).stdout
         assert out == b"3 0 exit:0\nok\xc3"
+
+    @pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX sh")
+    def test_quiet_service_reuses_exec_until_output_or_exit(self, registry, tmp_path):
+        """A shell tick can discover activity without another container exec."""
+        log, pid, exit_ = (tmp_path / f"bg.{ext}" for ext in ("log", "pid", "exit"))
+        log.write_text("")
+        pid.write_text(f"{os.getpid()}\n")
+        session = _make_session()
+        session.persist_on_release = True
+        env = self._shell_env(["sh", "-c"])
+        env.supports_background_long_poll = True
+        run = env.execute
+        # Simulate the passage of three quiet ticks inside each exec. The first
+        # produces live output, the second writes the last bytes and exits.
+        replies = []
+
+        def execute(command, **kwargs):
+            if len(replies) >= 2:
+                raise RuntimeError("excess container exec")
+            action = f"printf ready >> {shlex.quote(str(log))}"
+            if replies:
+                action = f"printf tail >> {shlex.quote(str(log))}; echo 7 > {shlex.quote(str(exit_))}; : > {shlex.quote(str(pid))}"
+            hook = f'i=0; sleep() {{ i=$((i+1)); if [ "$i" -eq 3 ]; then {action}; fi; }}; '
+            reply = run(hook + command, **kwargs)
+            replies.append(parse_log_delta_reply(reply["output"]))
+            return reply
+
+        env.execute = execute
+        with patch("terminal_backends.process_registry.time.sleep"), patch.object(registry, "_move_to_finished"):
+            registry._env_poller_loop(session, env, str(log), str(pid), str(exit_))
+        assert [(r.delta, r.exit_code) for r in replies] == [("ready", None), ("tail", 7)]
+        assert (session.output_buffer, session.exit_code) == ("readytail", 7)
+
+    @pytest.mark.skipif(not shutil.which("sh"), reason="needs a POSIX sh")
+    @pytest.mark.parametrize(("persistent", "supported"), [(True, True), (False, True), (True, False)])
+    def test_quiet_probe_is_bounded_and_opt_in(self, registry, tmp_path, persistent, supported):
+        log, pid, ticks = (tmp_path / name for name in ("log", "pid", "ticks"))
+        log.write_text("")
+        pid.write_text(f"{os.getpid()}\n")
+        session = _make_session()
+        session.persist_on_release = persistent
+        env = self._shell_env(["sh", "-c"])
+        env.supports_background_long_poll = supported
+        run = env.execute
+        timeouts = []
+
+        def execute(command, **kwargs):
+            if timeouts:
+                return {"output": "0 0 exit:0\n"}
+            timeouts.append(kwargs["timeout"])
+            # Cap an accidentally unbounded loop too.
+            hook = f'sleep() {{ echo "$1" >> {shlex.quote(str(ticks))}; i=$((i+1)); [ "$i" -lt 100 ]; }}; i=0; '
+            return run(hook + command, **kwargs)
+
+        env.execute = execute
+        with patch("terminal_backends.process_registry.time.sleep"), patch.object(registry, "_move_to_finished"):
+            registry._env_poller_loop(session, env, str(log), str(pid), str(tmp_path / "exit"))
+        delays = list(map(int, ticks.read_text().split())) if ticks.exists() else []
+        if persistent and supported:
+            assert 10 <= len(delays) < 100 and set(delays) == {2}
+        else:
+            assert not delays
+        assert timeouts == [10 + sum(delays)]
+        assert session.exit_code == 0

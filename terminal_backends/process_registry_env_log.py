@@ -4,6 +4,7 @@ import re
 import time
 from typing import Any, NamedTuple
 
+POLL_INTERVAL = 2
 _HEADER = re.compile(r"([0-9]{1,20}) ([0-9]{1,20}) (?:(run)|exit:([0-9]{0,9}))")
 
 
@@ -17,7 +18,8 @@ class LogDelta(NamedTuple):
     delta: str
 
 
-def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, quoted_exit_path: str) -> str:
+def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, quoted_exit_path: str,
+                      *, idle_rechecks: int = 0) -> str:
     """Shell command that reads only the log bytes written since ``offset``
     (``cat``-ing the whole file every poll re-sends all output over docker/SSH)
     and reports the process status in the same exec (sandboxes rate-limit exec
@@ -42,12 +44,21 @@ def log_delta_command(quoted_log_path: str, offset: int, quoted_pid_path: str, q
     seam): up to 3 trailing continuation bytes are held for the next poll and the
     header reports the trimmed size. After an exit no poll follows, so nothing is
     held back and a truncated trailing sequence is delivered (decoded as U+FFFD)."""
-    return (
+    probe = (
         f'if kill -0 "$(cat {quoted_pid_path} 2>/dev/null)" 2>/dev/null; then T=run; '
         f"else T=\"exit:$(cat {quoted_exit_path} 2>/dev/null | tr -dc '0-9')\"; fi; "
-        f"O={offset}; "
         f"S=$({{ wc -c < {quoted_log_path}; }} 2>/dev/null | tr -dc '0-9'); "
-        f"S=${{S:-0}}; "
+        f"S=${{S:-0}}; ")
+    if idle_rechecks:
+        # Podman journals every exec, even a read of an empty log. Keep the two-second
+        # checks inside one exec while quiet. Growth, truncation and exit all return
+        # on the detecting tick. A missing sleep falls back to one check.
+        probe = (
+            f"remaining={idle_rechecks}; while :; do {probe}"
+            '[ "$T" = run ] && [ "$S" -eq "$O" ] && [ "$remaining" -gt 0 ] || break; '
+            f"sleep {POLL_INTERVAL} 2>/dev/null || break; remaining=$((remaining-1)); done; ")
+    return (
+        f"O={offset}; {probe}"
         f'if [ "$S" -lt "$O" ]; then O=0; fi; '
         f'case "$T" in exit:*) ;; *) '
         # Scan back up to 3 continuation bytes (octal 200-277) to the lead byte; if

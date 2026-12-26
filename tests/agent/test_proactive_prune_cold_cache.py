@@ -8,8 +8,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor
-from agent.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
+from agent.compaction.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 from agent.compaction.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope

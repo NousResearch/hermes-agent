@@ -8,7 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor_prune import unfinished_outcome
+from agent.compaction.context_compressor_prune import unfinished_outcome
 from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
 if TYPE_CHECKING:

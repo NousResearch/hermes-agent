@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")

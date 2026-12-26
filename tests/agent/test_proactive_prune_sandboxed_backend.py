@@ -16,6 +16,7 @@ from tools.results import archive_compaction_drops, write_pruned_original
 _BODY = "original body " * 200
 
 
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize(("backend", "visible_root"), [
     ("docker", "/root/.hermes/cache/pruned/"), ("modal", "/root/.hermes/cache/pruned/"),
     ("ssh", "~/.hermes/cache/pruned/"), ("daytona", "~/.hermes/cache/pruned/"),
@@ -60,6 +61,7 @@ def test_hosted_scope_keeps_results_whole(tmp_path, monkeypatch):
     assert write_pruned_original(_BODY, "s1", "read_file", "call_1") is None
 
 
+@pytest.mark.platforms("any")
 def test_local_backend_still_archives_with_the_display_path(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("TERMINAL_ENV", "local")
@@ -100,6 +102,7 @@ def test_read_file_pushes_a_synced_backend_before_opening_an_archive(tmp_path, m
     assert "original body" in out.get("content", ""), out
 
 
+@pytest.mark.platforms("any")
 def test_sandbox_archive_is_read_at_the_path_the_sandbox_names(tmp_path, monkeypatch):
     """On daytona the stub names ``~/.hermes/...``: the sandbox's ``~``, not the host's. The byte read must get that
     path, or a one-line JSON archive falls through to the ordinary reader and comes back cut at the per-line cap."""

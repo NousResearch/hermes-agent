@@ -89,6 +89,7 @@ def test_a_single_line_txt_archive_reads_back_completely(home):
     assert "".join(seen) == body
 
 
+@pytest.mark.platforms("any")
 def test_an_archive_whose_bytes_differ_on_disk_is_discarded(home):
     """Same size, different bytes: a size check passes it, the byte comparison does not."""
     from tools import results as trs

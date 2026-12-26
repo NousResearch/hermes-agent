@@ -23,6 +23,7 @@ def _own_archive(home):
     return archive
 
 
+@pytest.mark.platforms("any")
 @pytest.mark.parametrize("path_style", ["absolute", "tilde"])
 def test_archive_readback_reuses_the_original_pointer(tmp_path, monkeypatch, path_style):
     """A read-back of a file in this home's cache/pruned points at that file again: no second copy."""

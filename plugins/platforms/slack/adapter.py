@@ -74,6 +74,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .threads.context import ThreadContextCache as _ThreadContextCache, fetch_recent_thread_messages
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
         USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
@@ -96,6 +97,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from threads.context import ThreadContextCache as _ThreadContextCache, fetch_recent_thread_messages  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
@@ -284,25 +286,6 @@ def _wrap_markdown_tables(text: str) -> str:
         out.append(line)
         i += 1
     return "\n".join(out)
-
-
-@dataclass
-class _ThreadContextCache:
-    """Cache entry for fetched thread context."""
-
-    content: str
-    fetched_at: float = field(default_factory=time.monotonic)
-    message_count: int = 0
-    parent_text: str = ""  # root text, for mention wake checks
-    # Root author ("" unknown): lets _bot_authored_thread_root spot roots posted outside send().
-    # The Slack user_id of the thread parent message author. Used by _bot_authored_thread_root (#63530) to
-    # detect threads whose root was posted by the bot via direct chat.postMessage (outside the gateway's
-    # send() path). Empty string when the parent could not be fetched or did not have a user_id field.
-    parent_user_id: str = ""
-    # Raw conversations.replies payloads so a watermark (``after_ts``) re-format needs no API call.
-    # Kept so context can be re-formatted with a different watermark (``after_ts``) without an extra API
-    # call (#23918).
-    messages: list[dict[str, Any]] = field(default_factory=list)
 
 
 _AGENT_SESSIONS_SUPPORTED: Optional[bool] = None
@@ -4442,41 +4425,42 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             channel_id=channel_id, thread_ts=event_thread_ts, user_id=user_id, team_id=team_id,
             chat_type="dm" if is_dm else "group")
 
+        fetch_failed = False
+
         async def _fetch(**kw) -> None:
-            nonlocal channel_context
+            nonlocal channel_context, fetch_failed
             thread_context = await self._fetch_thread_context(
                 channel_id=channel_id, thread_ts=event_thread_ts, current_ts=ts, team_id=team_id,
                 chat_type="dm" if is_dm else "group", **kw)
+            fetch_failed = thread_context is None
             if thread_context:
                 channel_context = thread_context
 
         watermark_args = dict(
-            channel_id=channel_id, thread_ts=event_thread_ts, user_id=user_id, team_id=team_id)
+            channel_id=channel_id, thread_ts=event_thread_ts, user_id=user_id, team_id=team_id,
+            chat_type="dm" if is_dm else "group")
         if not has_active_thread_session:
             await _fetch()
             (
                 thread_root_media_urls, thread_root_media_types,
             ) = await self._collect_thread_root_images(
                 channel_id=channel_id, thread_ts=event_thread_ts, team_id=team_id)
-        elif is_mentioned:
-            await _fetch(after_ts=await self._get_thread_watermark(**watermark_args), force_refresh=True)
         else:
-            # Restart rehydration (#63530 restart gap / #33215): persistent sessions survive gateway
-            # restarts, but thread replies posted while the gateway was down never reached the session. On
-            # the FIRST ordinary reply per thread in this process, fetch the delta past the persisted
-            # watermark and inject anything missed as part of this new turn. Checked at most once per thread
-            # per process; a non-empty watermark plus an empty delta costs one cached conversations.replies
-            # call.
+            # A failed cold fetch can leave a session without a cursor. Retry on
+            # the first ordinary turn too, before marking restart recovery complete.
             rehydration_key = self._thread_rehydration_key(
                 channel_id, event_thread_ts, user_id, team_id)
-            if rehydration_key in self._thread_rehydration_checked:
-                await self._set_thread_watermark(watermark_ts=ts, **watermark_args)
-                return channel_context, thread_root_media_urls, thread_root_media_types
-            watermark_ts = await self._get_thread_watermark(**watermark_args)
-            if watermark_ts:
-                await _fetch(after_ts=watermark_ts, force_refresh=True)
-        await self._set_thread_watermark(watermark_ts=ts, **watermark_args)
-        self._mark_thread_rehydration_checked(channel_id, event_thread_ts, user_id, team_id)
+            if is_mentioned or rehydration_key not in self._thread_rehydration_checked:
+                await _fetch(after_ts=await self._get_thread_watermark(**watermark_args), force_refresh=True)
+        # A cold start seeds the cursor, not the first delta check (#157082).
+        # A failed page must not consume the gap before the next refresh.
+        if not fetch_failed:
+            await self._set_thread_watermark(watermark_ts=ts, **watermark_args)
+        if has_active_thread_session and not fetch_failed:
+            self._mark_thread_rehydration_checked(channel_id, event_thread_ts, user_id, team_id)
+        else:
+            self._thread_rehydration_checked.discard(
+                self._thread_rehydration_key(channel_id, event_thread_ts, user_id, team_id))
         return channel_context, thread_root_media_urls, thread_root_media_types
 
     @staticmethod
@@ -5941,8 +5925,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _fetch_thread_context(
         self, channel_id: str, thread_ts: str, current_ts: str, team_id: str = "", limit: int = 30,
-        after_ts: str = "", force_refresh: bool = False, chat_type: str = "") -> str:
-        """Prior thread messages as formatted context ("" on failure/empty). Cold-start only
+        after_ts: str = "", force_refresh: bool = False, chat_type: str = "") -> Optional[str]:
+        """Prior thread messages as formatted context (None on failure, "" on empty). Cold-start only
         (session history holds them afterwards); ``after_ts`` = session watermark returns only
         unseen messages; ``force_refresh`` bypasses the _THREAD_CACHE_TTL cache (Tier 3 API).
         ``chat_type`` is the inbound message's (``dm`` for IM/MPIM, else ``group``; a missing one
@@ -5954,36 +5938,24 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         cache_key = self._thread_cache_key(channel_id, thread_ts, team_id)
         now = time.monotonic()
         cached = None if force_refresh else self._thread_context_cache.get(cache_key)
+        if cached and now - cached.fetched_at >= self._THREAD_CACHE_TTL:
+            cached = None
+        if cached and not chat_type:
+            chat_type = cached.chat_type  # an MPIM's G… id alone would select the channel allowlist
         _fmt = functools.partial(
             self._format_thread_context, thread_ts=thread_ts, current_ts=current_ts, team_id=team_id,
             channel_id=channel_id, chat_type=chat_type or ("dm" if channel_id.startswith("D") else "group"))
-        if cached and (now - cached.fetched_at) < self._THREAD_CACHE_TTL:
-            if not after_ts:
-                return cached.content
-            if cached.messages:
-                return (await _fmt(cached.messages, after_ts=after_ts))[0]
-            return cached.content
+        if cached and (window := cached.window(thread_ts, current_ts, limit)) is not None:
+            return (await _fmt(window, after_ts=after_ts))[0]
         try:
-            result = await self._conversations_replies_with_backoff(
-                channel_id,
-                thread_ts,
-                limit + 1,
-                team_id,  # +1: includes the current message
-            )
-            if result is None:
-                return ""
-            messages = result.get("messages", [])
-            if not messages:
-                return ""
-            # Cache the FULL context plus raw messages so watermark-scoped
-            # requests can re-format the delta without another API call.
-            content, parent_text = await _fmt(messages)
-            # Parent user_id lets _bot_authored_thread_root detect roots posted via direct
-            # chat.postMessage (_bot_message_ts only records gateway-routed sends).
-            parent_user_id = (self._thread_root_message(messages, thread_ts) or {}).get("user") or ""
-            self._thread_context_cache[cache_key] = _ThreadContextCache(
-                content=content, fetched_at=now, message_count=len(messages),
-                parent_text=parent_text, parent_user_id=parent_user_id, messages=list(messages))
+            entry = await fetch_recent_thread_messages(
+                self._conversations_replies_with_backoff, channel_id, thread_ts, limit, team_id, current_ts)
+            window = entry.window(thread_ts, current_ts, limit)
+            if window is None:
+                return None
+            entry.chat_type = chat_type
+            entry.content, entry.parent_text = await _fmt(window)
+            self._thread_context_cache[cache_key] = entry
             if len(self._thread_context_cache) > self._THREAD_CACHE_MAX:
                 stale_keys = [
                     k
@@ -5992,11 +5964,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 for k in stale_keys:
                     del self._thread_context_cache[k]
             if after_ts:
-                return (await _fmt(messages, after_ts=after_ts))[0]
-            return content
+                return (await _fmt(window, after_ts=after_ts))[0]
+            return entry.content
         except Exception as e:
             logger.warning("[Slack] Failed to fetch thread context: %s", e)
-            return ""
+            return None
 
     @staticmethod
     def _thread_cache_key(channel_id: str, thread_ts: str, team_id: str) -> str:
@@ -6008,13 +5980,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return next((m for m in messages if m.get("ts", "") == thread_ts), None)
 
     async def _conversations_replies_with_backoff(
-        self, channel_id: str, thread_ts: str, limit: int, team_id: str) -> Any:
+        self, channel_id: str, thread_ts: str, limit: int, team_id: str, cursor: str = "") -> Any:
         """``conversations.replies`` with 1s/2s backoff on Tier-3 rate limits (429)."""
         client = self._get_client(channel_id, team_id=team_id)
         for attempt in range(3):
             try:
                 return await client.conversations_replies(
-                    channel=channel_id, ts=thread_ts, limit=limit, inclusive=True)
+                    channel=channel_id, ts=thread_ts, limit=limit, inclusive=True,
+                    **({"cursor": cursor} if cursor else {}))
             except Exception as exc:
                 err_str = str(exc).lower()
                 is_rate_limit = (
@@ -6345,7 +6318,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             lambda e: e.split(":")[2] if e.count(":") >= 2 else "")
 
     def _thread_watermark_io(
-        self, method: str, channel_id: str, thread_ts: str, user_id: str, team_id: str, *args: Any
+        self, method: str, channel_id: str, thread_ts: str, user_id: str, team_id: str, chat_type: str, *args: Any
     ) -> Any:
         """``session_store.<method>(session_key, watermark_key, *args)`` or None when the store
         lacks ``method`` or the thread has no session key. Exceptions propagate."""
@@ -6353,25 +6326,28 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not session_store or not hasattr(session_store, method):
             return None
         session_key = self._build_thread_session_key(
-            channel_id, thread_ts, user_id, team_id=team_id)
+            channel_id, thread_ts, user_id, team_id=team_id, chat_type=chat_type)
         if not session_key:
             return None
         meta_key = f"slack_thread_watermark:{channel_id}:{thread_ts}"
+        if method == "set_session_metadata" and hasattr(type(session_store), "advance_session_watermark"):
+            return session_store.advance_session_watermark(session_key, meta_key, *args)
         return getattr(session_store, method)(session_key, meta_key, *args)
 
     async def _get_thread_watermark(
-        self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "") -> str:
+        self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", chat_type: str = "group") -> str:
         """Return the last Slack thread ts this session consumed (persisted). Read in a worker: the
         store's lock can be held across a structural state.db save, which must not stall the loop."""
         try:
             return str(await asyncio.to_thread(
                 self._thread_watermark_io, "get_session_metadata", channel_id, thread_ts, user_id,
-                team_id, "") or "")
+                team_id, chat_type, "") or "")
         except Exception:
             return ""
 
     async def _set_thread_watermark(
-        self, channel_id: str, thread_ts: str, user_id: str, watermark_ts: str, team_id: str = ""
+        self, channel_id: str, thread_ts: str, user_id: str, watermark_ts: str, team_id: str = "",
+        chat_type: str = "group",
     ) -> None:
         """Persist the latest thread ts seen (session metadata, survives restarts). A state.db row
         write (a full rewrite only as fallback) that can wait on a busy database writer: in a
@@ -6381,7 +6357,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         try:
             await asyncio.to_thread(
                 self._thread_watermark_io,
-                "set_session_metadata", channel_id, thread_ts, user_id, team_id, watermark_ts)
+                "set_session_metadata", channel_id, thread_ts, user_id, team_id, chat_type, watermark_ts)
         except Exception:
             logger.debug("[Slack] Failed to persist thread watermark", exc_info=True)
 

@@ -43,6 +43,8 @@ class RoutingIndexState:
     entry_write_stripes: tuple[threading.Lock, ...] = field(
         default_factory=lambda: tuple(threading.Lock() for _ in range(32)))
     entries: dict[str, SessionEntry] = field(default_factory=dict)
+    # A transport can hydrate a thread before its first inbound message creates the route.
+    pending_watermarks: dict[str, tuple[str, str]] = field(default_factory=dict)
     unparsed_routes: dict[str, dict[str, Any]] = field(default_factory=dict)  # platform not registered yet
     loaded: bool = False
     routing_db_loaded: bool = False
@@ -64,6 +66,11 @@ class RoutingIndexState:
     @property
     def awaits_db_reconcile(self) -> bool:
         return not self.routing_db_loaded and self.routing_fallback_baseline is not None
+
+    def apply_watermark_locked(self, session_key: str, entry: SessionEntry) -> None:
+        if pending := self.pending_watermarks.pop(session_key, None):
+            key, value = pending
+            entry.metadata[key] = max(value, entry.metadata.get(key, ""))
 
     def route_keys_for_sessions_locked(self, session_ids: Collection[str]) -> list[str]:
         live = [key for key, entry in self.entries.items() if entry.session_id in session_ids]

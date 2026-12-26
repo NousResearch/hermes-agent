@@ -1238,6 +1238,7 @@ class SessionStore(
         self._reopen_session_row(session_key, recovered.session_id)
         with self._lock:
             decision.entry = self._entries.setdefault(session_key, recovered)
+            self._state.apply_watermark_locked(session_key, decision.entry)
         decision.needs_save = True
 
     def _route_restore(self, decision: _RouteDecision, session_key: str) -> None:
@@ -1282,6 +1283,7 @@ class SessionStore(
             current = self._entries.get(session_key)
             if current is None or (force_new and current is observed):
                 self._entries[session_key] = current = candidate
+                self._state.apply_watermark_locked(session_key, candidate)
                 self._rows_pending.add(session_id)  # the caller settles it once create_kwargs land
         decision.entry = current
         decision.needs_save = True
@@ -1333,6 +1335,24 @@ class SessionStore(
         with self._lock:
             entry = self._entries.get(session_key)
             return default if entry is None else entry.metadata.get(key, default)
+
+    def advance_session_watermark(self, session_key: str, key: str, value: str) -> None:
+        """One lexically ordered transport cursor per route. Stage before first admission,
+        then publish with the route itself, never creating a session just to record a cursor."""
+        self._ensure_loaded()
+        with self._lock:
+            entry = self._entries.get(session_key)
+            if entry is None or entry.suspended:
+                pending = self._state.pending_watermarks
+                previous = pending.pop(session_key, None)
+                pending[session_key] = (key, max(previous[1], value) if previous else value)
+                if len(pending) > 5000:  # bound messages that never reach admission
+                    pending.pop(next(iter(pending)))
+                return
+            if value <= entry.metadata.get(key, ""):
+                return
+            entry.metadata[key] = value
+        self._save_entry(session_key)
 
     def set_session_metadata(self, session_key: str, key: str, value: Any) -> bool:
         """Persist a small JSON-serializable metadata value. Deliberately does NOT advance

@@ -7,7 +7,8 @@ second refresher races Hermes's locked refresh and can sign the user out. Instea
 :func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
-status, headers and body. A plaintext ``http`` request (loopback only) ignores environment proxies, so
+status, headers and body. For live voice, :func:`credentialed_voice_websocket` offers a narrow
+text-frame interface to the Codex control and xAI realtime sockets. A plaintext ``http`` request (loopback only) ignores environment proxies, so
 the bearer cannot reach a proxy in clear text; the Nous resolver's own token refresh and guest mint dial a
 plaintext loopback Portal directly too (``auth_nous._nous_http_client``).
 Hermes never hands the plugin its auth objects, and replaces the exact credential it attached with
@@ -22,6 +23,8 @@ can still read any file the user can.
 from __future__ import annotations
 
 import json as _json
+import logging
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -383,7 +386,138 @@ def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url
         rejected = request.headers.get("Authorization", "").removeprefix("Bearer ")
 
 
+class _VoiceSocket:
+    """Text frames only. Do not expose the library's handshake, headers or close reasons."""
+
+    __slots__ = ("__connection", "__secrets")
+
+    def __init__(self, connection: Any, secrets: list[str]):
+        self.__connection = connection
+        self.__secrets = secrets
+
+    def send(self, text: str) -> None:
+        if not isinstance(text, str):
+            raise TypeError("Live voice expects a text frame")
+        self._transfer(text, None)
+
+    def recv(self, timeout: Optional[float] = None) -> str:
+        return self._transfer(None, timeout)
+
+    def _transfer(self, text: Optional[str], timeout: Optional[float]) -> str:
+        from websockets.exceptions import WebSocketException
+
+        timed_out = False
+        try:
+            if text is not None:
+                self.__connection.send(text)
+                return ""
+            message = self.__connection.recv(timeout=timeout)
+            if isinstance(message, str):
+                return _scrub(message, self.__secrets)
+        except TimeoutError:
+            timed_out = True
+        except (WebSocketException, OSError, ValueError):
+            pass
+        if timed_out:
+            raise TimeoutError("Voice socket timed out")
+        raise ConnectionError("Voice socket closed or received a non-text frame")
+
+    def close(self) -> None:
+        from websockets.exceptions import WebSocketException
+
+        try:
+            self.__connection.close()
+        except (WebSocketException, ValueError, OSError):
+            pass
+
+    def __enter__(self) -> _VoiceSocket:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def _open_voice_socket(provider: str, endpoint: str) -> _VoiceSocket | Exception:
+    """Keep resolver and transport frames out of the exception returned to plugin code."""
+    import httpx
+    from websockets.exceptions import WebSocketException
+    from websockets.sync.client import connect
+
+    from agent.codex_headers import codex_account_headers
+    from hermes_cli.auth_codex import resolve_codex_runtime_credentials
+    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL, DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL
+    from hermes_cli.auth_xai import resolve_xai_oauth_runtime_credentials
+
+    codex = provider == "openai-codex"
+    try:
+        creds = resolve_codex_runtime_credentials() if codex else resolve_xai_oauth_runtime_credentials()
+    except (RuntimeError, OSError, ValueError, LookupError, TypeError, httpx.HTTPError):
+        return ProviderNotSignedIn(f"Could not resolve the {provider} sign-in")
+    token = creds.get("api_key")
+    modes = ("chatgpt",) if codex else ("oauth_device_code", "oauth_pkce")
+    if (creds.get("provider") != provider or creds.get("auth_mode") not in modes
+            or not isinstance(token, str) or len(token.strip()) < 8):
+        return ProviderNotSignedIn(f"Expected a {provider} subscription sign-in")
+    # xAI uses the Grok proxy for inference, but the realtime service lives at api.x.ai.
+    bases = (DEFAULT_CODEX_BASE_URL,) if codex else (DEFAULT_XAI_OAUTH_BASE_URL, DEFAULT_XAI_API_BASE_URL)
+    if str(creds.get("base_url") or "").rstrip("/") not in bases:
+        return PermissionError("Live voice does not support custom credential endpoints")
+    headers = {"Authorization": f"Bearer {token.strip()}"}
+    if codex:
+        headers.update(codex_account_headers(token))
+        headers["OpenAI-Alpha"] = "quicksilver=v2"
+    # The sync client doesn't follow redirects. Its DEBUG logs include the entire handshake.
+    quiet = logging.Logger("hermes.voice.socket")
+    quiet.disabled = True
+    try:
+        connection = connect(endpoint, additional_headers=headers, proxy=None, logger=quiet,
+                             open_timeout=10, close_timeout=5, max_size=2**20)
+    except (WebSocketException, ValueError, OSError, RuntimeError, TypeError):
+        return ConnectionError("Voice socket handshake failed")
+    if connection.request is not None:
+        for name in headers:
+            if name in connection.request.headers:
+                del connection.request.headers[name]
+    return _VoiceSocket(connection, _credential_strings(headers))
+
+
+def credentialed_voice_websocket(provider: str, *, call_id: Optional[str] = None) -> _VoiceSocket:
+    """Open a subscription-only voice socket for a plugin declaring ``requires_auth``.
+
+    Pass the call id from the Codex live offer exchange, or omit it for Grok Voice. The caller
+    cannot supply a URL, headers or proxy. Use the result as a context manager; send / recv are
+    synchronous text operations. As with HTTP, this is a supported interface, not a sandbox.
+    """
+    from hermes_cli.plugin_oauth import _plugin_oauth_spec
+
+    if type(provider) is not str:
+        raise ValueError("Expected a voice provider name")
+    if provider == "openai-codex":
+        pattern = r"rtc_[A-Za-z0-9_-]{1,124}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+        if type(call_id) is not str or not re.fullmatch(pattern, call_id):
+            raise ValueError("Expected a Codex live call id")
+        endpoint = "wss://api.openai.com/v1/live/" + call_id
+    elif provider == "xai-oauth" and call_id is None:
+        endpoint = "wss://api.x.ai/v1/realtime?model=grok-voice-latest"
+    else:
+        raise ValueError("Expected openai-codex with a call id or xai-oauth without one")
+    plugin = _calling_plugin_dir()
+    if plugin is None or provider not in _declared_providers(plugin):
+        raise PermissionError("Live voice requires an installed plugin with a matching requires_auth declaration")
+    if _plugin_oauth_spec(plugin, provider) is not None:
+        raise PermissionError("Live voice requires a built-in sign-in, not a plugin OAuth client")
+    result = _open_voice_socket(provider, endpoint)
+    if isinstance(result, Exception):
+        raise result
+    return result
+
+
 __all__ = [
-    "ProviderNotSignedIn", "ProviderResponse", "credentialed_provider_request", "declared_auth_providers",
-    "plugin_provider_request", "requires_auth_notice",
+    "ProviderNotSignedIn",
+    "ProviderResponse",
+    "credentialed_provider_request",
+    "credentialed_voice_websocket",
+    "declared_auth_providers",
+    "plugin_provider_request",
+    "requires_auth_notice",
 ]

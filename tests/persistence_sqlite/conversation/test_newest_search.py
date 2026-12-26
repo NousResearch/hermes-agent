@@ -44,8 +44,8 @@ def _search(home, sort=SearchSort.NEWEST, **scope):
         return store.search.search_messages("needle", sort=sort, **scope)
 
 
-_RISING = [("ab"[i % 2], float(i)) for i in range(80)]
-_PAIRS = [("ba"[i % 2], float(i // 2)) for i in range(40)]
+_RISING = [("ab"[i % 2], float(i)) for i in range(160)]
+_PAIRS = [("ba"[i % 2], float(i // 2)) for i in range(120)]
 
 
 @settings(max_examples=40)
@@ -67,9 +67,8 @@ def test_the_page_is_the_plain_page(home, messages, carried, limit, offset, sess
         assert page == _search(home, limit=limit, offset=offset, session_ids=sessions)
 
 
-def test_newest_first_does_a_fraction_of_the_work(home, monkeypatch):
-    """Oldest-first still reads every match, so it is the yardstick."""
-    _fill(home, [("abc"[i % 3], float(i)) for i in range(3000)])
+def _work(home, **scope):
+    """SQLite's steps for one search, in hundreds."""
     ticks = []
     in_one_read = store_search._in_one_read
 
@@ -82,9 +81,25 @@ def test_newest_first_does_a_fraction_of_the_work(home, monkeypatch):
                 conn.set_progress_handler(None, 0)
         return in_one_read(holder, run)
 
-    monkeypatch.setattr(store_search, "_in_one_read", counted)
-    newest = _search(home, limit=10)
-    newest_work = len(ticks)
-    oldest = _search(home, sort=SearchSort.OLDEST, limit=10)
-    assert len(newest) == len(oldest) == 10 and newest != oldest
-    assert 0 < newest_work * 4 < len(ticks) - newest_work
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(store_search, "_in_one_read", counted)
+        assert _search(home, **scope)
+    return len(ticks)
+
+
+def test_newest_first_does_a_fraction_of_the_work(home):
+    """Oldest-first still reads every match, so it is the yardstick."""
+    _fill(home, [("abc"[i % 3], float(i)) for i in range(3000)])
+    assert 0 < _work(home, limit=10) * 4 < _work(home, sort=SearchSort.OLDEST, limit=10)
+
+
+@pytest.mark.parametrize("matches", [85, 400, 1000])
+@pytest.mark.parametrize("messages", [
+    pytest.param(lambda n: [("a", 1000.0), *(("a", float(i)) for i in range(n - 1))], id="an-old-id-with-the-newest-time"),
+    pytest.param(lambda n: [("a", float(n - i)) for i in range(n)], id="times-fall-as-ids-grow"),
+])
+def test_a_search_that_needs_the_plain_statement_stays_close_to_its_cost(home, monkeypatch, messages, matches):
+    _fill(home, messages(matches))
+    tried = _work(home, limit=20)
+    monkeypatch.setattr(store_search, "read_newest_page", lambda *a, **k: None)
+    assert tried <= _work(home, limit=20) * 1.5

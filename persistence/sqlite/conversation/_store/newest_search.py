@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import sqlite3
 
-# A step reads this many times the rows of the page or of the step before it. All failed steps together then read a
-# third of the matches at most, so a search that ends in the plain statement stays close to its old cost.
+# A step reads this many times the rows of the page or of the step before it, and runs only when there are this many
+# times more matches than it reads. All failed steps together then read a third of the matches at most, so a search
+# that ends in the plain statement stays close to its old cost.
 _GROWTH = 4
 _MAX_REACH = 1_000_000
 
@@ -36,11 +37,10 @@ def read_newest_page(
     wanted = limit + offset + 1
     reach = wanted * _GROWTH
     while reach <= _MAX_REACH:
-        floor = conn.execute(
-            f"SELECT rowid FROM {table} WHERE {match} ORDER BY rowid DESC LIMIT 1 OFFSET ?", (params[0], reach),
-        ).fetchone()
-        if floor is None:
-            return None  # few matches: the plain statement reads about as many
+        nth = f"SELECT rowid FROM {table} WHERE {match} ORDER BY rowid DESC LIMIT 1 OFFSET ?"
+        if conn.execute(nth, (params[0], (reach + 1) * _GROWTH - 1)).fetchone() is None:
+            return None  # few matches: a failed step would cost too much of the plain statement
+        floor = conn.execute(nth, (params[0], reach)).fetchone()
         bounded = sql.replace(match, f"{match} AND {table}.rowid >= {int(floor[0])}", 1)
         rows = conn.execute(bounded, [*params[:-2], wanted, 0]).fetchall()
         stamps = [row["timestamp"] for row in rows]

@@ -21,7 +21,7 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, absent_optional_columns, path_text,
 )
 from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
@@ -623,7 +623,7 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
         "created_source": created_surface(parent["created_source"]) or created_surface(source),
         "model_config": json.dumps(config) if config else None,
         "system_prompt_hash": holder._store_system_prompt(conn, system_prompt),
-        "cwd": cwd or parent["cwd"],
+        "cwd": path_text(cwd) or parent["cwd"],
         "profile_name": profile_name or parent["profile_name"] or _own_profile_name(holder),
         "started_at": time.time(),
         # Continuations and branches carry the explicit project membership; /new resets start unassigned.

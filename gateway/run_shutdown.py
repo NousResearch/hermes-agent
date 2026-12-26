@@ -1018,10 +1018,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
                 adapter = self._delivery_adapter_for(source) if source is not None else None
                 if adapter is None:
                     adapter = self._authorization_adapter(platform, profile)
-                if not adapter:
+                if not adapter or not self._notice_allowed(platform, "active session"):
                     continue
-                if not self._notice_allowed(platform, "active session"):
-                    continue
+                if platform == Platform.WEBHOOK and adapter.replies_on_github(chat_id):
+                    continue  # a public PR is no place for a restart notice
                 reply_to_message_id = getattr(source, "message_id", None)
                 if reply_to_message_id is None and restart_key == dedup_key:
                     reply_to_message_id = getattr(restart_source, "message_id", None)

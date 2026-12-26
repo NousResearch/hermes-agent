@@ -208,9 +208,11 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             # The turn never ran: a failed result, so /goal never grades the resend notice as an
             # answer (``_turn_failed``) and the admission does not settle "completed".
             record_unexecuted_failure(t("gateway.busy.setup_timeout"))
-        from gateway.bot_peer_notices import automatic_notices_allowed
+        from gateway.bot_peer_notices import automatic_notices_allowed, public_failure_notice
         if isinstance(ended, PreagentSetupStopped):
             return None, ended.notice
+        if public := public_failure_notice(event):
+            return None, public
         return None, (t("gateway.busy.setup_timeout") if automatic_notices_allowed(source) else None)
     return (source, session_entry, session_key, prepared, env_tokens, hook_ctx, channel), None
 

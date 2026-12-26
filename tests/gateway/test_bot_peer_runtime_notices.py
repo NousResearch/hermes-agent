@@ -146,3 +146,29 @@ def test_the_runtime_footer_is_not_sent_to_a_bot_peer(monkeypatch, is_bot):
     monkeypatch.setattr(footer, "build_footer_line", lambda **kw: "— model · 3s")
     line = _Runner()._hmwa_runtime_footer_line({"model": "m"}, _source(is_bot), 3.0)
     assert line == ("" if is_bot else "— model · 3s")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deliver, public", [("github_comment", True), ("log", False)])
+async def test_a_github_comment_turn_publishes_only_the_answer_or_one_neutral_line(deliver, public, monkeypatch):
+    """A PR comment is a public page: no retry notices, raw provider error or reasoning on it."""
+    from gateway.bot_peer_notices import automatic_notices_allowed
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    monkeypatch.setattr("gateway.run._load_gateway_config",
+                        lambda: {"display": {"platforms": {"webhook": {"show_reasoning": True}}}})
+    source = SessionSource(platform=Platform.WEBHOOK, chat_id="c", chat_type="webhook", user_id="u")
+    event = MessageEvent(text="review", source=source)
+    event.set_webhook_delivery_platforms(deliver)
+    leak = "rejected your API key. Provider said: HTTP 401: org acme-internal request_id=req_1"
+    tokens = set_session_vars(platform="webhook", chat_id="c", session_key="s", session_id="s", turn_event=event)
+    try:
+        for kind in ("failed", "proxy_error", "interrupted", "compression_deferred"):
+            failed, _, _ = await _shape({"final_response": leak, kind: True, "api_calls": 1, "messages": []}, source)
+            assert failed and ("acme-internal" in failed) is not public, kind
+        answer, _, _ = await _shape({"final_response": "LGTM", "api_calls": 1, "messages": []}, source)
+        assert automatic_notices_allowed(source) is not public
+        assert _Runner()._show_reasoning_for_source(source) is not public
+        assert answer == "LGTM"
+    finally:
+        clear_session_vars(tokens)

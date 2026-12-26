@@ -266,6 +266,14 @@ def bound_webhook_delivery_platforms() -> tuple[str, ...] | None:
     return reader() if callable(reader) else None
 
 
+def turn_replies_on_github(event: Any = None) -> bool:
+    """True when the turn this context runs (or *event*, once its context is cleared) posts its reply as
+    a PR/issue comment (``deliver: github_comment``): a public page, so only the model's answer may
+    reach it."""
+    targets = event.webhook_delivery_platforms() if event is not None else bound_webhook_delivery_platforms()
+    return "github_comment" in (targets or ())
+
+
 def bound_session_env(name: str) -> str:
     """``get_session_env`` without the ``os.environ`` fallback: ``""`` when THIS context never bound
     *name*, so a caller outside a turn never reads the process's (or another session's) values."""

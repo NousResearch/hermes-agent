@@ -17,7 +17,7 @@ from session_rules.turns import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, 
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
-from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.bot_peer_notices import automatic_notices_allowed, public_failure_notice, without_runtime_text
 from gateway.config import Platform
 from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
@@ -151,10 +151,7 @@ class GatewayTurnPersistenceMixin:
         # "(empty)" = the model produced no visible content after exhausting all retries. One
         # text with the CLI explainer and the desktop (agent/turn_explainers.py) so the user
         # reads the same words on every surface.
-        if not automatic_notices_allowed(source) and (response == "(empty)" or agent_result.get("failed")):
-            # A failed or empty turn's text is runtime failure copy, never the model's answer: a bot
-            # peer would take it as a message to answer (#137027).
-            response = ""
+        response = without_runtime_text(source, agent_result, response)
         if response == "(empty)" and not _intentional_silence:
             from agent.turn_explainers import EMPTY_RESPONSE_EXPLANATION
 
@@ -250,6 +247,9 @@ class GatewayTurnPersistenceMixin:
         block, so they are always False here. The single resolver for the block renderer AND the
         stream gate that keeps reasoning above a streamed answer (one combined message)."""
         if source.platform == Platform.LOCAL and not _acp_launch(self, source):
+            return False
+        from gateway.session_context import turn_replies_on_github
+        if turn_replies_on_github():  # reasoning never goes on a public PR
             return False
         from gateway.run import _load_gateway_config, _platform_config_key, _resolve_gateway_display_bool
         try:
@@ -455,7 +455,8 @@ class GatewayTurnPersistenceMixin:
             else:  # the deferred reset evicts after settlement: return a buffered steer with this result
                 self._queue_steer_after_eviction(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     session_key, source, self._take_steer_before_eviction(session_key, source, event))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
+            if automatic_notices_allowed(source):
+                response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 
     def _hmwa_replay_exhausted_request(self, event, agent_result, session_entry, session_key, source):
@@ -906,6 +907,11 @@ class GatewayTurnPersistenceMixin:
     }
 
     async def _hmwa_agent_error_reply(self, e, event, source, session_entry, session_key, prepared):
+        """The reply to a turn that raised: one neutral line on a public PR, else the error copy."""
+        reply = await self._hmwa_error_copy(e, event, source, session_entry, session_key, prepared)
+        return public_failure_notice() or reply
+
+    async def _hmwa_error_copy(self, e, event, source, session_entry, session_key, prepared):
         """``except Exception`` body of the agent turn: stop typing, log, persist the inbound user
         turn once, and build the sanitized user-facing error reply."""
         # Retain Slack thread/workspace routing so a failed turn cannot leave its status visible.

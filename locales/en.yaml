@@ -809,6 +809,7 @@ gateway:
     stopped_before_finishing: "⚠️ I had to stop before finishing{reason}. Use /retry to try again, or /compress if this conversation has grown very long."
     no_response: "⚠️ Processing completed but no response was generated. This may be a transient error — try sending your message again."
     previous_turn_cleanup: "⚠️ Your message wasn't processed (the previous turn was still being cleaned up). Please send it again."
+    public_run_failed: "⚠️ This automated run failed before it could finish. Whoever runs this bot can find the cause in its gateway log."
     unexpected_silence: "⚠️ The model returned only a silence marker for a message that needed a reply. Try again or rephrase."
     empty_response_model_label: "The model"
     hint_auth: " Your sign-in to the AI model service has expired or the API key is wrong. Use /login here, or run `{relogin}` on the host."

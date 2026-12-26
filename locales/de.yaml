@@ -801,6 +801,7 @@ gateway:
     stopped_before_finishing: "⚠️ Ich musste vor dem Abschluss abbrechen{reason}. Versuchen Sie es mit /retry erneut oder verwenden Sie /compress, falls diese Konversation sehr lang geworden ist."
     no_response: "⚠️ Die Verarbeitung wurde abgeschlossen, aber es wurde keine Antwort erzeugt. Das kann ein vorübergehender Fehler sein — senden Sie Ihre Nachricht erneut."
     previous_turn_cleanup: "⚠️ Ihre Nachricht wurde nicht verarbeitet (der vorherige Zug wurde noch aufgeräumt). Bitte senden Sie sie erneut."
+    public_run_failed: "⚠️ Dieser automatische Lauf ist fehlgeschlagen, bevor er fertig wurde. Wer diesen Bot betreibt, findet die Ursache im Gateway-Log."
     unexpected_silence: "⚠️ Das Modell hat für eine Nachricht, die eine Antwort brauchte, nur einen Stille-Marker zurückgegeben. Versuchen Sie es erneut oder formulieren Sie um."
     empty_response_model_label: "Das Modell"
     hint_auth: " Ihre Anmeldung beim KI-Modelldienst ist abgelaufen oder der API-Schlüssel ist falsch. Verwenden Sie hier /login oder führen Sie `{relogin}` auf dem Host aus."

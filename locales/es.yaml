@@ -801,6 +801,7 @@ gateway:
     stopped_before_finishing: "⚠️ Tuve que detenerme antes de terminar{reason}. Usa /retry para intentarlo de nuevo, o /compress si esta conversación se ha vuelto muy larga."
     no_response: "⚠️ El procesamiento terminó, pero no se generó ninguna respuesta. Puede ser un error pasajero — intenta enviar tu mensaje de nuevo."
     previous_turn_cleanup: "⚠️ Tu mensaje no se procesó (el turno anterior aún se estaba limpiando). Envíalo de nuevo."
+    public_run_failed: "⚠️ Esta ejecución automática falló antes de terminar. Quien administra este bot puede ver la causa en el registro del gateway."
     unexpected_silence: "⚠️ El modelo devolvió solo un marcador de silencio para un mensaje que necesitaba respuesta. Inténtalo de nuevo o reformúlalo."
     empty_response_model_label: "El modelo"
     hint_auth: " Tu inicio de sesión en el servicio del modelo de IA expiró o la clave de API es incorrecta. Usa /login aquí o ejecuta `{relogin}` en el host."

@@ -140,3 +140,84 @@ def test_member_authorized_checks_owner_room_authority_seat_home_and_task(seeded
     assert hosted.member_authorized(_guard(task=task, generation=1), epoch=epoch, operation="submit") is True
     assert hosted.member_authorized(_guard(task=task, generation=2), epoch=epoch, operation="submit") is False
     assert hosted.member_authorized(_guard(task=task, generation=1, member_id="m1", profile="p2"), epoch=epoch, operation="control") is False
+
+
+def test_list_profile_rooms_with_owners_handles_missing_file_missing_meta_and_legacy_layout(backend, scopes):
+    import sqlite3
+    from persistence import PermanentStoreError
+    from persistence_assembly import open_persistence_reader
+
+    # 1. Missing state.db: returns [] without creating the file on disk.
+    empty_scope = scopes["a"]
+    empty_store = backend.open(empty_scope)
+    assert empty_store.hosted_rooms.list_profile_rooms_with_owners() == []
+    assert not (empty_scope.profile_dir / "state.db").exists()
+
+    # 2. Legacy hosted_rooms table lacking newer columns: read-only handle refuses without mutating; writable migrates.
+    legacy_scope = scopes["b"]
+    legacy_db = legacy_scope.profile_dir / "state.db"
+    with sqlite3.connect(legacy_db) as conn:
+        conn.execute(
+            """CREATE TABLE hosted_rooms (
+                room_id TEXT PRIMARY KEY, name TEXT NOT NULL, members_json TEXT NOT NULL,
+                next_seq INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, disbanded_at REAL
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO hosted_rooms (room_id, name, members_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            ("legacy-1", "Legacy", "[]", NOW, NOW),
+        )
+    with open_persistence_reader(legacy_scope.profile_dir) as ro_store:
+        with pytest.raises(PermanentStoreError, match="read-only store handle never migrates"):
+            ro_store.hosted_rooms.list_profile_rooms_with_owners()
+    with sqlite3.connect(legacy_db) as conn:
+        tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        assert tables == ["hosted_rooms"]
+
+    rw_store = backend.open(legacy_scope)
+    migrated = rw_store.hosted_rooms.list_profile_rooms_with_owners()
+    assert len(migrated) == 1
+    assert migrated[0][0]["room_id"] == "legacy-1"
+    assert migrated[0][0]["authority_gateway_id"] == "legacy"
+    assert migrated[0][1] is None
+
+
+def test_list_profile_rooms_with_owners_gates_fast_path_on_full_store_readiness(backend, scopes):
+    import sqlite3
+    from persistence import PermanentStoreError
+    from persistence.sqlite.gateway._hosted_rooms_common import table_columns, table_exists
+    from persistence_assembly import open_persistence_reader
+
+    # Partial legacy schema: hosted_rooms has every selected room column, but lacks event_bytes and sibling tables.
+    partial_scope = scopes["b"]
+    partial_db = partial_scope.profile_dir / "state.db"
+    with sqlite3.connect(partial_db) as conn:
+        conn.execute(
+            """CREATE TABLE hosted_rooms (
+                room_id TEXT PRIMARY KEY, name TEXT NOT NULL, members_json TEXT NOT NULL,
+                next_seq INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1,
+                authority_gateway_id TEXT NOT NULL DEFAULT 'gw', authority_epoch INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, disbanded_at REAL,
+                origin_json TEXT
+            )"""
+        )
+        conn.execute(
+            """INSERT INTO hosted_rooms
+               (room_id, name, members_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)""",
+            ("partial-1", "Partial", "[]", NOW, NOW),
+        )
+
+    with open_persistence_reader(partial_scope.profile_dir) as ro_store:
+        with pytest.raises(PermanentStoreError, match="read-only store handle never migrates"):
+            ro_store.hosted_rooms.list_profile_rooms_with_owners()
+    with sqlite3.connect(partial_db) as conn:
+        assert "event_bytes" not in table_columns(conn, "hosted_rooms")
+        assert not table_exists(conn, "hosted_room_events")
+
+    rw_store = backend.open(partial_scope)
+    rows = rw_store.hosted_rooms.list_profile_rooms_with_owners()
+    assert [(room["room_id"], owner) for room, owner in rows] == [("partial-1", None)]
+    with sqlite3.connect(partial_db) as conn:
+        assert "event_bytes" in table_columns(conn, "hosted_rooms")
+        assert table_exists(conn, "hosted_room_events")

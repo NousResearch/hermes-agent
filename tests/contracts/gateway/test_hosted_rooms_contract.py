@@ -406,3 +406,45 @@ def test_disband_waits_for_unexpired_held_grants_and_drops_expired_ones(backend,
     assert result["idempotent"] is False
     assert peers.owes_room_grant_revokes(placement="profile") is False
     assert store.hosted_rooms.member_homes(room_id="room", member_id="m1") == ()
+
+
+def test_list_profile_rooms_with_owners_is_read_only_and_matches_list_rooms_and_owner(backend, scope_a):
+    # CONTRACT: an empty profile store returns [] without creating state.db or hosted-room tables; populated stores
+    # return (room, owner) pairs in updated_at DESC, room_id ASC order matching list_rooms + owner without leaking keys.
+    store = backend.open(scope_a)
+    assert store.hosted_rooms.list_profile_rooms_with_owners() == []
+    assert store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=True) == []
+    if backend.capabilities.physical_admin:
+        assert not (scope_a.profile_dir / "state.db").exists()
+    assert store.hosted_rooms.probe_hosted_room(placement="profile", room_id="owned-old") is False
+
+    epoch = _epoch(backend, scope_a)
+    _room(store, "owned-old", owner=HostedOwnerClaim(epoch, "alice", rule=None), now=100.0)
+    _room(store, "gateway.hosted.owner.v1:nested", owner=HostedOwnerClaim(epoch, "bob", rule=None), now=200.0)
+    _room(store, "unowned-mid", now=200.0)
+    gone = _room(store, "ended", owner=HostedOwnerClaim(epoch, "alice", rule=None), now=300.0)
+    store.hosted_rooms.disband_room(
+        placement="profile", room_id="ended", expected_gateway_id="gw",
+        expected_epoch=gone["authority_epoch"], now=400.0,
+    )
+
+    live = store.hosted_rooms.list_profile_rooms_with_owners()
+    expected_live = [
+        (room, store.hosted_rooms.owner(room["room_id"]))
+        for room in store.hosted_rooms.list_rooms(placement="profile", include_disbanded=False)
+    ]
+    assert live == expected_live
+    assert [(room["room_id"], owner) for room, owner in live] == [
+        ("gateway.hosted.owner.v1:nested", "bob"),
+        ("unowned-mid", None),
+        ("owned-old", "alice"),
+    ]
+    assert all("_room_owner" not in room for room, _owner in live)
+
+    all_rows = store.hosted_rooms.list_profile_rooms_with_owners(include_disbanded=True)
+    expected_all = [
+        (room, store.hosted_rooms.owner(room["room_id"]))
+        for room in store.hosted_rooms.list_rooms(placement="profile", include_disbanded=True)
+    ]
+    assert all_rows == expected_all
+    assert all_rows[0][0]["room_id"] == "ended" and all_rows[0][1] == "alice"

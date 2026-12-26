@@ -288,6 +288,10 @@ class HostedDashboards:
         """Record a router Hermes sent the host, the only kind it may ask services for."""
         self._served.add((plugin, dashboard_dir))
 
+    def serves(self, plugin: str) -> bool:
+        """Whether Hermes has sent a dashboard router for *plugin* to this host."""
+        return any(served_plugin == plugin for served_plugin, _ in self._served)
+
     def handle(self, params: dict[str, Any]) -> dict[str, Any] | None:
         plugin, directory = str(params.get("plugin")), str(params.get("dashboard_dir"))
         if (plugin, directory) not in self._served:

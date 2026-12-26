@@ -139,6 +139,11 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
+    if commit_pool_choice:
+        # A kept route also moves the runtime that ContextVar-only auto aux calls (vision_analyze,
+        # approvals) read: published at turn start, it would keep naming the primary that just failed.
+        from agent.turn_context import _publish_runtime_main
+        _publish_runtime_main(agent)
     return old_model, old_provider
 
 

@@ -4,8 +4,12 @@ Split out of :mod:`hermes_cli.profiles` (its facade over the clone/export paths)
 """
 from __future__ import annotations
 
+import codecs
 import json
+import os
 import re
+import stat
+from io import StringIO
 from pathlib import Path
 
 # The machine's saved-gateways list and its OAuth sign-ins (``hermes_cli.gateway_connections``), with
@@ -15,7 +19,8 @@ GATEWAY_CONNECTION_STORES = ("gateway-connections.json", "gateway-connection-tok
 GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?")
 
 
-# Text/config suffixes secret-scrubbed on export; binary DBs, images etc. are left alone.
+# Text/config suffixes secret-scrubbed on export whatever their size; any other file is scrubbed
+# when it is small text (_is_small_text_file), so binary DBs, images etc. are left alone.
 _EXPORT_REDACT_SUFFIXES = frozenset({
     ".md", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".toml", ".ini", ".cfg", ".conf", ".py", ".sh",
     ".bash", ".zsh", ".js", ".ts", ".tsx", ".jsx", ".css", ".html", ".xml", ".csv",
@@ -23,6 +28,11 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 # config copy (``config.yaml.bak-my-note``) holds config.yaml's secrets under a suffix of its own.
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
+_UNLISTED_TEXT_MAX_BYTES = 1024 * 1024
+
+
+def _is_config_yaml(path: Path) -> bool:
+    return path.name == "config.yaml" or path.name.lower().startswith("config.yaml.")
 
 
 def _should_redact_export_file(path: Path) -> bool:
@@ -30,9 +40,24 @@ def _should_redact_export_file(path: Path) -> bool:
     return (
         name in _EXPORT_REDACT_NAMES
         or name.lower().endswith(".env.example")
-        or name.lower().startswith("config.yaml.")
+        or _is_config_yaml(path)
         or path.suffix.lower() in _EXPORT_REDACT_SUFFIXES
+        or _is_small_text_file(path)
     )
+
+
+def _is_small_text_file(path: Path) -> bool:
+    """A file outside the suffix list still holds text when it is a hand-named dotenv copy
+    (``.env.old``), a key file or an extensionless script. A NUL byte in the first block marks the
+    databases, images and archives that stay untouched; the size bound keeps rotated logs (already
+    redacted when written) from being re-read whole on every export."""
+    try:
+        if path.stat().st_size > _UNLISTED_TEXT_MAX_BYTES:
+            return False
+        with path.open("rb") as handle:
+            return b"\0" not in handle.read(8192)
+    except OSError:
+        return False
 
 
 def _masked_envelopes(node):
@@ -57,6 +82,45 @@ def _mask_secret_envelopes(text: str) -> str:
     return text if masked == doc else json.dumps(masked, indent=2)
 
 
+def _mask_config_credentials(text: str) -> str:
+    """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
+    only the redactor's key-name pass sees, and that pass skips any text holding a URL, where
+    ``token=`` may be a query param meant to pass through. A config nearly always holds one
+    (``base_url``), so each credential field is judged as a ``key: value`` line of its own, which
+    keeps the redactor's exemptions (``${VAR}``, env lookups, ``true``, placeholders). The
+    round-trip keeps comments and layout, and a masked value stays valid YAML. An unparseable
+    file is left to the text pass."""
+    import hermes_yaml
+    from agent.redact import is_secret_field_name, redact_sensitive_text
+
+    def names_credential(key: object) -> bool:  # a credential field, or the stored hash of one
+        return is_secret_field_name(key) or (
+            isinstance(key, str) and is_secret_field_name(key.removesuffix("_hash")))
+
+    def mask(node) -> bool:
+        changed = False
+        for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
+            if isinstance(value, (dict, list)):
+                changed |= mask(value)
+            elif names_credential(key) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                line = f"{key}: {value}"
+                if redact_sensitive_text(line, force=True) != line:
+                    node[key] = "***"  # whole value: a second pass over a head/tail mask would differ
+                    changed = True
+        return changed
+
+    yaml = hermes_yaml.roundtrip_yaml()
+    try:
+        doc = yaml.load(text)
+    except (ValueError, RecursionError, hermes_yaml.YAMLError):  # ValueError: a scalar it cannot build (2025-02-29)
+        return text
+    if not isinstance(doc, (dict, list)) or not mask(doc):
+        return text
+    out = StringIO()
+    yaml.dump(doc, out)
+    return out.getvalue()
+
+
 def scrub_export_secrets(staged: Path) -> None:
     """Force-redact secret-shaped strings in a staged export tree (same pass as ``hermes
     sessions export --redact``). Runs on the staged copy only; symlinks to text files are
@@ -72,12 +136,27 @@ def scrub_export_secrets(staged: Path) -> None:
         if not _should_redact_export_file(path):
             continue
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            source = path.read_bytes()
+            text = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except (UnicodeDecodeError, OSError):
             continue
-        redacted = redact_sensitive_text(_mask_secret_envelopes(text), force=True)
+        masked = _mask_secret_envelopes(text)
+        if _is_config_yaml(path):
+            masked = _mask_config_credentials(masked)
+        redacted = redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue
+        # Only the masked values may differ from the source: its BOM and CRLF line endings stay.
+        data = redacted.encode("utf-8")
+        if b"\r\n" in source:
+            data = data.replace(b"\n", b"\r\n")
+        if source.startswith(codecs.BOM_UTF8):
+            data = codecs.BOM_UTF8 + data
         if is_link:
             path.unlink()
-        path.write_text(redacted, encoding="utf-8")
+            path.write_bytes(data)
+            continue
+        mode = path.stat().st_mode  # copytree kept the source's mode: a read-only file stays one
+        os.chmod(path, mode | stat.S_IWUSR)
+        path.write_bytes(data)
+        os.chmod(path, mode)

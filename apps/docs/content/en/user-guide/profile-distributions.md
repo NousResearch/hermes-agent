@@ -696,8 +696,10 @@ Always excluded, both agent types: `auth.json`, `.env` and the other credential 
 
 **A named agent** (`~/.hermes/profiles/<name>`) copies the whole directory minus those credential stores, `home/` (the `HOME` of Hermes' tool subprocesses, where `git`, `ssh`, `gh`, `npm` and skill CLIs keep their credentials), and the recovery copies Hermes keeps of them (`backups/`, `state-snapshots/`, any `auth.json.*` or `.env.bak*`, and the `config.yaml.bak-<timestamp>` copies `hermes update` writes). A copy you name yourself, such as `config.yaml.bak-my-note`, is exported, with its secrets redacted like `config.yaml`'s. That's broader — if the agent has `state.db`, logs, or caches, they go in the archive too, and the file gets big.
 
+What remains is scrubbed before it is packed. Secret-shaped strings in text files are masked, whatever the file is called when it is under 1 MB (a `.env.old`, a key file). In `config.yaml` (and a copy of it you named yourself) every value under a credential key, such as `api_key`, `password_hash`, `secret` or an `Authorization` header, becomes `'***'`, while a `${VAR}` reference is kept; set those keys again after an import.
+
 :::caution[Read your archive before you send it]
-An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credentials are filtered by filename; content is not.
+An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credential stores are left out by filename and secret-shaped strings are masked; anything else you wrote is not screened.
 
 Before sharing with someone else, list what's inside:
 

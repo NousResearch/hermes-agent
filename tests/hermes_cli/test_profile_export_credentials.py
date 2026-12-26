@@ -320,6 +320,156 @@ class TestExportSecretScrub:
         assert link.is_symlink()
 
 
+# No vendor prefix: only the key name says these are credentials.
+_OPAQUE = "opaque" + "TESTvalue0123456789abcdef"
+_CONFIG_WITH_URL = f"""\
+# my notes on this agent
+model:
+  default: some-model
+  base_url: https://llm.example.test/v1
+providers:
+  custom:
+    api_key: {_OPAQUE}
+  local:
+    api_key: short12
+dashboard:
+  basic_auth:
+    username: admin
+    password_hash: scrypt$16384$8$1${_OPAQUE}
+    secret: {_OPAQUE}
+mcp_servers:
+  srv:
+    url: https://mcp.example.test/sse
+    headers:
+      Authorization: Bearer {_OPAQUE}
+    env:
+      SRV_API_KEY: {_OPAQUE}
+auxiliary:
+  vision:
+    api_key: ${{VISION_API_KEY}}
+voice:
+  record_key: ctrl+b
+desktop:
+  password_store: auto
+"""
+
+
+def _exported_files(archive) -> dict[str, bytes]:
+    with tarfile.open(archive, "r:gz") as tf:
+        return {m.name.split("/", 1)[1]: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+
+
+@pytest.mark.parametrize("name", ["scrubme", "default"])
+def test_export_masks_config_credentials_in_a_config_that_holds_a_url(tmp_path, monkeypatch, name):
+    """A config.yaml with a ``base_url`` (nearly all of them) ships no credential kept under a plain
+    key, in the file or in a hand-named copy of it; the exported file still parses, keeps its
+    comments and every setting that is not a credential, and the live file is untouched."""
+    import hermes_yaml
+
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    profile_dir.mkdir(parents=True)
+    for config_name in ("config.yaml", "config.yaml.bak-my-note"):
+        (profile_dir / config_name).write_bytes(_CONFIG_WITH_URL.encode())  # bytes: LF on every host
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+    files = _exported_files(export_profile(name, str(tmp_path / "out.tar.gz")))
+
+    # The default profile's root allow-list keeps config.yaml only.
+    for config_name in ("config.yaml",) if name == "default" else ("config.yaml", "config.yaml.bak-my-note"):
+        text = files[config_name].decode("utf-8")
+        assert _OPAQUE not in text and "short12" not in text
+        config = hermes_yaml.safe_load(text)
+        assert config["providers"] == {"custom": {"api_key": "***"}, "local": {"api_key": "***"}}
+        assert config["dashboard"]["basic_auth"] == {"username": "admin", "password_hash": "***", "secret": "***"}
+        assert config["mcp_servers"]["srv"] == {
+            "url": "https://mcp.example.test/sse", "headers": {"Authorization": "***"}, "env": {"SRV_API_KEY": "***"}}
+        assert config["model"] == {"default": "some-model", "base_url": "https://llm.example.test/v1"}
+        assert config["auxiliary"]["vision"]["api_key"] == "${VISION_API_KEY}"  # a reference, not a credential
+        assert config["voice"] == {"record_key": "ctrl+b"} and config["desktop"] == {"password_store": "auto"}
+        assert text.startswith("# my notes on this agent\n")
+    assert (profile_dir / "config.yaml").read_bytes() == _CONFIG_WITH_URL.encode()
+
+
+def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatch):
+    """A dotenv copy, a key file and a credential file with no listed suffix are scrubbed like any
+    other text; a binary file and a large file outside the suffix list ship byte for byte."""
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    (profile_dir / "skills" / "s").mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text("model: gpt-4\n", encoding="utf-8")
+    key_body = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU" * 4
+    text_files = {
+        ".env.old": f"PROVIDER_API_KEY={_OPAQUE}\nPORT=8080\n",
+        "skills/s/prod.env": f"PROVIDER_API_KEY={_OPAQUE}\n",
+        "skills/s/deploy_key": f"-----BEGIN OPENSSH PRIVATE KEY-----\n{key_body}\n-----END OPENSSH PRIVATE KEY-----\n",
+        "skills/s/.git-credentials": f"https://someone:{_OPAQUE}@git.example.test\n",
+        "skills/s/run": "#!/bin/sh\necho hello\n",
+    }
+    for rel, content in text_files.items():
+        (profile_dir / rel).write_bytes(content.encode())  # bytes: LF on every host
+    binary = b"\x00\x01" + f"PROVIDER_API_KEY={_OPAQUE}\n".encode()
+    (profile_dir / "skills" / "s" / "cache.bin").write_bytes(binary)
+    large = f"PROVIDER_API_KEY={_OPAQUE}\n".encode() + b"x" * (1024 * 1024)
+    (profile_dir / "skills" / "s" / "trace.dump").write_bytes(large)
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files[".env.old"] == b"PROVIDER_API_KEY=***\nPORT=8080\n"
+    for rel in text_files:
+        assert _OPAQUE.encode() not in files[rel] and key_body.encode() not in files[rel], rel
+    assert files["skills/s/run"] == b"#!/bin/sh\necho hello\n"
+    assert files["skills/s/cache.bin"] == binary
+    assert files["skills/s/trace.dump"] == large
+    assert _OPAQUE.encode() in (profile_dir / ".env.old").read_bytes()
+
+
+def _scrubme(tmp_path, monkeypatch, config="model: gpt-4\n"):
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.yaml").write_bytes(config.encode())  # bytes: LF on every host
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+    return profile_dir
+
+
+def test_export_rewrites_only_the_masked_value_of_a_scrubbed_file(tmp_path, monkeypatch):
+    """A scrubbed file keeps its byte-order mark and its CRLF line endings."""
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    (profile_dir / ".env.old").write_bytes(f"\ufeffPROVIDER_API_KEY={_OPAQUE}\r\nPORT=8080\r\n".encode())
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files[".env.old"] == "\ufeffPROVIDER_API_KEY=***\r\nPORT=8080\r\n".encode()
+
+
+@pytest.mark.platforms("posix")
+def test_export_scrubs_a_read_only_file_and_keeps_it_read_only(tmp_path, monkeypatch):
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    locked = profile_dir / "prod.env"
+    locked.write_bytes(f"PROVIDER_API_KEY={_OPAQUE}\n".encode())
+    locked.chmod(0o444)
+
+    with tarfile.open(export_profile("scrubme", str(tmp_path / "out.tar.gz")), "r:gz") as tf:
+        member = tf.getmember("scrubme/prod.env")
+        content = tf.extractfile(member).read()
+
+    assert content == b"PROVIDER_API_KEY=***\n"
+    assert member.mode & 0o777 == 0o444
+
+
+def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, monkeypatch):
+    """A config the comment-preserving loader cannot build (an impossible date) is exported
+    through the text pass as before, not refused."""
+    config = "model:\n  default: some-model\nnote: 2025-02-29\n"
+    _scrubme(tmp_path, monkeypatch, config)
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files["config.yaml"].decode("utf-8") == config
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

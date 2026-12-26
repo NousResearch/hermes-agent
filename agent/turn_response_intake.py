@@ -217,6 +217,24 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
         pass
 
 
+def _is_finished_empty_machinery_reply(agent: Any, assistant_message: Any, response: Any, messages: Any) -> bool:
+    """True for a Codex reply that finished with nothing visible and no tool call, to a machinery
+    turn no tool has followed. A reply cut off by output budget (or any status other than
+    ``completed``) is not finished and keeps the continuation."""
+    from agent.turn_empty_response import _notification_turn_without_tool_round
+    from agent.turn_response_check import _codex_finish_reason
+
+    status = getattr(response, "status", None)
+    if not (isinstance(status, str) and status.strip().lower() == "completed"):
+        return False
+    return (
+        _codex_finish_reason(response) == "stop"
+        and not getattr(assistant_message, "tool_calls", None)
+        and not agent._has_content_after_think_block(assistant_message.content or "")
+        and _notification_turn_without_tool_round(messages)
+    )
+
+
 def normalize_model_response(
     agent: Any, *, response: Any, messages: Any, api_messages: Any, conversation_history: Any,
     api_call_count: Any, api_duration: Any, api_start_time: Any, api_request_id: Any,
@@ -296,6 +314,22 @@ def normalize_model_response(
             agent, assistant_message, finish_reason, messages=messages,
             conversation_history=conversation_history, api_call_count=api_call_count, effective_task_id=effective_task_id,
         ))
+    if (
+        agent.api_mode == "codex_responses"
+        and finish_reason == "incomplete"
+        and _is_finished_empty_machinery_reply(agent, assistant_message, response, messages)
+    ):
+        # #139767's quiet exit, extended to the Codex shape of "empty": on an untrusted-completed
+        # issuer a reasoning-only reply is marked incomplete, so the continuation below would
+        # replay or nudge a machinery turn the model deliberately left unanswered, and the
+        # re-asked model then speaks to the user unprompted. Settle it as a finished empty reply
+        # so recover_empty_response ends the turn quietly (the codex route never promotes
+        # reasoning to an answer: answer_in_reasoning_capability is chat_completions-only).
+        finish_reason = "stop"
+        assistant_message.finish_reason = "stop"
+        agent._codex_incomplete_retries = 0
+        agent._codex_reasoning_only_streak = 0
+        return _verdict("fallthrough")
     if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
         _codex_result = continue_codex_incomplete(
             agent, assistant_message, finish_reason, messages=messages,

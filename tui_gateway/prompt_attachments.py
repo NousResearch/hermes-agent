@@ -317,10 +317,18 @@ def _stage_session_file_attachment(
     gateway -> ``data_url`` bytes decoded into ``attachments/``. A browser upload (*staged*, or a
     path in the profile's ``uploads/``) is always copied. ``max_bytes`` caps the copy of a
     browser upload; a host file is copied whatever its size, inline bytes up to
-    ``_ATTACHMENT_MAX_BYTES``."""
+    ``_ATTACHMENT_MAX_BYTES``.
+
+    Bytes win over the path. A client that sends ``data_url`` alongside a path has already read
+    the file itself, so that path is the *client's*: the gateway's file at the same path is a
+    different file that merely shares a name (two machines, same user name, both holding
+    ``~/Downloads/handoff.md`` -- #142876). Resolving the path first silently delivered the
+    gateway's copy, and inside the workspace ``_referenced_in_place`` skipped the copy entirely,
+    so the prompt carried the gateway's path with nothing marking the mix-up. Only a
+    bytes-free request (the local same-filesystem case) may resolve a host path at all."""
     workspace = Path(_session_cwd(session)).resolve()
     resolved = None
-    if raw_path:
+    if raw_path and not data_url:
         try:
             from cli import _detect_file_drop, _resolve_attachment_path, _split_path_input
         except Exception:

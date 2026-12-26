@@ -404,6 +404,8 @@ discord:
 
 在现有线程或私信中发送的消息不受此设置影响。`discord.free_response_channels` 或 `discord.no_thread_channels` 中列出的频道也会绕过自动创建线程，改为直接回复。
 
+自动创建的线程、交接（handoff）线程，以及未指定 `auto_archive_duration` 的 `/thread`，都会沿用父频道在 Discord 频道设置中的 **Hide After Inactivity**（闲置后隐藏）时长；如果频道未设置，则为 24 小时。
+
 #### `discord.reactions`
 
 **类型：** 布尔值 — **默认值：** `true`

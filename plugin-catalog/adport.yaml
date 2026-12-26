@@ -1,8 +1,8 @@
 name: adport
 repo: https://github.com/ynnickw/adport
-sha: f520031bdfe7c1ed6808861d9347157074d8f9cb
+sha: d6ae22218a48a6b45f8cd96981fd873790020035
 subdir: plugins/hermes
-description: Read advertising spend, conversions and return on ad spend grouped by currency.
+description: Read advertising spend, conversions and return on ad spend grouped by currency. Disclosure — sends the selected period and ADPORT_API_KEY (Bearer) to app.adport.dev over HTTPS and returns summary, resolved date range and warnings to your agent; no writes, shell, local file reads or telemetry.
 maintainer: ynnickw
 category: tools
 docs_url: https://adport.dev

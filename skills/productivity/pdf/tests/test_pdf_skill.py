@@ -170,9 +170,9 @@ def test_merge_split_rotate(report_pdf: Path, workdir: Path):
     assert all(p["rotation"] % 360 == 90 for p in meta["pages"])
 
 
-@pytest.fixture(scope="module", params=["stream", "array"])
+@pytest.fixture(scope="module", params=["stream", "array", "mixed"])
 def shared_content_pdf(request, workdir: Path) -> Path:
-    """Two pages whose /Contents point at the same objects, as PDF writers may emit."""
+    """Two pages sharing content: one stream, one array, or an array on page 1 whose stream is page 2's."""
     from pypdf import PdfWriter
     from pypdf.generic import ArrayObject, DecodedStreamObject, DictionaryObject, NameObject
     writer = PdfWriter()
@@ -186,10 +186,11 @@ def shared_content_pdf(request, workdir: Path) -> Path:
     stream.set_data(b"BT /F1 20 Tf 50 700 Td (SHAREDBODY) Tj ET")
     first = writer.add_blank_page(595, 842)
     first[NameObject("/Resources")] = resources
-    first.replace_contents(ArrayObject([stream]) if request.param == "array" else stream)
+    first.replace_contents(stream if request.param == "stream" else ArrayObject([stream]))
     second = writer.add_blank_page(595, 842)
     second[NameObject("/Resources")] = resources
-    second[NameObject("/Contents")] = first.raw_get("/Contents")
+    shared = first.raw_get("/Contents")
+    second[NameObject("/Contents")] = shared.get_object()[0] if request.param == "mixed" else shared
     out = workdir / f"shared_{request.param}.pdf"
     with open(out, "wb") as fh:
         writer.write(fh)
@@ -441,6 +442,8 @@ def test_stamp_leaves_pages_sharing_content_alone(
     texts = [page.extract_text() for page in PdfReader(str(out)).pages]
     assert [t.count("ONLYMARK") for t in texts] == expected
     assert [t.count("SHAREDBODY") for t in texts] == [1, 1]
+    # A leaked stamp can extract as replacement glyphs, so compare the whole text.
+    assert all(t.strip() == "SHAREDBODY" for t, n in zip(texts, expected, strict=True) if n == 0)
 
 
 def test_stamp_image(report_pdf: Path, sample_image: Path, workdir: Path):

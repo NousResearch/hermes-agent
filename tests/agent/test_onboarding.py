@@ -126,3 +126,62 @@ class TestFirstContactTurnNote:
             is None
         )
         assert not cfg_path.exists()
+
+    def test_slash_commands_false_drops_help_from_every_note(self, tmp_path, monkeypatch):
+        # A spoken surface has no /help: the profile-build directive, the plain
+        # intro and the error fallback must all omit it; the default keeps it.
+        from agent import onboarding
+        from agent.onboarding import TASK_FIRST_CLAUSE, first_contact_turn_note
+
+        for mode in ("ask", "off"):
+            for slash_commands in (True, False):
+                note = first_contact_turn_note(
+                    {"onboarding": {"profile_build": mode}},
+                    tmp_path / f"{mode}-{slash_commands}.yaml",
+                    session_history_empty=True,
+                    install_has_prior_sessions=False,
+                    slash_commands=slash_commands,
+                )
+                assert TASK_FIRST_CLAUSE in note, (mode, slash_commands)
+                assert ("/help" in note) is slash_commands, (mode, slash_commands)
+
+        def _boom(_config):
+            raise RuntimeError("bad config")
+
+        monkeypatch.setattr(onboarding, "profile_build_mode", _boom)
+        for slash_commands in (True, False):
+            note = first_contact_turn_note(
+                {},
+                tmp_path / "fallback.yaml",
+                session_history_empty=True,
+                install_has_prior_sessions=False,
+                slash_commands=slash_commands,
+            )
+            assert note.startswith("[System note: This is the user's very first message ever.")
+            assert ("/help" in note) is slash_commands, slash_commands
+
+    def test_profile_build_directive_slash_commands_flag(self):
+        from agent.onboarding import PLAIN_INTRO_NOTE, profile_build_directive
+
+        assert "/help" in profile_build_directive()
+        assert profile_build_directive() == profile_build_directive(slash_commands=True)
+        spoken = profile_build_directive(slash_commands=False)
+        assert "/help" not in spoken
+        assert "after a one-sentence introduction, OFFER" in spoken
+        assert "/help shows available commands" in PLAIN_INTRO_NOTE
+
+    def test_default_notes_are_byte_identical_to_the_typed_text(self):
+        # The typed surfaces' notes must not change: these are the strings before the flag existed.
+        from agent.onboarding import PLAIN_INTRO_NOTE, TASK_FIRST_CLAUSE, profile_build_directive
+
+        assert PLAIN_INTRO_NOTE == (
+            "[System note: This is the user's very first message ever. "
+            + TASK_FIRST_CLAUSE
+            + "What this note asks: briefly introduce yourself and mention that /help shows "
+            "available commands, in one or two sentences.]"
+        )
+        assert profile_build_directive().startswith(
+            "\n\n[System note: This is the user's very first message ever. " + TASK_FIRST_CLAUSE
+            + "What this note asks: after a one-sentence introduction (mention /help "
+            "shows commands), OFFER — do not assume — to build a short profile of them"
+        )

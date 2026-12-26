@@ -728,6 +728,9 @@ def _stage_first_contact_onboarding_note(session: dict, agent, history_empty: bo
             session_history_empty=history_empty,
             install_has_prior_sessions=_install_has_prior_sessions(session),
             onboarding_run_active="setup_beat" in (getattr(agent, "valid_tool_names", None) or ()),
+            # A spoken reply (voice conversation, live-voice delegation) has no /help to point at.
+            # Read before the turn pops voice_turn below.
+            slash_commands=not (session.get("voice_turn") is True or session.get("client_surface") == "voice-live"),
         )
         if not note:
             return

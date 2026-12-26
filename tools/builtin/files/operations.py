@@ -30,7 +30,7 @@ from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
-    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
+    IMAGE_EXTENSIONS, ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
@@ -143,9 +143,6 @@ class FileOperations(ABC):
 
 
 # --- Shell-based implementation ----------------------------------------------
-
-# Image extensions (subset of binary that we can return as base64)
-IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico'}
 
 # Echoed by the size probe when the path exists but is not a regular file.
 # `wc -c` prints only digits, so this can never collide with a real size.

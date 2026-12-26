@@ -74,3 +74,48 @@ async def test_stop_kills_a_process_a_subagent_handed_back_to_this_chat(monkeypa
     finally:
         for proc in (mine, other):
             process_registry.kill_process(proc.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True], ids=["idle", "busy"])
+async def test_new_reaps_only_the_ending_chats_unpersisted_processes(monkeypatch, busy):
+    """A reset can outlive the cached agent and its original task ID."""
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "u1")
+    adapter = _Adapter()
+    runner = GatewayRunner(config=GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="x")}))
+    runner.adapters = {Platform.TELEGRAM: adapter}
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id=f"reset-{busy}", chat_type="dm", user_id="u1")
+    event = MessageEvent(text="/new", message_type=MessageType.TEXT, source=source)
+    entry = await runner.async_session_store.get_or_create_session(source)
+    key = entry.session_key
+
+    jobs = []
+
+    def spawn(route, **kwargs):
+        job = process_registry.spawn_local("sleep 300", session_key=route, **kwargs)
+        jobs.append(job)
+        return job
+
+    try:
+        old = spawn(key, owner_task_id="before-compression")
+        handoff = spawn(entry.session_id)
+        persisted = spawn(key, persist_on_release=True)
+        other = spawn(key + "-other")
+        boundary = "_interrupt_and_clear_session" if busy else "_hm_stop_owner_turn"
+        stop = getattr(runner, boundary)
+
+        async def start_replacement(*args, **kwargs):
+            await stop(*args, **kwargs)
+            spawn(key)  # the route is already in use by a replacement turn
+
+        monkeypatch.setattr(runner, boundary, start_replacement)
+        if busy:
+            await runner._busy_new_command(event, key, source)
+        else:
+            await runner._handle_reset_command(event)
+        assert old.exited and handoff.exited
+        assert not persisted.exited and not other.exited
+        assert len(jobs) == 5 and not jobs[-1].exited
+    finally:
+        for job in jobs:
+            process_registry.kill_process(job.id)

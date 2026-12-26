@@ -1996,11 +1996,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         the table in one step, and a marker read a moment early or late is still a turn boundary."""
         return frozenset(s.id for s in list(self._running.values()) if s.owner_task_id == task_id and not s.exited)
 
-    # Kill sources that are agent-lifecycle cleanup (session end / compression / error
-    # recovery / turn abandon), not a deliberate stop: those must skip persist_on_release
-    # sessions. An explicit stop (process_manage kill, CLI /stop) passes its own source
-    # string and still reaches them.
-    _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
+    # Lifecycle cleanup skips persisted jobs. Explicit stops (including /stop) still reach them.
+    _LIFECYCLE_KILL_SOURCES = frozenset({
+        "kill_all", "agent_close", "gateway_turn_timeout", "gateway_turn_reset", "api_server_sse_disconnect",
+    })
 
     def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:
         """Kill ``task_id`` processes created after ``baseline_ids``. Output is
@@ -2016,8 +2015,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         (its descendants may live on), and a later sweep retries it even after it finished.
 
         Sessions with ``persist_on_release=True`` are skipped when ``source`` is an
-        agent-lifecycle sweep (the default ``kill_all`` release path, a gateway turn
-        timeout, or ``agent_close``): an explicitly persisted background job must survive
+        agent-lifecycle sweep (release, reset, abandoned turn or agent close).
+        An explicitly persisted background job must survive
         session end / compression / error recovery (#41225). An explicit operator stop
         (``process.kill`` via process_manage, CLI /stop) passes its own source and still
         reaches them, so the user can always stop a persisted process on purpose."""

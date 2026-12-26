@@ -10,6 +10,7 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from tools.context import is_interrupted
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -112,11 +113,22 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     common = dict(command=command, cwd=cwd, task_id=effective_task_id,
                   owner_task_id=owner, session_key=session_key,
                   persist_on_release=persist_on_release)
+    if is_interrupted():
+        return None
     if env_type == "local":
-        return process_registry.spawn_local(
+        session = process_registry.spawn_local(
             env_vars=env.env if hasattr(env, 'env') else None, use_pty=effective_pty,
             restore_login_path=True, **common)
-    session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
+    else:
+        session = process_registry.spawn_via_env(env=env, allow_cwd_fallback=allow_cwd_fallback, **common)
+    # A stop can snapshot the registry while the backend is launching. Reap
+    # this process before publishing its ID or arming any completion notice.
+    if is_interrupted():
+        stopped = process_registry.kill_process(session.id, source="terminal_interrupt")
+        failure = stopped.get("error") or stopped.get("scope_stop_failed")
+        if failure:
+            raise RuntimeError(f"Interrupted while starting {session.id}, cleanup failed: {failure}")
+        return None
     if call is not None and call.active:
         call.background_id = session.id
     return session
@@ -178,6 +190,13 @@ def _register_completion_watcher(process_registry, proc_session, session_key) ->
     process_registry.pending_watchers.append(watcher)
 
 
+def _interrupted_result(approval_note: Optional[str]) -> str:
+    result = {"output": "[Command interrupted]", "exit_code": 130, "error": None}
+    if approval_note:
+        result["approval"] = approval_note.rstrip(".") + ", then interrupted."
+    return json.dumps(result, ensure_ascii=False)
+
+
 def spawn_background_process(
     *, command: str, env: Any, env_type: str, effective_task_id: str, task_id: Optional[str],
     session_key: str, workdir: Optional[str], cwd: str, effective_pty: bool,
@@ -194,9 +213,6 @@ def spawn_background_process(
 
     ``auto_backgrounded`` marks a trailing-`&` conversion: the result carries the conversion note
     and skips the silent-background hint, whose "re-launch" advice would start a second copy.
-
-    Never inline-polls ``is_interrupted()``: the spawn detaches and returns
-    exit_code 0 immediately, so the stale-interrupt kill cannot occur here.
     """
     from terminal_backends.process_registry import process_registry
     from tools.terminal_tool import (
@@ -215,6 +231,8 @@ def spawn_background_process(
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
         )
+        if proc_session is None:
+            return _interrupted_result(approval_note)
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
         if persist_on_release:

@@ -21,7 +21,8 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from speech.elevenlabs_error import elevenlabs_api_failure
-from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
+from speech.synthesis.delivery import (
+    _change_pcm_speed, _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as)
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger("tools.tts_tool")
@@ -560,6 +561,13 @@ def _gemini_error_detail(response: Any) -> str:
     return message or raw_body.decode("utf-8", errors="replace")[:300]
 
 
+def _gemini_speed(tts_config: dict[str, Any]) -> float:
+    """``tts.gemini.speed``, else ``tts.speed``, clamped to 0.25-4.0. Gemini has no rate parameter,
+    so callers apply this to the returned PCM."""
+    speed = float(_section(tts_config, "gemini").get("speed", tts_config.get("speed", 1.0)))
+    return max(0.25, min(4.0, speed))
+
+
 def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]) -> str:
     """Generate audio via Gemini ``generateContent`` (``responseModalities=["AUDIO"]``). The reply is
     base64 24kHz mono 16-bit PCM, wrapped as WAV and ffmpeg-converted to the requested container."""
@@ -618,4 +626,5 @@ def _generate_gemini_tts(text: str, output_path: str, tts_config: dict[str, Any]
         raise RuntimeError(f"Gemini TTS response was malformed: {e}") from e
     if not audio_b64:
         raise RuntimeError("Gemini TTS returned empty audio data")
-    return _write_wav_bytes_as(_wrap_pcm_as_wav(base64.b64decode(audio_b64)), output_path)
+    pcm = _change_pcm_speed(base64.b64decode(audio_b64), _gemini_speed(tts_config))
+    return _write_wav_bytes_as(_wrap_pcm_as_wav(pcm), output_path)

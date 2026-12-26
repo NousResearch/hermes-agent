@@ -65,10 +65,16 @@ if (typeof window !== 'undefined') {
   // Closing or reloading this window with unsaved Files-pane edits: cancel the
   // unload so the main process's will-prevent-unload can ask first (it lets a
   // confirmed quit or an update hand-off through without asking again).
-  window.addEventListener('beforeunload', event => {
-    if (Object.keys($dirtyPreviewUrls.get()).length > 0) {
-      event.preventDefault()
-      event.returnValue = ''
-    }
-  })
+  // Capture runs this first, so teardown listeners can see `defaultPrevented`
+  // and wait for pagehide: the user may still choose to stay.
+  window.addEventListener(
+    'beforeunload',
+    event => {
+      if (Object.keys($dirtyPreviewUrls.get()).length > 0) {
+        event.preventDefault()
+        event.returnValue = ''
+      }
+    },
+    { capture: true }
+  )
 }

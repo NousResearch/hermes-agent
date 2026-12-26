@@ -1262,6 +1262,52 @@ class TestSenderAuthentication(unittest.TestCase):
         )
         self.assertTrue(ok, reason)
 
+    def test_spf_aliases_require_alignment(self):
+        for name in ("smtp.mailfrom", "smtp.from", "envelope-from", "smtp.mail", "mailfrom", "return-path"):
+            for domain, expected in (("example.com", True), ("other.test", False)):
+                with self.subTest(name=name, domain=domain):
+                    ok, reason = self._verify(
+                        "user@example.com", [f"mx.ourserver.com; spf=pass {name}=bounce@{domain}"],
+                    )
+                    self.assertEqual(ok, expected, reason)
+
+        # A provider alias cannot override a conflicting envelope identity.
+        ok, reason = self._verify(
+            "user@example.com",
+            ["mx.ourserver.com; spf=pass smtp.mailfrom=other.test smtp.mail=user@example.com"],
+        )
+        self.assertFalse(ok, reason)
+
+    def test_dkim_identity_per_signature(self):
+        # Same-domain Google Workspace delivery (#171719): SPF supplies no identity.
+        for domain, expected in (("example.com", True), ("other.test", False)):
+            with self.subTest(workspace=domain):
+                ok, reason = self._verify(
+                    "Admin <admin@example.com>",
+                    [f"mx.ourserver.com; dkim=pass header.i=@{domain} header.s=google header.b=AbC; "
+                     "arc=pass (i=1); spf=none (google.com: no designated sender hosts)"],
+                )
+                self.assertEqual(ok, expected, reason)
+
+        for props, expected in (
+            ('header.i="@EXAMPLE.COM"', True),
+            ("header.i=example.com", False),
+            ("header.i=user@@example.com", False),
+            ("header.d=user@example.com header.i=@example.com", False),
+            ("header.i=@example.com; dkim=pass header.d=other.test", True),
+            ("header.d=other.test; dkim=pass header.i=@example.com", True),
+            ("header.i=user@example.com; dkim=fail header.d=other.test", True),
+            ("header.i=@other.test; dkim=fail header.i=@example.com", False),
+            ("header.d=other.test header.i=@example.com", False),
+            ("header.i=@other.test header.d=example.com", True),
+            ("header.i=@example.com header.i=@other.test", False),
+            ("header.from=example.com", False),
+            ("", False),
+        ):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
+                self.assertEqual(ok, expected, reason)
+
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():
     """No 4000-char truncation footer pointing at a file on the gateway host: the router hands

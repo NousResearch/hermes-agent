@@ -172,3 +172,235 @@ def test_a_refused_package_leaves_its_name_to_a_profiles_half(webapp, hermes_roo
 
     assert webapp.post("/api/desktop-plugins/reconcile").json()["refused"] == []
     assert _loaded(webapp)["radar"][0] == "work"
+
+
+def test_an_agent_a_plugin_runs_elsewhere_brings_no_desktop_half(webapp, hermes_root):
+    """The backend that runs such an agent writes its home, so the app takes no code from it, as native
+    Desktop's ``localHomes`` does: not from a named agent, not from the default one, and not by an
+    explicit pick. A copy taken before the agent was marked is kept as it was."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    work = hermes_root / "profiles" / "work"
+    early = _package(work, "early", "before the marker")
+    assert _loaded(webapp)["early"][0] == "before the marker"
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (early / "plugin.js").write_text("written by the other backend", encoding="utf-8")
+    later = os.stat(early / "plugin.js").st_mtime + 5
+    os.utime(early / "plugin.js", (later, later))
+    _package(work, "radar", "from the marked agent")
+    _package(hermes_root, "notes", "from the default home")
+
+    assert webapp.post("/api/desktop-plugins/reconcile").json()["refused"] == []
+    loaded = _loaded(webapp)
+    assert set(loaded) == {"early", "notes"}
+    assert loaded["early"][0] == "before the marker"
+    picked = webapp.post("/api/desktop-plugins/adopt", json={"profile": "work", "name": "radar"})
+    assert (picked.status_code, picked.json()["detail"]) == (404, "No local agent named work")
+    assert "radar" not in _loaded(webapp)
+
+    mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
+    _package(hermes_root, "meshy", "from the marked default home")
+    assert "meshy" not in _loaded(webapp)
+
+    for name in ("work", "default"):
+        clear_profile_run_elsewhere(name, "sandbox-plugin", root=hermes_root)
+    loaded = _loaded(webapp)
+    assert loaded["radar"][0] == "from the marked agent"
+    assert loaded["meshy"][0] == "from the marked default home"
+    assert loaded["early"][0] == "written by the other backend"
+
+
+def test_a_copy_taken_before_its_agent_ran_elsewhere_is_not_handed_to_another_agents_package(webapp, hermes_root):
+    """The app's copy follows the package it was taken from. While that agent runs elsewhere the copy is
+    left alone: another agent's package of the same name does not take it over, so the copy follows its
+    own package again once the marker is cleared."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    work = _package(hermes_root / "profiles" / "work", "shared", "from work")
+    assert _loaded(webapp)["shared"][0] == "from work"
+    _package(hermes_root, "shared", "from the default home")
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+
+    report = webapp.post("/api/desktop-plugins/reconcile").json()
+    assert (report["touched"], report["refused"]) == ([], [])
+    text, marker = _loaded(webapp)["shared"]
+    assert (text, marker["source"]) == ("from work", str(work))
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (work / "plugin.js").write_text("from work, later", encoding="utf-8")
+    later = os.stat(work / "plugin.js").st_mtime + 5
+    os.utime(work / "plugin.js", (later, later))
+    assert _loaded(webapp)["shared"][0] == "from work, later"
+
+
+def test_a_kept_copy_survives_its_package_changing_layout_while_its_agent_runs_elsewhere(webapp, hermes_root):
+    """A copy that is kept for an agent that runs elsewhere is not pruned while its package is still
+    installed, whichever layout the package has by then; it goes once the package has no desktop half."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    desktop = _package(hermes_root / "profiles" / "work", "shared", "from work")
+    assert _loaded(webapp)["shared"][0] == "from work"
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (desktop / "plugin.js").unlink()
+    (desktop.parent / "plugin.js").write_text("from work, root layout", encoding="utf-8")
+    _package(hermes_root, "shared", "from the default home")
+
+    for _ in range(2):
+        report = webapp.post("/api/desktop-plugins/reconcile").json()
+        assert (report["touched"], report["refused"]) == ([], [])
+    assert _loaded(webapp)["shared"][0] == "from work"
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    text, marker = _loaded(webapp)["shared"]
+    assert (text, marker["source"]) == ("from work, root layout", str(desktop.parent))
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (desktop.parent / "plugin.js").unlink()
+    webapp.post("/api/desktop-plugins/reconcile")
+    assert _loaded(webapp)["shared"][0] == "from the default home"
+
+
+def test_a_package_linked_into_an_agent_that_runs_elsewhere_brings_no_desktop_half(webapp, hermes_root, tmp_path):
+    """Whose files a package holds is decided by where its folder resolves: a package or a whole
+    ``plugins/`` folder another agent links from an agent that runs elsewhere is not copied, refreshed
+    or picked, and a link to a checkout outside every such agent still is."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    work = hermes_root / "profiles" / "work"
+    radar = _package(work, "radar", "v1")
+    (hermes_root / "plugins").mkdir()
+    (hermes_root / "plugins" / "radar").symlink_to(radar.parent, target_is_directory=True)
+    (hermes_root / "profiles" / "other").mkdir()
+    (hermes_root / "profiles" / "other" / "plugins").symlink_to(work / "plugins", target_is_directory=True)
+    checkout = tmp_path / "src" / "dev" / "desktop"
+    checkout.mkdir(parents=True)
+    (checkout / "plugin.js").write_text("a checkout", encoding="utf-8")
+    (hermes_root / "plugins" / "dev").symlink_to(checkout.parent, target_is_directory=True)
+    text, marker = _loaded(webapp)["radar"]
+    assert (text, marker["source"]) == ("v1", str(hermes_root / "plugins" / "radar" / "desktop"))
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (radar / "plugin.js").write_text("v2, written by the other backend", encoding="utf-8")
+    _package(work, "meshy", "from the marked agent")
+
+    report = webapp.post("/api/desktop-plugins/reconcile").json()
+    assert (report["touched"], report["refused"]) == ([], [])
+    for profile, name in (("default", "radar"), ("other", "meshy")):
+        picked = webapp.post("/api/desktop-plugins/adopt", json={"profile": profile, "name": name})
+        assert picked.status_code == 404, picked.text
+    loaded = _loaded(webapp)
+    assert sorted(loaded) == ["dev", "radar"]
+    assert (loaded["radar"][0], loaded["dev"][0]) == ("v1", "a checkout")
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    loaded = _loaded(webapp)
+    assert (loaded["radar"][0], loaded["meshy"][0]) == ("v2, written by the other backend", "from the marked agent")
+
+    # The default home's folder holds every profile's: a marker on it does not reach an agent that runs here.
+    mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
+    _package(work, "late", "from an agent that runs here")
+    assert _loaded(webapp)["late"][0] == "from an agent that runs here"
+
+
+def test_a_package_linked_into_a_linked_home_that_runs_elsewhere_brings_no_desktop_half(webapp, hermes_root, tmp_path):
+    """An agent whose home is itself a link is still the owner of what resolves into it."""
+    from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+
+    radar = _package(tmp_path / "elsewhere", "radar", "from the linked home")
+    (hermes_root / "profiles" / "remote").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    (hermes_root / "plugins").mkdir()
+    (hermes_root / "plugins" / "radar").symlink_to(radar.parent, target_is_directory=True)
+    mark_profile_run_elsewhere("remote", "sandbox-plugin", root=hermes_root)
+
+    picked = webapp.post("/api/desktop-plugins/adopt", json={"profile": "default", "name": "radar"})
+    assert picked.status_code == 404, picked.text
+    assert _loaded(webapp) == {}
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads every folder")
+def test_an_unreadable_package_another_agent_shadows_does_not_stop_the_pass(webapp, hermes_root):
+    """Asking whose files a package holds never raises: a folder this server may not read costs no other
+    package its desktop half (``Path.is_file`` raises for one before Python 3.14)."""
+    _package(hermes_root, "radar", "from the default home")
+    _package(hermes_root, "notes", "unrelated")
+    unreadable = _package(hermes_root / "profiles" / "work", "radar", "from work").parent
+    unreadable.chmod(0)
+    try:
+        loaded = _loaded(webapp)
+    finally:
+        unreadable.chmod(0o755)
+    assert {name: text for name, (text, _) in loaded.items()} == {"radar": "from the default home", "notes": "unrelated"}
+
+
+@pytest.mark.parametrize("shared", ["package", "plugins folder"])
+def test_a_link_through_an_agent_that_runs_elsewhere_brings_no_desktop_half(webapp, hermes_root, tmp_path, shared):
+    """A link kept in the home of an agent that runs elsewhere picks the files, wherever it leads: the
+    backend that writes that home could point it at another folder."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    for version in ("v1", "v2"):
+        _package(tmp_path / version, "radar", version)
+    through = hermes_root / "profiles" / "work" / "plugins" / "radar"
+    through.parent.mkdir()
+    through.symlink_to(tmp_path / "v1" / "plugins" / "radar", target_is_directory=True)
+    mine = hermes_root / "plugins"
+    if shared == "package":
+        mine.mkdir()
+        # A relative link, and a package whose half is a link loop: both are followed to an end.
+        (mine / "radar").symlink_to(os.path.join("..", "profiles", "work", "plugins", "radar"), target_is_directory=True)
+        (mine / "looped").mkdir()
+        (mine / "looped" / "desktop").symlink_to(mine / "looped" / "desktop")
+    else:
+        mine.symlink_to(through.parent, target_is_directory=True)
+    pick = {"profile": "default", "name": "radar"}
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    assert _loaded(webapp) == {}
+    assert webapp.post("/api/desktop-plugins/adopt", json=pick).status_code == 404
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    assert _loaded(webapp)["radar"][0] == "v1"
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    through.unlink()
+    through.symlink_to(tmp_path / "v2" / "plugins" / "radar", target_is_directory=True)
+    assert _loaded(webapp)["radar"][0] == "v1"
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_marker_on_the_default_agent_does_not_reach_agents_through_a_linked_profiles_folder(
+        webapp, hermes_root, tmp_path, inside):
+    """``profiles/`` and an agent's home may be links themselves. They lie in the default home's folder, yet
+    lead to agents that run here, so a marker on the default agent leaves those agents' packages alone."""
+    from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+
+    agents = (hermes_root if inside else tmp_path) / "agents"
+    (hermes_root / "profiles").rename(agents)
+    (hermes_root / "profiles").symlink_to(agents, target_is_directory=True)
+    package = _package(tmp_path / "linked-home", "meshy", "from a linked home").parent
+    (hermes_root / "profiles" / "remote").symlink_to(tmp_path / "linked-home", target_is_directory=True)
+    work = hermes_root / "profiles" / "work"
+    _package(work, "radar", "from work")
+    (work / "plugins" / "meshy").symlink_to(
+        hermes_root / "profiles" / "remote" / "plugins" / package.name, target_is_directory=True)
+    mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
+
+    loaded = _loaded(webapp)
+    assert {name: text for name, (text, _) in loaded.items()} == {"radar": "from work", "meshy": "from a linked home"}
+
+
+def test_a_refused_root_layout_package_is_still_reported_when_its_unused_folder_is_a_link(webapp, hermes_root):
+    """The half of a package with a root ``plugin.js`` is the package root, so where its ``desktop`` leads does
+    not decide whose it is: the package is refused for holding a link, and named, as without a marker."""
+    from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+
+    desktop = _package(hermes_root / "profiles" / "work", "radar", "from work")
+    package = hermes_root / "plugins" / "radar"
+    package.mkdir(parents=True)
+    (package / "plugin.js").write_text("root layout", encoding="utf-8")
+    (package / "desktop").symlink_to(desktop, target_is_directory=True)
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+
+    report = webapp.post("/api/desktop-plugins/reconcile").json()
+    assert (report["touched"], [entry["name"] for entry in report["refused"]]) == ([], ["radar"])

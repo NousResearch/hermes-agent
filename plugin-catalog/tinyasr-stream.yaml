@@ -1,6 +1,6 @@
 name: tinyasr-stream
 repo: https://github.com/siberianlove/tinyasr-hermes-stt
-sha: c16fd9493366800f1177743041bbe41baaf325e7
+sha: 5ee2bd82942bd0fc1648a60315c7c86ebe40b525
 title: "TinyASR Local Speech-to-Text"
 description: "Local, offline speech-to-text: live streaming dictation and file transcription via Zipformer models that run on your machine — no cloud, audio never leaves your computer. Disclosure — Installing the plugin does not download anything by itself; you then run its installer script, which downloads a native library and a command-line program from this project's GitHub Releases (checked against the checksum file published with the same release; build attestations are available) and speech models from the upstream tinyasr repository (checked against SHA-256 values in the plugin source). The installer also backs up your Hermes config.yaml and changes its stt settings so TinyASR becomes your speech-to-text provider. After setup it works offline and makes no network calls. Live dictation loads the native library inside the Hermes process; file transcription runs the program separately with a minimal environment and uses your installed ffmpeg. No telemetry, credentials or background processes. The native library and models are GPL-3.0-or-later; the plugin code is MIT."
 maintainer: siberianlove
@@ -8,7 +8,7 @@ tier: community
 category: voice
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/siberianlove/tinyasr-hermes-stt#readme
-version: "1.0.5"
+version: "1.0.6"
 platforms: []
 known_issues:
   - "Speech starting exactly at t=0 may lose its first word (upstream VAD onset trimming); prepending ~1 s of silence avoids it."

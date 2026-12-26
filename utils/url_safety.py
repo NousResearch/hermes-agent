@@ -7,7 +7,9 @@ in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of l
 the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
 re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
-bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
+bypass is mitigated by those clients checking each redirect they follow before it is sent; several
+callers also install a response hook on them that re-validates each target
+(``redirect_target_from_response``).
 """
 
 import ipaddress
@@ -593,7 +595,8 @@ async def async_is_safe_url(url: str) -> bool:
 
 
 class SSRFConnectionBlocked(ValueError):
-    """Raised when connect-time DNS resolution violates the URL safety policy."""
+    """Raised when connect-time DNS resolution, or a redirect about to be followed, violates the
+    URL safety policy."""
 
 
 def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only: bool = False) -> list[str]:
@@ -767,21 +770,72 @@ def _with_default_user_agent(kwargs: dict) -> dict:
     return {**kwargs, "headers": headers}
 
 
+# Request extension naming the URL a redirect came from. httpx copies a request's extensions onto
+# the request it builds for the redirect, so the hop that follows carries it; nothing else reads it.
+_REDIRECTED_FROM = "hermes_redirected_from"
+
+
+def _note_redirect(response: Any) -> None:
+    """``response`` hook: mark the request whose answer is a redirect httpx can follow."""
+    if getattr(response, "has_redirect_location", False):
+        response.request.extensions[_REDIRECTED_FROM] = str(response.request.url)
+
+
+def _redirect_hop_url(request: Any) -> Optional[str]:
+    """The URL of *request* when it is a redirect hop (a re-send of the redirected request is not)."""
+    origin, url = request.extensions.get(_REDIRECTED_FROM), str(request.url)
+    return url if origin is not None and url != origin else None
+
+
+def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
+    return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
+
+
+def _check_redirect_hop(request: Any) -> None:
+    url = _redirect_hop_url(request)
+    if url and not is_safe_url(url):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_check_redirect_hop(request: Any) -> None:
+    url = _redirect_hop_url(request)
+    if url and not await async_is_safe_url(url):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_note_redirect(response: Any) -> None:
+    _note_redirect(response)
+
+
+def _with_redirect_check(kwargs: dict, note: Any, check: Any) -> dict:
+    """``kwargs`` with the redirect check added after the caller's own event hooks. The connect-time
+    guard never sees a hop sent through a proxy mount, so without this a followed redirect is
+    checked on direct connections only. The check runs in a ``request`` hook: httpx calls those
+    only for a request it is about to send, so a 3xx the client does not follow is returned as is."""
+    hooks = dict(kwargs.get("event_hooks") or {})
+    hooks["response"] = [*hooks.get("response", ()), note]
+    hooks["request"] = [*hooks.get("request", ()), check]
+    return {**kwargs, "event_hooks": hooks}
+
+
 def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
-    certificate verification. Proxied requests delegate resolution to the proxy. Sends
-    ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
+    certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
+    the client follows is also checked with :func:`is_safe_url` before it is sent, proxied or
+    not. Sends ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
-    client = httpx.AsyncClient(**_with_default_user_agent(kwargs))
+    client = httpx.AsyncClient(**_with_redirect_check(
+        _with_default_user_agent(kwargs), _async_note_redirect, _async_check_redirect_hop))
     _install_ssrf_guard_on_client(client, is_async=True)
     return client
 
 
 def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
-    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default)."""
+    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default and the
+    same check of followed redirects)."""
     import httpx
-    client = httpx.Client(**_with_default_user_agent(kwargs))
+    client = httpx.Client(**_with_redirect_check(_with_default_user_agent(kwargs), _note_redirect, _check_redirect_hop))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 

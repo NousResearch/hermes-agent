@@ -44,7 +44,8 @@ async def test_platform_http_client_is_ssrf_guarded_with_shared_limits():
 
     client = platform_http_client(event_hooks={"response": [caller_hook]})
     try:
-        assert client.event_hooks["response"] == [ssrf_redirect_guard, caller_hook]
+        # The client factory appends its own redirect check after these two.
+        assert client.event_hooks["response"][:2] == [ssrf_redirect_guard, caller_hook]
         pool = client._transport._pool
         limits = platform_httpx_limits()
         assert (pool._max_keepalive_connections, pool._keepalive_expiry) == (

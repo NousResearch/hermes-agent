@@ -1167,6 +1167,9 @@ def build_cache_parity_fork(
         review_agent._cached_conversation_root = agent._conversation_root_id()
         _inherit_parent_tool_surface(review_agent, agent)
     _detach_fork_compression(review_agent)
+    if not _routed and review_agent.compression_enabled:
+        from agent.prepared_compaction_fork import share_for_fork
+        share_for_fork(agent, review_agent)
     # Compaction bounds a single request; this bounds the WHOLE review (checked in
     # conversation_loop via _review_input_budget_exhausted).
     review_agent._review_input_token_budget = _review_input_token_budget(task_cfg, review_agent)

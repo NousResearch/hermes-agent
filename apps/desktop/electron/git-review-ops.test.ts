@@ -1224,3 +1224,54 @@ test('reviewRevert moves untracked files to the Trash instead of deleting them',
   assert.deepEqual(refused.trashed, [])
   assert.equal(fs.existsSync(path.join(dir, 'other.txt')), false)
 })
+
+test('reviewRevert removes nothing it did not list: hidden files, files written meanwhile, a failed listing', async () => {
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+
+  tempDirs.push(trash)
+
+  const scaffold = () => {
+    const dir = makeRepo()
+
+    fs.mkdirSync(path.join(dir, 'newdir'))
+
+    for (const folder of [dir, path.join(dir, 'newdir')]) {
+      fs.writeFileSync(path.join(folder, '.gitignore'), '.env\n')
+      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=1\n')
+      fs.writeFileSync(path.join(folder, 'draft.txt'), 'v1\n')
+    }
+
+    return dir
+  }
+
+  const kept = (dir: string) =>
+    fs.readdirSync(dir, { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => !/^\.git(\/|$)/.test(name)).sort()
+
+  for (const refuse of [false, true]) {
+    const dir = scaffold()
+
+    const trashItem = async (target: string) => {
+      // The agent is still writing while the Trash works.
+      fs.writeFileSync(path.join(dir, 'agent.txt'), 'v2\n')
+
+      if (refuse) {
+        throw new Error('no trash')
+      }
+
+      fs.renameSync(target, path.join(fs.mkdtempSync(path.join(trash, 'item-')), path.basename(target)))
+    }
+
+    const { trashed } = await reviewRevert(dir, null, 'git', { trashItem })
+
+    assert.deepEqual([...trashed].sort(), refuse ? [] : ['.gitignore', 'draft.txt', 'newdir/.gitignore', 'newdir/draft.txt'])
+    assert.deepEqual(kept(dir), ['.env', 'agent.txt', 'newdir', 'newdir/.env', 'tracked.txt'])
+  }
+
+  // A listing git could not finish: an unreadable index fails `clean -nd`.
+  const dir = scaffold()
+  const before = kept(dir)
+
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'not an index')
+  await assert.rejects(reviewRevert(dir, null, 'git', { trashItem: async () => assert.fail('nothing was listed') }), /none were removed/)
+  assert.deepEqual(kept(dir), before)
+})

@@ -606,10 +606,14 @@ export async function revertReviewFile(path: null | string): Promise<number> {
     return 0
   }
 
-  const result = await desktopGit()?.review?.revert(repoCwd() ?? '', path)
-  await afterMutation()
+  try {
+    const result = await desktopGit()?.review?.revert(repoCwd() ?? '', path)
 
-  return result?.trashed?.length ?? 0
+    return result?.trashed?.length ?? 0
+  } finally {
+    // A Discard that fails on the new files has already restored the tracked ones.
+    await afterMutation()
+  }
 }
 
 // Revert is destructive (discards working-tree edits with no undo), so it always

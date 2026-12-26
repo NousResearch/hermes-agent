@@ -518,6 +518,15 @@ describe('revert confirm dialog', () => {
     expect(review.revert).toHaveBeenCalledWith('/repo', 'a.ts')
   })
 
+  it('a failed revert still refreshes the list: the tracked files are already restored', async () => {
+    const review = stubReview({ revert: vi.fn(async () => Promise.reject(new Error('listing failed'))) })
+    $reviewOpen.set(true)
+    requestRevert(null)
+
+    await expect(confirmRevert()).rejects.toThrow('listing failed')
+    expect(review.list).toHaveBeenCalled()
+  })
+
   it('confirmRevert is a no-op when nothing is pending', async () => {
     const review = stubReview()
     $reviewRevertTarget.set(undefined)

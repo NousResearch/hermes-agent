@@ -176,7 +176,7 @@ def _normalize_matrix_bang_command(text: str) -> str:
 
 # The user pill that opens ``formatted_body``, past any quoted reply: (linked user ID, visible label).
 _MATRIX_LEADING_PILL_RE = re.compile(
-    r"""\s*(?:<mx-reply>.*?</mx-reply>)?\s*(?:<p>)?\s*<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
+    r"""\s*(?:<mx-reply>.*?</mx-reply>\s*)?(?:<p>\s*)?<a\s[^>]*?href=["']https://matrix\.to/#/([^"']+)["'][^>]*>(.*?)</a>""", re.IGNORECASE | re.DOTALL)
 
 # Reply fallback prefix: "> <@alice:example.org> quoted\n> more\n\nactual reply".
 _MATRIX_REPLY_FALLBACK_PILL_RE = re.compile(r"^>\s*<(@[^>]+)>\s*(.*)$")
@@ -1955,9 +1955,10 @@ class MatrixAdapter(BasePlatformAdapter):
             # pill; a hand-typed blockquote in a plain message is stripped whole as before.
             if relates_to.get("m.in_reply_to"):
                 quote_block, reply_text = _split_reply_fallback(body)
-                body = quote_block + self._strip_mention(reply_text, source_content)
+                # A bare display-name ping keeps its text, or the model would get an empty message.
+                body = quote_block + (self._strip_mention(reply_text, source_content) or self._strip_mention(reply_text))
             else:
-                body = self._strip_mention(body, source_content)
+                body = self._strip_mention(body, source_content) or self._strip_mention(body)
         # Real thread roots are preserved above; synthetic roots (this event) follow policy: DM
         # @mention threads / DM auto-thread, or room auto-thread unless session_scope pins the room.
         if not thread_id:
@@ -2851,9 +2852,15 @@ class MatrixAdapter(BasePlatformAdapter):
         pill = _MATRIX_LEADING_PILL_RE.match(formatted_body)
         if not pill or unquote(_html_unescape(pill[1])).split("?", 1)[0] != self._user_id:
             return body
-        name = _html_unescape(re.sub(r"<[^>]+>", "", pill[2])).strip()
-        match = name and re.match(r"\s*@?" + re.escape(name.lstrip("@")) + r"(?!\w)\s*[:,]?\s*", body)
-        return body[match.end():] if match else body
+        name = _html_unescape(re.sub(r"<[^<>]+>", "", pill[2])).strip().lstrip("@").strip()
+        # Only as an address: before ":" or ",", before a command, or alone ("Hermes Bot's reply" is prose).
+        rest = body.lstrip().removeprefix("@").lstrip()
+        if not name or not rest.startswith(name):
+            return body
+        rest = rest[len(name):].lstrip()
+        if rest[:1] in (":", ","):
+            return rest[1:].lstrip()
+        return rest if not rest or re.match(r"[!/][A-Za-z]", rest) else body
 
     def _strip_mention(self, body: str, content: Optional[dict] = None) -> str:
         """Strip our leading pill and explicit ``@user:server`` / ``@localpart`` tokens only — never

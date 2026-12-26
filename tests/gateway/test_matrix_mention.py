@@ -408,6 +408,8 @@ def test_yaml_bridge_respects_scope_and_existing_env(monkeypatch, existing, seco
     # The label is only an address at the start, and only for a pill that links to us.
     ("Will /stop end my jobs, Will?", None, "@hermes:example.org", "Will /stop end my jobs, Will?"),
     ("Hermes Bot: hi", "Hermes Bot", "@other:example.org", "Hermes Bot: hi"),
+    ("Hermes Bot's replies are slow", "Hermes Bot", "@hermes:example.org", "Hermes Bot's replies are slow"),
+    ("Hermes Bot", "Hermes Bot", "@hermes:example.org", "Hermes Bot"),
 ])
 async def test_leading_display_name_pill_is_stripped(monkeypatch, body, label, user, expected):
     """Element writes a pill into ``body`` as the bare display name; the command behind it must run."""
@@ -421,3 +423,14 @@ async def test_leading_display_name_pill_is_stripped(monkeypatch, body, label, u
         body, formatted_body=formatted,
         mention_user_ids=["@hermes:example.org"]))
     assert adapter.handle_message.await_args.args[0].text == expected
+
+
+def test_pill_parsing_stays_linear_on_hostile_markup():
+    """Any room member's message reaches this parser before authorization: it must not backtrack."""
+    adapter = _make_adapter()
+    link = '<a href="https://matrix.to/#/@hermes:example.org">'
+    started = time.process_time()
+    for body, formatted in (("x", " " * 60_000), ("x", link + "<" * 60_000 + "</a>"),
+                            (" " * 60_000, link + "@" + " " * 60_000 + "x</a>")):
+        assert adapter._strip_leading_pill(body, formatted) == body
+    assert time.process_time() - started < 2

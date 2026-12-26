@@ -9,6 +9,43 @@ import subprocess
 
 logger = logging.getLogger(__name__)
 _IDENTIFIER = "com.nousresearch.hermes.managed-python"
+_MACHO_THIN_MAGICS = frozenset({
+    b"\xfe\xed\xfa\xce",  # MH_MAGIC (32-bit big-endian)
+    b"\xce\xfa\xed\xfe",  # MH_CIGAM (32-bit little-endian)
+    b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64 (64-bit big-endian)
+    b"\xcf\xfa\xed\xfe",  # MH_CIGAM_64 (64-bit little-endian)
+    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64 (universal 64-bit big-endian)
+    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64 (universal 64-bit little-endian)
+})
+# Java .class files share 0xCAFEBABE with bytes 6-7 as major version (>= 45);
+# real universal Mach-O binaries carry a small nfat_arch count in bytes 4-7.
+_MACHO_FAT_MAX_ARCHES = 20
+
+
+def is_macho_file(path: Path) -> bool:
+    """Return True if *path* starts with a Mach-O thin or universal magic header."""
+    try:
+        with path.open("rb") as fh:
+            header = fh.read(8)
+    except OSError:
+        return False
+    if len(header) < 4:
+        return False
+    magic = header[:4]
+    if magic in _MACHO_THIN_MAGICS:
+        return True
+    if len(header) < 8:
+        return False
+    if magic == b"\xca\xfe\xba\xbe":  # FAT_MAGIC
+        return 1 <= int.from_bytes(header[4:8], "big") <= _MACHO_FAT_MAX_ARCHES
+    if magic == b"\xbe\xba\xfe\xca":  # FAT_CIGAM
+        return 1 <= int.from_bytes(header[4:8], "little") <= _MACHO_FAT_MAX_ARCHES
+    return False
+
+
+def codesign_failure_detail(result: subprocess.CompletedProcess) -> str:
+    """Return trimmed stderr/stdout from a failed codesign invocation."""
+    return (result.stderr or result.stdout or "").strip()
 
 
 def sign_managed_python(python: Path) -> bool:

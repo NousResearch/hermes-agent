@@ -22,6 +22,7 @@ import time as _time_mod
 from pathlib import Path
 from typing import Callable, Optional
 from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice
+from hermes_cli.macos_signing import codesign_failure_detail, is_macho_file
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -755,9 +756,17 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
             # identifier-based DR so TCC has something stable to persist.
             args += ["--requirements", f'=designated => identifier "{identifier}"']
         args.append(str(path))
-        subprocess.run(args, check=True, capture_output=True)
+        result = subprocess.run(
+            args, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120,
+        )
+        if result.returncode != 0:
+            detail = codesign_failure_detail(result)
+            message = f"codesign failed for {path} (exit {result.returncode})"
+            raise RuntimeError(f"{message}: {detail}" if detail else message)
 
-    # 1) Standalone Mach-O files (native modules, dylibs, crashpad handler),
+    # 1) Standalone Mach-O files detected by magic header (native modules,
+    #    dylibs, Electron helpers like app_shim_loader / chrome_crashpad_handler),
     #    compared relative to the app root — the absolute path always contains
     #    the outer Hermes.app component.
     contents = app / "Contents"
@@ -768,7 +777,9 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
             continue  # nested helper apps are signed as bundles below
         for name in files:
             fp = root_path / name
-            if name in {"chrome_crashpad_handler", "spawn-helper"} or fp.suffix in {".node", ".dylib"}:
+            if fp.is_symlink():
+                continue
+            if is_macho_file(fp):
                 standalone.append(fp)
     for fp in sorted(standalone, key=lambda p: len(p.parts), reverse=True):
         sign_path(fp, runtime=False)
@@ -789,7 +800,11 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
 
     # 3) The main bundle, with the app's own entitlements.
     sign_path(app, entitlements=ent_main, identifier=_desktop_macos_bundle_id(app))
-    _codesign_verify(codesign, app, check=True)
+    verified = _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
+    if verified.returncode != 0:
+        detail = codesign_failure_detail(verified)
+        message = f"codesign verification failed for {app} (exit {verified.returncode})"
+        raise RuntimeError(f"{message}: {detail}" if detail else message)
     return True
 
 
@@ -802,14 +817,19 @@ def _macos_legacy_adhoc_resign(codesign: str, app: Path) -> bool:
             [codesign, "--force", "--deep", "--sign", "-", str(app)], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
         if result.returncode != 0:
+            detail = codesign_failure_detail(result)
+            suffix = f": {detail}" if detail else ""
             print(
-                f"  (warning: legacy ad-hoc re-sign failed (exit {result.returncode}); "
+                f"  (warning: legacy ad-hoc re-sign failed (exit {result.returncode}){suffix}; "
                 "leaving safeStorage keychain item untouched)"
             )
             return False
-        if _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace").returncode != 0:
+        verified = _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
+        if verified.returncode != 0:
+            detail = codesign_failure_detail(verified)
+            suffix = f": {detail}" if detail else ""
             print(
-                "  (warning: legacy ad-hoc re-sign did not pass strict verification; "
+                f"  (warning: legacy ad-hoc re-sign did not pass strict verification{suffix}; "
                 "leaving safeStorage keychain item untouched)"
             )
             return False

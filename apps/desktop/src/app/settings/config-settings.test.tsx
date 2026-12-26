@@ -26,6 +26,7 @@ import { SettingsOwnerContext } from './profile-scope'
 const scopeProfileMock = $settingsRequestProfile as unknown as { set: (value: string) => void }
 
 const getHermesConfigRecord = vi.fn()
+const getHermesConfigDefaults = vi.fn()
 const getHermesConfigSchema = vi.fn()
 const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
@@ -41,6 +42,7 @@ vi.mock('@/hermes', async () => ({
   // suite passes.
   profileScopeKey: (scope?: unknown) => (typeof scope === 'string' && scope.trim()) || 'default',
   getHermesConfigRecord: (profile?: string) => getHermesConfigRecord(profile),
+  getHermesConfigDefaults: (profile?: string) => getHermesConfigDefaults(profile),
   getHermesConfigSchema: () => getHermesConfigSchema(),
   // Forward the options only when they carry a removal, so the plain-save assertions keep two args.
   saveHermesConfig: (config: unknown, profile?: string, options?: { unset?: unknown[] }) =>
@@ -53,8 +55,11 @@ vi.mock('@/hermes', async () => ({
   setApiRequestProfile: () => {}
 }))
 
-// Deleting a personality asks first; answer yes without mounting the shared dialog.
-vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
+// Deleting a personality and resetting the config ask first; answer yes without mounting the shared dialog.
+vi.mock('@/store/confirm', () => ({
+  confirm: vi.fn().mockResolvedValue(true),
+  confirmInScope: vi.fn().mockResolvedValue(true)
+}))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
   useOnProfileSwitch: () => {}
@@ -920,6 +925,32 @@ it.each([false, true])(
     }
   }
 )
+
+it('saves an export imported again after a reset, without leaving Settings', async () => {
+  $shellChoice.set(true)
+  scopeProfileMock.set('research')
+  const exported = { agent: { max_turns: 7 } }
+  let disk = exported
+  getHermesConfigRecord.mockImplementation(async () => disk)
+  getHermesConfigDefaults.mockResolvedValue({ agent: { max_turns: 90 } })
+  saveHermesConfig.mockImplementation(async patch => {
+    disk = { agent: { ...disk.agent, ...patch.agent } }
+
+    return { ok: true }
+  })
+
+  const resetDone = vi.fn()
+  const { importInputRef } = renderConfigSettings('advanced', resetDone, '/', sharedQueryClient)
+  fireEvent.click(await screen.findByRole('button', { name: 'Reset…' }))
+  await waitFor(() => expect(resetDone).toHaveBeenCalledTimes(1))
+  expect(disk.agent.max_turns).toBe(90)
+
+  const file = new File([JSON.stringify(exported)], 'hermes-config.json', { type: 'application/json' })
+  fireEvent.change(importInputRef.current!, { target: { files: [file] } })
+
+  await waitFor(() => expect(disk.agent.max_turns).toBe(7), { timeout: 3_000 })
+  expect(saveHermesConfig).toHaveBeenLastCalledWith(exported, 'research')
+})
 
 it('opens an Advanced subpage from its tab in the redesigned global page', async () => {
   $shellChoice.set(true)

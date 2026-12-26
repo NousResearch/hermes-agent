@@ -28,7 +28,9 @@ def controls(request, tmp_path, monkeypatch):
         monkeypatch.setattr(methods_groups_forward, "owner_endpoint", lambda _home: None)
         # Ownership is supplied by the authenticated connection in production.
         service.authorize_room = lambda *_args, **_kwargs: None
-        authority = SimpleNamespace(db=db, persistence=db, hosted_room_service=service)
+        authority = SimpleNamespace(
+            profile_id=str(tmp_path), db=db, persistence=db, hosted_room_service=service
+        )
 
         def call(method, **params):
             params = {"room_id": "room", **params}

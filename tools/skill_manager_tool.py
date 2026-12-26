@@ -273,7 +273,7 @@ def _read_frontmatter_name(skill_md: Path, wanted: Optional[str] = None) -> Opti
 
 
 def _frontmatter_name(content: str) -> Optional[str]:
-    name = _parse_frontmatter(content[:4000])[0].get("name")
+    name = _parse_frontmatter(content)[0].get("name")
     if isinstance(name, str):
         return name[:MAX_NAME_LENGTH]
     return None

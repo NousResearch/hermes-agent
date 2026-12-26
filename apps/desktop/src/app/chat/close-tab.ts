@@ -5,6 +5,7 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { closeFocusedTreeTab } from '@/components/pane-shell/tree/close-focused-tab'
 import { isDockedGuestFocused } from '@/components/pane-shell/tree/focused-guest'
+import { registerPaneCloser } from '@/components/pane-shell/tree/pane-handlers'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -75,6 +76,36 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
   requestFreshSession()
 
   return true
+}
+
+/**
+ * Own the MAIN tab's Close verb and keep it registered iff a real chat
+ * occupies main. The tab strip derives the close affordance (✕ and the
+ * middle-click / ⌘-click gesture) from a registered closer, so a blank draft
+ * — which `closeWorkspaceTab` can only refuse — must carry NO closer: an
+ * untitled placeholder tab with a ✕ that clears nothing is a dead control.
+ * Occupancy is live: the closer lands as soon as a session is selected or
+ * loaded, and unregisters again when main empties back to a draft.
+ *
+ * Returns the unbind (clears the closer and both listeners).
+ */
+export function bindWorkspaceCloser(loadSessionIntoWorkspace?: LoadPromotedSession): () => void {
+  const sync = () => {
+    if (mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get())) {
+      registerPaneCloser('workspace', () => void closeWorkspaceTab(loadSessionIntoWorkspace))
+    } else {
+      registerPaneCloser('workspace')
+    }
+  }
+
+  sync()
+
+  const stops = [$activeSessionId.listen(sync), $selectedStoredSessionId.listen(sync)]
+
+  return () => {
+    stops.forEach(stop => stop())
+    registerPaneCloser('workspace')
+  }
 }
 
 /**

@@ -55,22 +55,6 @@ def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> st
     )
 
 
-def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
-    """Map each ``skill_view`` tool-call id to the skill name it loaded."""
-    from agent.context_compressor import _json_dict, _tc_get
-
-    names: dict[str, str] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            skill = _json_dict(_tc_get(fn, "arguments")).get("name") if _tc_get(fn, "name") == "skill_view" else None
-            if isinstance(skill, str) and skill:
-                names[str(_tc_get(tc, "id") or "")] = skill
-    return names
-
-
 def demote_stale_tail_tools(
     messages: list[dict[str, Any]], tail_start: int, session_id: str,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -82,6 +66,7 @@ def demote_stale_tail_tools(
     from agent.context_compressor import (
         SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix, _rewritten, _skill_pruned_marker,
     )
+    from agent.compaction.skills import skill_view_names_by_call_id
 
     rounds_seen = 0
     protected: set[int] = set()

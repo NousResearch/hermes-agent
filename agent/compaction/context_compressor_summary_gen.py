@@ -36,7 +36,7 @@ from agent.compaction.context_compressor_prompt_rules import (
 )
 from agent.compaction.context_compressor_prune import fallback_tool_action
 from agent.compaction.context_compressor_salvage import _NO_USER_TASK_SENTINEL
-from agent.compaction.context_compressor_skill_anchors import (
+from agent.compaction.skills import (
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_HEADING,

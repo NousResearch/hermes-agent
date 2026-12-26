@@ -99,16 +99,16 @@ from agent.compaction.context_compressor_budget import (
     _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
 )
 from agent.compaction.context_compressor_handoff import (
-    HandoffAndInflightMixin, _HandoffScan,
+    HandoffAndInflightMixin, _HandoffScan, _typed_user_text,
 )
-from agent.compaction.context_compressor_skill_anchors import (
+from agent.compaction.skills import (
     LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION,
     _LEAN_RECOVERY_HEADING, _LEAN_SESSION_LOG_HEADING, _LEAN_SESSION_LOG_SECTION,
     _LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGES_HEADING, _LEAN_USER_MESSAGE_MAX_CHARS,
     _PRUNED_SKILLS_SECTION_HEADING, _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES,
     _build_anchor_index, _build_recovery_footer, _build_verbatim_user_section,
     _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
-    _skill_view_call_sites, _synthetic_user_row, _typed_user_text,
+    _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
 )
 from agent.compaction.context_compressor_summary_gen import SummaryGenerationMixin, _SECTION_INSTRUCTIONS
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
@@ -129,7 +129,7 @@ from agent.compaction.summary_input import (
 )
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.compaction.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
+    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin

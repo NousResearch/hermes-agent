@@ -92,6 +92,7 @@ beforeEach(() => {
   vi.mocked(openExternalLink).mockClear()
   window.hermesDesktop = {
     ...originalDesktop,
+    storage: { reveal: vi.fn(), summary: vi.fn(async () => ({ entries: [], root: '', totalBytes: 0, truncated: false })) },
     api: vi.fn(async () => ({ ok: false, status: 503, error: 'offline' }))
   } as typeof window.hermesDesktop
 })
@@ -130,6 +131,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
     ['Usage', 'usage'],
     ['Chats & History', 'sessions'],
     ['Backup & Transfer', 'backup'],
+    ['Storage', 'storage'],
     ['Models & fallbacks', 'config:model'],
     ['Appearance', 'config:appearance'],
     ['Notifications', 'notifications'],

@@ -13,6 +13,7 @@ export type SettingsHomeRowId =
   | 'sessions'
   | 'models'
   | 'backup'
+  | 'storage'
   | 'providers'
   | 'appearance'
   | 'notifications'
@@ -104,6 +105,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'Manage archived chats and set the starting folder for new chats',
       models: 'Main model, fallback chain, subagent delegation, and auxiliary models',
       backup: 'Back up your settings, or move them to another computer',
+      storage: 'See what uses disk space, and delete old chats to free some',
       providers: 'Manage the accounts and API keys the active agent uses to access AI models.',
       appearance: 'Light or dark, text size, language and background',
       notifications: 'Alerts when Hermes needs you, and its sounds',
@@ -168,6 +170,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'Gérer les discussions archivées et choisir le dossier de départ des nouvelles discussions',
       models: 'Modèle principal, chaîne de secours, délégation et modèles auxiliaires',
       backup: 'Sauvegardez vos réglages ou transférez-les vers un autre ordinateur',
+      storage: 'Voyez ce qui occupe le disque et supprimez d’anciennes discussions pour libérer de l’espace',
       providers: 'Gérez les comptes et les clés API que l’agent actif utilise pour accéder aux modèles d’IA.',
       appearance: 'Clair ou sombre, taille du texte, langue et arrière-plan',
       notifications: 'Les alertes quand Hermes a besoin de vous, et ses sons',
@@ -231,6 +234,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'Archivierte Chats verwalten und den Startordner für neue Chats festlegen',
       models: 'Hauptmodell, Fallback-Kette, Subagenten-Delegation und Hilfsmodelle',
       backup: 'Sichere deine Einstellungen oder übertrage sie auf einen anderen Computer',
+      storage: 'Sieh, was Speicherplatz belegt, und lösche alte Chats, um Platz zu schaffen',
       providers:
         'Verwalte die Konten und API-Schlüssel, die der aktive Agent für den Zugriff auf KI-Modelle verwendet.',
       appearance: 'Hell oder dunkel, Textgröße, Sprache und Hintergrund',
@@ -296,6 +300,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'Gestionar los chats archivados y elegir la carpeta inicial de los nuevos chats',
       models: 'Modelo principal, cadena de respaldo, delegación y modelos auxiliares',
       backup: 'Haz copia de seguridad de tus ajustes o muévelos a otro ordenador',
+      storage: 'Mira qué ocupa espacio en disco y elimina chats antiguos para liberarlo',
       providers: 'Gestiona las cuentas y claves API que el agente activo usa para acceder a los modelos de IA.',
       appearance: 'Claro u oscuro, tamaño del texto, idioma y fondo',
       notifications: 'Avisos cuando Hermes te necesita, y sus sonidos',
@@ -359,6 +364,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'アーカイブしたチャットの管理と新しいチャットの開始フォルダーの設定',
       models: 'メインモデル、フォールバック順序、サブエージェント、補助モデル',
       backup: '設定をバックアップしたり、別のコンピューターに移行できます',
+      storage: 'ディスクの使用状況を確認し、古いチャットを削除して空き容量を増やせます',
       providers: 'アクティブなエージェントが AI モデルへのアクセスに使うアカウントと API キーを管理します。',
       appearance: 'ライトまたはダーク、文字サイズ、言語、背景',
       notifications: 'Hermes があなたを必要とするときの通知とサウンド',
@@ -421,6 +427,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: '管理已归档的对话，设置新对话的起始文件夹',
       models: '主模型、回退链、子智能体委派与辅助模型',
       backup: '备份你的设置，或将其迁移到另一台计算机',
+      storage: '查看磁盘占用情况，并删除旧对话以释放空间',
       providers: '管理当前智能体用于访问 AI 模型的账户和 API 密钥。',
       appearance: '浅色或深色、文字大小、语言和背景',
       notifications: 'Hermes 需要你时的提醒，以及提示音',
@@ -483,6 +490,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: '管理已封存的對話，設定新對話的起始資料夾',
       models: '主模型、回退鏈、子智慧體委派與輔助模型',
       backup: '備份你的設定，或將其移轉到另一台電腦',
+      storage: '查看磁碟使用情況，並刪除舊對話以釋出空間',
       providers: '管理目前智慧體用於存取 AI 模型的帳戶和 API 金鑰。',
       appearance: '淺色或深色、文字大小、語言和背景',
       notifications: 'Hermes 需要你時的提醒，以及提示音',
@@ -547,6 +555,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'Управление архивом чатов и выбор начальной папки для новых чатов',
       models: 'Основная модель, цепочка резервов, делегирование и вспомогательные модели',
       backup: 'Создайте резервную копию настроек или перенесите их на другой компьютер',
+      storage: 'Посмотрите, что занимает место на диске, и удалите старые чаты, чтобы освободить его',
       providers: 'Управляйте аккаунтами и ключами API, которые активный агент использует для доступа к моделям ИИ.',
       appearance: 'Светлая или тёмная тема, размер текста, язык и фон',
       notifications: 'Уведомления, когда Hermes нужен вам, и их звуки',
@@ -609,6 +618,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       sessions: 'إدارة المحادثات المؤرشفة وتحديد مجلد البدء للمحادثات الجديدة',
       models: 'النموذج الرئيسي وسلسلة البدائل وتفويض الوكلاء الفرعيين والنماذج المساعدة',
       backup: 'احتفظ بنسخة احتياطية من إعداداتك أو انقلها إلى حاسوب آخر',
+      storage: 'اعرف ما يشغل مساحة القرص واحذف المحادثات القديمة لتوفير مساحة',
       providers: 'إدارة الحسابات ومفاتيح API التي يستخدمها الوكيل النشط للوصول إلى نماذج الذكاء الاصطناعي.',
       appearance: 'فاتح أو داكن، وحجم النص، واللغة، والخلفية',
       notifications: 'التنبيهات عندما يحتاجك Hermes، وأصواتها',

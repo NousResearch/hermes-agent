@@ -6,6 +6,9 @@ import { I18nProvider } from '@/i18n'
 
 import { formatBytes, StorageSection } from './storage-section'
 
+// The "Free up space" card counts on mount.
+const api = vi.fn(async () => ({ matched: 0, skipped_open: 0, oldest_last_active: null, newest_last_active: null }))
+
 afterEach((): void => {
   cleanup()
   vi.unstubAllGlobals()
@@ -39,7 +42,7 @@ it('lists entries, drills into a folder with a way back, and reveals on the icon
   const summary = vi.fn((trail: string[]) => Promise.resolve(trail.length ? inner : home))
   const reveal = vi.fn().mockResolvedValue({ ok: true })
 
-  vi.stubGlobal('hermesDesktop', { storage: { summary, reveal } })
+  vi.stubGlobal('hermesDesktop', { api, storage: { summary, reveal } })
 
   render(
     <I18nProvider>
@@ -107,7 +110,7 @@ it('drops a rescan that finishes after the user opened a folder', async (): Prom
     return trail.length || calls === 1 ? Promise.resolve(trail.length ? SESSIONS : HOME) : new Promise<DesktopStorageSummary>(resolve => (finishRescan = resolve))
   })
 
-  vi.stubGlobal('hermesDesktop', { storage: { summary, reveal: vi.fn() } })
+  vi.stubGlobal('hermesDesktop', { api, storage: { summary, reveal: vi.fn() } })
 
   render(
     <I18nProvider>
@@ -135,7 +138,7 @@ it('lets the icon button reveal without the row opening the folder', async (): P
   const summary = vi.fn((trail: string[]) => Promise.resolve(trail.length ? SESSIONS : HOME))
   const reveal = vi.fn().mockResolvedValue({ ok: true })
 
-  vi.stubGlobal('hermesDesktop', { storage: { summary, reveal } })
+  vi.stubGlobal('hermesDesktop', { api, storage: { summary, reveal } })
 
   render(
     <I18nProvider>

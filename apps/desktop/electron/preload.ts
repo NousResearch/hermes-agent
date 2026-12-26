@@ -288,6 +288,12 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     listWindows: () => ipcRenderer.invoke('hermes:quick-entry:windows'),
     captureWindow: choiceId => ipcRenderer.invoke('hermes:quick-entry:capture-window', choiceId),
     releaseWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:release-window', attachmentId),
+    // Select part of the captured window: a larger local preview, the crop
+    // that replaces the held capture, and growing the window while selecting.
+    inspectWindow: attachmentId => ipcRenderer.invoke('hermes:quick-entry:inspect-window', attachmentId),
+    cropWindow: (attachmentId, region) =>
+      ipcRenderer.invoke('hermes:quick-entry:crop-window', { attachmentId, region }),
+    setRegionMode: on => ipcRenderer.invoke('hermes:quick-entry:region-mode', on === true),
     // Primary renderer → main → quick window: gateway connection state + the
     // recent-session options the target picker offers. Main caches the latest
     // payload so a freshly spawned quick window starts from truth.

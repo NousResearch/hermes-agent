@@ -1002,7 +1002,13 @@ export const zhHantSettings = {
       windowX11FrameUnavailable: '無法驗證 X11 視窗外框。請使用為每個視窗提供獨立外框的視窗管理員，或只傳送文字。',
       windowX11Unavailable: '無法列出視窗。請確認 X11 或 XWayland 正在執行，且已安裝 xprop 和 xwininfo。',
       windowListFailed: '無法列出已開啟的視窗。',
-      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。'
+      windowReattach: '視窗影像未傳送。請重新附加該視窗以包含它。',
+      regionSelect: '區域…',
+      regionSource: '來自',
+      regionHint: '拖曳框選要傳送的部分。Enter 附加；Esc 保留整個視窗。',
+      regionAttach: '附加區域',
+      regionCancel: '保留整個視窗',
+      regionFailed: '無法裁切該區域。整個視窗仍已附加。'
     },
     credentials: {
       pasteKey: '貼上金鑰',

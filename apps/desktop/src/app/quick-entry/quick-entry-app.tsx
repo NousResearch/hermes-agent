@@ -16,6 +16,7 @@ import {
   quickTargetAvailable
 } from '@/store/quick-entry'
 
+import { QuickEntryRegionSelect, QuickEntryWindowChip } from './quick-entry-region-select'
 import { QUICK_ENTRY_SMALL_BUTTON_STYLE, QuickEntryWindowPicker } from './quick-entry-window-picker'
 
 // Native select popups do not reliably inherit the closed control's colors.
@@ -64,6 +65,8 @@ function QuickComposer() {
   const inputRef = useRef<HTMLInputElement>(null)
   const submitIdRef = useRef(0)
   const [picking, setPicking] = useState(false)
+  const [selecting, setSelecting] = useState(false)
+  const covered = picking || selecting
   const { setLocale, t } = useI18n()
   const copy = t.settings.quickEntry
   const copyRef = useRef(copy)
@@ -114,6 +117,7 @@ function QuickComposer() {
   useEffect(() => {
     if (!state.visible) {
       setPicking(false)
+      setSelecting(false)
     }
   }, [state.visible])
 
@@ -125,11 +129,13 @@ function QuickComposer() {
 
     const blur = () => {
       setPicking(false)
+      setSelecting(false)
       dispatch({ type: 'blur' })
     }
     window.addEventListener('blur', blur)
     const offShown = api?.onShown(() => {
       setPicking(false)
+      setSelecting(false)
       dispatch({ type: 'shown' })
       requestAnimationFrame(() => inputRef.current?.focus())
     })
@@ -165,6 +171,8 @@ function QuickComposer() {
     }
   }, [dispatch, setLocale])
 
+  const locked = state.submitting || state.unknownSubmitId !== null
+
   return (
     <div
       onKeyDownCapture={event => {
@@ -198,10 +206,24 @@ function QuickComposer() {
           display: 'flex',
           flexDirection: 'column',
           gap: 8,
+          height: selecting ? '100%' : undefined,
           padding: '10px 14px',
           width: '100%'
         }}
       >
+        <QuickEntryRegionSelect
+          attachment={state.window}
+          onCancel={() => {
+            setSelecting(false)
+            requestAnimationFrame(() => inputRef.current?.focus())
+          }}
+          onCropped={attachment => {
+            dispatch({ type: 'window', window: attachment })
+            setSelecting(false)
+            requestAnimationFrame(() => inputRef.current?.focus())
+          }}
+          open={selecting}
+        />
         {picking ? (
           <QuickEntryWindowPicker
             onCancel={() => {
@@ -215,7 +237,7 @@ function QuickComposer() {
             }}
           />
         ) : null}
-        <div style={{ alignItems: 'center', display: picking ? 'none' : 'flex', gap: 10 }}>
+        <div style={{ alignItems: 'center', display: covered ? 'none' : 'flex', gap: 10 }}>
           <span
             aria-hidden
             style={{
@@ -245,7 +267,7 @@ function QuickComposer() {
               }
             }}
             placeholder={state.connected ? copy.ask : copy.disconnected}
-            readOnly={state.submitting || state.unknownSubmitId !== null}
+            readOnly={locked}
             ref={inputRef}
             spellCheck={false}
             style={{
@@ -261,7 +283,7 @@ function QuickComposer() {
             value={state.draft}
           />
         </div>
-        <div style={{ alignItems: 'center', display: picking ? 'none' : 'flex', gap: 8 }}>
+        <div style={{ alignItems: 'center', display: covered ? 'none' : 'flex', gap: 8 }}>
           <label
             htmlFor="quick-entry-target"
             style={{
@@ -275,7 +297,7 @@ function QuickComposer() {
           </label>
           <select
             aria-label={copy.targetSession}
-            disabled={!state.connected || state.window !== null || state.submitting || state.unknownSubmitId !== null}
+            disabled={!state.connected || state.window !== null || locked}
             id="quick-entry-target"
             onChange={event => dispatch({ target: event.target.value, type: 'target' })}
             onKeyDown={event => {
@@ -314,42 +336,15 @@ function QuickComposer() {
           </select>
           <span style={{ flex: 1 }} />
           {state.window ? (
-            <span
-              data-slot="quick-entry-window"
-              style={{ alignItems: 'center', display: 'flex', gap: 6, maxWidth: 300, minWidth: 0 }}
-            >
-              <img
-                alt=""
-                src={state.window.preview}
-                style={{
-                  border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))',
-                  borderRadius: 4,
-                  height: 24
-                }}
-              />
-              <span
-                style={{
-                  color: 'var(--foreground, #eee)',
-                  fontSize: 11,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {state.window.label}
-              </span>
-              <button
-                aria-label={copy.windowRemove}
-                onClick={() => dispatch({ type: 'window', window: null })}
-                style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
-                type="button"
-              >
-                ×
-              </button>
-            </span>
+            <QuickEntryWindowChip
+              attachment={state.window}
+              busy={locked}
+              onRegion={() => setSelecting(true)}
+              onRemove={() => dispatch({ type: 'window', window: null })}
+            />
           ) : window.hermesDesktop?.quickEntry?.listWindows ? (
             <button
-              disabled={!state.connected || state.submitting || state.unknownSubmitId !== null}
+              disabled={!state.connected || locked}
               onClick={() => setPicking(true)}
               style={QUICK_ENTRY_SMALL_BUTTON_STYLE}
               type="button"

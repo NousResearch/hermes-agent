@@ -10,12 +10,14 @@ description: >-
   (`dist/bridge.cjs`, bundled from `@xratu/sdk`) that connects to your configured local or remote
   Xratu API and can start `xratu serve --background` when no server is running (disable with
   `xratu.auto_start: false`); reads optional `XRATU_TOKEN` via Hermes's profile secret scope
-  (`agent.secret_scope`) or verifies the local loopback server PID; forwards conversation prompts,
-  tool schemas, workspace paths, and routing choices to Xratu (which contacts the selected engine's
-  upstream provider and runs native tools under Xratu's configured mode, defaulting to `ask`);
-  registers native `ProviderProfile` rows, the `/proxy` command, and `llm_request` middleware;
-  stores per-chat proxy choices and cached model metadata in the active Hermes profile; sends no
-  telemetry.
+  (`agent.secret_scope`), or for a verified local loopback server (loopback origin and PID match)
+  reads Xratu's `runtime-state.json` and `local-api-secret` from Xratu's data directory
+  (`xratu.data_dir` or the default OS Xratu data dir) for local auto-auth; forwards conversation
+  prompts, tool schemas, workspace paths, and routing choices to Xratu (which contacts the selected
+  engine's upstream provider and runs native tools under Xratu's configured mode, defaulting to
+  `ask`); registers native `ProviderProfile` rows, the `/proxy` command, and `llm_request`
+  middleware; stores per-chat proxy choices and cached model metadata in the active Hermes profile;
+  sends no telemetry.
 maintainer: thesamehosuh
 tier: community
 category: models

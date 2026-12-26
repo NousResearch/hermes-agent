@@ -3054,6 +3054,18 @@ def main():
     # process resolves fresh source against old bytecode. Never raises.
     _sweep_stale_bytecode_if_checkout_changed()
 
+    # Boot-time version-consistency guard (kanban t_03f60cb6): a partial upgrade
+    # must fail loudly here, not silently at tool-dispatch time. `hermes update`
+    # is exempt — it is the remedy and must run on a skewed install.
+    if _first_positional_argv() != "update":
+        from hermes_cli._startup_guard import StartupVersionSkew, verify_startup_version_consistency
+
+        try:
+            verify_startup_version_consistency()
+        except StartupVersionSkew as skew:
+            print(str(skew), file=sys.stderr)
+            raise SystemExit(1)
+
     _recover_update_debts_on_startup()  # owed fleet restarts, gateways a killed update paused
 
     if _first_positional_argv() != "update":

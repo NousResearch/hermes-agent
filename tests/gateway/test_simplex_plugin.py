@@ -231,14 +231,24 @@ async def test_list_channels_dm_name_resolves_to_numeric_id(monkeypatch):
 
     async def fake_send_command(command, timeout=30.0):
         if command == "/contacts":
-            return {"contacts": [{"contactId": 1, "localDisplayName": "alice"}]}
+            return {
+                "contacts": [
+                    {"contactId": 1, "localDisplayName": "Alex"},
+                    {"contactId": 2, "localDisplayName": "alex"},
+                    {"contactId": 3, "localDisplayName": "alice"},
+                ]
+            }
         return {"groups": []}
 
     adapter._send_command = fake_send_command
     channels = await adapter.list_channels()
     monkeypatch.setattr(channel_directory, "load_directory", lambda: {"platforms": {"simplex": channels}})
 
-    assert channel_directory.resolve_channel_name("simplex", "alice") == "1"
+    assert channel_directory.resolve_channel_name("simplex", "Alex") == "1"
+    assert channel_directory.resolve_channel_name("simplex", "alex") == "2"
+    assert channel_directory.resolve_channel_name("simplex", "1") == "1"
+    assert channel_directory.resolve_channel_name("simplex", "2") == "2"
+    assert channel_directory.resolve_channel_name("simplex", "ALICE") == "3"
 
 
 @pytest.mark.asyncio

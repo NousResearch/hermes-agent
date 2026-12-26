@@ -150,19 +150,21 @@ async def test_cron_writes_stay_refused_on_a_viewer_connection_and_reads_list_al
     """A connection attached to the session (Ink, Desktop and ACP send /cron on their main connection, which
     answers one request at a time with a deadline) keeps main's refusal for /cron writes, whichever surface
     created the session, a classic CLI session included. Its reads still list, ``-a`` included (main's TUI
-    alias)."""
-    from cron.jobs import create_job, pause_job
+    alias): a paused job is listed either way, a finished one only with ``-a``."""
+    from cron.jobs import create_job, load_jobs, pause_job, save_jobs
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     token = set_hermes_home_override(str(owner.home))
     try:
         pause_job(create_job('ping', 'every 2h', name='parked')['id'])
+        create_job('pong', 'every 2h', name='finished')
+        save_jobs([{**j, 'enabled': False, 'state': 'completed'} if j['name'] == 'finished' else j for j in load_jobs()])
     finally:
         reset_hermes_home_override(token)
     for source in ('cli', 'tui', 'gui', 'acp'):
         sid = (await owner.call('session.create', request_id=source, source=source,
                                 cwd=str(owner.workdir)))['session_id']
-        assert 'parked' in await _exec(owner, sid, 'cron list -a'), source
-        assert 'parked' not in await _exec(owner, sid, 'cron list'), source
+        assert 'finished' in await _exec(owner, sid, 'cron list -a'), source
+        assert 'finished' not in (listed := await _exec(owner, sid, 'cron list')) and 'parked' in listed, source
         reply = await owner.connection.dispatch({'id': 9, 'method': 'slash.exec',
                                                  'params': {'session_id': sid, 'command': 'cron resume parked'}})
         assert reply.get('error', {}).get('message') == 'unsupported_command', (source, reply)

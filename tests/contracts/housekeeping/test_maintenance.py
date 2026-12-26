@@ -240,6 +240,15 @@ def test_ghost_prune_deletes_only_true_ghosts(backend, scope_a):
         _payload("gh-with-msgs", ended_at=_BASE + 60, end_reason="done"),
         _payload("gh-open", messages=[]),
         _ghost("gh-young", started_at=now - GHOST_SESSION_MIN_AGE.total_seconds() + _HOUR),
+        # A pin is a durable keep flag: the sweep spares the pinned empty chat AND an unpinned
+        # continuation of its compression segment (SQLite's ``_not_pinned_sql`` / the reference's
+        # ``_pinned_tail``).
+        _payload("gh-pinned", messages=[], ended_at=_BASE + 60, end_reason="done", pinned=True),
+        _payload("gh-pinned-segment", messages=[], ended_at=_BASE + 60, end_reason="compression", pinned=True),
+        _payload(
+            "gh-pinned-tail", messages=[], ended_at=_BASE + 120,
+            end_reason="done", parent_session_id="gh-pinned-segment",
+        ),
     )
     assert store_a.sessions.set_title(SessionId("gh-titled"), "kept")
     # CONTRACT: only ended, untitled, message-less tui rows past the age floor are deleted, and their ids are returned.
@@ -248,7 +257,7 @@ def test_ghost_prune_deletes_only_true_ghosts(backend, scope_a):
     # CONTRACT: a pruned id is retired like a deleted one.
     with pytest.raises(RetiredSessionError):
         store_a.sessions.create(NewSession(SessionId("gh-ghost"), "tui"))
-    for sid in ("gh-titled", "gh-cli", "gh-with-msgs", "gh-open", "gh-young"):
+    for sid in ("gh-titled", "gh-cli", "gh-with-msgs", "gh-open", "gh-young", "gh-pinned", "gh-pinned-segment", "gh-pinned-tail"):
         assert store_a.sessions.get(SessionId(sid)) is not None, sid
     # CONTRACT: a second run finds nothing.
     assert store_a.maintenance.prune_empty_ghost_sessions(media_root=MEDIA_ROOT) == ()

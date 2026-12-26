@@ -261,6 +261,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     # gateway keeps treating it as silence and the wire keeps alternating.
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    assistant_msg["display_kind"] = "hidden"
     append_message(messages, assistant_msg)
     return True
 
@@ -273,7 +274,7 @@ def recover_empty_response(
 ) -> EmptyResponseVerdict:
     """Recover without storing failed reasoning or synthetic conversation turns."""
     from agent.conversation_loop import (
-        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE, _sync_failover_system_message,
+        _CODEX_INCOMPLETE_NUDGE, _EMPTY_TOOL_RESPONSE_NUDGE,
     )
 
     _turn_exit_reason = turn_exit_reason
@@ -385,7 +386,6 @@ def recover_empty_response(
         )
         agent._buffer_diagnostic_status("⚠️ Model returning empty responses — " "switching to fallback provider...")
         if agent._try_activate_fallback():
-            active_system_prompt = _sync_failover_system_message(agent, api_messages, active_system_prompt)
             agent._empty_content_retries = 0
             agent._buffer_diagnostic_status(f"↻ Switched to fallback: {agent.model} " f"({agent.provider})")
             logger.info(

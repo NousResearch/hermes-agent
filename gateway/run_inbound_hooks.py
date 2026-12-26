@@ -21,8 +21,8 @@ from typing import Optional, Tuple
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent
-from gateway.run_compression_hold import hold_for_inflight_compression
-from gateway.session import SessionSource, build_session_context
+from gateway.run_compression_hold import detached_hygiene, hold_for_inflight_compression
+from gateway.session import AsyncSessionStore, SessionSource, build_session_context
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -95,6 +95,8 @@ def _carry_replied_voice_answer(event, rewritten, new_text: str) -> None:
 class GatewayInboundHooksMixin:
     """Hook, quick-command and plugin-command dispatch for ``GatewayInboundMixin``."""
 
+    async_session_store: AsyncSessionStore
+
     async def _hm_post_admission_consume(
         self, event: MessageEvent, source: SessionSource, session_key: str
     ) -> tuple[bool, Optional[str]]:
@@ -120,6 +122,11 @@ class GatewayInboundHooksMixin:
             consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
             if consumed:
                 return True, reply
+        # A live detached attempt can only defer this check to the freshly loaded history.
+        job = detached_hygiene(self, session_key)
+        if job is not None and job.marker.active():
+            vars(event)["_pending_hygiene_holder"] = job
+            return False, None
         if not await hold_for_inflight_compression(self, session_key, run_generation):
             return True, None
         return False, None

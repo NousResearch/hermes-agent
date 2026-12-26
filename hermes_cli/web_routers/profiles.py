@@ -911,21 +911,9 @@ def _merge_profile_tree(
         existing["previewSessions"] = previews[:preview_limit]
 
 
-@sessions_router.get("/api/profiles/projects/tree")
 @_sidebar_singleflight_cache(fingerprint=_sidebar_projects_tree_fingerprint)
-def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
-    """Project tree for every profile at once, for the all-profiles sidebar.
-
-    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
-    same builder once per profile against its ``state.db``, scoping the other inputs
-    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
-    off: a repo with zero sessions is the same repo in every profile (the disk scan would
-    multiply empty lanes by the profile count), and discovery is the one part of the builder
-    that writes (policy reconciliation), which a read-only fan-out must not do.
-
-    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
-    the Desktop merges one such read per profile by each project's ``mergeKey``.
-    """
+def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
+    """Build the merged multi-profile project tree (cached by fingerprint + query args)."""
     from tui_gateway import server as gateway_server
     merged: dict[str, dict[str, Any]] = {}
     scoped_session_ids: list[str] = []
@@ -945,6 +933,31 @@ def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
+
+
+@sessions_router.get("/api/profiles/projects/tree")
+def get_profiles_projects_tree(
+    preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None,
+    request: Request = None):
+    """Project tree for every profile at once, for the all-profiles sidebar.
+
+    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
+    same builder once per profile against its ``state.db``, scoping the other inputs
+    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
+    off: a repo with zero sessions is the same repo in every profile (the disk scan would
+    multiply empty lanes by the profile count), and discovery is the one part of the builder
+    that writes (policy reconciliation), which a read-only fan-out must not do.
+
+    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
+    the Desktop merges one such read per profile by each project's ``mergeKey``.
+    Honors If-None-Match / ETag (304 Not Modified) off the cached payload.
+    """
+    body = _projects_tree_payload(preview_limit=preview_limit, session_limit=session_limit, profile=profile)
+    if request is None:
+        return body
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    return _conditional_list_response(request, body)
 
 
 # `gh pr create` prints the PR url and nothing else, so a tool result whose whole output IS a

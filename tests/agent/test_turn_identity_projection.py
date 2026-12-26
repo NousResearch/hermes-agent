@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
+from agent.compaction.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
 from agent.conversation_compression import CompressionCommitFence
 from agent.message_metadata import begin_turn_token, turn_token_scope
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate

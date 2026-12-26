@@ -147,9 +147,32 @@ describe('ConfirmingModelPanel sign-in result', () => {
     })
 
     render(<Harness />)
-
     expect(screen.getByText('someone@example.com')).toBeTruthy()
     expect(screen.getByText('Your apps moved.')).toBeTruthy()
+  })
+
+  it('shows Done and unchanged-default messaging when keepExistingDefault is true', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      configured: true,
+      manual: true,
+      flow: {
+        currentModel: 'claude-opus-5-6',
+        keepExistingDefault: true,
+        label: 'ChatGPT or Codex Subscription',
+        providerSlug: 'anthropic',
+        saving: false,
+        status: 'confirming_model'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText('ChatGPT or Codex Subscription connected')).toBeTruthy()
+    expect(screen.getByText("Your default model wasn't changed. New models are ready in the model picker.")).toBeTruthy()
+    expect(screen.getByText('claude-opus-5-6')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Begin' })).toBeNull()
   })
 })
 

@@ -257,7 +257,7 @@ function ScopedSkillCatalog({
     void installHubSkill(identifier, profile)
       .catch(err => {
         if (mounted.current) {
-          notifyHubActionFailed(err, h.actionFailed, entry.name, profile)
+          notifyHubActionFailed(err, h.actionFailed, entry.name)
         }
       })
       .finally(() => {

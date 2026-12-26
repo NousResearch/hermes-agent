@@ -92,6 +92,8 @@ export const deOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Verifikationsseite erneut öffnen',
   copy: 'Kopieren',
   defaultModel: 'Standardmodell',
+  defaultReadyDesc: 'Du kannst dein Standardmodell jetzt oder jederzeit im Eingabefeld ändern.',
+  defaultUnchangedDesc: 'Dein Standardmodell wurde nicht geändert. Neue Modelle sind im Modellwähler verfügbar.',
   freeTier: 'Free-Tier',
   pro: 'Pro',
   free: 'Kostenlos',

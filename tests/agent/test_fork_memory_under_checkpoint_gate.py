@@ -98,7 +98,7 @@ def test_fork_stays_provider_less_when_gate_is_off(site):
 
 
 def test_checkpoint_required_from_config_reads_the_armed_key():
-    from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+    from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
 
     def _with(cfg):
         with patch("hermes_cli.config.load_config_readonly", return_value=cfg):

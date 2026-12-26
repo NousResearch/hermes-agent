@@ -24,13 +24,9 @@ TAIL_MAX_THRESHOLD_FRACTION = 0.50
 
 
 def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
-    """Lean-mode tail selection budget: 2.5% of the window clamped to the 10K floor / 25K cap, then held to
-    :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger. At or below ``_MIN_SUMMARY_TOKENS`` the summary alone fills
-    the trigger, so no tail leaves room under it and only the floor is held: trimming the recency window there
-    would lose context without ending the loop."""
-    from agent.context_compressor import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
-    floor, window_term = LEAN_TAIL_FLOOR_TOKENS, min(LEAN_TAIL_CAP_TOKENS, int(context_length * 0.025))
-    return max(lean_trigger_limit(floor, threshold_tokens, floor=True), lean_trigger_limit(window_term, threshold_tokens))
+    """Lean-mode tail selection budget — delegates to :func:`agent.compaction.policy.compute_tail_budget`."""
+    from agent.compaction.policy import compute_tail_budget
+    return compute_tail_budget(context_length, threshold_tokens)
 
 
 def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:

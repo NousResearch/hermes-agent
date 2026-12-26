@@ -6,11 +6,13 @@ maps. Split out of ``hermes_cli.models``.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeVar
+
+_Row = TypeVar("_Row")
 
 
-class CuratedFallbackModels(list[str]):
-    """A curated list served because the provider's live catalog was unavailable. The disk cache
+class CuratedFallbackModels(list[_Row]):
+    """A curated or saved list served because the provider's live catalog was unavailable. The disk cache
     treats it as a placeholder, never as the account's real catalog (#107391)."""
 
 

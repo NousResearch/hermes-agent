@@ -115,5 +115,51 @@ def rows_to_recheck(cache: dict) -> dict:
     network asks the provider first. A successful answer replaces the row; if the provider can't be
     reached, its last good list is still there to serve."""
     return {
-        key: {**row, "recheck": True} for key, row in cache.items()
+        key: {**row, "recheck": True, "retry_at": None} for key, row in cache.items()
         if isinstance(row, dict) and isinstance(row.get("models"), list) and row["models"] and not row.get("fallback")}
+
+
+# How long a kept list is served before an unreachable provider is asked again.
+_RECHECK_RETRY_SECONDS = 60
+
+
+def kept_rows(normalized: str, entry: dict, *, force_refresh: bool = False) -> list[str]:
+    """A saved row served because no live answer came. Account-gated models stay hidden, which only a
+    successful discovery may advertise, unless a refresh kept this row: it showed them before."""
+    from hermes_cli import models
+    verified = entry.get("recheck") and not entry.get("fallback") and not force_refresh
+    return models._chat_catalog_rows([
+        m for m in entry["models"] if verified or not models._model_requires_account_discovery(normalized, m)])
+
+
+def recheck_deferred(row: dict, now: float) -> bool:
+    """Whether the provider just failed to answer: serve its kept list without asking again yet."""
+    retry_at = row.get("retry_at")
+    return isinstance(retry_at, (int, float)) and now < retry_at <= now + _RECHECK_RETRY_SECONDS
+
+
+def defer_recheck(cache_key: str) -> None:
+    """Start the wait after a failed recheck. A row that is no longer flagged was answered meanwhile."""
+    from hermes_cli import models
+
+    def write() -> None:
+        cache = models._load_provider_models_cache()
+        row = cache.get(cache_key)
+        if isinstance(row, dict) and row.get("recheck"):
+            cache[cache_key] = {**row, "retry_at": time.time() + _RECHECK_RETRY_SECONDS}
+            models._save_provider_models_cache(cache)
+
+    write_under_cache_lock(models._provider_models_cache_path(), write)
+
+
+def defer_openrouter_recheck() -> None:
+    """:func:`defer_recheck` for OpenRouter's own saved list, flagged by having no manifest."""
+    from hermes_cli import models
+    path = models._openrouter_catalog_disk_path()
+
+    def write() -> None:
+        saved = models._read_json_cache(path)
+        if saved and saved.get("manifest_at") is None:
+            models._write_json_cache(path, {**saved, "retry_at": time.time() + _RECHECK_RETRY_SECONDS})
+
+    write_under_cache_lock(path, write)

@@ -672,6 +672,7 @@ def fetch_ollama_cloud_models(
     only → ``[]``. ``cache_only`` (GUI read path) never runs the 8s network probe and never writes
     the disk cache. Never None."""
     from hermes_cli.models import fetch_api_models
+    from hermes_cli.models_catalog_static import CuratedFallbackModels
     if not force_refresh:
         cached = _load_ollama_cloud_cache()
         if cached is not None:
@@ -702,4 +703,4 @@ def fetch_ollama_cloud_models(
         return merged
 
     stale = _load_ollama_cloud_cache(ignore_ttl=True)
-    return stale["models"] if stale is not None else merged
+    return CuratedFallbackModels(stale["models"] if stale is not None else merged)

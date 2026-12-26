@@ -5,13 +5,16 @@ It used to delete the whole cache before asking, so a stopped endpoint lost its 
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from hermes_cli import model_catalog, models
 from hermes_cli.model_switch_providers import list_authenticated_providers
 from hermes_cli.models_catalog_static import CuratedFallbackModels
+from providers import get_provider_profile
 
 
 class _Endpoint:
@@ -19,6 +22,7 @@ class _Endpoint:
 
     def __init__(self, name, *model_ids):
         self.name, self.models, self.up, self.requests = name, list(model_ids), True, 0
+        self.body = None  # sent with status 200 instead of a model list
         endpoint = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -26,7 +30,8 @@ class _Endpoint:
                 endpoint.requests += 1
                 found = endpoint.up and self.path == "/v1/models"
                 body = json.dumps({"data": [{"id": m} for m in endpoint.models]} if found else {}).encode()
-                self.send_response(200 if found else 503)
+                body = body if endpoint.body is None else endpoint.body
+                self.send_response(200 if found or endpoint.body is not None else 503)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -50,6 +55,19 @@ class _Endpoint:
 
 
 @pytest.fixture
+def clock(monkeypatch):
+    class Clock:
+        offset, real = 0.0, staticmethod(time.time)
+
+        def advance(self, seconds):
+            self.offset += seconds
+
+    made = Clock()
+    monkeypatch.setattr(time, "time", lambda: made.real() + made.offset)
+    return made
+
+
+@pytest.fixture
 def endpoints(monkeypatch):
     monkeypatch.setattr("agent.models_dev.fetch_models_dev", lambda *a, **k: {})
     monkeypatch.setattr(model_catalog, "get_catalog", lambda **k: {})
@@ -66,6 +84,14 @@ def _open(*entries, refresh=False, probe=None):
         custom_providers=list(entries), refresh=refresh, non_blocking_catalogs=not refresh,
         probe_custom_providers=refresh if probe is None else probe)
     return {row["name"]: row["models"] for row in rows if row.get("is_user_defined")}
+
+
+def _ask(endpoint, refresh=False):
+    """One endpoint's list as the pickers read it, without building every other provider's row."""
+    if refresh:
+        models.clear_provider_models_cache()
+    entry = endpoint.entry()
+    return models.cached_fetch_api_models(entry["api_key"], entry["base_url"])
 
 
 @pytest.mark.parametrize("stopped", [True, False], ids=["stopped", "answering-503"])
@@ -107,6 +133,31 @@ def test_an_endpoint_that_reports_no_models_loses_its_old_list(endpoints):
     assert not {"lab-1", "lab-2"} & set(_open(lab.entry())["Lab"])
 
 
+@pytest.mark.parametrize("body", [b'{"error": "loading"}', b"{}", b'{"data": null}', b"[]", b"<html>"])
+def test_a_reply_without_a_model_list_is_not_an_empty_endpoint(endpoints, body):
+    lab, _ = endpoints
+    assert _ask(lab, refresh=True) == ["lab-1", "lab-2"]
+    lab.body = body
+
+    assert _ask(lab, refresh=True) == ["lab-1", "lab-2"]
+    assert _ask(lab) == ["lab-1", "lab-2"]
+
+
+def test_an_endpoint_that_just_failed_is_not_asked_on_every_open(endpoints, clock):
+    lab, _ = endpoints
+    kept = _ask(lab, refresh=True)
+    lab.up = False
+    _ask(lab, refresh=True)
+    asked = lab.requests
+
+    assert _ask(lab) == kept and lab.requests == asked
+    clock.advance(61)
+    assert _ask(lab) == kept and lab.requests > asked
+    asked = lab.requests
+    _ask(lab, refresh=True)
+    assert lab.requests > asked  # an explicit refresh never waits
+
+
 def test_a_list_is_never_kept_for_different_credentials(endpoints):
     lab, _ = endpoints
     _open(lab.entry("first"), refresh=True)
@@ -141,6 +192,102 @@ def test_built_in_provider_is_asked_live_and_falls_back_to_its_last_list(monkeyp
     assert asked == ["anthropic"]
 
 
+@pytest.mark.parametrize("provider", ["anthropic", "ollama"])
+def test_built_in_provider_that_just_failed_is_not_asked_on_every_read(monkeypatch, clock, provider):
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    monkeypatch.setattr(models, "_ollama_native_probe_reachable", lambda: False)
+    models._save_provider_models_cache({provider: models._cache_entry("fp", ["acct-1"])})
+    asked, background = [], []
+    answer = []
+    monkeypatch.setattr(models, "provider_model_ids", lambda provider, **k: asked.append(provider) or list(answer))
+    monkeypatch.setattr(models, "_spawn_swr_refresh", lambda *a, **k: background.append(a))
+    models.clear_provider_models_cache()
+
+    # The parallel prefetch asks with force_refresh; the picker's own read follows it.
+    assert models.cached_provider_model_ids(provider, force_refresh=True) == ["acct-1"]
+    assert models.cached_provider_model_ids(provider) == ["acct-1"]
+    assert models.cached_provider_model_ids(provider, non_blocking=True) == ["acct-1"]
+    assert len(asked) == 1 and not background
+
+    clock.advance(61)
+    models.cached_provider_model_ids(provider)
+    assert len(asked) == 2
+    models.clear_provider_models_cache()
+    answer[:] = ["acct-2"]
+    assert models.cached_provider_model_ids(provider) == ["acct-2"] and len(asked) == 3
+
+
+def test_a_failed_background_check_also_waits_before_the_next(monkeypatch):
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    models._save_provider_models_cache({"anthropic": models._cache_entry("fp", ["acct-1"])})
+    asked = []
+    monkeypatch.setattr(models, "provider_model_ids", lambda provider, **k: asked.append(provider) or [])
+    models.clear_provider_models_cache()
+
+    for _ in range(2):
+        assert models.cached_provider_model_ids("anthropic", non_blocking=True) == ["acct-1"]
+        for thread in threading.enumerate():
+            if thread.name == "model-cache-swr-anthropic":
+                thread.join(timeout=30)
+    assert asked == ["anthropic"]
+
+
+def test_a_late_failure_does_not_touch_a_list_answered_meanwhile():
+    answered = models._cache_entry("fp", ["new"])
+    models._save_provider_models_cache({"anthropic": answered})
+    models.defer_recheck("anthropic")
+    assert models._load_provider_models_cache()["anthropic"] == answered
+
+
+@pytest.mark.parametrize("provider", ["nous", "alibaba", "deepseek", "xai", "ollama-cloud"])
+@pytest.mark.parametrize("relay", [False, True], ids=["direct", "relay"])
+def test_an_offline_provider_never_replaces_its_list_with_the_built_in_one(monkeypatch, provider, relay):
+    def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    monkeypatch.setattr("agent.models_dev.list_agentic_models", lambda provider: ["from-models-dev"])
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    monkeypatch.setattr(models, "_api_key_credentials", lambda provider: ("key", "https://vendor.invalid/v1"))
+    monkeypatch.setattr(models, "_configured_relay_base_url",
+                        lambda *a, **k: "https://relay.invalid/v1" if relay else "")
+    monkeypatch.setattr("hermes_cli.auth.resolve_nous_runtime_credentials", offline)
+    monkeypatch.setattr(models, "fetch_api_models", offline if provider != "ollama-cloud" else lambda *a, **k: None)
+    if profile := get_provider_profile(provider):
+        monkeypatch.setattr(type(profile), "fetch_models", offline)
+    models._save_provider_models_cache({provider: models._cache_entry("fp", ["live-only"])})
+    models.clear_provider_models_cache()
+
+    assert models.cached_provider_model_ids(provider) == ["live-only"]
+    assert models._load_provider_models_cache()[provider]["recheck"]  # still due a live answer
+    assert models.cached_provider_model_ids(provider) == ["live-only"]
+
+
+def test_a_provider_without_a_live_source_serves_its_own_list_as_the_real_one(monkeypatch):
+    profile = SimpleNamespace(supports_model_listing=False, auth_type="api_key", static_models=("only",))
+    monkeypatch.setattr("providers.get_provider_profile", lambda name: profile)
+    rows = models._static_catalog("made-up", None)
+    assert rows == ["only"] and not isinstance(rows, CuratedFallbackModels)
+
+
+def test_account_only_models_stay_listed_until_the_provider_answers(monkeypatch, clock):
+    monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+    monkeypatch.setattr(models, "_model_requires_account_discovery", lambda provider, model: model == "gated")
+    monkeypatch.setattr(models, "_spawn_swr_refresh", lambda *a, **k: None)
+    answer = CuratedFallbackModels(["open"])
+    monkeypatch.setattr(models, "provider_model_ids", lambda provider, **k: answer)
+    models._save_provider_models_cache({"openai-codex": models._cache_entry("fp", ["open", "gated"])})
+    models.clear_provider_models_cache()
+
+    assert models.cached_provider_model_ids("openai-codex", non_blocking=True) == ["open", "gated"]
+    assert models.cached_provider_model_ids("openai-codex", force_refresh=True) == ["open"]
+    clock.advance(61)
+    for _ in range(2):  # the failed check, then the kept list
+        assert models.cached_provider_model_ids("openai-codex") == ["open", "gated"]
+    clock.advance(61)
+    answer = ["open"]
+    assert models.cached_provider_model_ids("openai-codex") == ["open"]
+
+
 def test_refresh_forgets_placeholders_and_empty_lists():
     entry = models._cache_entry
     models._save_provider_models_cache({
@@ -152,7 +299,7 @@ def test_refresh_forgets_placeholders_and_empty_lists():
 
 
 @pytest.mark.parametrize("online", [True, False])
-def test_openrouter_goes_live_and_keeps_its_saved_list_when_offline(monkeypatch, online):
+def test_openrouter_goes_live_and_keeps_its_saved_list_when_offline(monkeypatch, clock, online):
     monkeypatch.setattr(model_catalog, "manifest_written_at", lambda: 1.0)
     monkeypatch.setattr(model_catalog, "get_curated_openrouter_models", lambda: [("vendor/new", "")])
     item = {"id": "vendor/new", "supported_parameters": ["tools"]}
@@ -164,4 +311,13 @@ def test_openrouter_goes_live_and_keeps_its_saved_list_when_offline(monkeypatch,
     assert models.model_ids() == ["vendor/saved"] and not calls
     models.clear_provider_models_cache()
     assert models.model_ids() == (["vendor/new"] if online else ["vendor/saved"])
-    assert calls
+    assert len(calls) == 1
+    if not online:
+        models._save_provider_models_cache({"openrouter": {**models._cache_entry("fp", ["saved-row"]), "recheck": True}})
+        monkeypatch.setattr(models, "_credential_fingerprint", lambda provider: "fp")
+        assert models.model_ids() == ["vendor/saved"]
+        assert models.cached_provider_model_ids("openrouter") == ["saved-row"]
+        assert len(calls) == 1  # not asked again on every open
+        clock.advance(61)
+        models.model_ids()
+        assert len(calls) == 2

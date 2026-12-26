@@ -167,7 +167,7 @@ voice:
   output_device: 3                 # used for beeps, the thinking sound and spoken replies
 ```
 
-The setting covers push-to-talk recording, barge-in listening and the full-duplex listener, in the classic CLI and the TUI. Each one records at the device's own sample rate, so a microphone that refuses 16 kHz still works. If a configured name matches no device, `/voice status` shows `NOT FOUND` with the reason. The wake word has its own `wake_word.input_device`. On macOS, Hermes plays sound through `afplay` (PortAudio output raises a media-library permission prompt there), so `output_device` applies to recording only; elsewhere an MP3/OGG reply is decoded with ffmpeg so it plays on the chosen speaker too.
+The setting covers push-to-talk recording, barge-in listening and the full-duplex listener, in the classic CLI, the TUI, and Desktop voice capture (dictation and Voice Chat). In Desktop, `input_device` matches a browser-listed device by exact ID or by part of its name — the numeric device IDs from `/voice status` are CLI/TUI-only — and a value that matches nothing falls back to the system default. Each one records at the device's own sample rate, so a microphone that refuses 16 kHz still works. If a configured name matches no device, `/voice status` shows `NOT FOUND` with the reason. The wake word has its own `wake_word.input_device`. On macOS, Hermes plays sound through `afplay` (PortAudio output raises a media-library permission prompt there), so `output_device` applies to recording only; elsewhere an MP3/OGG reply is decoded with ffmpeg so it plays on the chosen speaker too.
 
 ### Grok Voice in the CLI
 

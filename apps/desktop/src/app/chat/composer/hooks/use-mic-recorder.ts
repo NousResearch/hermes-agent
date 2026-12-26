@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { hostHas } from '@/lib/host-capabilities'
 import { closeMeterContext, meterContextsClosed } from '@/lib/mic-meter-context'
+import { withVoiceInputDeviceHint } from '@/lib/voice-input-device'
 import { startVoiceLevelMeter } from '@/lib/voice-level-meter'
 import { createSharedMic, type SharedMic } from '@/lib/voice-shared-mic'
 import { openUncancelled } from '@/lib/voice-talk-over'
@@ -156,7 +157,7 @@ export async function openSharedMic(
 
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }
+      audio: await withVoiceInputDeviceHint({ echoCancellation: true, noiseSuppression: true })
     })
   } catch (error) {
     checkCurrent()
@@ -468,7 +469,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
+        audio: await withVoiceInputDeviceHint({ echoCancellation: true, noiseSuppression: true })
       })
     } catch (error) {
       checkCurrent()

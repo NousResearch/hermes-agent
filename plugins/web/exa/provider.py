@@ -11,7 +11,7 @@ from typing import Any, Dict, List
 
 from plugins.web._common import (
     BaseWebSearchProvider, cached_sdk_client, document, exa_crawl_status, keyless_extract, keyless_search, keyless_variant_schema,
-    provider_env, run_extract, run_search, search_ok, use_keyless, vendor_error_entry, web_hit,
+    provider_env, run_extract, run_search, search_fail, search_ok, use_keyless, vendor_error_entry, web_hit,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,11 +44,24 @@ class ExaWebSearchProvider(BaseWebSearchProvider):
     KEYLESS = True
 
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
+        return self._search(query, limit, None)
+
+    def supports_domain_filter(self) -> bool:
+        # The keyless MCP route has no domain parameter; only the keyed API filters natively.
+        return not use_keyless("exa", provider_env("EXA_API_KEY"))
+
+    def search_within(self, query: str, limit: int, domains: list[str]) -> dict[str, Any]:
+        return self._search(query, limit, list(domains))
+
+    def _search(self, query: str, limit: int, domains: list[str] | None) -> dict[str, Any]:
         def _body() -> dict[str, Any]:
             if use_keyless("exa", provider_env("EXA_API_KEY")):
+                if domains:
+                    return search_fail("Exa's keyless route cannot restrict results to domains")
                 return keyless_search("Exa", "exa", query, limit, logger)
-            logger.info("Exa search: '%s' (limit=%d)", query, limit)
-            response = _get_exa_client().search(query, num_results=limit, contents={"highlights": True})
+            logger.info("Exa search: '%s' (limit=%d, domains=%s)", query, limit, domains)
+            extra = {"include_domains": domains} if domains else {}
+            response = _get_exa_client().search(query, num_results=limit, contents={"highlights": True}, **extra)
             return search_ok([
                 web_hit(r.url or "", r.title or "", " ".join(r.highlights or []), i + 1)
                 for i, r in enumerate(response.results or [])

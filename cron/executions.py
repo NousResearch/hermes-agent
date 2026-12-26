@@ -10,17 +10,20 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 import sqlite3
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
+from hermes_cli.sqlite_safe_read import connect_tracked
+from sqlite_support import read_only_db_uri
 from cron.constants import CLAIM_TTL_INACTIVITY_HEADROOM
 from hermes_cli.observability.shared_metrics_gateway import record_cron_finish
 
@@ -649,6 +652,44 @@ def give_up_execution(execution_id: str, *, reason: str) -> bool:
         _prune_unlocked(conn)
     _emit_execution_state(record)
     return True
+
+
+class MissedSlots(NamedTuple):
+    slots: int
+    records: int
+    latest: str
+
+
+def recent_missed_slots() -> dict[str, MissedSlots]:
+    """Summarize missed slots per job booked in the last 24 hours.
+
+    A long outage can start before the window. Use the scheduler's booking time,
+    not the first skipped instant, and compare instants across offset changes.
+    """
+    path = EXECUTIONS_FILE or (get_hermes_home().resolve() / "cron" / "executions.db")
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return {}
+    with closing(connect_tracked(read_only_db_uri(path), tracking_path=path, uri=True)) as conn:
+        # An incidents-only ledger need not have an executions table yet.
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='executions'").fetchone():
+            return {}
+        rows = conn.execute(
+            """SELECT job_id, error, claimed_at FROM executions WHERE status='missed'
+               AND julianday(claimed_at) BETWEEN julianday(?1) - 1 AND julianday(?1)
+               ORDER BY julianday(claimed_at), claimed_at""",
+            (_hermes_now().isoformat(),),
+        )
+        totals: dict[str, MissedSlots] = {}
+        for job_id, error, stamp in rows:
+            # record_missed_occurrences packs the count into the note. Counting can
+            # be capped; even an unrecognised note represents at least one slot.
+            match = re.match(r"missed ×([1-9][0-9]{0,17})\b", error or "")
+            previous = totals.get(job_id, MissedSlots(0, 0, stamp))
+            count = int(match[1]) if match else 1
+            totals[job_id] = MissedSlots(previous.slots + count, previous.records + 1, stamp)
+    return totals
 
 
 def list_executions(

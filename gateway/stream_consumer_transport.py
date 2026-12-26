@@ -646,6 +646,12 @@ class StreamTransportMixin:
             self._egress_declined = True
             self._edit_supported = False
             return False
+        raw_response = getattr(result, "raw_response", None)
+        if isinstance(raw_response, dict) and raw_response.get("chat_moved"):
+            # The preview stayed in the chat Telegram replaced: the whole answer goes to the new one.
+            self._message_id, self._last_sent_text = "__no_edit__", ""
+            self._enter_fallback_mode("")
+            return False
         turn_final = finalize and is_turn_final
         if (turn_final and not self._edit_landed_partly(result, text) and self.cfg.cursor and self._last_sent_text.endswith(self.cfg.cursor)
                 and self._visible_prefix() == text):

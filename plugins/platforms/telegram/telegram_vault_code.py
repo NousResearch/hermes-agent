@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from gateway.platforms.base import SendResult
+from gateway.telegram_identity import known_chat_ids
 
 logger = logging.getLogger(__name__)
 
@@ -158,7 +159,14 @@ class TelegramVaultCodeMixin:
             if self._retired_vault_code_cards().get(key) == user_id:
                 return None, True
         if str(getattr(getattr(msg, "chat", None), "type", "")) != "private":
-            return None, False
+            # The card may have stayed in the group this one was: Telegram then shows the reply as one to
+            # another chat's message, by the bot and without an id.
+            origin = getattr(getattr(msg, "external_reply", None), "origin", None)
+            if getattr(getattr(origin, "sender_user", None), "id", None) != getattr(self._bot, "id", chat_id):
+                return None, False
+            old = known_chat_ids("telegram", chat_id)[1:]
+            return next((k for k, r in reversed(self._vault_code_replies().items())
+                         if k[0] in old and r.user_id == user_id and now < r.expires_at), None), False
         live = [k for k, r in self._vault_code_replies().items()
                 if k[0] == chat_id and r.user_id == user_id and now < r.expires_at]
         return (live[-1] if live else None), False

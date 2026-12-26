@@ -29,6 +29,7 @@ from gateway.relay.obligation_replay import (
     resolve_obligation_adapter, send_relay_obligation,
 )
 from gateway.session import SessionSource, build_session_key
+from gateway.telegram_identity import conversation_key
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_FATAL_CONFIG_EXIT_CODE,
     is_foreign_startup_conflict, is_global_startup_conflict,
@@ -1927,12 +1928,11 @@ class GatewayStartupMixin:
                 logger.debug("Handoff: could not resolve profile namespace", exc_info=True)
         from gateway.session_dm_threads import dm_thread_key_source, session_db_for_source
         store = getattr(self.async_session_store, "_store", self.async_session_store)
-        return build_session_key(
-            dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
-            group_sessions_per_user=self.config.group_sessions_per_user,
-            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
-        )
+        keyed = dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source))
+        # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+        return conversation_key(keyed, getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile))
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):
         """Point the destination route at the handed-off conversation; ``switch_session`` ends the

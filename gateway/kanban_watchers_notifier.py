@@ -18,6 +18,7 @@ from typing import Any, Callable, Optional
 from agent.i18n import t
 
 from gateway.kanban_watchers_common import _list_boards, _to_thread_process_service, logger
+from gateway.profile_routing import current_routes
 from gateway.wake import session_owned_by_profile
 
 
@@ -208,7 +209,7 @@ def _adapter_for_subscription(runner: Any, platform: Any, sub: dict, owner_profi
     # row missing an anchor must not skip a potentially winning route. Reuse the
     # route's matcher (including platform-specific identity aliases), not a second
     # hand-maintained equality implementation.
-    for route in getattr(config, "profile_routes", None) or []:
+    for route in current_routes(getattr(config, "profile_routes", None) or [], platform.value, chat):
         if route.matches(platform.value, guild_id=guild, chat_id=chat,
                          thread_id=thread, parent_chat_id=parent, user_id=user_id):
             if route.profile != profile:

@@ -17,7 +17,28 @@ import logging
 import time
 from typing import Any, Optional
 
+from gateway.telegram_identity import known_chat_ids
+
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
+
+
+def _group_topic_entries(extra: dict) -> list:
+    """``extra.group_topics`` as ``[{"chat_id", "topics"}]``; the legacy ``{"-100...": [topics]}`` is accepted."""
+    entries = extra.get("group_topics") or []
+    if isinstance(entries, dict):
+        return [{"chat_id": chat_id, "topics": topics} for chat_id, topics in entries.items()]
+    return [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+
+
+def group_topic_binding(extra: dict, chat_id: Any, thread_id: str) -> tuple:
+    """``(name, skill)`` bound to a forum topic by ``extra.group_topics``, else Nones."""
+    for known in known_chat_ids("telegram", str(chat_id)):
+        for entry in _group_topic_entries(extra):
+            topics = entry.get("topics") if str(entry.get("chat_id", "")) == known else None
+            for topic in topics if isinstance(topics, list) else ():
+                if isinstance(topic, dict) and str(topic.get("thread_id")) == thread_id:
+                    return topic.get("name"), topic.get("skill")
+    return None, None
 
 
 class TelegramTopicRoutingMixin:
@@ -179,10 +200,8 @@ class TelegramTopicRoutingMixin:
         """Channel-directory targets from ``extra.dm_topics`` / ``extra.group_topics`` that carry a thread_id,
         so configured topics stay sendable after their sessions are pruned (#52629). A topic name used in
         more than one chat is qualified with its chat id so a by-name send cannot pick the wrong chat."""
-        group_topics = self.config.extra.get("group_topics") or []
-        if isinstance(group_topics, dict):
-            group_topics = [{"chat_id": cid, "topics": topics} for cid, topics in group_topics.items()]
-        rows = [(entry, "dm") for entry in self._dm_topics_config or ()] + [(entry, "group") for entry in group_topics]
+        rows = ([(entry, "dm") for entry in self._dm_topics_config or ()]
+                + [(entry, "group") for entry in _group_topic_entries(self.config.extra)])
         found = []
         for entry, kind in rows:
             chat_id = entry.get("chat_id") if isinstance(entry, dict) else None

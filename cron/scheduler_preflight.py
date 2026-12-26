@@ -20,6 +20,7 @@ from typing import Optional
 from cron import inbox as _inbox
 from cron.env_settings import cron_env_setting
 from cron.job_args import cron_send_base_url
+from gateway.profile_routing import current_routes
 from hermes_cli.profile_env import is_process_home
 
 # Log-record parity with the origin module.
@@ -443,7 +444,8 @@ class SharedRouteAdapters:
         takes that thread (#147602). Same predicate and most-specific-first order as
         ``match_profile_route``; each guild is matched against itself, as above. ``route`` is itself
         a candidate, so a winner always exists."""
-        candidates = sorted([*self._dispatch_routes, *self._routes], key=lambda r: r.specificity, reverse=True)
+        candidates = sorted(current_routes([*self._dispatch_routes, *self._routes], platform_key, matched["chat_id"]),
+                            key=lambda r: r.specificity, reverse=True)
         if platform_key == "telegram":  # a DM's chat id is its sender's user id (#104933)
             matched = {**matched, "user_id": matched["chat_id"]}
         return next((r for r in candidates

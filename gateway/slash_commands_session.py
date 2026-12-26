@@ -26,6 +26,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import known_chat_ids
 from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
@@ -460,7 +461,7 @@ class GatewaySessionCommandsMixin:
         (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
-        if origin.platform != current.platform or origin.chat_id != current.chat_id:
+        if origin.platform != current.platform or origin.chat_id not in known_chat_ids(current.platform, current.chat_id):
             return False
         # Topic lanes of one Telegram private chat are the same person's own DM: /resume may move
         # a conversation between them (#57821). Every other thread is a different session.

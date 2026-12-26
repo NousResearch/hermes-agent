@@ -218,6 +218,7 @@ from plugins.platforms.telegram.dm_topic_callbacks import DmPromptIndex
 from plugins.platforms.telegram.telegram_clarify_multi import handle_multi_token, multi_prompt_extras, resolve_clarify_choice
 from plugins.platforms.telegram.telegram_topic_transfer import TopicTransferFn, apply_root_dm_topic_transfer
 from gateway.approval_actor import picker_refusal, update_prompt_refusal
+from gateway.telegram_identity import known_chat_ids, message_chat, with_known_chat_ids
 from plugins.platforms.telegram.callback_answer import TOAST_LIMIT as _TOAST_LIMIT, answer_callback, answer_or_note, refuse_tap
 from plugins.platforms.telegram.telegram_network import (
     SEED_FALLBACK_IPS, TelegramFallbackTransport, bot_api_urls, build_ptb_requests, discover_fallback_ips,
@@ -232,7 +233,8 @@ from plugins.platforms.telegram.telegram_typing_gate import claim_ai_action, typ
 from plugins.platforms.telegram.telegram_voice_mention import admit_media, cache_inbound_voice
 from plugins.platforms.telegram.telegram_group_observe import apply_group_observe_attribution, observed_media_note
 from plugins.platforms.telegram.telegram_picker_labels import model_button_labels
-from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin
+from plugins.platforms.telegram.telegram_topic_routing import TelegramTopicRoutingMixin, group_topic_binding
+from plugins.platforms.telegram.telegram_chat_migration import edit_refusal, sent_message_id
 from plugins.platforms.telegram.telegram_vault_code import TelegramVaultCodeMixin
 from utils import env_float, env_int
 
@@ -1360,7 +1362,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         from gateway import rich_sent_store
         # The store never raises (a failed index write must not fail a send that landed), so its
         # result is the only signal: a broken index silently degrades every later quote-reply.
-        if not await rich_sent_store.record_async(str(chat_id), str(message_id), content):
+        if not await rich_sent_store.record_async(str(message_chat(chat_id, message_id)), str(message_id), content):
             logger.warning("[Telegram] failed to index sent message %s for quote-reply recovery", message_id)
 
     async def _try_send_rich(
@@ -1401,8 +1403,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if message_id is None:  # accepted with no id: delivery unknown, never proof of it (#147616)
             from plugins.platforms.telegram.telegram_send_errors import idless_send_result
             return idless_send_result(self.name, chat_id, "sendRichMessage")
+        message_id = sent_message_id(msg)
         await self._record_sent_text(chat_id, message_id, content)
-        return SendResult(success=True, message_id=str(message_id))
+        return SendResult(success=True, message_id=message_id)
 
     def _rich_payload_base(self, chat_id: str, content: str) -> dict[str, Any]:
         payload: dict[str, Any] = {"chat_id": normalize_telegram_chat_id(chat_id), "rich_message": self._rich_message_payload(content)}
@@ -1438,6 +1441,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return SendResult(success=True, message_id=message_id)
             if self._rich_rejected(exc, "rich editMessageText", "MarkdownV2 edit"):
                 return None
+            if moved := edit_refusal(exc):
+                return SendResult(success=False, error=_redact_telegram_error_text(exc), **moved)
             return self._rich_transient_result(exc, "rich editMessageText")
         # Mirror the fresh-send index: a streamed final finalized via edit is otherwise never recorded.
         await self._record_sent_text(chat_id, message_id, content)
@@ -3452,9 +3457,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 # ambiguous timeouts raise instead, so the remainder is safe to resume from.
                 return self._with_partial_send(outcome, chunks[len(delivered) - prior:], delivered)
             msg, used_thread_fallback = outcome
-            delivered.append(str(msg.message_id))
+            delivered.append(sent_message_id(msg))
             # Telegram echoes no body in ``reply_to_message``: a later quote-reply resolves only here.
-            await self._record_sent_text(chat_id, msg.message_id, quotable_text(chunk, mdv2=True))
+            await self._record_sent_text(chat_id, delivered[-1], quotable_text(chunk, mdv2=True))
         await self._retrigger_typing(chat_id, metadata)
         return SendResult(
             success=True, message_id=delivered[0] if delivered else None,
@@ -3550,6 +3555,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         continuations, and return the final chunk's id as the next edit target."""
         if not self._bot:
             return await self._edit_via_replacement(chat_id, message_id, content, finalize=finalize, metadata=metadata)
+        chat_id = message_chat(chat_id, message_id)
         # Shared per-chat budget (#116312): an interim (preview) edit is SKIPPED when the slot is busy —
         # the text it would show is shown by the next edit anyway, so a burst of edits can't trip flood
         # control. A final edit is never gated (the completed answer is always delivered). Sends wait for
@@ -3666,7 +3672,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 logger.warning("[%s] Transient network error editing message %s (will retry): %s", self.name, message_id, safe_error)
                 return SendResult(success=False, error=safe_error, retryable=True)
             logger.error("[%s] Failed to edit Telegram message %s: %s", self.name, message_id, safe_error)
-            return SendResult(success=False, error=safe_error)
+            return SendResult(success=False, error=safe_error, **edit_refusal(e))
 
     def _truncate_stream_overflow_preview(self, content: str) -> str:
         """One-message preview for oversized streaming edits (edits must keep targeting the original id;
@@ -3798,7 +3804,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._dm_prompt_index.remember(keyboard, msg)
             if on_sent is not None:
                 on_sent(msg)
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=sent_message_id(msg))
         except Exception as e:
             logger.warning("[%s] %s failed: %s", self.name, what, _redact_telegram_error_text(e))
             return SendResult(success=False, error=_redact_telegram_error_text(e))
@@ -3940,7 +3946,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             )
 
             def _remember(msg):
-                self._model_picker_state[str(chat_id)] = {
+                self._model_picker_state[str(message_chat(chat_id, sent_message_id(msg)))] = {
                     "msg_id": msg.message_id, "providers": providers, "session_key": session_key, "on_model_selected": on_model_selected,
                     "current_model": current_model, "current_provider": current_provider, "provider_page": 0}
             return text, keyboard, _remember
@@ -3967,7 +3973,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             keyboard = InlineKeyboardMarkup(self._rows_of_two(buttons))
 
             def _remember(msg):
-                self._choice_picker_state[str(chat_id)] = {
+                self._choice_picker_state[str(message_chat(chat_id, sent_message_id(msg)))] = {
                     "msg_id": msg.message_id, "choices": choices, "session_key": session_key, "on_choice_selected": on_choice_selected}
             return self.format_message(title), keyboard, _remember
         return await self._send_prompt(
@@ -4873,7 +4879,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 else:  # formats Telegram can't play natively (.wav, .flac, ...)
                     return await self.send_document(
                         chat_id=chat_id, file_path=audio_path, caption=caption, reply_to=reply_to, metadata=metadata)
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=sent_message_id(msg))
         except Exception as e:
             if (recovered := await self._media_flood_recover(e, chat_id, lambda p: self.send_voice(
                     chat_id, p or source_path, caption, reply_to, metadata, **kwargs), f"voice {os.path.basename(source_path)}",
@@ -5015,7 +5021,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             msg = await self._send_media(
                 self._bot.send_photo, chat_id, reply_to, metadata, "URL photo", photo=image_url, caption=photo_caption)
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=sent_message_id(msg))
         except Exception as e:
             def redo(_path=None):
                 return self.send_image(chat_id, image_url, caption, reply_to, metadata)
@@ -5032,7 +5038,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     image_data = await read_httpx_body_with_limit(resp, media_type="image")
                 msg = await self._send_media(
                     self._bot.send_photo, chat_id, reply_to, metadata, "uploaded photo", photo=image_data, caption=photo_caption)
-                return SendResult(success=True, message_id=str(msg.message_id))
+                return SendResult(success=True, message_id=sent_message_id(msg))
             except Exception as e2:
                 if (recovered := await self._media_flood_recover(e2, chat_id, redo, "uploaded photo", metadata=metadata) or _unconfirmed(e2, "uploaded photo", as_failure=True)):
                     return recovered  # the byte upload follows the same flood contract as the URL send
@@ -5049,7 +5055,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             msg = await self._send_media(
                 self._bot.send_animation, chat_id, reply_to, metadata, "animation", animation=animation_url,
                 caption=self._caption_1024(caption))
-            return SendResult(success=True, message_id=str(msg.message_id))
+            return SendResult(success=True, message_id=sent_message_id(msg))
         except Exception as e:
             if (recovered := await self._media_flood_recover(
                     e, chat_id, lambda _p: self.send_animation(chat_id, animation_url, caption, reply_to, metadata), "animation", metadata=metadata)
@@ -5207,12 +5213,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return str(configured).strip().lower() in {"true", "1", "yes", "on"}
 
     def _extra_str_set(self, key: str, env_name: str) -> set[str]:
-        """Comma/list allowlist: scoped ``env_name`` → ``config.extra[key]`` → empty."""
+        """Comma/list allowlist: scoped ``env_name`` → ``config.extra[key]`` → empty. A group that became a
+        supergroup is listed under both its ids, whichever one the setting names."""
         raw = _extra_or_secret(self.config.extra, key, env_name, "", blank_is_unset=False)
         raw = _decode_json_list_literal(raw)
         if isinstance(raw, list):
-            return {str(part).strip() for part in raw if str(part).strip()}
-        return {part.strip() for part in str(raw).split(",") if part.strip()}
+            return with_known_chat_ids(str(part).strip() for part in raw if str(part).strip())
+        return with_known_chat_ids(part.strip() for part in str(raw).split(",") if part.strip())
 
     def _telegram_require_mention(self) -> bool:
         """Return whether group chats should require an explicit bot trigger."""
@@ -6362,28 +6369,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                     if not chat_topic:
                         chat_topic = created_name
         elif chat_type == "group" and thread_id_str:
-            # Forum topic skill binding via config.extra['group_topics']; accepts both
-            # [{"chat_id": ..., "topics": [...]}] and legacy {"-100...": [{"thread_id": 12}]}.
-            group_topics_config = self.config.extra.get("group_topics", [])
-            if isinstance(group_topics_config, dict):
-                group_topics_iter = [{"chat_id": cfg_chat_id, "topics": topics} for cfg_chat_id, topics in group_topics_config.items()]
-            elif isinstance(group_topics_config, list):
-                group_topics_iter = [entry for entry in group_topics_config if isinstance(entry, dict)]
-            else:
-                group_topics_iter = []
-            for chat_entry in group_topics_iter:
-                if str(chat_entry.get("chat_id", "")) != str(chat.id):
-                    continue
-                topics = chat_entry.get("topics", [])
-                for topic in (topics if isinstance(topics, list) else []):
-                    if not isinstance(topic, dict):
-                        continue
-                    tid = topic.get("thread_id")
-                    if tid is not None and str(tid) == thread_id_str:
-                        chat_topic = topic.get("name")
-                        topic_skill = topic.get("skill")
-                        break
-                break
+            return group_topic_binding(self.config.extra, chat.id, thread_id_str)
         return chat_topic, topic_skill
 
     def _reply_context(self, message: Message) -> tuple:
@@ -6455,8 +6441,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         reply_to_id, reply_to_text = self._reply_context(message)
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
-        _chat_id_str = str(chat.id)
-        channel_prompt = resolve_channel_prompt(self.config.extra, thread_id_str or _chat_id_str, _chat_id_str if thread_id_str else None)
+        channel_prompt = resolve_channel_prompt(
+            self.config.extra, thread_id_str, None, *known_chat_ids(self.platform, str(chat.id)))
         return MessageEvent(
             text=expand_link_entities(message), message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.message_id), platform_update_id=update_id,
@@ -6497,7 +6483,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not self._bot:
             return False
         try:
-            await self._bot.set_message_reaction(chat_id=normalize_telegram_chat_id(chat_id), message_id=int(message_id), reaction=emoji)
+            await self._bot.set_message_reaction(
+                chat_id=normalize_telegram_chat_id(message_chat(chat_id, message_id)), message_id=int(message_id), reaction=emoji)
             return True
         except Exception as e:
             if emoji is None:

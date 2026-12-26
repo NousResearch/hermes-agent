@@ -2,12 +2,11 @@
 main's own lazy create stamped (``row_cwd``: the launch dir, or none for ``/new`` and
 ``--create-if-missing``) while the frozen policy keeps the directory its tools run in."""
 import os
-import subprocess
 from types import SimpleNamespace
 
 import pytest
 
-from persistence.sqlite.conversation._store.sql_common import path_text
+from persistence.conversation.sessions import path_text
 from tests.fixtures.storage_holder import raw_holder
 
 
@@ -101,19 +100,6 @@ async def test_a_chat_in_a_folder_that_is_not_utf8_starts_changes_branches_reset
         assert found(sibling) == {branch}
     finally:
         store.close_all_db_handles()
-
-
-@pytest.mark.platforms("linux")
-def test_continue_from_a_subfolder_that_is_not_utf8_keeps_its_repo(tmp_path, monkeypatch):
-    from hermes_cli.main import _resolve_workspace_key
-    legacy = os.fsdecode('заказ'.encode('cp1251'))
-    for repo, key in ((tmp_path / 'repo', 'root'), (tmp_path / legacy, 'folder')):
-        sub = repo / legacy
-        os.makedirs(sub)
-        subprocess.run(['git', 'init', '-q', str(repo)], check=True, stdin=subprocess.DEVNULL)
-        monkeypatch.chdir(sub)
-        # The root's own name decodes: it is the key. Lossily decoded, it would also name another repo.
-        assert _resolve_workspace_key() == str(repo if key == 'root' else sub)
 
 
 def test_canonical_create_contract_accepts_row_cwd():

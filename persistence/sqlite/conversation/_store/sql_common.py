@@ -4,8 +4,7 @@
 from __future__ import annotations
 
 import json
-import re
-from typing import Any, Optional
+from typing import Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
@@ -371,19 +370,3 @@ def absent_optional_columns(holder, table: str) -> frozenset[str]:
         return frozenset()
     live = holder._read_one("SELECT json_group_array(name) FROM pragma_table_info(?)", (table,))[0]
     return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - set(json.loads(live))
-
-
-def path_text(path: Any) -> Any:
-    """A folder path as a ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
-    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
-    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
-    if not isinstance(path, str) or path.isascii():
-        return path
-    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
-
-
-def repo_root_text(cwd: str, root: Optional[str]) -> str:
-    """The git root to record for *cwd*, or ``""``. Git probes decode with ``errors="replace"``, which merges
-    folder names that are not valid UTF-8, so such a root identifies no single repo."""
-    root = (root or "").strip()
-    return "" if "\ufffd" in root and path_text(cwd) != cwd else root

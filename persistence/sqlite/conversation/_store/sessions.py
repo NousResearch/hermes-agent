@@ -17,11 +17,12 @@ from persistence.sqlite._schema_ddl import (
 )
 from persistence.conversation.messages import CONTENT_REFUSED_DISPLAY_KIND
 from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import path_text, repo_root_text
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_last_message_at, _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, path_text, repo_root_text,
+    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,

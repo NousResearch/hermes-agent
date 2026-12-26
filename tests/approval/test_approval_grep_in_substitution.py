@@ -54,6 +54,14 @@ class TestExecutableSubstitutionBodiesStayExecutable:
         blocked, reason = detect_hardline_command(cmd)
         assert blocked and reason == "system shutdown/reboot"
 
+    @pytest.mark.parametrize("cmd", [
+        '''grep -P 'a'"$(rm -rf /)"'b' f''',
+        '''grep -P --regexp='a'"$(rm -rf /)"'b' f''',
+    ])
+    def test_concatenated_substitution_in_grep_pcre_operand_blocks(self, cmd):
+        blocked, reason = detect_hardline_command(cmd)
+        assert blocked and reason == "recursive delete of root filesystem"
+
     def test_public_guard_blocks_without_offering_approval(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
         from approval.gate import check_dangerous_command

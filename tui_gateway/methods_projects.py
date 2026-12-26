@@ -337,7 +337,15 @@ def _discover_repos_payload(
     with contextlib.nullcontext(persistence) if persistence is not None else _persistence_for(db) as persistence:
         # No handle for a profile whose session store was never initialized (read-only foreign
         # handles never bootstrap it): the scan cache in projects.db is still authoritative.
-        cwd_rows = list(persistence.sessions.distinct_session_cwds()) if persistence is not None else []
+        cwd_rows = (
+            list(
+                persistence.sessions.distinct_session_cwds(
+                    exclude_sources=tuple(_PROJECT_TREE_EXCLUDED_SOURCES),
+                )
+            )
+            if persistence is not None
+            else []
+        )
         # Parallel-warm the per-cwd git probes so a cold first paint doesn't serialize them.
         git_probe.warm_roots(str(r.cwd or "") for r in cwd_rows)
         cwd_to_root: dict[str, str] = {}

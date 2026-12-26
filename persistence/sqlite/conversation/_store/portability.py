@@ -119,16 +119,26 @@ def _read_rows(holder: StoreHolder, sql: str, params=()) -> list:
         return conn.execute(sql, params).fetchall()
 
 
-def distinct_session_cwds(holder: StoreHolder, include_archived: bool = False) -> list[dict[str, Any]]:
+def distinct_session_cwds(
+    holder: StoreHolder,
+    include_archived: bool = False,
+    exclude_sources: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
     """Distinct non-empty session cwds with usage stats, for repo discovery. Aggregates
     across ALL history; children/branches count (a worktree session is a real
     workspace signal)."""
     where = "cwd IS NOT NULL AND TRIM(cwd) != ''"
+    params: list[Any] = []
     if not include_archived:
         where += " AND archived = 0"
+    if exclude_sources:
+        placeholders = ",".join("?" for _ in exclude_sources)
+        where += f" AND (source IS NULL OR source NOT IN ({placeholders}))"
+        params.extend(exclude_sources)
     rows = _read_rows(holder,
         "SELECT cwd AS cwd, COUNT(*) AS sessions, MAX(COALESCE(ended_at, started_at, 0)) AS last_active "
-        f"FROM sessions WHERE {where} GROUP BY cwd"
+        f"FROM sessions WHERE {where} GROUP BY cwd",
+        tuple(params),
     )
     return [{"cwd": r["cwd"], "sessions": int(r["sessions"] or 0), "last_active": float(r["last_active"] or 0)}
             for r in rows]

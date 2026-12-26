@@ -1,3 +1,4 @@
+import type { HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
@@ -9,11 +10,13 @@ import { cn } from '@/lib/utils'
  * editable, and only Send (and its controls) are held.
  */
 export function ComposerConnectionNotice({
+  historySignIn,
   machine,
   message,
   onRetry,
   reconnecting = false
 }: {
+  historySignIn?: HistorySignIn
   machine: null | string
   /** The connection's own line when it has one (a failed resume is not always an
    *  unreachable machine); otherwise the machine-unreachable copy. */
@@ -23,6 +26,7 @@ export function ComposerConnectionNotice({
   reconnecting?: boolean
 }) {
   const { t } = useI18n()
+  const retry = historySignIn?.signIn ?? onRetry
 
   return (
     <div
@@ -43,9 +47,16 @@ export function ComposerConnectionNotice({
         {message || t.desktop.machineUnreachable(machine ?? '')}
         {!reconnecting && message !== t.desktop.chatUpdatesPaused && ` · ${t.desktop.chatUpdatesPaused}`}
       </span>
-      {onRetry && (
-        <Button className="h-6 shrink-0 px-2 text-xs" onClick={onRetry} size="sm" type="button" variant="outline">
-          {t.desktop.resumeRetry}
+      {retry && (
+        <Button
+          className="h-6 shrink-0 px-2 text-xs"
+          disabled={historySignIn?.pending}
+          onClick={retry}
+          size="sm"
+          type="button"
+          variant="outline"
+        >
+          {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
         </Button>
       )}
     </div>

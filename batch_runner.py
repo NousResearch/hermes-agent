@@ -30,7 +30,9 @@ from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn, TextColumn, TimeRemainingColumn
 
 from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
+from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS
 from agent.trajectory import redact_trajectory_value
+from tools.deferral import BRIDGE_TOOL_NAMES
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
 from toolset_distributions import (
@@ -41,10 +43,19 @@ from toolset_distributions import (
 
 logger = logging.getLogger(__name__)
 
-# Auto-derived from model_tools so it stays in sync as tools are added. Gives every
-# trajectory a consistent tool_stats schema (Arrow/Parquet for HF datasets) and filters
-# corrupted entries (hallucinated tool names) when combining trajectories.
-ALL_POSSIBLE_TOOLS = set(get_all_tool_names())
+
+def _current_possible_tools() -> set[str]:
+    """Every tool name a trajectory may contain, read live.
+
+    Plugins and MCP servers register tools after import, and inline executors and the
+    Tool Search bridge never enter the registry.
+    """
+    return set(get_all_tool_names()) | set(INLINE_TOOL_EXECUTORS) | set(BRIDGE_TOOL_NAMES)
+
+
+# Import-time catalog: gives every trajectory a consistent tool_stats schema
+# (Arrow/Parquet for HF datasets).
+ALL_POSSIBLE_TOOLS = _current_possible_tools()
 
 DEFAULT_TOOL_STATS = {'count': 0, 'success': 0, 'failure': 0}
 _REASONING_KEYS = ("total_assistant_turns", "turns_with_reasoning", "turns_without_reasoning")
@@ -727,6 +738,7 @@ class BatchRunner:
         tombstone_entries = 0
         batch_files_found = 0
         all_batch_files = sorted(self.output_dir.glob("batch_*.jsonl"))
+        valid_tool_names = _current_possible_tools()
 
         with open(combined_file, 'w', encoding='utf-8') as outfile:
             for batch_file in all_batch_files:
@@ -746,7 +758,7 @@ class BatchRunner:
                                 tombstone_entries += 1
                                 continue
                             tool_stats = data.get('tool_stats', {})
-                            invalid_tools = [k for k in tool_stats if k not in ALL_POSSIBLE_TOOLS]
+                            invalid_tools = [k for k in tool_stats if k not in valid_tool_names]
 
                             if invalid_tools:
                                 filtered_entries += 1

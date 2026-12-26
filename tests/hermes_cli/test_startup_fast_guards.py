@@ -54,7 +54,7 @@ def test_cli_starts_from_a_deleted_cwd(tmp_path):
     gone = tmp_path / "scratch"
     gone.mkdir()
     # The child needs the checkout on sys.path by absolute name; the cwd is exactly what is gone.
-    env = {**os.environ, "HERMES_HOME": str(home), "TERMUX_VERSION": "",
+    env = {**os.environ, **_OFFLINE, "HERMES_HOME": str(home), "TERMUX_VERSION": "",
            "PYTHONPATH": os.pathsep.join(p for p in (str(REPO_ROOT), os.environ.get("PYTHONPATH")) if p)}
     env.pop("HERMES_DEV", None)
     fd = os.open(gone, os.O_RDONLY)

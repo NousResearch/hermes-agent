@@ -1033,6 +1033,28 @@ def _redact_cli_secrets(text: str, mask=None) -> str:
     return text
 
 
+# htpasswd / crypt password hashes. Not token-prefix shapes: ``{`` and ``$`` are regex metacharacters,
+# so they cannot sit in _PREFIX_PATTERNS (the pre-screen derives its literal prefix from them). The
+# shapes are fixed-length and unambiguous, so a plain base64 / hash-looking string never matches:
+#   {SHA}<base64 of a 20-byte digest> (27 chars + "="), {SSHA}<base64 of digest+salt, >= 24 bytes>,
+#   $apr1$<salt 1-8>$<22 chars>, bcrypt $2a/$2b/$2x/$2y$<cost>$<53 chars>.
+_HTPASSWD_HASH_RE = re.compile(
+    r"(?<![A-Za-z0-9])\{SHA\}[A-Za-z0-9+/]{27}=(?![A-Za-z0-9+/=])"
+    r"|(?<![A-Za-z0-9])\{SSHA\}[A-Za-z0-9+/]{30,}={0,2}(?![A-Za-z0-9+/=])"
+    r"|\$apr1\$[./0-9A-Za-z]{1,8}\$[./0-9A-Za-z]{22}(?![/0-9A-Za-z])"
+    r"|\$2[abxy]\$[0-3][0-9]\$[./A-Za-z0-9]{53}(?![/A-Za-z0-9])"
+)
+_HTPASSWD_GATE = ("{SHA}", "{SSHA}", "$apr1$", "$2")
+
+
+def _redact_htpasswd_hashes(text: str) -> str:
+    """Mask htpasswd hashes (``user:{SHA}…``, ``$apr1$…``, bcrypt ``$2y$…``). Shape-only, always on:
+    a hash allows offline cracking, and these shapes matched no existing redaction pattern."""
+    if not any(g in text for g in _HTPASSWD_GATE):
+        return text
+    return _HTPASSWD_HASH_RE.sub("[REDACTED HTPASSWD HASH]", text)
+
+
 def _redact_private_key_blocks(text: str) -> str:
     """Whole private-key blocks (PEM, base64 PEM, PGP, PuTTY, age). Runs before the
     flag/connection-string passes: those stop a value at whitespace, so masking
@@ -1557,6 +1579,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Key blocks first: a body line holding a token prefix (``gAAAA``) would otherwise be masked into
     # ``gAAAAh...Y2Nj`` and end the partial-key run there, leaving the lines past it visible.
     text = _redact_private_key_blocks(text)
+    text = _redact_htpasswd_hashes(text)
     # Control/zero-width chars can split a token body so _PREFIX_RE alone misses it.
     if _has_known_prefix_substring(text):
         _prefix_sub = _mask_token_nonreusable if file_read else _mask_token

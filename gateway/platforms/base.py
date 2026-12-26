@@ -21,6 +21,7 @@ from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
+from gateway.platforms.base_final_delivery import deliver_final_response
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
@@ -1743,6 +1744,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     supports_code_blocks: bool = False
     # Typing indicator renders TEXT (status line); the gateway then feeds set_status_text().
     supports_status_text: bool = False
+    supports_combined_text_attachments: bool = False  # send_text_with_attachments: text + files in one message
 
     def set_status_text(self, chat_id: str, text: Optional[str]) -> None:
         """Set or clear (``None``) the live working-state phrase for a chat. In-memory only: the
@@ -4284,13 +4286,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 if text_content or extracted.images or extracted.media_files or extracted.local_files \
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered and not voice_only:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
-                await self._deliver_attachments(
-                    event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered or voice_only,
+                await deliver_final_response(
+                    self, event, session_key, extracted, text_content, _final_thread_metadata,
+                    _reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response,
+                    ephemeral_ttl=_ephemeral_ttl, tts_caption_delivered=_tts_caption_delivered,
+                    voice_only=voice_only, delivery_attempted=delivery_attempted,
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else (not response or voice_only)

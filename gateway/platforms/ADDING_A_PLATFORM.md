@@ -124,6 +124,7 @@ The adapter is a subclass of `BasePlatformAdapter` from `gateway/platforms/base.
 | `send_video(chat_id, path, caption)` | Send a video |
 | `send_animation(chat_id, path, caption)` | Send a GIF/animation |
 | `send_image_file(chat_id, path, caption)` | Send image from local file |
+| `send_text_with_attachments(chat_id, content, file_paths, reply_to=None, metadata=None)` | With `supports_combined_text_attachments = True`: send the final reply text and all local attachments in ONE message (a transport where each send call is its own message, e.g. email) |
 
 ### Interactive UX (recommended if your platform supports tappable buttons)
 

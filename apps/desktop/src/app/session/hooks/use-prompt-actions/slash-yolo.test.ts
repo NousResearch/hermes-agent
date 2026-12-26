@@ -17,7 +17,7 @@ afterEach(() => {
 
 it('/yolo twice in a side chat turns that chat on, then off, and leaves the front chat alone', async () => {
   $activeSessionId.set('runtime-front')
-  setYoloActive(false)
+  setYoloActive(true)
 
   // The gateway's `config.set yolo` contract: an explicit value is written, an absent one flips the flag.
   const flags: Record<string, boolean> = {}
@@ -66,5 +66,5 @@ it('/yolo twice in a side chat turns that chat on, then off, and leaves the fron
     en.desktop.yoloSystem(false)
   ])
   expect(flags).toEqual({ 'runtime-side': false })
-  expect($yoloActive.get()).toBe(false)
+  expect($yoloActive.get()).toBe(true)
 })

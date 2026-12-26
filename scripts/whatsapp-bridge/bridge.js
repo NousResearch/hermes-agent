@@ -428,7 +428,7 @@ function enqueueDeliveryStatus(args) {
 }
 
 // Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
-const decryptHealth = createDecryptHealth({ onChange: reportDecryptHealth });
+const decryptHealth = createDecryptHealth({ onChange: reportDecryptHealth, onGroupKeyMissing: reportGroupKeyMissing });
 
 function reportDecryptHealth(change) {
   const health = decryptHealth.snapshot();
@@ -438,6 +438,12 @@ function reportDecryptHealth(change) {
   } else {
     console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
   }
+}
+
+// Not a re-pair case: only this member's group messages are lost (#176492).
+function reportGroupKeyMissing(sender) {
+  console.warn(`⚠️ WhatsApp group messages from ${redactWhatsAppId(sender)} cannot be decrypted: their group sender key `
+    + 'never arrived, and resend requests did not recover them. Other senders are not affected.');
 }
 
 // The adapter has no /health poll while running, so every /messages response carries the current state:

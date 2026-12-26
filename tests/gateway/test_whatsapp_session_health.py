@@ -86,6 +86,33 @@ async def test_health_in_a_poll_applies_even_when_an_earlier_message_handler_rai
 
 
 @pytest.mark.asyncio
+async def test_lost_group_messages_warn_once_without_degrading_the_platform(tmp_path, monkeypatch, caplog):
+    """#176492: one member's missing group key is logged, but re-pairing is not the remedy."""
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    adapter = WhatsAppAdapter(PlatformConfig(enabled=True, extra={}))
+    adapter._http_session = object()
+    adapter._mark_connected()
+
+    def health(unrecovered, senders):
+        return {"event": "session_health", "state": "ok", "failedMessages": 0,
+                "groupKeys": {"unrecovered": unrecovered, "senders": senders, "lastFailureAt": 1764700000000}}
+
+    def warnings():
+        return [r for r in caplog.records if "group sender key" in r.getMessage()]
+
+    assert (await _poll_once(adapter, [health(3, 1)]))["state"] == "connected"
+    await _poll_once(adapter, [health(4, 1)])  # the same member losing another message is not a new warning
+    assert len(warnings()) == 1
+    await _poll_once(adapter, [health(5, 2)])
+    assert len(warnings()) == 2
+    await _poll_once(adapter, [health(0, 0)])
+    await _poll_once(adapter, [health(1, 1)])
+    assert len(warnings()) == 3
+
+
+@pytest.mark.asyncio
 async def test_adopted_desynced_bridge_stays_degraded_through_the_gateways_connect_stamp(tmp_path, monkeypatch):
     """The failure event is sent once; a bridge already failing when the adapter adopts it reports that only
     on /health, and the gateway's own "connected" stamp after connect() must not erase it."""

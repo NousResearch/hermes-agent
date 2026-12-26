@@ -16,7 +16,7 @@ import pino from 'pino';
 import makeWASocket, { addTransactionCapability, DEFAULT_CONNECTION_CONFIG, decryptMessageNode, encodeWAMessage, generateSignalPubKey,
   getNextPreKeys, proto, useMultiFileAuthState } from '@whiskeysockets/baileys';
 
-import { createDecryptHealth } from './session_health.js';
+import { createDecryptHealth, GROUP_KEY_GRACE_MS, GROUP_KEY_MAX_TRACKED, GROUP_KEY_RETENTION_MS } from './session_health.js';
 
 const ME = '15550001111:1@s.whatsapp.net';
 const SENDER = '15550002222@s.whatsapp.net';
@@ -40,6 +40,16 @@ async function upserted(id, content) {
   return fullMessage;
 }
 const desynced = id => upserted(id, { tag: 'enc', attrs: { v: '2', type: 'msg' }, content: Buffer.from('not a whisper message') });
+
+// A group message whose sender's key never reached this device.
+const GROUP = '120363000000000000@g.us';
+async function missingSenderKey(id, participant = SENDER) {
+  const stanza = { tag: 'message', attrs: { id, from: GROUP, participant, type: 'text', t: '1764700000' },
+    content: [{ tag: 'enc', attrs: { v: '2', type: 'skmsg' }, content: Buffer.from('no sender key') }] };
+  const { fullMessage, decrypt } = decryptMessageNode(stanza, ME, undefined, repository, logger);
+  await decrypt();
+  return fullMessage;
+}
 
 // A second libsignal party with a real session to this identity, built from its prekey bundle.
 const senderDir = mkdtempSync(path.join(tmpdir(), 'wa-decrypt-sender-'));
@@ -107,13 +117,53 @@ try {
     const placeholder = await upserted('B1', { tag: 'unavailable', attrs: { type: 'hosted_unavailable_fanout' } });
     assert.equal(placeholder.messageStubType, proto.WebMessageInfo.StubType.CIPHERTEXT);
     health.observe(placeholder);
-    const group = { tag: 'message', attrs: { id: 'B2', from: '120363000000000000@g.us', participant: SENDER, type: 'text', t: '1764700000' },
-      content: [{ tag: 'enc', attrs: { v: '2', type: 'skmsg' }, content: Buffer.from('no sender key') }] };
-    const { fullMessage, decrypt } = decryptMessageNode(group, ME, undefined, repository, logger);
-    await decrypt();
+    const fullMessage = await missingSenderKey('B2');
     assert.equal(fullMessage.messageStubType, proto.WebMessageInfo.StubType.CIPHERTEXT);
     health.observe(fullMessage);
     assert.equal(health.snapshot().state, 'ok', fullMessage.messageStubParameters[0]);
+  }
+
+  // #176492: a group message lost to a missing sender key is reported apart from the re-pair state, once per sender.
+  {
+    let clock = 1_000_000;
+    const missing = [];
+    const health = createDecryptHealth({ threshold: 1, now: () => clock, onGroupKeyMissing: sender => missing.push(sender) });
+    const start = clock;
+    const other = '15550003333@s.whatsapp.net';
+    health.observe(await missingSenderKey('G1'));
+    health.observe(await missingSenderKey('G2'));
+    health.observe(await missingSenderKey('G3', other));
+    assert.equal(health.snapshot().groupKeys.unrecovered, 0, 'a resend may still recover them');
+    // The resend of G3 arrived under the same id; another message from SENDER (their phone, say) recovers nothing.
+    health.observe({ key: { remoteJid: GROUP, id: 'G3', participant: other }, message: { conversation: 'hi' } });
+    health.observe({ key: { remoteJid: GROUP, id: 'G4', participant: SENDER }, message: { conversation: 'hi' } });
+
+    clock = start + GROUP_KEY_GRACE_MS - 1;
+    health.observe(await missingSenderKey('G1')); // a failed retry does not restart the grace period
+    clock += 1;
+    const lost = health.snapshot();
+    assert.deepEqual(lost.groupKeys, { unrecovered: 2, senders: 1, lastFailureAt: start });
+    assert.equal(lost.state, 'ok');
+    assert.equal(lost.failedMessages, 0);
+    health.snapshot();
+    assert.deepEqual(missing, [SENDER], 'one report per sender, not per poll');
+
+    // A late resend still clears its message; the other one ages out.
+    health.observe({ key: { remoteJid: GROUP, id: 'G1', participant: SENDER }, message: { conversation: 'hi' } });
+    assert.equal(health.snapshot().groupKeys.unrecovered, 1);
+    clock = start + GROUP_KEY_RETENTION_MS;
+    assert.deepEqual(health.snapshot().groupKeys, { unrecovered: 0, senders: 0, lastFailureAt: null });
+
+    const stub = await missingSenderKey('H');
+    for (let i = 0; i <= GROUP_KEY_MAX_TRACKED; i += 1) health.observe({ ...stub, key: { ...stub.key, id: `H${i}` } });
+    clock += GROUP_KEY_GRACE_MS;
+    assert.equal(health.snapshot().groupKeys.unrecovered, GROUP_KEY_MAX_TRACKED);
+
+    // The Rust core in Baileys 7.3 words the same failure differently.
+    const rust = createDecryptHealth({ now: () => clock });
+    rust.observe({ ...stub, messageStubParameters: ['no sender key record'] });
+    clock += GROUP_KEY_GRACE_MS;
+    assert.equal(rust.snapshot().groupKeys.unrecovered, 1);
   }
 } finally {
   for (const d of [dir, senderDir]) rmSync(d, { recursive: true, force: true });

@@ -442,18 +442,23 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.scope = candidate['scope']
         self.journal = candidate
 
-    def _save(self, journal, *, admitting=False):
+    def _save(self, journal, *, admitting=False, freeze=False):
         if self._outbox_owner.closed:
             raise WorkerPersistenceError('outbox_closed')
-        encoded = json.dumps(journal, ensure_ascii=True, allow_nan=False, separators=(',', ':')).encode()
-        if len(encoded) > self.max_bytes:
+        text = json.dumps(journal, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
+        # ensure_ascii guarantees one byte per character on disk.
+        if len(text) > self.max_bytes:
             if admitting:
                 raise WorkerRPCRefused('outbox_full')
             self._record_failure('outbox_full')
             raise WorkerPersistenceError(self.failure)
         from utils import atomic_write_bytes
         # Owner-only journal (the dir is 0700 too); the rename and its directory entry are durable.
-        atomic_write_bytes(self.path, encoded, tmp_prefix='.pending-', mode=0o600, fsync_dir=True)
+        atomic_write_bytes(self.path, text.encode(), tmp_prefix='.pending-', mode=0o600, fsync_dir=True)
+        # Freeze from the exact wire representation before retrying. Decode failures
+        # are handled by the same fail-closed path as an uncertain disk write.
+        if freeze:
+            return json.loads(text)
 
     def _session(self, session_id):
         if session_id != self.scope['session_id']:
@@ -499,16 +504,19 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             # Refused here, it takes the journal-full path, so a refused prune is released.
             from persistence.core.canonical import canonical_json
             owner_full = len(canonical_json(payload).encode('utf-8', errors='surrogatepass')) > RECEIPT_PAYLOAD_MAX_BYTES
-            candidate = json.loads(json.dumps(self.journal))
-            candidate['pending'].append(json.loads(json.dumps(entry, allow_nan=False)))
-            candidate['next_sequence'] += 1
+            # Shallow top level: _save serializes once; the admitted journal is parsed back
+            # from that serialized JSON below, instead of deep-copying the (up to max_bytes)
+            # journal and the new payload with two extra JSON dumps.
+            candidate = dict(self.journal)
+            candidate['pending'] = [*self.journal['pending'], entry]
+            candidate['next_sequence'] = self.journal['next_sequence'] + 1
             try:
                 if owner_full:
                     if operation == 'delegation.dispatch':
                         raise WorkerRPCRefused('outbox_full')
                     self._record_failure('outbox_full')
                     raise WorkerPersistenceError(self.failure)
-                self._save(candidate, admitting=operation == 'delegation.dispatch')
+                frozen = self._save(candidate, admitting=operation == 'delegation.dispatch', freeze=True)
             except WorkerRPCRefused:
                 raise
             except WorkerPersistenceError as exc:
@@ -525,7 +533,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except Exception as exc:
                 self._record_failure(exc)
                 raise
-            self.journal = candidate
+            self.journal = frozen
             result = self.retry_pending()[0]
             if isinstance(result, dict) and 'annotation_pages' in result:
                 result = self._read_annotation_pages(entry['sequence'], result)

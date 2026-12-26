@@ -67,17 +67,19 @@ def select_backend(gpu_vendor: str | None, os_name: str | None = None) -> str:
 def _pinned_cuda_driver_reason() -> str | None:
     """Why the pinned CUDA build cannot load on this machine's NVIDIA driver, or None when it can
     or the driver does not say."""
-    from hermes_platform.host import cuda_driver
+    from hermes_cli.local_runtime import cuda_probe
 
     name = BACKEND_PACKAGES["cuda"]
     package = pm.get_package(name)
     version = pm.Lockfile(pm.paths.lockfile_path()).version(name)
-    driver = cuda_driver.cuda_driver_version()
-    # Listing the GPUs initialises the driver. One as new as the toolkit loads the build on every
-    # card, so only an older driver is asked.
+    driver = cuda_probe.driver_version()
+    # Listing the GPUs initialises the driver and wakes a sleeping GPU. One as new as the toolkit
+    # loads the build on every card and one of an older major version on none, so only a driver in
+    # between is asked.
     if version is None or driver is None or driver >= package.toolkit(version):
         return None
-    return package.driver_reason(version, driver, cuda_driver.cuda_compute_capabilities())
+    return (package.driver_reason(version, driver, ())
+            or package.driver_reason(version, driver, cuda_probe.compute_capabilities()))
 
 
 # The status pane resolves the backend every few seconds; each reason is logged once per process.

@@ -1613,7 +1613,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
         # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
-        "deny": [], "tools": {},
+        # `ask`: same globs as deny, but a match prompts, even under yolo / off, and blocks where nobody can answer.
+        "deny": [], "ask": [], "tools": {},
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)

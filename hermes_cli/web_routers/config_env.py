@@ -467,6 +467,49 @@ def _resolve_custom_endpoint_entry(providers: Any, endpoint_id: str) -> tuple[An
     return find_provider_entry(providers, normalized_key)
 
 
+def _custom_endpoint_save_target(
+    cfg: dict[str, Any], body: CustomEndpointUpdate,
+) -> tuple[Any, str, Optional[dict[str, Any]]]:
+    """Return ``(stored_key, endpoint_id, entry)`` for a save; the key and entry are ``None`` for a new one.
+
+    A save without an id takes its name's slug. The slug keeps only ASCII, so different names can
+    share one (a name written wholly in a non-Latin script becomes ``custom``); an id held by an
+    endpoint with another name gets a numeric suffix instead of being overwritten.
+    """
+    providers = cfg.get("providers")
+    stored_key, entry = _resolve_custom_endpoint_entry(providers, body.id or body.name)
+    wanted = body.name.strip().casefold()
+
+    def _is_target(key: Any, found: dict[str, Any]) -> bool:
+        return bool(body.id) or str(found.get("name") or key).strip().casefold() == wanted
+
+    if entry is not None and _is_target(stored_key, entry):
+        return stored_key, coerce_provider_id(stored_key), entry
+    slug = _custom_endpoint_id(body.id or body.name)
+    if body.id:
+        return None, slug, None
+
+    legacy_names: dict[str, str] = {}
+    rows = cfg.get("custom_providers")
+    for row in rows if isinstance(rows, list) else []:
+        if isinstance(row, dict):
+            name = str(row.get("name") or "")
+            legacy_names.setdefault(_custom_endpoint_id(name), name.strip().casefold())
+
+    # An earlier save of this name may hold a suffixed id even after the plain slug was freed.
+    for key, found in providers.items() if isinstance(providers, dict) else ():
+        if (isinstance(found, dict) and _is_target(key, found)
+                and re.fullmatch(rf"{re.escape(slug)}(-\d+)?", coerce_provider_id(key))):
+            return key, coerce_provider_id(key), found
+
+    endpoint_id, suffix = slug, 1
+    while (find_provider_entry(providers, endpoint_id)[1] is not None
+           or legacy_names.get(endpoint_id, wanted) != wanted):
+        suffix += 1
+        endpoint_id = f"{slug}-{suffix}"
+    return None, endpoint_id, None
+
+
 def _models_from_custom_endpoint_entry(entry: dict[str, Any]) -> list[str]:
     models: list[str] = []
     raw_models = entry.get("models")
@@ -559,19 +602,23 @@ def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, bas
     return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
 
 
-def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
+def _model_names_provider(
+    model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]], providers: Any,
+) -> bool:
     """True when ``model.provider`` points at this ``providers`` entry.
 
     ``switch_model`` spells the active provider either as the stored key or as
     ``custom:<lowercased name>``; the list's ``is_current`` and delete's mirror
     detach must accept both, or a mixed-case key activates but never shows as
-    active.
+    active. A name that is another entry's key means that entry, not this one.
     """
-    names = {coerce_provider_id(provider_key).lower()}
-    if isinstance(entry, dict) and coerce_provider_id(entry.get("name")):
-        names.add(coerce_provider_id(entry.get("name")).lower())
-    current = str(model_cfg.get("provider") or "").strip().lower()
-    return current.removeprefix("custom:") in names
+    current = str(model_cfg.get("provider") or "").strip().lower().removeprefix("custom:")
+    if current == coerce_provider_id(provider_key).lower():
+        return True
+    if isinstance(providers, dict) and any(coerce_provider_id(key).lower() == current for key in providers):
+        return False
+    name = coerce_provider_id(entry.get("name")).lower() if isinstance(entry, dict) else ""
+    return bool(name) and current == name
 
 
 def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -596,7 +643,7 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
                 models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
                 bool(raw_entry.get("discover_models", True)),
-                raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
+                raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry, providers), "providers",
             ))
 
     # Legacy ``custom_providers:`` list entries the migration left behind are
@@ -663,7 +710,7 @@ def _detach_main_model_from_provider(cfg: dict[str, Any], provider_key: str, ent
     See #62269.
     """
     model_cfg = cfg.get("model")
-    if not isinstance(model_cfg, dict) or not _model_names_provider(model_cfg, provider_key, entry):
+    if not isinstance(model_cfg, dict) or not _model_names_provider(model_cfg, provider_key, entry, cfg.get("providers")):
         return
     for field in ("provider", "base_url", "api_key", "key_env"):
         model_cfg.pop(field, None)
@@ -831,8 +878,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         providers = {}
     # An edit payload carries the stored key verbatim; slugging it first would
     # miss the entry and fork a slugged twin next to the original.
-    stored_key, existing = _resolve_custom_endpoint_entry(providers, body.id or body.name)
-    endpoint_id = coerce_provider_id(stored_key) if existing is not None else _custom_endpoint_id(body.id or body.name)
+    stored_key, endpoint_id, existing = _custom_endpoint_save_target(cfg, body)
     if existing is None:
         # Settings saves the row the list rendered. A legacy custom_providers
         # entry is not in providers, so resolving only there forked a keyless
@@ -978,9 +1024,7 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
             config_write_allowed_or_409("save custom endpoint")
             cfg = load_config()
-            providers = cfg.get("providers")
-            created = _resolve_custom_endpoint_entry(
-                providers if isinstance(providers, dict) else {}, body.id or body.name)[1] is None
+            created = _custom_endpoint_save_target(cfg, body)[2] is None
             endpoint_id, _entry = _write_custom_endpoint(cfg, body)
             # make_default: the model route and the provider definition it names are one change,
             # so a lock on either refuses both (never a model.provider naming an omitted entry).

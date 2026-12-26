@@ -16,6 +16,7 @@ from typing import Any, List, Optional, overload
 # Per-vendor client cache slots; plugins read/write these via tools.web_tools (tests reset them to None).
 _firecrawl_client = _firecrawl_client_config = _parallel_client = _async_parallel_client = _exa_client = None
 
+from agent.redaction.url import query_carries_secret
 from plugins.web.firecrawl.provider import _is_tool_gateway_ready, check_firecrawl_api_key
 from tools.debug_helpers import DebugSession
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, selection_exists
@@ -330,6 +331,11 @@ def web_search_tool(query: str, limit: int = 5) -> str:
         from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
+        # The query goes to a third-party backend, like the URLs web_extract refuses for the same reason.
+        if query_carries_secret(query):
+            return tool_error(
+                "Blocked: query contains what appears to be an API key or token. "
+                "Secrets must not be sent to a search backend; search again without it.", success=False)
         # Sync only — every provider's search() is sync.
         _ensure_web_plugins_loaded()
         from agent.web_search_registry import get_active_search_provider, get_provider as _wsp_get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())

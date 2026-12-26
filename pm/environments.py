@@ -763,6 +763,8 @@ def activate_dependencies(project_root: Path) -> None:
     sys.path[:] = [str(project_root.resolve()), str(selected),
                    *[entry for entry in sys.path if Path(entry).resolve() != selected.resolve()]]
     os.environ["PYTHONPATH"] = os.pathsep.join([str(project_root.resolve()), str(selected)])
+    global _activated_site_packages
+    _activated_site_packages = selected
     os.environ.pop("VIRTUAL_ENV", None)
     # The venv's own `hermes`/`hermes-acp` console scripts are editable installs bound to
     # the build-time source snapshot, not this checkout (#124627): a child that resolves
@@ -778,6 +780,17 @@ def activate_dependencies(project_root: Path) -> None:
     if prefix:
         remember_inherited_path()
         os.environ["PATH"] = os.pathsep.join([*prefix, os.environ.get("PATH", "")])
+
+
+# The site-packages this process activated and exported on PYTHONPATH. It stays Hermes-owned for the
+# life of the process: once a dependency update commits a newer generation, ``selected_venv`` names that
+# one, but this process (and every child it spawns) still carries the generation it booted on.
+_activated_site_packages: Path | None = None
+
+
+def activated_site_packages() -> Path | None:
+    """The site-packages ``activate_dependencies`` put on PYTHONPATH in this process, if any."""
+    return _activated_site_packages
 
 
 # PATH as this process inherited it, kept before the first startup step that writes PATH: this

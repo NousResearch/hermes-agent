@@ -679,6 +679,41 @@ def test_sealed_payload_venv_is_runtime_provenance_without_facts(tmp_path, monke
 
 
 @pytest.mark.usefixtures("child_env")
+def test_activated_generation_stays_owned_after_a_newer_one_is_selected(tmp_path, monkeypatch):
+    """#141767: a long-running gateway activated generation A and exported its site-packages; a dependency
+    update then committed generation B, so ``selected_venv`` names B. A child must still not inherit A's
+    site-packages (a different interpreter would load A's compiled extensions, e.g. pydantic_core)."""
+    from pm.environments import site_packages
+    booted = tmp_path / "environments/booted/venv"
+    newer = tmp_path / "environments/newer/venv"
+    for venv in (booted, newer):
+        site_packages(venv).mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("version = 3.14\n", encoding="utf-8")
+    monkeypatch.setattr("terminal_backends.local_pythonpath._validated_runtime_venv", lambda env: newer)
+    monkeypatch.setattr("pm.environments._activated_site_packages", site_packages(booted))
+    monkeypatch.setattr(local, "_in_venv", False)
+    monkeypatch.setattr(local, "_hermes_site_packages", None)
+    monkeypatch.setattr(local, "_hermes_repo_root_aliases", ())
+    user_site = tmp_path / "user-site"
+    result = local._sanitize_subprocess_env(
+        {"PYTHONPATH": os.pathsep.join([str(site_packages(booted)), str(user_site)])})
+    assert result["PYTHONPATH"] == str(user_site)
+
+
+@pytest.mark.usefixtures("child_env")
+def test_activated_generation_unset_changes_nothing(tmp_path, monkeypatch):
+    """Without an activation in this process (tests, external interpreters) ownership is unchanged."""
+    monkeypatch.setattr("terminal_backends.local_pythonpath._validated_runtime_venv", lambda env: None)
+    monkeypatch.setattr("pm.environments._activated_site_packages", None)
+    monkeypatch.setattr(local, "_in_venv", False)
+    monkeypatch.setattr(local, "_hermes_site_packages", None)
+    monkeypatch.setattr(local, "_hermes_repo_root_aliases", ())
+    other = tmp_path / "environments/other/venv/lib/python3.14/site-packages"
+    result = local._sanitize_subprocess_env({"PYTHONPATH": str(other)})
+    assert result["PYTHONPATH"] == str(other)
+
+
+@pytest.mark.usefixtures("child_env")
 @pytest.mark.parametrize("shipped", ["phantom", "escapes-root"])
 def test_payload_venv_that_is_not_real_is_not_provenance(tmp_path, monkeypatch, shipped):
     """A stray manifest.json can name a venv that does not exist, or one that escapes its root:

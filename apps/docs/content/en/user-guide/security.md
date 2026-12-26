@@ -204,13 +204,36 @@ Details:
 - User-defined deny rules apply to all terminal backends, including isolated containers, before any backend-specific approval shortcut.
 - A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
 - A denied command returns a BLOCKED error to the agent telling it not to retry or rephrase. Nothing runs.
-- A `config.yaml` that cannot be read or parsed keeps its rules through the last-known-good copy. When there is none (typically a file that has never loaded on this machine) and the file might declare a `deny` or `tools` key, or cannot be read at all, **every** terminal command is blocked until the file is fixed (`hermes config check`): rules that could not be read are not treated as an empty list. A file that isn't UTF-8 text (for example UTF-16, which Windows PowerShell 5.1's `>` writes) counts as unreadable. A broken file that never mentions `deny` or `tools` keeps working as before.
+- A `config.yaml` that cannot be read or parsed keeps its rules through the last-known-good copy. When there is none (typically a file that has never loaded on this machine) and the file might declare a `deny`, `ask` or `tools` key, or cannot be read at all, **every** terminal command is blocked until the file is fixed (`hermes config check`): rules that could not be read are not treated as an empty list. A file that isn't UTF-8 text (for example UTF-16, which Windows PowerShell 5.1's `>` writes) counts as unreadable. A broken file that never mentions `deny`, `ask` or `tools` keeps working as before.
 
 Like the rest of the approval config, changes take effect immediately (the config cache is mtime-keyed) — no session restart needed.
 
 :::note[Threat model]
 Deny rules are a shell-command policy, not a complete shell interpreter or an OS capability sandbox. Normalization does not resolve arbitrary variables (including GNU `env -S` `${NAME}` expansion), aliases, functions, renamed binaries, scripts, interpreter programs, or every shell/launcher grammar (for example, case-pattern syntax, clustered launcher options, or options embedded inside an `env -S` string). Do not use a basename deny rule as a guarantee that a capability cannot be reached by other means. For containment, use OS permissions and an isolated backend with appropriately restricted mounts, credentials, and network access. This matching behavior does not change the configured approval mode or the empty-deny-list default.
 :::
+
+### User-Defined Ask Rules (`approvals.ask`)
+
+`approvals.ask` is the tier between `deny` and the permanent allowlist: the same globs and matching as `deny`, but a match **prompts** instead of blocking — and keeps prompting under `--yolo`, `/yolo`, `approvals.mode: off`, a `command_allowlist` hit, and isolated container backends. Use it to run unattended with a short list of things you still want to see: "do everything without asking, but every `ssh` asks me first."
+
+```yaml
+approvals:
+  mode: off          # everything else runs without prompts
+  ask:
+    - "ssh *"
+    - "scp *"
+    - "git push*"
+```
+
+- `deny` wins when a command matches both lists; the hardline floor runs before either.
+- The prompt is the normal approval prompt (CLI, TUI, Desktop, gateway `/approve`). When the command also trips a dangerous-pattern finding, one prompt lists every reason. `[s]ession` and `[a]lways` persist per rule (`ask_rule:<glob>`), so answering "always" to `ssh *` never blankets `scp *`. Smart mode's guardian never answers an ask rule for you.
+- Where nobody can answer — cron jobs, `hermes chat -q`, unattended platforms — a match is **blocked** even with `cron_mode` / `single_query_mode` / `unattended_mode: approve`: those modes waive the heuristic prompt, not a rule whose only purpose is to force a human. Remove the rule if the command is safe unattended.
+- `hermes approvals test "<command>"` reports a match as `ask-approval` (exit 2), including for a rule you already answered "always".
+- With the `codex_app_server` runtime, a rule applies to the commands Codex asks Hermes to approve. A command Codex runs inside its own sandbox without asking never reaches the rule.
+
+The same threat-model note as deny applies: an ask rule is a shell-command policy, not a sandbox.
+
+Inspired by Claude Cowork, where an admin's "Restrict to Ask" tool policy keeps prompting inside the user's "Skip all approvals" mode.
 
 ### Per-Tool Approval Policy (`approvals.tools`)
 
@@ -230,7 +253,7 @@ Details:
 
 - A rule is a tool name or [fnmatch](https://docs.python.org/3/library/fnmatch.html) glob, matched case-insensitively. Add `(argument=glob)` to narrow it to calls whose argument matches: `send_message(target=telegram:*)`, `"mcp__gmail__*(to=*@example.com)"`. The rule matches if any value the argument carries does: each entry of a list or nested object, each comma- or semicolon-separated item of a text value, and the bare address inside `Name <addr>`, so `to=*@blocked.example` still catches `"ok@a.example, Bob <bad@blocked.example>"`. Surrounding whitespace is ignored, and a missing argument reads as the tool's default (`send_message` without `action` is a `send`) or as empty.
 - **The strictest matching rule decides: `deny`, then `ask`, then `allow`.** Order and specificity never loosen a rule, so `send_message: allow` next to `"send_*": ask` still asks, and a denied target stays blocked whatever else matches.
-- Values are exactly `allow`, `ask` or `deny`. An unknown value, a malformed rule, a blank or non-string key, or a non-mapping `approvals.tools` **blocks** the call, so a policy you wrote is never silently skipped. A `config.yaml` that fails to parse keeps enforcing the last-known-good copy's rules; with no such copy, every tool call is blocked when the file might declare a `tools` key or cannot be read at all, while a broken file that never mentions `tools` (or `deny`) leaves tools running as if no policy were set. The model sees only a generic "could not be evaluated" message; the specific problem is logged as a warning (`hermes logs`).
+- Values are exactly `allow`, `ask` or `deny`. An unknown value, a malformed rule, a blank or non-string key, or a non-mapping `approvals.tools` **blocks** the call, so a policy you wrote is never silently skipped. A `config.yaml` that fails to parse keeps enforcing the last-known-good copy's rules; with no such copy, every tool call is blocked when the file might declare a `tools` key or cannot be read at all, while a broken file that never mentions `tools` (or `deny` / `ask`) leaves tools running as if no policy were set. The model sees only a generic "could not be evaluated" message; the specific problem is logged as a warning (`hermes logs`).
 - **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt names the rule that asked and shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
 - The decision is made by Hermes from your config, never by a model: the smart-approval reviewer is not consulted, and nothing the agent reads (a web page, an email) can change it.
 - Preview a rule set before you rely on it. `hermes approvals test --tool send_message --args '{"target": "discord:123"}'` prints the call as an approval prompt would show it (secrets redacted), the verdict, the rule that decided it and every rule that matched, without running, prompting or saving anything (exit 0 allow, 2 ask, 3 deny; `--json` for scripts).

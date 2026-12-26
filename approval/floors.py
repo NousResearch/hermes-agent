@@ -19,37 +19,40 @@ from approval.detection.ansi_c import expand_ansi_c_quotes
 from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.patterns import (
-    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants)
+    _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION,
+    _command_detection_variants)
 from hermes_cli.config_read_errors import FailedConfigRead
 
 logger = logging.getLogger("approval.gate")
 
 _POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
+_ASK_UNREADABLE_DESCRIPTION = "the approvals.ask rules in config.yaml could not be read (write them as a list)"
 
 
-def _match_user_deny_rule(command: str) -> str | None:
-    """Return the matching ``approvals.deny`` glob, or None. User-defined fnmatch
-    globs that block unconditionally — like the hardline floor, a match fires
-    BEFORE the yolo / mode=off bypass ("never let the agent run this, even under
-    yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
-    the dangerous-pattern detector uses so quoting tricks (``r\\m``,
-    ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
-    read block every command (:func:`approval.context._get_approval_config`)."""
+def _matching_user_rules(command: str, key: str, *, first: bool = False) -> list[str]:
+    """The ``approvals.<key>`` globs matching ``command`` (``first``: stop at one). Case-insensitive
+    fnmatch over the same normalized/deobfuscated variants the dangerous-pattern detector uses, so
+    quoting tricks (``r\\m``, ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
+    read match every command (:func:`approval.context._get_approval_config`)."""
+    unreadable = [_ASK_UNREADABLE_DESCRIPTION if key == "ask" else _POLICY_UNVERIFIED_DESCRIPTION]
     approvals = _ctx._get_approval_config()
     if isinstance(approvals, FailedConfigRead):
-        return _POLICY_UNVERIFIED_DESCRIPTION
+        return unreadable
     try:
-        deny_patterns = approvals.get("deny") or []
-    except Exception:
-        return _POLICY_UNVERIFIED_DESCRIPTION
-    globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]
+        patterns = approvals.get(key) or []
+        if isinstance(patterns, str):  # ``ask: ssh *`` is one rule, not one per character
+            patterns = [patterns]
+        globs = list(dict.fromkeys(p.strip() for p in patterns if isinstance(p, str) and p.strip()))
+    except (AttributeError, TypeError):  # ``approvals`` is not a mapping, or the value is ``true`` / a number
+        return unreadable
     if not globs:
-        return None
+        return []
     # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
     # equal budget) and the deny projections. Each gets its own budget: sharing one left the projections
     # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
+    matched: list[str] = []
     walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
              lambda: _deny_projection_variants(command, capped))
     try:
@@ -57,12 +60,47 @@ def _match_user_deny_rule(command: str) -> str | None:
             with _parser_budget.parser_budget(command):
                 for command_variant in walk():
                     candidate = command_variant.lower().strip()
-                    for pattern in globs:
-                        if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                            return pattern
+                    matched += [glob for glob in globs
+                                if glob not in matched and fnmatch.fnmatchcase(candidate, glob.lower())]
+                    if first and matched:
+                        return matched[:1]
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
-        return _PARSER_LIMIT_DESCRIPTION
-    return _PARSER_LIMIT_DESCRIPTION if capped else None
+        return [*matched, _PARSER_LIMIT_DESCRIPTION]
+    return [*matched, _PARSER_LIMIT_DESCRIPTION] if capped else matched
+
+
+def _match_user_deny_rule(command: str) -> str | None:
+    """``approvals.deny``: like the hardline floor, a match (or rules that could not be read) blocks
+    BEFORE the yolo / mode=off bypass ("never let the agent run this, even under yolo")."""
+    return next(iter(_matching_user_rules(command, "deny", first=True)), None)
+
+
+def _match_user_ask_rules(command: str) -> list[str]:
+    """Every matching ``approvals.ask`` glob (a saved answer covers one rule only): the tier between ``deny`` and the allowlist. A match does not block; it
+    forces the human prompt even under yolo / mode=off ("always show me this one"), and fails
+    closed where nobody can answer. Inspired by Claude Cowork, whose per-tool "Restrict to Ask"
+    policy keeps prompting inside "Skip all approvals" mode."""
+    return _matching_user_rules(command, "ask")
+
+
+def _ask_rule_finding(pattern: str) -> tuple[str, str]:
+    """``(pattern_key, description)`` the prompt asks under for an ``approvals.ask`` match. A command the
+    matcher could not read to the end is the scan-incomplete finding: asked once, never remembered."""
+    if pattern == _PARSER_LIMIT_DESCRIPTION:
+        return _SCAN_INCOMPLETE_DESCRIPTION, _SCAN_INCOMPLETE_DESCRIPTION
+    if pattern == _ASK_UNREADABLE_DESCRIPTION:
+        return f"ask_rule:{pattern}", pattern
+    return f"ask_rule:{pattern}", f"matches your approvals.ask rule '{pattern}'"
+
+
+def _user_ask_block_result(pattern: str) -> dict:
+    """Result for an ``approvals.ask`` match nobody can answer: the rule demands a human, so
+    ``cron_mode`` / ``single_query_mode: approve`` (which waive the heuristic prompt) cannot
+    stand in for one."""
+    key, description = _ask_rule_finding(pattern)
+    return {"approved": False, "user_ask": True, "pattern_key": key, "description": description, "message": (
+        f"BLOCKED: approval required ({description}; approvals.ask in config.yaml), which requires a human decision, and nobody can "
+        "answer in this context. Do NOT retry it another way; tell the user it needs their approval.")}
 
 
 def _user_deny_block_result(pattern: str) -> dict:

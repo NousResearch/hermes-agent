@@ -17,6 +17,29 @@ from tools.context import is_interrupted
 logger = logging.getLogger("approval.gate")
 
 
+def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
+                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
+                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
+                            effect: dict | None = None) -> dict:
+    """Build display fields from already-redacted command and description."""
+    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
+    # permanent or session scope.
+    data = {
+        "command": command, "pattern_key": pattern_key,
+        "pattern_keys": pattern_keys, "description": description,
+        "allow_permanent": allow_permanent,
+        "allow_session": not one_shot,
+        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
+    }
+    if runs_on:
+        data["runs_on"] = runs_on
+        if boundary:
+            data["boundary"] = boundary
+    if smart_denied:
+        data["smart_denied"] = True
+    return data
+
+
 def prompt_dangerous_approval(command: str, description: str, timeout_seconds: int | None = None,
                               allow_permanent: bool = True, approval_callback=None,
                               *, allow_session: bool = True, smart_denied: bool = False,

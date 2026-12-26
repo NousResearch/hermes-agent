@@ -48,12 +48,14 @@ from approval.detection.remote_vcs import detect_remote_writes
 from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
-    _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
+    _ask_rule_finding, _match_user_ask_rules, _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result,
+    _user_ask_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
 from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
-from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
+from approval.prompt import (
+    _gateway_command_prompt, _present_with_selected_transport, _transport_choice, prompt_dangerous_approval)
 from approval.smart import _smart_verdict
 
 logger = logging.getLogger(__name__)
@@ -1347,29 +1349,6 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
-def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
-                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None) -> dict:
-    """Build display fields from already-redacted command and description."""
-    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-    # permanent or session scope.
-    data = {
-        "command": command, "pattern_key": pattern_key,
-        "pattern_keys": pattern_keys, "description": description,
-        "allow_permanent": allow_permanent,
-        "allow_session": not one_shot,
-        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
-    }
-    if runs_on:
-        data["runs_on"] = runs_on
-        if boundary:
-            data["boundary"] = boundary
-    if smart_denied:
-        data["smart_denied"] = True
-    return data
-
-
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
@@ -1422,7 +1401,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # A job card (kind != command) asks whatever approvals.mode says, so no mode line fits it either.
     layer = (None if kind != "command" else "smart_denied" if smart_denied else "one_run" if one_shot
              else "smart_escalated" if smart
-             else None if approval_context._get_approval_mode() == "smart" else "manual")
+             else "manual" if approval_context._get_approval_mode() == "manual" else None)
     why_text = prompt_reason(layer, pending=description, **(why() if why else {})) if layer else None
 
     def deny(template: str, outcome: str, **fmt) -> dict:
@@ -1829,26 +1808,44 @@ def check_all_command_guards(command: str, env_type: str,
 
 def _command_guards(command: str, env_type: str, approval_callback, has_host_access: bool, *,
                     use_prepared: bool) -> dict:
-    if (floor := _floor_verdict(command, env_type, has_host_access)) is not None:
+    floor = _floor_verdict(command, env_type, has_host_access)
+    if floor is not None and not floor["approved"]:
+        return floor
+    # ``approvals.ask`` sits between deny and the bypasses: like deny it states what the agent may DO (so an
+    # isolated container does not waive it), unlike deny a match prompts. Yolo, mode=off, the permanent
+    # allowlist, unattended approve-modes and the guardian LLM never answer for the human it was written to reach.
+    ask_rules = _match_user_ask_rules(command)
+    if floor is not None and not ask_rules:
         return floor
 
     if use_prepared:
         # health: allow PLC0415 -- moved as-is from check_all_command_guards; the batch module reaches back into approval.gate
         from agent.terminal_approval_batch import consume_prepared_guard
         prepared = consume_prepared_guard(command, env_type, has_host_access)
-        if prepared is not None:
+        # A guardian verdict prepared before the rule was saved is not the human the rule asks for.
+        if prepared is not None and not (ask_rules and prepared.get("smart_approved")):
             return prepared
 
     approval_mode = approval_context._get_approval_mode()
     # A command the hardline scan could not finish is human-only: no bypass, allowlist glob,
     # unattended approve-mode or guardian LLM approves it (see _human_decision).
-    unread = hardline_scan_incomplete(command)
+    unread = floor is None and hardline_scan_incomplete(command)
+    # Where another setting already waives the heuristic prompt, an ask rule adds only its own question.
+    waived = floor is not None
     if _bypass_honoured(approval_mode):
-        return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
+        if unread or not ask_rules:
+            return _scan_incomplete_block(_NO_REVIEWER_BYPASS) if unread else _approved()
+        waived = True
     if not unread and _command_matches_permanent_allowlist(command):
-        return _allowlisted(command)
+        if not ask_rules:
+            return _allowlisted(command)
+        waived = True
 
     approval_callback, is_cli, is_gateway, is_ask = _presence(approval_callback)
+    # An automated answerer (``delegation.subagent_auto_approve``'s callback) is no human either.
+    if ask_rules and (getattr(approval_callback, "_is_auto_approve", False) or not (is_cli or is_gateway or is_ask)):
+        logger.warning("User ask rule %r requires a human; none present, BLOCKED: %s", ask_rules[0], command[:200])
+        return _user_ask_block_result(ask_rules[0])
     # Outside CLI/gateway/ask flows we never block on approvals: each
     # unattended context applies its configured deny/approve mode, else allow.
     if not is_cli and not is_gateway and not is_ask:
@@ -1861,7 +1858,10 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         return _approved()
 
     session_key = get_current_session_key()
-    findings = _command_findings(command)
+    findings = [] if waived else _command_findings(command)
+    if ask_rules:
+        asked = [_ask_rule_finding(rule) for rule in ask_rules]
+        findings = asked + [finding for finding in findings if finding not in asked]
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
     if pending is None:
@@ -1880,7 +1880,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # Key on the finding too (as _approval_scope does), so a detection-budget trip on a command the
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+        smart=approval_mode == "smart" and not ask_rules and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

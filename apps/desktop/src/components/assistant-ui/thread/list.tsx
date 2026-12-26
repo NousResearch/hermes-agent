@@ -26,6 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
+import { isWebKitEngine } from '@/lib/platform'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -456,12 +457,16 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
+//
+// WebKit never skips: a remembered height goes stale once late content settles
+// or the width changes, and only Chromium moves scrollTop to make up for the
+// difference. In Safari a small scroll up threw the reader hundreds of pixels.
 const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
   return (
     <div
       className={cn(
         'flex min-w-0 flex-col gap-(--conversation-turn-gap) pb-(--conversation-turn-gap) [contain-intrinsic-size:auto_37.5rem]',
-        virtualized && '[content-visibility:auto]'
+        virtualized && !isWebKitEngine() && '[content-visibility:auto]'
       )}
       data-slot="aui_message-group"
     >

@@ -278,6 +278,14 @@ def _make_slack_client(pages):
     return client
 
 
+class SlackRefusal(Exception):
+    """``SlackApiError`` shape: the error code lives on ``.response``."""
+
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"ok": False, "error": code}
+
+
 class TestBuildSlack:
     """_build_slack actually calls users.conversations on each workspace client."""
 
@@ -314,6 +322,35 @@ class TestBuildSlack:
         assert types["C0B0QV5434G"] == "channel"
         assert types["G123ABCDEF"] == "private"
         client.users_conversations.assert_awaited_once()
+
+    def test_group_dms_are_listed_and_a_missing_scope_keeps_the_channels(self, tmp_path):
+        """Slack refuses the whole call when the app lacks ``mpim:read``; the channels must survive."""
+        rows = {"public_channel": {"id": "C1", "name": "eng"},
+                "mpim": {"id": "G1", "name": "mpdm-ann--bo--hermes-1", "is_mpim": True, "is_private": True}}
+
+        def listed(scopes):
+            async def users_conversations(*, types, **_kwargs):
+                asked = types.split(",")
+                if "mpim" in asked and "mpim:read" not in scopes:
+                    raise SlackRefusal("missing_scope")
+                return {"ok": True, "channels": [rows[kind] for kind in asked if kind in rows]}
+            client = SimpleNamespace(users_conversations=users_conversations)
+            with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+                entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+            return {(entry["id"], entry["type"]) for entry in entries}
+
+        assert listed({"mpim:read"}) == {("C1", "channel"), ("G1", "dm")}
+        assert listed(set()) == {("C1", "channel")}
+
+    def test_a_group_dm_session_keeps_its_row_and_comes_before_new_ones(self, tmp_path, monkeypatch):
+        """Saved ``name (group)`` targets keep resolving once Slack lists the same conversation."""
+        rows = [{"id": "G1", "name": "crew", "is_mpim": True}, {"id": "G2", "name": "crew", "is_mpim": True}]
+        client = _make_slack_client([{"ok": True, "channels": rows, "response_metadata": {}}])
+        monkeypatch.setattr("gateway.channel_directory._build_from_sessions",
+                            lambda platform: [{"id": "G1", "name": "crew", "type": "group"}])
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+        assert [(entry["id"], entry["type"]) for entry in entries] == [("G1", "group"), ("G2", "dm")]
 
     def test_paginates_via_response_metadata_cursor(self, tmp_path):
         client = _make_slack_client([

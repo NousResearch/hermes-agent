@@ -193,6 +193,59 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
   });
 });
 
+describe("SessionsPage lists internal runs (#172287)", () => {
+  const sessionRow = (id: string, source: string, title: string) => ({
+    id, profile: "", source, model: null, title, started_at: 1, ended_at: null,
+    last_active: 1, is_active: false, message_count: 2, tool_call_count: 0,
+    input_tokens: 1, output_tokens: 1, preview: "ran",
+  });
+
+  it("asks /api/sessions for internal runs in the mixed-source Automation view", async () => {
+    // Every source is counted, so the Automation tab filters by complement
+    // (exclude_sources=cli,telegram) — the query that inherits the server-side
+    // hiding of one-shot, kanban and tool runs unless include_internal=1 rides along.
+    apiMocks.getSessionStats.mockResolvedValue({
+      by_source: { cli: 1, telegram: 1, cron: 1, tool: 1, oneshot: 1, kanban: 1 },
+    });
+    await renderSessionsPage([
+      sessionRow("sid-chat", "cli", "Chat turn"),
+      sessionRow("sid-dm", "telegram", "Telegram chat"),
+      sessionRow("sid-cron", "cron", "Cron run"),
+      sessionRow("sid-tool", "tool", "Tool run"),
+      sessionRow("sid-oneshot", "oneshot", "One-shot run"),
+      sessionRow("sid-kanban", "kanban", "Kanban run"),
+    ]);
+
+    type Call = [number, number, { includeInternal?: boolean; excludeSources?: string[] } | undefined];
+    const calls = () => apiMocks.getSessions.mock.calls as Call[];
+    expect(calls().length).toBeGreaterThan(0);
+    for (const call of calls()) expect(call[2]?.includeInternal).toBe(true);
+    // The default Chats tab excludes automation sources, kanban runs included.
+    expect(calls()[0][2]?.excludeSources).toEqual(expect.arrayContaining(["kanban", "oneshot", "cron"]));
+    expect(calls()[0][2]?.excludeSources).not.toContain("cli");
+
+    const automationTab = Array.from(document.querySelectorAll('[role="radio"]')).find(
+      (el) => el.textContent?.trim() === "Automation",
+    );
+    if (!automationTab) throw new Error("Automation tab not rendered");
+    await act(async () => click(automationTab));
+    await waitFor(() =>
+      calls().some(
+        (call) => [...(call[2]?.excludeSources ?? [])].sort().join(",") === "cli,telegram",
+      ),
+    );
+
+    const automationCall = calls().find(
+      (call) => [...(call[2]?.excludeSources ?? [])].sort().join(",") === "cli,telegram",
+    );
+    expect(automationCall?.[2]?.includeInternal).toBe(true);
+    for (const call of calls()) expect(call[2]?.includeInternal).toBe(true);
+    for (const title of ["Cron run", "Tool run", "One-shot run", "Kanban run"]) {
+      expect(document.body.textContent).toContain(title);
+    }
+  });
+});
+
 describe("structured reasoning rendering (#59957)", () => {
   const reasoningSession = () => {
     apiMocks.getSessionMessages.mockResolvedValue({

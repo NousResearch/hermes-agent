@@ -255,3 +255,20 @@ def test_hosted_engine_is_withheld_but_not_reported_as_a_suppressed_authority(tm
     assert _proactive_tool_result_prune(agent, _hosted(overriding, tmp_path), messages, 400_000) is messages
     assert getattr(agent, "_checkpoint_gate_suppression_count", 0) == 0
     assert overriding.calls == 0
+
+
+def test_hosted_context_engine_adopts_provider_limit(tmp_path):
+    from agent.turn_overflow import _adopt_provider_context_limit
+
+    engine_type = _engine_stub()
+    engine = _hosted(engine_type(), tmp_path)
+    engine.update_model(model="fixture", context_length=200_000)
+    agent = SimpleNamespace(context_compressor=engine, model="fixture", provider="test",
+                            api_mode="chat", base_url="https://example.invalid", log_prefix="",
+                            _buffer_vprint=lambda *args: None)
+    state = SimpleNamespace(agent=agent, approx_tokens=180_000)
+    assert _adopt_provider_context_limit(state, "maximum context length is 96000 tokens", 200_000) == 96_000
+    assert engine.context_length == 96_000
+    assert engine.compaction_session.last_prompt_tokens == 180_000
+    engine.reset_compaction_session()
+    assert engine.compaction_session.last_prompt_tokens == 0

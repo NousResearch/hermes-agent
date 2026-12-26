@@ -1,0 +1,21 @@
+name: advanced-drive
+title: Drive by catduckgnaf
+repo: "https://github.com/catduckgnaf/hermes-drive-pane"
+sha: "6c03cbbf4a74c18d515e788c07de0a248a2c270a"
+description: "Advanced plugins by catduckgnaf. Your drives as their own page in Hermes Desktop: a Google Drive mirror, a NAS share, an Obsidian vault, any folder on the gateway host, and the active profile's Hermes config files. Pick drives from the list on the left and browse them side by side. Previews PDF, Word, Excel, text and Markdown (vault drives render wikilinks and backlinks). Word previews never render HTML embedded in the file; web and email links open through Hermes when you click, bookmarks scroll inside the preview, and every other link does nothing. Read-only by default; a drive set to mode write gets new file and folder, rename, move, copy, upload, delete to a per-drive trash with restore, and in-place text editing with conflict checks. The Hermes config drive masks secrets and validates YAML and JSON before saving. No tools, no hooks. Needs Hermes and Hermes Desktop 1.0. Disclosure: no network calls, telemetry, model calls, hooks, commands or background work, and no credentials needed or stored. The backend runs inside Hermes' authenticated dashboard mount and reads only inside the drives you configure: folder listings, a file when you open it, and a vault drive's notes and embedded images; .. is refused and symlinks are resolved and checked against the drive. A files or vault drive that is or contains the Hermes home, or any profile's home, is refused for every listing, read and write, since it would show .env and auth.json; a folder inside it still works (the check lists the profiles folder to find those homes). It writes only on drives set to mode write and only when you act; deleted items wait in that drive's .advanced-drive-trash folder (trash_days, default 30) before they are removed for good. The optional Hermes config drive (type hermes-config) opens the active profile's own YAML and JSON config files, never .env, auth.json or credential files (including webhook_subscriptions.json, honcho.json, mem0.json, teams_pipeline_store.json, gateway-connections.json and copies of them), masks values under secret-looking keys, and edits a file in place only when that drive is set to mode write, after a diff and a parse check. With shared_settings on (off by default) it also reads this plugin's entry in the root home's config.yaml. A vault drive without a path reads WIKI_PATH through get_secret. The Desktop page bundles pdf.js, docx-preview and xlsx (SheetJS 0.20.3), loads nothing from a CDN, talks only to its own backend, and opens or reveals local paths, copies to the clipboard or inserts a path in chat only when you click."
+maintainer: catduckgnaf
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/catduckgnaf/hermes-drive-pane#readme
+version: "0.2.4"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-drive-pane/6c03cbbf4a74c18d515e788c07de0a248a2c270a/assets/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/catduckgnaf/hermes-drive-pane/6c03cbbf4a74c18d515e788c07de0a248a2c270a/assets/screenshot.png
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

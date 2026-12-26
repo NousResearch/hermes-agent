@@ -801,8 +801,12 @@ Scope and safety:
 - The allowlist is **users only**. There is deliberately no app-ID variant: a
   modern bot token (`xoxb-`) posts with the same `user` + `app_id` shape, so
   trusting an app would also admit its own bot posts and defeat the loop guard.
-- Events carrying `bot_id` or `subtype: bot_message`, or no `user` at all, are
-  always treated as bot posts regardless of the allowlist.
+- Events with `subtype: bot_message`, a `user_profile` marked `is_bot`, or no
+  `user` at all are always treated as bot posts regardless of the allowlist.
+- A listed user's post still counts as human when Slack also stamps it with the
+  app's `bot_id` / `bot_profile` (user-token posts from an app that has a bot
+  user). The app's own bot posts carry the bot's user ID, never a listed one, and
+  the gateway's own bot user IDs are never treated as human even if listed.
 - The rest of the pipeline is unchanged: mention gating, `allowed_channels`,
   and `SLACK_ALLOWED_USERS` still apply to the (now human) sender.
 

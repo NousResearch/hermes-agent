@@ -1,7 +1,7 @@
 name: my-github
 repo: https://github.com/tomekdot/hermes-my-github-plugin
 sha: 88520ce0f69755c28a32f3f83a87f07412aea74f
-description: 'Desktop and dashboard plugin: statusbar chip, palette command, and dashboard tab listing your GitHub repos (public + private) via the gh CLI.'
+description: 'Desktop and dashboard plugin: statusbar chip, palette command, and dashboard tab listing your GitHub repos (public + private) via the gh CLI. Disclosure — local-only plugin: it runs the authenticated gh CLI with your existing credentials on your machine and reads repository metadata from the GitHub API, sending nothing to any third party.'
 maintainer: tomekdot
 tier: community
 category: desktop

@@ -95,6 +95,21 @@ def learned_window(agent: Any, window: tuple[float, float], marked: bool
     return (deadline - (tier_s - life), life), rule
 
 
+def _route_declares_no_prompt_caching(agent: Any) -> bool:
+    """True when the agent's custom/configured route declares ``prompt_caching: false`` for its model.
+
+    That capability already gates cache markers; honour it for keep-alives too, so a Chat Completions
+    route (e.g. a local llama-server with an idle-unload timer) is not pinged awake every few minutes."""
+    try:
+        from hermes_cli.config import get_custom_provider_model_capability
+        return get_custom_provider_model_capability(
+            model=getattr(agent, "model", "") or "", base_url=getattr(agent, "base_url", "") or "",
+            capability="prompt_caching", custom_providers=getattr(agent, "_custom_providers", None),
+        ) is False
+    except Exception:  # health: allow BLE001 -- a config read failure must never break a turn
+        return False
+
+
 @dataclass
 class _Run:
     api_kwargs: dict[str, Any]
@@ -370,6 +385,8 @@ class PromptCacheWarmer:
         if getattr(agent, "_cache_disabled", False) or (
                 api_mode == "anthropic_messages" and not getattr(agent, "_use_prompt_caching", False)):
             return "prompt caching disabled"
+        if _route_declares_no_prompt_caching(agent):
+            return "prompt caching disabled for this model"
         if "_moa_prepared_request" in api_kwargs or getattr(agent, "provider", "") == "moa":
             return "MoA requests are not replayable"
         if getattr(agent, "_interrupt_requested", False):

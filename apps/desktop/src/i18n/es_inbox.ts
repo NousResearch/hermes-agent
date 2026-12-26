@@ -15,5 +15,19 @@ export const esInbox: InboxCopy = {
   refreshing: 'Actualizando…',
   markReadFailed: 'No se pudo marcar el resultado como leído',
   newResultsTitle: (count: number) => `${count} resultados nuevos de tareas programadas`,
-  newResultsBody: 'Abre la bandeja de entrada para leerlos.'
+  newResultsBody: 'Abre la bandeja de entrada para leerlos.',
+  sidebarLayout: 'Diseño con barra lateral',
+  results: 'Resultados de la bandeja',
+  selectPrompt: 'Selecciona un resultado para leerlo.',
+  openChat: 'Abrir chat',
+  viewRun: 'Ver ejecución',
+  runningNote: 'Aún en ejecución. Puedes verla y responder cuando termine.',
+  searchResults: 'Buscar resultados',
+  searchPlaceholder: 'Buscar resultados',
+  unreadOnly: 'Solo no leídos',
+  noMatches: 'Ningún resultado coincide con tu búsqueda.',
+  clearSearch: 'Borrar búsqueda',
+  noUnread: 'No hay resultados sin leer.',
+  backToChats: 'Volver a los chats',
+  openTable: 'Abrir la tabla de la bandeja de entrada'
 }

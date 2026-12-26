@@ -14,5 +14,19 @@ export const zhInbox: InboxCopy = {
   refreshing: '正在刷新…',
   markReadFailed: '无法将结果标记为已读',
   newResultsTitle: (count: number) => `${count} 条新的定时任务结果`,
-  newResultsBody: '打开收件箱查看。'
+  newResultsBody: '打开收件箱查看。',
+  sidebarLayout: '侧边栏布局',
+  results: '收件箱结果',
+  selectPrompt: '选择一个结果以阅读。',
+  openChat: '打开聊天',
+  viewRun: '查看运行',
+  runningNote: '仍在运行。你可以查看，完成后即可回复。',
+  searchResults: '搜索结果',
+  searchPlaceholder: '搜索结果',
+  unreadOnly: '仅未读',
+  noMatches: '没有与搜索匹配的结果。',
+  clearSearch: '清除搜索',
+  noUnread: '没有未读结果。',
+  backToChats: '返回聊天',
+  openTable: '打开收件箱表格'
 }

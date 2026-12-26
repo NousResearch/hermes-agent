@@ -14,5 +14,19 @@ export const zhHantInbox: InboxCopy = {
   refreshing: '正在重新整理…',
   markReadFailed: '無法將結果標記為已讀',
   newResultsTitle: (count: number) => `${count} 則新的排程工作結果`,
-  newResultsBody: '開啟收件匣查看。'
+  newResultsBody: '開啟收件匣查看。',
+  sidebarLayout: '側邊欄版面',
+  results: '收件匣結果',
+  selectPrompt: '選取一個結果以閱讀。',
+  openChat: '開啟聊天',
+  viewRun: '檢視執行',
+  runningNote: '仍在執行。你可以查看，完成後即可回覆。',
+  searchResults: '搜尋結果',
+  searchPlaceholder: '搜尋結果',
+  unreadOnly: '僅未讀',
+  noMatches: '沒有符合搜尋的結果。',
+  clearSearch: '清除搜尋',
+  noUnread: '沒有未讀結果。',
+  backToChats: '返回聊天',
+  openTable: '開啟收件匣表格'
 }

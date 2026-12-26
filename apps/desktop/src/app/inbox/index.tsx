@@ -14,59 +14,22 @@ import { ErrorState } from '@/components/ui/error-state'
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { MINUTE, relativeTime } from '@/lib/time'
+import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import {
-  $inboxItems,
-  $inboxLoaded,
-  $inboxLoadError,
-  type InboxItem,
-  markInboxItemRead,
-  refreshInbox
-} from '@/store/inbox'
-import { notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
-import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { $inboxItems, $inboxLoaded, $inboxLoadError, refreshInbox } from '@/store/inbox'
+import { $selectedStoredSessionId } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
-import type { SessionInfo } from '@/types/hermes'
 
-import { openCronRun } from '../cron/open-cron-run'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
-import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
 import { PageHeader } from '../redesign/page-header'
-import { CRON_ROUTE } from '../routes'
+import { CRON_ROUTE, NEW_CHAT_ROUTE, sessionRoute } from '../routes'
 
-type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
+import { useMinuteClock, useOpenInboxItem } from './inbox-actions'
+import { $inboxLayout, openInboxSidebar, setInboxLayout } from './inbox-layout'
+import { InboxSidebar } from './inbox-sidebar'
 
 type InboxViewProps = React.ComponentProps<'section'>
-
-/** The SessionInfo-shaped row `openCronRun` judges. A finished item is closed
- *  (writable: the first reply continues it). A running item is open and NOT
- *  scheduler-owned, which `isResumableCronRun` reads as view-only: the server
- *  converts only a finished item, so a live composer would just fail on send. */
-export function inboxRun(item: InboxItem, profile: string): InboxRun {
-  return {
-    ended_at: item.running ? null : item.delivered_at,
-    id: item.session_id,
-    last_active: item.delivered_at,
-    profile,
-    scheduler_owned: false,
-    source: 'cron'
-  }
-}
-
-function useMinuteClock(): number {
-  const [now, setNow] = useState(() => Date.now())
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), MINUTE)
-
-    return () => window.clearInterval(id)
-  }, [])
-
-  return now
-}
 
 export function InboxView(props: InboxViewProps) {
   const { locale, t } = useI18n()
@@ -75,8 +38,9 @@ export function InboxView(props: InboxViewProps) {
   const items = useStore($inboxItems)
   const loaded = useStore($inboxLoaded)
   const loadError = useStore($inboxLoadError)
-  const profile = useStore($activeGatewayProfile)
   const now = useMinuteClock()
+  const layout = useStore($inboxLayout)
+  const sidebar = layout === 'sidebar'
   const [refreshing, setRefreshing] = useState(false)
 
   const refresh = async () => {
@@ -95,21 +59,22 @@ export function InboxView(props: InboxViewProps) {
     void refreshInbox()
   }, [])
 
-  // The sidebar's door for an untagged (active-profile) row: an explicit
-  // resume, then focus it wherever it already is or load it into main.
-  const open = (item: InboxItem) => {
-    openCronRun(inboxRun(item, profile), id => {
-      forgetSessionOwnerHintsForSession(id)
-      requestSessionResume(id)
-      openSession(id, navigate)
-    })
+  const open = useOpenInboxItem()
+  const portal = usePortalShell()
+  const selectedSessionId = useStore($selectedStoredSessionId)
+  // Portal shows the sidebar layout in the real chat sidebar, beside the chat stage: turning it on
+  // leaves this page for the chat it came from (or a new one), and the page itself stays a table.
+  const inPageSidebar = sidebar && !portal
 
-    if (item.unread) {
-      markInboxItemRead(item.session_id).catch(error => notifyError(error, copy.markReadFailed))
+  const toggleLayout = () => {
+    setInboxLayout(sidebar ? 'table' : 'sidebar')
+
+    if (portal && !sidebar) {
+      const chatRoute = selectedSessionId ? sessionRoute(selectedSessionId) : NEW_CHAT_ROUTE
+      openInboxSidebar(chatRoute)
+      void navigate(chatRoute)
     }
   }
-
-  const portal = usePortalShell()
 
   const refreshControl = (
     <Tip label={refreshing ? copy.refreshing : copy.refresh}>
@@ -124,6 +89,28 @@ export function InboxView(props: InboxViewProps) {
         {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
       </Button>
     </Tip>
+  )
+
+  const layoutControl = (
+    <Tip label={copy.sidebarLayout}>
+      <Button
+        aria-label={copy.sidebarLayout}
+        aria-pressed={sidebar}
+        className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground aria-pressed:text-foreground"
+        onClick={toggleLayout}
+        size="icon-titlebar"
+        variant="ghost"
+      >
+        <TitlebarIcon name={sidebar ? 'list-flat' : 'layout-sidebar-left'} />
+      </Button>
+    </Tip>
+  )
+
+  const headerActions = (
+    <>
+      {layoutControl}
+      {refreshControl}
+    </>
   )
 
   const body =
@@ -150,6 +137,8 @@ export function InboxView(props: InboxViewProps) {
           title={copy.emptyTitle}
         />
       </div>
+    ) : inPageSidebar ? (
+      <InboxSidebar items={items} now={now} onOpen={open} />
     ) : (
       <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
         <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
@@ -204,7 +193,7 @@ export function InboxView(props: InboxViewProps) {
       <section {...props} aria-label={copy.title} className={cn('inbox-page', props.className)} data-page-surface="">
         <div className="inbox-stage page-stage">
           <PageHeader
-            actions={refreshControl}
+            actions={headerActions}
             description={items.length === 0 ? undefined : copy.emptyDesc}
             title={copy.title}
           />
@@ -218,7 +207,7 @@ export function InboxView(props: InboxViewProps) {
     <PageSearchShell
       {...props}
       searchHidden={items.length === 0}
-      searchTrailingAction={refreshControl}
+      searchTrailingAction={headerActions}
       tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
     >
       {body}

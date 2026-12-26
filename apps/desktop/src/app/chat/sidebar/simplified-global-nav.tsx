@@ -52,6 +52,7 @@ import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
+import { $inboxLayout, $inboxSidebarShown, leaveInboxSidebar, openInboxSidebar } from '../../inbox/inbox-layout'
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
 import { preloadRailPage } from '../../page-views'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -509,7 +510,9 @@ function useGlobalNavResize() {
       }
 
       if (
-        document.querySelector('[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]') !== null
+        document.querySelector(
+          '[role="menu"], [role="dialog"], [role="alertdialog"], [role="listbox"], [aria-modal="true"]'
+        ) !== null
       ) {
         return
       }
@@ -823,13 +826,19 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       : appViewForPath(pathname)
   // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
   // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
-  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
+  const chatView = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
+  // The Inbox sidebar layout lives on the chat route, in the chat sidebar: there the rail's open
+  // destination is the Inbox, not Chats.
+  const inboxSidebarShown = useStore($inboxSidebarShown)
+  const inboxLayout = useStore($inboxLayout)
+  const view = chatView === 'chat' && inboxSidebarShown ? 'inbox' : chatView
+  const chatRoute = sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE
   const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
   const inboxUnreadCount = useStore($inboxUnreadCount)
   const routinesAlert = useRoutinesAlert()
-  useIaNavigationMetrics(view)
+  useIaNavigationMetrics(chatView)
   // (the session list, the profile switcher), so a nav preference never moves or hides them, just as
   // Settings stays at the foot. The rest are classic's nav rows by the same ids, and plugin pages.
   const anchored = [
@@ -838,7 +847,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       label: t.simplifiedAgents.chats,
       icon: 'comment-discussion',
       area: 'chat',
-      route: sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE,
+      route: chatRoute,
       active: view === 'chat',
       metric: 'ia.rail.chat',
       spot: undefined
@@ -963,7 +972,23 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       label={item.label}
       metric={item.metric}
       onNavigate={() => {
+        // Chats leaves the Inbox sidebar layout (Back to chats) but keeps it the preferred layout.
+        if (item.area === 'chat') {
+          leaveInboxSidebar()
+        }
+
         RAIL_LANDINGS[item.area]?.()
+
+        // With the sidebar layout preferred, the Inbox opens in the chat sidebar beside the chat,
+        // bringing that sidebar back (unlike other arrivals) even when the Inbox is already open.
+        // Off that chat, a narrow sheet waits for the navigation to land on it.
+        if (item.area === 'inbox' && inboxLayout === 'sidebar') {
+          openInboxSidebar(`${pathname}${search}` === chatRoute ? undefined : chatRoute)
+          onNavigate({ ...item, route: chatRoute })
+
+          return
+        }
+
         onNavigate(item)
       }}
       panel={panelFor(item.area, item.active)}
@@ -1007,10 +1032,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
         </Tip>
       </div>
       <div
-        className={cn(
-          'portal-rail-group',
-          pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto'
-        )}
+        className={cn('portal-rail-group', pluginItems.length > 0 ? 'shrink-0' : 'min-h-0 flex-1 overflow-y-auto')}
         data-slot="rail-core"
       >
         {primaryItems.map(renderRailItem)}
@@ -1043,7 +1065,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           aria-orientation="vertical"
           aria-valuemax={GLOBAL_NAV_MAX_WIDTH}
           aria-valuemin={GLOBAL_NAV_COLLAPSED_WIDTH}
-          aria-valuenow={Math.min(GLOBAL_NAV_MAX_WIDTH, Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, Math.round(effectiveWidth)))}
+          aria-valuenow={Math.min(
+            GLOBAL_NAV_MAX_WIDTH,
+            Math.max(GLOBAL_NAV_COLLAPSED_WIDTH, Math.round(effectiveWidth))
+          )}
           aria-valuetext={ariaValueText}
           className="portal-nav-resize-handle"
           data-slot="global-nav-resize-handle"

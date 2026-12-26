@@ -1,9 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { MemoryRouter, useNavigate } from 'react-router'
+import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
+import {
+  $inboxLayout,
+  $inboxSidebarShown,
+  _resetInboxLayoutForTests,
+  openInboxSidebar,
+  setInboxLayout
+} from '@/app/inbox/inbox-layout'
+import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -20,7 +28,7 @@ import {
   setGlobalNavWidth
 } from '@/store/global-nav'
 import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
-import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
+import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, setSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import {
   $updateApply,
@@ -50,11 +58,42 @@ afterEach(() => {
   $cronJobs.set([])
   $inboxAvailable.set(false)
   $inboxUnreadCount.set(0)
+  _resetInboxLayoutForTests()
   selectRoutine(null)
   $updateStatus.set(null)
   resetUpdateApplyState()
   $updateOverlayOpen.set(false)
+  unstubViewport()
 })
+
+let unstubViewport = () => {}
+
+/** A wide or narrow window: the media queries and width class agree, and the chat sidebar's narrow
+ *  sheet reveals are recorded (no pane tree is mounted to open it). */
+function stubViewport(narrow: boolean): unknown[] {
+  const reveals: unknown[] = []
+  const record = (event: Event) => reveals.push((event as CustomEvent).detail)
+
+  $widthClass.set(narrow ? 'medium' : 'wide')
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    addEventListener: () => {},
+    addListener: () => {},
+    matches: narrow && query.includes('max-width'),
+    media: query,
+    removeEventListener: () => {},
+    removeListener: () => {}
+  }))
+  window.addEventListener(PANE_TOGGLE_REVEAL_EVENT, record)
+  unstubViewport = () => {
+    window.removeEventListener(PANE_TOGGLE_REVEAL_EVENT, record)
+    vi.unstubAllGlobals()
+    $widthClass.set('wide')
+    setSidebarOpen(true)
+    unstubViewport = () => {}
+  }
+
+  return reveals
+}
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
 function PanelPage() {
@@ -100,6 +139,7 @@ it('lands Routines on its list, even when a routine is open on Routines already'
 })
 
 it('opens the available Inbox and reflects its unread count', () => {
+  setInboxLayout('table')
   const navigate = mount('/inbox')
   const inbox = { name: en.sidebar.nav.inbox }
   expect(screen.queryByRole('button', inbox)).toBeNull()
@@ -119,6 +159,151 @@ it('opens the available Inbox and reflects its unread count', () => {
   expect(row.hasAttribute('aria-description')).toBe(false)
   act(() => $inboxAvailable.set(false))
   expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+describe('the Inbox sidebar layout in the chat sidebar', () => {
+  function mountRouted(route: string) {
+    function Routed() {
+      const go = useNavigate()
+
+      return <SimplifiedGlobalNav onNavigate={item => item.route && go(item.route)} />
+    }
+
+    function Where() {
+      return <output aria-label="path">{useLocation().pathname}</output>
+    }
+
+    render(
+      <MemoryRouter initialEntries={[route]}>
+        <RootTooltipProvider>
+          <Routed />
+          <Where />
+        </RootTooltipProvider>
+      </MemoryRouter>
+    )
+  }
+
+  const path = () => screen.getByLabelText('path').textContent
+
+  it('starts on Chats with the sidebar layout preferred, and Inbox shows that layout beside the chat', () => {
+    $inboxAvailable.set(true)
+    setInboxLayout('sidebar')
+    $selectedStoredSessionId.set('chat-1')
+    mountRouted(sessionRoute('chat-1'))
+    const inbox = screen.getByRole('button', { name: en.sidebar.nav.inbox })
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect(inbox.hasAttribute('aria-current')).toBe(false)
+    expect($inboxSidebarShown.get()).toBe(false)
+
+    fireEvent.click(inbox)
+
+    expect(path()).toBe(sessionRoute('chat-1'))
+    expect($inboxSidebarShown.get()).toBe(true)
+    expect(inbox.getAttribute('aria-current')).toBe('page')
+    expect(chats.hasAttribute('aria-current')).toBe(false)
+  })
+
+  it.each([
+    ['beside a new chat', '/'],
+    ['while viewing a result', sessionRoute('result-1')]
+  ])('keeps Inbox the open destination %s, and Chats once it is left', (_case, route) => {
+    $inboxAvailable.set(true)
+    setInboxLayout('sidebar')
+    openInboxSidebar()
+    mountRouted(route)
+    const inbox = screen.getByRole('button', { name: en.sidebar.nav.inbox })
+    const chats = screen.getByRole('button', { name: 'Chats' })
+
+    expect(inbox.getAttribute('aria-current')).toBe('page')
+    expect(chats.hasAttribute('aria-current')).toBe(false)
+
+    act(() => setInboxLayout('table'))
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect(inbox.hasAttribute('aria-current')).toBe(false)
+  })
+
+  it('returns to the chat list from Chats keeping the preferred layout, which the Inbox reopens in', () => {
+    $inboxAvailable.set(true)
+    setInboxLayout('sidebar')
+    openInboxSidebar()
+    $selectedStoredSessionId.set('result-1')
+    mountRouted(sessionRoute('result-1'))
+    const chats = screen.getByRole('button', { name: 'Chats' })
+    const inbox = screen.getByRole('button', { name: en.sidebar.nav.inbox })
+
+    fireEvent.click(chats)
+
+    expect($inboxLayout.get()).toBe('sidebar')
+    expect($inboxSidebarShown.get()).toBe(false)
+    expect(chats.getAttribute('aria-current')).toBe('page')
+    expect(inbox.hasAttribute('aria-current')).toBe(false)
+
+    fireEvent.click(inbox)
+
+    expect(path()).toBe(sessionRoute('result-1'))
+    expect(inbox.getAttribute('aria-current')).toBe('page')
+  })
+
+  // The results live in the chat sidebar, so the Inbox brings back a folded dock or a closed sheet.
+  it.each([
+    ['folded dock on a wide window', false],
+    ['closed sessions sheet on a narrow window', true]
+  ])('shows the results from a %s, and again when Inbox is picked while open', (_case, narrow) => {
+    const reveals = stubViewport(narrow)
+    $inboxAvailable.set(true)
+    $selectedStoredSessionId.set('chat-1')
+    mountRouted(sessionRoute('chat-1'))
+    const inbox = screen.getByRole('button', { name: en.sidebar.nav.inbox })
+
+    for (const pick of ['from Chats', 'already open']) {
+      act(() => setSidebarOpen(false))
+      reveals.length = 0
+      fireEvent.click(inbox)
+
+      expect(inbox.getAttribute('aria-current'), pick).toBe('page')
+      expect($inboxSidebarShown.get(), pick).toBe(true)
+      expect(narrow ? reveals : $sidebarOpen.get(), pick).toEqual(
+        narrow ? expect.arrayContaining([{ id: CHAT_SIDEBAR_PANE_ID, mode: 'open' }]) : true
+      )
+    }
+  })
+
+  it('opens the Inbox table page when the table is the saved layout', () => {
+    $inboxAvailable.set(true)
+    setInboxLayout('table')
+    mountRouted('/')
+
+    fireEvent.click(screen.getByRole('button', { name: en.sidebar.nav.inbox }))
+
+    expect(path()).toBe('/inbox')
+    expect($inboxSidebarShown.get()).toBe(false)
+  })
+
+  it('prefers the sidebar layout when none is stored, and keeps an explicit table across launches', async () => {
+    localStorage.clear()
+    vi.resetModules()
+    const firstLaunch = await import('@/app/inbox/inbox-layout')
+
+    expect(firstLaunch.$inboxLayout.get()).toBe('sidebar')
+    expect(firstLaunch.$inboxSidebarShown.get()).toBe(false)
+
+    firstLaunch.setInboxLayout('table')
+    vi.resetModules()
+    const nextLaunch = await import('@/app/inbox/inbox-layout')
+
+    expect(nextLaunch.$inboxLayout.get()).toBe('table')
+    localStorage.clear()
+  })
+
+  it('keeps Chats the open destination on a backend without the Inbox', () => {
+    setInboxLayout('sidebar')
+    openInboxSidebar()
+    mountRouted('/')
+
+    expect(screen.getByRole('button', { name: 'Chats' }).getAttribute('aria-current')).toBe('page')
+  })
 })
 
 it('keeps Hermes Market active on one of its tabs', () => {
@@ -301,22 +486,25 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     )
   }
 
-  it.each([en.simplifiedAgents.library, en.profiles.title])('keeps a hidden chat list hidden after a trip to %s and back', label => {
-    $widthClass.set('wide')
-    mountRouted('/')
-    const chats = screen.getByRole('button', { name: 'Chats' })
+  it.each([en.simplifiedAgents.library, en.profiles.title])(
+    'keeps a hidden chat list hidden after a trip to %s and back',
+    label => {
+      $widthClass.set('wide')
+      mountRouted('/')
+      const chats = screen.getByRole('button', { name: 'Chats' })
 
-    fireEvent.click(chats)
-    expect($sidebarOpen.get()).toBe(false)
+      fireEvent.click(chats)
+      expect($sidebarOpen.get()).toBe(false)
 
-    fireEvent.click(screen.getByRole('button', { name: label }))
-    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
-    fireEvent.click(chats)
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+      fireEvent.click(chats)
 
-    expect(chats.getAttribute('aria-current')).toBe('page')
-    expect($sidebarOpen.get()).toBe(false)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
-  })
+      expect(chats.getAttribute('aria-current')).toBe('page')
+      expect($sidebarOpen.get()).toBe(false)
+      expect(chats.getAttribute('aria-expanded')).toBe('false')
+    }
+  )
 
   it.each([
     ['hidden', false],

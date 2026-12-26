@@ -9,7 +9,7 @@ import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { TerminalRail } from './rail'
-import { $activeTerminalId, $terminals } from './terminals'
+import { $activeTerminalId, $closingTerminalIds, $listedTerminals, $terminals } from './terminals'
 
 describe('TerminalRail', () => {
   beforeEach(() => {
@@ -22,6 +22,7 @@ describe('TerminalRail', () => {
     cleanup()
     $shellChoice.set(null)
     $terminals.set([])
+    $closingTerminalIds.set(new Set())
     $activeTerminalId.set(null)
   })
 
@@ -39,11 +40,11 @@ describe('TerminalRail', () => {
     render(<TerminalRail />)
 
     fireEvent.click(screen.getByRole('tab', { name: '2. zsh' }), { metaKey: true })
-    expect($terminals.get().map(term => term.id)).toEqual(['term-1'])
+    expect($listedTerminals.get().map(term => term.id)).toEqual(['term-1'])
 
     fireEvent.click(screen.getByRole('tab', { name: '1. PowerShell' }))
     expect($activeTerminalId.get()).toBe('term-1')
-    expect($terminals.get()).toHaveLength(1)
+    expect($listedTerminals.get()).toHaveLength(1)
   })
 
   it('right-click on + opens the gateway menu and opens a tab on the picked gateway', async () => {

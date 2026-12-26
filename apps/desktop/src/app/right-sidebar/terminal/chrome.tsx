@@ -5,7 +5,7 @@ import { usePortalShell } from '@/store/shell-variant'
 
 import { TerminalSlot } from './persistent'
 import { TerminalRail } from './rail'
-import { $terminals } from './terminals'
+import { $listedTerminals } from './terminals'
 
 /** Pane-side terminal chrome: the body slot (which the persistent overlay chases)
  *  plus the always-on tab rail. Lives in the real pane DOM — NOT the z-4 terminal
@@ -14,7 +14,7 @@ import { $terminals } from './terminals'
  *  The rail is always shown when a terminal exists (even one), so every tab keeps
  *  its close affordance; closing the last one hides the pane (reopen re-creates). */
 export function TerminalPaneChrome() {
-  const terminals = useStore($terminals)
+  const terminals = useStore($listedTerminals)
   const redesigned = usePortalShell()
 
   return (

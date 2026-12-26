@@ -563,6 +563,69 @@ describe('ModelSettings', () => {
     )
   })
 
+  it('prompts for confirmation and retries a guarded auxiliary assignment', async () => {
+    setModelAssignment
+      .mockResolvedValueOnce({
+        ok: false,
+        provider: 'nous',
+        model: 'hermes-4',
+        confirm_required: true,
+        confirm_message: 'guarded model'
+      })
+      .mockResolvedValueOnce({ ok: true, provider: 'nous', model: 'hermes-4' })
+
+    renderModelSettings()
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Set to main' }))[0])
+
+    // The guard refuses the first attempt and persists nothing; the warning is
+    // offered as a confirm toast instead of the click looking like a no-op.
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledTimes(1))
+    const warning = $notifications.get().find(entry => entry.kind === 'warning')
+    expect(warning?.message).toBe('guarded model')
+
+    act(() => warning?.action?.onClick())
+
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledTimes(2))
+    expect(setModelAssignment).toHaveBeenLastCalledWith({
+      model: 'hermes-4',
+      provider: 'nous',
+      scope: 'auxiliary',
+      task: 'vision',
+      confirm_expensive_model: true
+    })
+  })
+
+  it('surfaces a refused auxiliary assignment instead of refreshing over it', async () => {
+    setModelAssignment.mockResolvedValueOnce({
+      ok: false,
+      provider: 'nous',
+      model: 'hermes-4',
+      confirm_message: 'assignment refused'
+    })
+
+    renderModelSettings()
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Set to main' }))[0])
+
+    expect(await screen.findByText('assignment refused')).toBeTruthy()
+  })
+
+  it('resets all auxiliary tasks without sending the main model in the payload', async () => {
+    renderModelSettings()
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Reset all to main' }))[0])
+
+    await waitFor(() =>
+      expect(setModelAssignment).toHaveBeenCalledWith({
+        model: '',
+        provider: '',
+        scope: 'auxiliary',
+        task: '__reset__'
+      })
+    )
+  })
+
   it('keeps config-backed settings usable when live model metadata times out (#63214)', async () => {
     getGlobalModelInfo.mockRejectedValueOnce(new Error('Model metadata request timed out'))
 

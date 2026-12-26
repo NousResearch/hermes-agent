@@ -6,12 +6,12 @@ provider on ONE shared ``state.db`` — once per journal mode Hermes deploys (WA
 production ``apply_wal_with_fallback`` picks on a WAL-reset-vulnerable SQLite, see ``_helpers``) — while other
 processes write to, read and open/close the same file:
 
-* a gateway-like agent with rolling micro-compaction on (every turn folds the oldest exchange into a summary
-  and commits it through ``archive_and_compact``);
+* a gateway-like agent that runs ``/compress here 1`` early in its session (in-place compaction committed
+  through ``archive_and_compact``);
 * a TUI-like agent that runs ``/compress here 2`` mid-session (in-place manual compaction, kept tail);
 * a plain gateway writer on another session, a dashboard reader, and a CLI-style open/close churner.
 
-Fault matrix: clean, ``kill -9`` of the micro-compacting agent mid-turn, and ``kill -9`` timed into its
+Fault matrix: clean, ``kill -9`` of the gateway-like agent mid-turn, and ``kill -9`` timed into its
 compaction (the summary stream / commit window). A fresh process then resumes the session and runs more
 turns. Invariants after every episode:
 
@@ -63,7 +63,7 @@ pytestmark = [
 ]
 
 Q_TOKEN = re.compile(r"TA[a-z]+\d+N\d+Q")
-MICRO_CONFIG = "compression:\n  micro_compact: true\n  target_ratio: 0.1\n  protect_last_n: 4\n"
+GW_COMPRESSION_CONFIG = "compression:\n  target_ratio: 0.1\n  protect_last_n: 4\n"
 DB_CONFIG = "database:\n  journal_mode: wal\n"
 ANSWER_FILLER = "lorem " * 1200  # big enough that the compressible window is non-empty at 64K context
 
@@ -85,7 +85,7 @@ def _responder(record: dict):
 
 
 class _Aux:
-    """Summaries for compaction; flags every micro-compaction summary request of the gateway agent."""
+    """Summaries for compaction; flags every compaction summary request of the gateway agent."""
 
     def __init__(self):
         self.summaries = 0
@@ -126,7 +126,7 @@ def rig(request, tmp_path_factory):
     server.start()
     ch = Chamber(tmp_path_factory.mktemp(f"compaction-{request.param}"), journal=request.param)
     ctx = "  context_length: 128000\n"
-    write_hermes_home(ch.hermes_home, server.base_url, extra_config=MICRO_CONFIG + DB_CONFIG)
+    write_hermes_home(ch.hermes_home, server.base_url, extra_config=GW_COMPRESSION_CONFIG + DB_CONFIG)
     tui_home = ch.root / "tui-home"
     write_hermes_home(tui_home / ".hermes", server.base_url, extra_config=DB_CONFIG)
     for home in (ch.hermes_home, tui_home / ".hermes"):
@@ -226,7 +226,7 @@ def _reap_ok(ch: Chamber, name: str, deadline: float = 120.0) -> None:
     assert rc == 0, f"{name} exited {rc}: {errors}\n{ch.stderr(name)}"
 
 
-@pytest.mark.parametrize("fault", ["clean", "kill9_agent_mid_turn", "kill9_during_micro_compaction"])
+@pytest.mark.parametrize("fault", ["clean", "kill9_agent_mid_turn", "kill9_during_compaction"])
 def test_compaction_episode(rig, fault):
     ch = rig.ch
     seed = episode_seed(f"compaction:{fault}")
@@ -237,10 +237,9 @@ def test_compaction_episode(rig, fault):
     sampler = _GrowOnly(ch)
     sampler.start()
     try:
-        _agent(rig, gw, sid=gw_sid, tag="g", turns=5)
+        summaries_before = rig.aux.summaries  # the gateway agent summarizes once, after turn 2
+        _agent(rig, gw, sid=gw_sid, tag="g", turns=5, compress_at=2, keep=1)
         _agent(rig, tui, sid=tui_sid, tag="t", turns=5, compress_at=3, keep=2, env=rig.tui_env)
-        micro = next(e for e in ch.events(gw) if e.get("event") == "ready")["micro"]
-        assert micro, f"{ctx} gateway agent did not load micro_compact from its config"
         ch.spawn("writer", plain, tag="p", sessions=[f"{fault}-plain"], source="telegram", pace=0.01)
         ch.spawn("reader", reader, pace=0.05)
         ch.spawn("churn", f"{fault}-churn", iterations=30)
@@ -249,10 +248,9 @@ def test_compaction_episode(rig, fault):
             ch.wait_acks(gw, rng.randint(2, 4), deadline=120)
             time.sleep(rng.uniform(0.0, 0.8))  # fault-injection jitter inside the next turn, not a sync
             ch.kill9(gw)
-        elif fault == "kill9_during_micro_compaction":
-            ch.wait_acks(gw, rng.randint(2, 3), deadline=120)
-            # Turn k's summary precedes ack k, so the next one belongs to a later turn's finalize.
-            if rig.aux.wait_beyond(rig.aux.summaries, lambda: ch.procs[gw].poll() is None):
+        elif fault == "kill9_during_compaction":
+            # The /compress here 1 after turn 2 is the gateway agent's only summary request.
+            if rig.aux.wait_beyond(summaries_before, lambda: ch.procs[gw].poll() is None):
                 time.sleep(rng.uniform(0.0, 0.3))  # inside the summary stream or its archive_and_compact commit
             ch.kill9(gw)
         else:
@@ -262,7 +260,7 @@ def test_compaction_episode(rig, fault):
         ch.request_stop(plain)
         _reap_ok(ch, plain)
 
-        # A fresh process resumes the gateway session and keeps going (micro-compaction still on).
+        # A fresh process resumes the gateway session and keeps going.
         first = len(rig.server.main_requests())
         resumed = f"{fault}-agent-gw-resume"
         _agent(rig, resumed, sid=gw_sid, tag="g", turns=1, resume=True)

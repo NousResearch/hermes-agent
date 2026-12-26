@@ -143,7 +143,7 @@ never-estimate acceptance. The following policies remain unchanged:
 - Pre-agent gateway hygiene retains its rough-history fallback and hard-message
   safety valve. The replay harness's `gateway` shape reloads transcript dictionaries;
   it does **not** exercise that separate hygiene policy.
-- Post-tool usage-less fallback, micro-compaction, summary/tail sizing, pruning and
+- Post-tool usage-less fallback, summary/tail sizing, pruning and
   overflow progress checks still use local estimates. Native compaction keeps its
   provider-specific ownership and checkpoint latch.
 
@@ -281,8 +281,7 @@ text, the focus topic or error messages.
 The opt-in `hermes.compression.count` shared metric keeps coarse triggers
 (`auto`, `manual`, `overflow`) and counts only attempts the local compressor
 ran; blocked and Codex-routed attempts appear in the log line only. When the
-NeMo Relay runtime is live, the same record, plus micro-compaction passes and
-committed proactive prunes, is also emitted as a `hermes.compaction` mark (see
+NeMo Relay runtime is live, the same record, plus committed proactive prunes, is also emitted as a `hermes.compaction` mark (see
 [NeMo Relay Shared Metrics](./relay-shared-metrics.md#compaction-marks)).
 
 
@@ -809,7 +808,7 @@ it as growing the transcript and strike the anti-thrash breaker, so that compact
 fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
-Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.
+Codex app-server sessions and native Responses compaction are not prepared.
 
 
 ## Before/After Example

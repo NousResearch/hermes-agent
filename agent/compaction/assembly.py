@@ -755,8 +755,8 @@ class HandoffAndInflightMixin:
         """Walk backward accumulating tokens until the budget; return the tail start index.
         Optional rows are bounded by a 1.5x soft ceiling. Required last-user/last-assistant (and
         multi-user) anchors and their atomic tool groups may exceed it; tool groups are never split.
-        ``allow_split_turn`` is disabled by rolling micro-compaction, which consumes complete
-        exchanges only; batch/manual compaction enables it so an oversized active turn can progress."""
+        ``allow_split_turn`` lets batch/manual compaction cut inside an oversized active turn so it can
+        progress; pass False to consume complete exchanges only."""
         from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
 
         use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"

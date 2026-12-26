@@ -477,7 +477,7 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
 
     Hosts that settle their own transcript by index (hermes-webui) must never guess which
     row is the current user turn after this loop rewrote history (alternation repair,
-    compaction, post-turn micro-compaction): a guessed index or a text match can relabel an
+    compaction): a guessed index or a text match can relabel an
     identical historical prompt and claim its old answer as this turn's. So the producer
     exports the coordinate, computed on the final list, only when the addressed row is this
     turn's user message verbatim, or the row holding the turn's ``message_uid`` (identity proves a merged row

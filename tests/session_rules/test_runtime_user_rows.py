@@ -510,7 +510,6 @@ def test_source_boundary_survives_edit_and_sqlite_reload(tmp_path, notice_first,
     from types import SimpleNamespace
 
     from agent.agent_runtime_helpers import drop_thinking_only_and_merge_users
-    from agent.compaction.micro_compaction import MicroCompactionMixin
     from agent.session_persistence import SessionPersistenceMixin, _db_flush_row
     from hermes_state import SessionDB
 
@@ -523,7 +522,6 @@ def test_source_boundary_survives_edit_and_sqlite_reload(tmp_path, notice_first,
     repair_message_sequence(agent, rows)
     SessionPersistenceMixin._apply_persist_user_message_override(agent, rows)
     assert [r["content"] for r in rows] == expected
-    assert MicroCompactionMixin._merge_adjacent_user_turns(agent, deepcopy(rows)) == rows
     db = SessionDB(db_path=str(tmp_path / "state.db"))
     try:
         db.create_session("case", source="desktop")

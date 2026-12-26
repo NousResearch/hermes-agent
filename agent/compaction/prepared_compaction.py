@@ -694,9 +694,8 @@ class PreparedCompaction:
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
             or native_compaction_enabled(agent)
-            or getattr(compressor, "_micro_compact_enabled", False)
         ):
-            return True  # another path owns compaction, or history is rewritten every turn
+            return True  # another path owns compaction
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
         if (

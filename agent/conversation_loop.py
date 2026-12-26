@@ -1826,7 +1826,7 @@ def run_conversation(
     Every envelope that leaves the loop — success, partial/error, interrupt, retry-exhausted,
     tool-limit, preflight timeout, codex runtime — passes through here, so the
     ``{turn_id, current_turn_user_idx}`` pair is stamped beside the exact ``messages`` it
-    addresses, after every history rewrite including post-turn micro-compaction.
+    addresses, after every history rewrite.
     """
     from agent.turn_context import export_current_turn_boundary
     from agent.turn_finalizer import fence_result_reply, settle_held_final

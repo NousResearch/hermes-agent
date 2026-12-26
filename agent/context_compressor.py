@@ -122,7 +122,6 @@ from agent.compaction.policy import (
 )
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
-from agent.compaction.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
     CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
@@ -237,9 +236,6 @@ _SUMMARY_RATIO = 0.20
 # Summaries above ~10K tokens are themselves a context-pressure source.
 _SUMMARY_TOKENS_CEILING = 10_000
 
-# After this many failures at one cursor, skip the exchange to avoid busy-looping.
-_MICRO_COMPACT_MAX_CONSECUTIVE_FAILURES = 3
-
 # Prompt-side char cap on the serialized turn block (~40K tokens; head+tail kept,
 # see _bound_summary_input). NEVER add a max_tokens wire cap on the summary call.
 _SUMMARY_INPUT_MAX_CHARS = 160_000
@@ -285,7 +281,7 @@ _SMALL_CTX_THRESHOLD_PERCENT = 0.75
 class ContextCompressor(
     SummaryGenerationMixin,
     HandoffAndInflightMixin,
-    SummaryDispatchMixin, SummaryInputSamplingMixin, PreLlmSkipMixin, CompressionTelemetryMixin, MicroCompactionMixin,
+    SummaryDispatchMixin, SummaryInputSamplingMixin, PreLlmSkipMixin, CompressionTelemetryMixin,
     ProactivePruneMixin, CompactionWindowMixin, DurableStateMixin, ContextEngine,
 ):
     """Default context engine: prune tool results, protect head/tail, summarize the middle
@@ -308,19 +304,10 @@ class ContextCompressor(
         return _pinned_summary_call_kwargs()
 
     def on_session_reset(self) -> None:
-        """Reset all per-session state for /new or /reset (also resets micro-compaction)."""
+        """Reset all per-session state for /new or /reset."""
         super().on_session_reset()
         self._forget_prepared_summary()
         self._reset_session_compaction_state()
-        self._reset_micro_compact_cursor_state()
-        self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
-
-    def _reset_micro_compact_cursor_state(self) -> None:
-        """Forget the rolling micro summary and its cursor/failure bookkeeping."""
-        self._micro_compact_cursor = 0
-        self._micro_compact_rolling_summary = ""
-        self._micro_compact_consecutive_failures = 0
-        self._micro_compact_last_failure_cursor = -1
 
     def _emit_init_summary_once(self) -> None:
         """Emit the init log line once, on first context-length resolution (keeps __init__ non-blocking)."""
@@ -985,18 +972,6 @@ class ContextCompressor(
         # test MagicMock).
         self.abort_on_summary_failure = abort_on_summary_failure
 
-        # Micro-compaction is OFF by default: each pass breaks the prompt-cache prefix every turn.
-        self._micro_compact_enabled = False
-        self._reset_micro_compact_cursor_state()
-        self._micro_compact_defrag_threshold_tokens = 2000
-        # Set when _defrag_rolling_summary pops _DB_PERSISTED_MARKER in place; finalize_turn resets the flush cursor.
-        # Set by _defrag_rolling_summary when it pops _DB_PERSISTED_MARKER from a live dict in place;
-        # consumed by finalize_turn to invalidate the agent's bounded flush-scan cursor (sibling of the
-        # #75170 site).
-        self._flush_scan_cursor_invalidated: bool = False
-        self._micro_compact_passes = self._micro_compact_tokens_saved_total = self._micro_compact_turns_since_pass = 0
-        # Cadence dial: how often the cache-breaking pass is paid. 1 = every turn.
-        self._micro_compact_every_n_turns: int = 1
         # Deferred: get_model_context_length() may issue a sync HTTP probe that must not block construction.
         # The small-context threshold floor and the absolute threshold cap both need the resolved window, so
         # they are applied on first resolution (see _resolve_context_length / the threshold_tokens property)
@@ -1744,9 +1719,6 @@ class ContextCompressor(
         except Exception as exc:
             logger.debug("post-compression memory trim failed: %s: %s", type(exc).__name__, exc)
 
-        # Batch marker holds MORE history than the rolling summary: reset micro state so it can't
-        # supersede/defrag content it lacks; the next micro pass rehydrates from the batch marker.
-        self._reset_micro_compact_cursor_state()
         self._reset_proactive_prune_rearm()
         return compressed
 

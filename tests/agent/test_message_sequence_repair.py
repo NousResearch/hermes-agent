@@ -1296,7 +1296,7 @@ def test_sanitize_realigns_bridged_name_when_call_id_is_padded():
 # reasoning sidecars) is already in session.db. Repair passes that mutate a
 # stamped survivor in place must pop it, or the flush scan identity-skips the
 # dict forever and the DB keeps the pre-repair row (silent live/DB divergence
-# on resume) — the same contract the micro-compaction defrag/merge sites honor.
+# on resume).
 
 from agent.context_compressor import _DB_PERSISTED_MARKER
 

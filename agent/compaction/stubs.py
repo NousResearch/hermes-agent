@@ -710,7 +710,7 @@ class ProactivePruneMixin:
                 # point at these archives, so they stay; the reference-aware retention sweep reclaims unused ones.
                 logger.warning("Proactive tool-result prune DB commit failed; keeping the original transcript: %s", exc)
                 return messages, 0
-            # Shared post-commit stamp site with the in-place commit and micro-compaction sync.
+            # Shared post-commit stamp site with the in-place commit.
             # See #98450. The in-place rewrite wrote no new rows, so only already-durable messages
             # carry the marker; unwritten ones reach the DB through the next flush.
             stamp_db_persisted_markers = _cc_.stamp_db_persisted_markers

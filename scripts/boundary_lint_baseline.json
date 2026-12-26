@@ -686,7 +686,7 @@
     "agent/turn_facade_lease.py getattr": 17,
     "agent/turn_failure_copy.py getattr": 11,
     "agent/turn_final_response.py getattr": 11,
-    "agent/turn_finalizer.py getattr": 43,
+    "agent/turn_finalizer.py getattr": 35,
     "agent/turn_finite_completions.py getattr": 7,
     "agent/turn_iteration_prep.py getattr": 9,
     "agent/turn_liveness.py getattr": 7,

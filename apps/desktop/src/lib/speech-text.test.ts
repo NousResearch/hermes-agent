@@ -95,6 +95,14 @@ Second sentence.`
     expect(sanitizeTextForSpeech('See https://example.com/a-huge-page for details')).toBe('See for details')
   })
 
+  it('keeps the brackets and full stop around a silenced URL', () => {
+    expect(sanitizeTextForSpeech('See the docs (https://example.com/docs) for details.')).toBe(
+      'See the docs for details.'
+    )
+    expect(sanitizeTextForSpeech('Visit https://example.com. Then reply.')).toBe('Visit. Then reply.')
+    expect(sanitizeTextForSpeech('Read https://en.wikipedia.org/wiki/Mercury_(planet) today.')).toBe('Read today.')
+  })
+
   it('keeps ~~strike~~ readable instead of speaking tildes', () => {
     expect(sanitizeTextForSpeech('This ~~is~~ old.')).toBe('This is old.')
   })

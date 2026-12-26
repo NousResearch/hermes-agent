@@ -6,6 +6,8 @@ like a webhook turn, and in every context Hermes started itself (cron, unattende
 turns) in deny mode a merge, release, GitHub API write or default-branch push is refused. A turn a
 person asked for (attended, or their own ``hermes chat -q``) runs the same commands as before.
 """
+import json
+
 import pytest
 
 from approval import context as approval_context
@@ -112,6 +114,56 @@ def test_a_background_result_turn_cannot_run_the_write_its_wake_was_refused(chat
     chat_turn(kanban=True, origin=origin)
     result = check_all_command_guards("gh pr merge 62 --squash", "local")
     assert result["approved"] is False and "approvals.unattended_mode" in result["message"]
+
+
+def _answer_clarify_on_turn(outcome: str, answer) -> None:
+    """Run the real clarify tool on the bound turn with a platform reply, as the gateway does."""
+    from tools.clarify_tool import clarify_tool
+    clarify_tool([{"question": "Merge PR #82?", "choices": ["Yes - merge", "No"]}],
+                 callback=lambda shown: {"answers": {"q0": answer}, "outcome": outcome})
+
+
+def test_a_persons_answered_clarify_clears_the_unattended_origin(chat_turn):
+    """A live clarify answer proves attendance the way a steer does: the delegation-result turn's
+    remainder runs the write the person just approved (the issue's exact scenario)."""
+    chat_turn(kanban=True, origin="delegation_result")
+    _answer_clarify_on_turn("submitted", "Yes - merge")
+    assert check_all_command_guards("gh pr merge 62 --squash", "local")["approved"] is True
+
+
+@pytest.mark.parametrize("outcome", ["timed_out", "undelivered", "cancelled"])
+def test_a_clarify_nobody_answered_keeps_the_origin(chat_turn, outcome):
+    chat_turn(kanban=True, origin="delegation_result")
+    _answer_clarify_on_turn(outcome, None)
+    assert check_all_command_guards("gh pr merge 62 --squash", "local")["approved"] is False
+
+
+def test_an_all_skip_clarify_keeps_the_origin(chat_turn):
+    """Submitted but every question skipped: no answer was given, so nothing proves attendance."""
+    chat_turn(kanban=True, origin="delegation_result")
+    _answer_clarify_on_turn("submitted", None)
+    assert check_all_command_guards("gh pr merge 62 --squash", "local")["approved"] is False
+
+
+def test_a_clarify_without_a_bound_turn_event_is_unchanged(monkeypatch):
+    """A classic CLI turn binds no gateway event: the attendance note is a no-op and the tool
+    result passes through untouched."""
+    for name in ("HERMES_CRON_SESSION", "HERMES_SINGLE_QUERY_SESSION", "HERMES_GATEWAY_SESSION",
+                 "HERMES_EXEC_ASK", "HERMES_INTERACTIVE", "HERMES_SESSION_PLATFORM", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    from tools.clarify_tool import clarify_tool
+    result = clarify_tool([{"question": "Merge PR #82?", "choices": ["Yes - merge", "No"]}],
+                          callback=lambda shown: {"answers": {"q0": "Yes - merge"}, "outcome": "submitted"})
+    assert json.loads(result)["responses"][0]["status"] == "answered"
+
+
+def test_clear_bound_turn_origin_reports_whether_it_cleared(chat_turn):
+    from gateway.session_context import bound_turn_origin, clear_bound_turn_origin
+    chat_turn(kanban=True, origin="delegation_result")
+    assert bound_turn_origin() == "delegation_result"
+    assert clear_bound_turn_origin() is True
+    assert bound_turn_origin() is None
+    assert clear_bound_turn_origin() is False
 
 
 def test_kanban_wake_turn_resolves_flagged_code_without_a_card(chat_turn):

@@ -117,6 +117,14 @@ def _resolve_child_toolsets(
         child_toolsets = sorted(parent_toolsets) or DEFAULT_TOOLSETS
     child_toolsets = _strip_blocked_tools(child_toolsets)
 
+    # inherit_mcp_toolsets=false strips MCP on every path, including full parent
+    # inherit (toolsets unset). The narrowed branch already skips re-adding them.
+    # Deny the same names so a composite bundle cannot expand them back in.
+    mcp_denies: list[str] = []
+    if not _get_inherit_mcp_toolsets():
+        child_toolsets = [name for name in child_toolsets if not _is_mcp_toolset_name(name)]
+        mcp_denies = sorted(name for name in parent_toolsets if _is_mcp_toolset_name(name))
+
     raw_parent_disabled = getattr(parent_agent, "disabled_toolsets", None)
     inherited_disabled = (
         [str(name) for name in raw_parent_disabled] if isinstance(raw_parent_disabled, (list, tuple, set)) else []
@@ -126,7 +134,9 @@ def _resolve_child_toolsets(
         if "delegation" not in child_toolsets:
             child_toolsets.append("delegation")
     child_disabled_toolsets = list(
-        dict.fromkeys(inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"])
+        dict.fromkeys(
+            inherited_disabled + _blocked_toolsets_for_role(effective_role) + ["kanban"] + mcp_denies
+        )
     )
     return child_toolsets, child_disabled_toolsets
 

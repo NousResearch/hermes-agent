@@ -1,0 +1,21 @@
+name: agy-cli
+title: Antigravity (agy CLI)
+repo: https://github.com/Zozi96/hermes-agy-cli
+sha: 45cc5fd16029e92357e84f79c7038c3fdae774da
+version: "0.4.1"
+description: "Google Antigravity as a Hermes model provider through the official agy CLI over ACP stdio, on Windows, Linux and macOS. Hermes talks to `agy acp`; agy holds its own Google sign-in and the plugin never reads, copies or stores agy's credential files. Disclosure — the plugin spawns `agy acp` as a long-lived child process (parked up to 30 minutes between turns for session reuse, with the conversation resumable for up to 24 hours after the child stops), sends prompts, conversation context and tool results to Google through agy, and counts against the Antigravity/Gemini subscription agy is signed in to; agy runs with the user's real HOME so its CLI login works, with Hermes provider/tool secrets scrubbed from the child environment; agy's native tools, file and permission requests are refused, so tool work goes only through Hermes' approval-gated tools, via a nonce-tagged tool-call bridge or, with the opt-in HERMES_AGY_ACP_MCP_TOOLS=1, via a small MCP server the plugin itself runs for that session on 127.0.0.1 only, gated by a random per-session token, with Hermes still executing and approving every call; no telemetry of its own. Google restricts third-party use of personal Antigravity accounts, so check your account's terms; not affiliated with or endorsed by Google."
+maintainer: Zozi96
+tier: community
+category: models
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/Zozi96/hermes-agy-cli#readme
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+readme: true

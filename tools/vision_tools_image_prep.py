@@ -297,18 +297,27 @@ def _image_exceeds_dimension(image_path: Path, max_dimension: int) -> bool:
         return False
 
 
-def _png_within_max_dimension(image_path: Path, max_dimension: int) -> bool:
-    """True when a PNG's IHDR dimensions are readable, positive, and <= ``max_dimension`` px on
-    both sides. Fails closed (False) on non-PNG/unreadable headers — works even without Pillow."""
+def _png_dimensions(image_path: Path) -> Optional[tuple[int, int]]:
+    """Read ``(width, height)`` from a PNG's IHDR chunk (verifying signature, length, and chunk type).
+    Returns None on non-PNG, forged, zero-sized, or unreadable headers — works even without Pillow."""
     try:
         with image_path.open("rb") as fh:
             header = fh.read(24)
     except OSError:
-        return False
-    if not header.startswith(b"\x89PNG\r\n\x1a\n"):
-        return False
+        return None
+    if len(header) < 24 or not header.startswith(b"\x89PNG\r\n\x1a\n") or header[8:16] != b"\x00\x00\x00\x0dIHDR":
+        return None
     dims = image_dimensions_from_bytes(header)
-    return dims is not None and dims[0] > 0 and dims[1] > 0 and max(dims) <= max_dimension
+    if dims is None or dims[0] <= 0 or dims[1] <= 0:
+        return None
+    return dims
+
+
+def _png_within_max_dimension(image_path: Path, max_dimension: int) -> bool:
+    """True when a PNG's IHDR dimensions are readable, positive, and <= ``max_dimension`` px on
+    both sides. Fails closed (False) on non-PNG/unreadable headers — works even without Pillow."""
+    dims = _png_dimensions(image_path)
+    return dims is not None and max(dims) <= max_dimension
 
 
 def _crop_image_region(

@@ -145,8 +145,9 @@ def _computer_use_max_image_dimension() -> Optional[int]:
 
 
 def _cua_lossless_png() -> bool:
-    """True only when ``computer_use.lossless_png`` is strictly boolean ``True``."""
-    return _computer_use_cfg().get("lossless_png", False) is True
+    """True only when ``vision.lossless_passthrough`` is strictly boolean ``True``."""
+    from tools.vision_tools_history_budget import resolve_lossless_passthrough  # health: allow PLC0415 -- lazy import avoids pulling context_compressor at cua_backend import time
+    return resolve_lossless_passthrough() is True
 
 def desktop_identity(env: Optional[dict[str, str]] = None) -> str:
     """The screen a backend spawned from ``env`` acts on: its DISPLAY (``''`` when none). Recorded next to the

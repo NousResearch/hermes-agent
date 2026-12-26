@@ -47,6 +47,7 @@ from tools.vision_tools_history_budget import (
     resolve_embed_target_bytes as _resolve_embed_target_bytes,
     resolve_lossless_max_bytes as _resolve_lossless_max_bytes,
     resolve_lossless_passthrough as _resolve_lossless_passthrough,
+    resolve_provider_image_limits as _resolve_provider_image_limits,
 )
 from tools.vision_tools_image_prep import (
     _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
@@ -55,7 +56,7 @@ from tools.vision_tools_image_prep import (
     _determine_mime_type,
     _image_exceeds_dimension,
     _normalize_to_supported_image,
-    _png_within_max_dimension,
+    _png_dimensions,
     _validate_raster_image_decodable)
 from tools.vision_tools_video_prep import (
     analyze_video_via_hosted_read,
@@ -717,6 +718,43 @@ async def _resize_prepared(prepared: _PreparedImage, scale_info: dict, **kwargs)
     )
 
 
+def _active_vision_provider() -> str:
+    """Active main provider name, or ``""`` on failure (resolves to conservative limits)."""
+    try:
+        from agent.auxiliary_client import _read_main_provider  # health: allow PLC0415 -- matches _should_use_native_vision_fast_path; avoids startup cycle
+        return _read_main_provider() or ""
+    except Exception:
+        logger.debug("Active vision provider lookup failed; using conservative image limits", exc_info=True)
+        return ""
+
+
+async def _lossless_fallback_reason(prepared: _PreparedImage, image_data_url: str) -> Optional[str]:
+    """Return None when an opted-in lossless PNG may pass through, else the reason it falls back."""
+    if prepared.source_mime != "image/png" or prepared.mime != "image/png":
+        return f"source/prepared format is {prepared.source_mime!r}/{prepared.mime!r}, not PNG"
+    lossless_max_bytes = _resolve_lossless_max_bytes()
+    if prepared.size_bytes > lossless_max_bytes:
+        return f"raw PNG size {prepared.size_bytes} B exceeds vision.lossless_max_bytes ({lossless_max_bytes} B)"
+    data_url_len = len(image_data_url)
+    if data_url_len > _MAX_BASE64_BYTES:
+        return f"base64 data URL ({data_url_len} B) exceeds _MAX_BASE64_BYTES ({_MAX_BASE64_BYTES} B)"
+    limits = _resolve_provider_image_limits(_active_vision_provider())
+    if data_url_len > limits.max_data_url_bytes:
+        return (f"base64 data URL ({data_url_len} B) exceeds {limits.label} pre-send limit "
+                f"({limits.max_data_url_bytes} B)")
+    dims = await _run_encode_on_cpu_executor(_png_dimensions, prepared.path)
+    if dims is None:
+        return "PNG IHDR dimensions unreadable"
+    max_dim = min(_LOSSLESS_MAX_DIMENSION, limits.max_dimension)
+    if max(dims) > max_dim:
+        return f"dimensions {dims[0]}x{dims[1]} exceed {max_dim} px limit ({limits.label})"
+    if limits.max_patches is not None:
+        patches = ((dims[0] + 31) // 32) * ((dims[1] + 31) // 32)
+        if patches > limits.max_patches:
+            return f"patch count {patches} ({dims[0]}x{dims[1]}) exceeds {limits.label} limit ({limits.max_patches})"
+    return None
+
+
 async def _vision_analyze_native(
     image_url: str, question: str, task_id: Optional[str] = None, region: Optional[list] = None,
 ) -> Any:
@@ -749,16 +787,19 @@ async def _vision_analyze_native(
         _scale_info: dict = {}
         # Anthropic still rejects >5 MB / >8000px with a non-retryable 400, but those are one-shot viewing
         # limits — history embeds are sized smaller so repeated vision_analyze turns don't blow the context
-        # (#92699). Opt-in lossless PNG passthrough bypasses the 1568px/force_jpeg path only when the PNG
-        # stays within the configured base64 length cap (<= 4 MiB) and 4096px per side.
-        lossless_eligible = (
-            prepared.source_mime == "image/png"
-            and prepared.mime == "image/png"
-            and _resolve_lossless_passthrough()
-            and len(image_data_url) <= min(_resolve_lossless_max_bytes(), _MAX_BASE64_BYTES)
-            and await _run_encode_on_cpu_executor(
-                _png_within_max_dimension, prepared.path, _LOSSLESS_MAX_DIMENSION)
-        )
+        # (#92699). Opt-in lossless PNG passthrough bypasses the 1568px/force_jpeg path only when raw PNG
+        # bytes fit vision.lossless_max_bytes, base64 data URL fits _MAX_BASE64_BYTES and provider-specific
+        # or conservative safety limits, and dimensions fit min(4096 px, provider limit) and any patch cap.
+        lossless_eligible = False
+        if _resolve_lossless_passthrough():
+            fallback_reason = await _lossless_fallback_reason(prepared, image_data_url)
+            if fallback_reason is None:
+                lossless_eligible = True
+            else:
+                logger.info(
+                    "vision_analyze: lossless PNG passthrough falling back to resize/JPEG (%s)",
+                    fallback_reason,
+                )
         if not lossless_eligible:
             embed_target_bytes = _resolve_embed_target_bytes()
             _over_dims = await _run_encode_on_cpu_executor(

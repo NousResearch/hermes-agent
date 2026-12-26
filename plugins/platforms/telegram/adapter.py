@@ -4697,7 +4697,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return None
 
         try:
-            from PIL import Image
+            from PIL import Image, ImageOps
         except Exception:
             # Pillow missing: fall back to uploading the original (may timeout)
             logger.warning("[%s] Pillow not available for image compression", self.name)
@@ -4706,7 +4706,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             # Close the source handle before returning: convert()/resize() produce new images, so
             # the original file object would otherwise stay open until garbage collection.
-            with Image.open(image_path) as src:
+            with Image.open(image_path) as opened:
+                # The JPEG written below carries no EXIF, so bake any Orientation tag into the pixels
+                # or a rotated photo arrives sideways.
+                src = ImageOps.exif_transpose(opened)
                 if src.mode in ("RGBA", "LA", "P"):
                     # Alpha-capable modes: composite onto a white background so
                     # transparency doesn't render as black in the JPEG.

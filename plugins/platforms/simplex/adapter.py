@@ -759,9 +759,11 @@ class SimplexAdapter(BasePlatformAdapter):
         png_path = str(p.with_suffix(".png")) if needs_png else file_path
         thumb_uri = ""
         try:
-            from PIL import Image
+            from PIL import Image, ImageOps
             import io
-            img = Image.open(file_path)
+            # Neither the PNG copy nor the JPEG thumbnail keeps EXIF: bake the Orientation tag into
+            # the pixels so a rotated phone photo's preview is not sideways.
+            img = ImageOps.exif_transpose(Image.open(file_path))
             if needs_png:
                 img.save(png_path, "PNG")
             thumb = img.copy()

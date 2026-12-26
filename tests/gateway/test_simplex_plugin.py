@@ -161,6 +161,26 @@ def test_prepare_image_flattens_jpeg_incompatible_modes(tmp_path, mode, color):
         assert thumbnail.size == (128, 64)
 
 
+def test_prepare_image_thumbnail_follows_exif_orientation(tmp_path):
+    """A phone JPEG tagged Orientation=6 is sent as-is (clients rotate it), so its thumbnail must match."""
+    from PIL import Image
+
+    stored = Image.new("RGB", (256, 128), (0, 0, 255))
+    stored.paste((255, 0, 0), (0, 0, 128, 128))  # stored left half red
+    exif = Image.Exif()
+    exif[0x0112] = 6  # display = stored rotated 90 degrees clockwise
+    image_path = tmp_path / "phone.jpg"
+    stored.save(image_path, "JPEG", exif=exif.tobytes(), quality=95)
+
+    _, thumb_uri = SimplexAdapter._prepare_image(str(image_path))
+
+    encoded = thumb_uri.removeprefix(_simplex._THUMB_URI_PREFIX)
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as thumbnail:
+        assert thumbnail.size == (64, 128)
+        r, _, b = thumbnail.getpixel((32, 16))  # displayed top half = stored left half
+        assert r > 200 and b < 60
+
+
 @pytest.mark.asyncio
 async def test_send_image_reports_thumbnail_preparation_failure(tmp_path, monkeypatch):
     adapter = _adapter_with_ws()

@@ -137,12 +137,15 @@ class TelegramMediaFloodMixin:
                     reset_media=lambda: f.seek(0), **build_kwargs(f))
             return SendResult(success=True, message_id=str(msg.message_id))
         except Exception as e:  # health: allow BLE001 -- upload boundary: flood recovery or the caller's on_error (which logs) owns every failure
-            recovered = await self._media_flood_recover(e, chat_id, redo, what, source, metadata)
-            if recovered is not None:
-                return recovered
-            # The request left and no answer came back: it may be in the chat, so no fallback
-            # re-upload (photo -> document) and no failure notice (#62079).
-            return unconfirmed_media_result(e, what) or await on_error(e)
+            failure = e
+        # A recovery/fallback starts a separate request. Outside the except block its errors
+        # cannot inherit the previous upload as implicit __context__ (#175460).
+        recovered = await self._media_flood_recover(failure, chat_id, redo, what, source, metadata)
+        if recovered is not None:
+            return recovered
+        # The request left and no answer came back: it may be in the chat, so no fallback
+        # re-upload (photo -> document) and no failure notice (#62079).
+        return unconfirmed_media_result(failure, what) or await on_error(failure)
 
     async def _media_flood_recover(
         self, error: Exception, chat_id, redo: Redo, what: str, source: Optional[str] = None, metadata=None,

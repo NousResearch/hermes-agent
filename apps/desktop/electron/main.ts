@@ -710,7 +710,6 @@ import {
 } from './updater-process'
 import type { ChannelTarget } from './updater/channel'
 import type { CheckoutStrategy } from './updater/checkout'
-import type { SourceUpdate } from './updater/checkout-source'
 import type { ElectronUpdaterClientDeps } from './updater/electron-updater-client'
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
@@ -3402,8 +3401,8 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 }
 
 async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
-  const [{ createCheckoutStrategy }, { readSourceUpdate }] = await Promise.all([
-    import('./updater/checkout'), import('./updater/checkout-source')
+  const [{ createCheckoutStrategy }, { sourceUpdateReader }, { sharedCheckoutPrefetch }] = await Promise.all([
+    import('./updater/checkout'), import('./updater/checkout-source'), import('./updater/checkout-prefetch')
   ])
 
   return createCheckoutStrategy({
@@ -3412,19 +3411,18 @@ async function resolveCheckoutUpdateStrategy(): Promise<CheckoutStrategy> {
     isMac: IS_MAC,
     defaultUpdateBranch: DEFAULT_UPDATE_BRANCH,
     updateHandoffDwellMs: UPDATE_HANDOFF_DWELL_MS,
-    readSourceUpdate: async (
-      updateRoot: string,
-      opts: { force?: boolean; setChannel?: 'stable' | 'canary' | 'main' }
-    ): Promise<SourceUpdate | null> =>
-      readSourceUpdate({
-        python: await findPythonForRoot(updateRoot),
-        git: resolveGitBinary(),
-        updateRoot,
-        hermesHome: HERMES_HOME,
-        branchConfigPath: DESKTOP_UPDATE_CONFIG_PATH,
-        force: opts.force,
-        setChannel: opts.setChannel
-      }),
+    readSourceUpdate: sourceUpdateReader({
+      findPython: findPythonForRoot,
+      resolveGitBinary,
+      hermesHome: HERMES_HOME,
+      branchConfigPath: DESKTOP_UPDATE_CONFIG_PATH
+    }),
+    prefetch: sharedCheckoutPrefetch({
+      isEnabled: () => prestageController.isEnabled(),
+      resolveGitBinary,
+      hermesHome: HERMES_HOME,
+      log: rememberLog
+    }),
     resolveUpdateRoot,
     resolveUpdaterBinary,
     remoteGatewayActive: globalRemoteActive,

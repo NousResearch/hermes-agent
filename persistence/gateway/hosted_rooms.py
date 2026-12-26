@@ -506,7 +506,7 @@ class HostedRoomRepository(Protocol):
     """
 
     def claim_owner(self, *, epoch: int, room_id: str, actor: str, owner: OwnerRule | None) -> None:
-        """One write on the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
+        """One read of the bound profile's store: the epoch fence (:class:`persistence.FenceStale`), then the stored owner must belong to ``actor`` under ``owner`` (``session_rules.legacy_local.same_owner``; without a rule only the equal stamp), else ``AuthorityRefusal('permission_denied')``. Writes nothing."""
         ...
 
     def create_room(self, *, placement: HostedPlacement, room_id: str, name: str, members: Sequence[Mapping[str, JsonValue]], authority_gateway_id: str, owner: HostedOwnerClaim | None = None, now: float | None = None) -> Mapping[str, JsonValue]:
@@ -517,7 +517,7 @@ class HostedRoomRepository(Protocol):
         ...
 
     def bind_transport(self, *, epoch: int, session_id: str, binding: str) -> None:
-        """One write on the bound profile's store: the epoch fence, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op."""
+        """The epoch fence on the bound profile's store, then insert-if-absent of the caller-encoded ``binding`` for ``session_id``; a different stored text (byte-exact) refuses ``AuthorityRefusal('permission_denied')`` and an identical one is a no-op that takes no write transaction."""
         ...
 
     def label_room_session(self, *, epoch: int, session_id: str, title: str) -> None:

@@ -2193,6 +2193,10 @@ class CLITuiMixin:
                 return Transformation(fragments=ti.fragments)
 
         input_area.control.input_processors.append(_PlaceholderProcessor(self._tui_placeholder_text))
+        # prompt_suggestion.painted_suggestion() reads the live draft through this handle.
+        # Without it the filter sees an empty buffer, swallows Right while a suggestion is
+        # pending, and the caret never moves (issues #173306 / #173308 / #173472).
+        self._input_area = input_area
         return input_area
 
     def _tui_set_base_style(self):

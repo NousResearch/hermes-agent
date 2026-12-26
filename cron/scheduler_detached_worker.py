@@ -31,7 +31,7 @@ def _close_late_session_db_result(future: concurrent.futures.Future) -> None:
 
 def defer_teardown_to_running_worker(
     future: Optional[concurrent.futures.Future], session_db, agent, job_id: str, job_name: str,
-    cron_session_id: str, workdir: Optional[str] = None,
+    cron_session_id: str, workdir: Optional[str] = None, *, failed: bool = False,
 ) -> bool:
     """Return True when the worker is still running and its Future will finalize the session
     and tear the agent down on completion; False when the caller must do it now."""
@@ -42,8 +42,9 @@ def defer_teardown_to_running_worker(
     def _finish(_future) -> None:
         try:
             if session_db:
+                # Omit failed=False to preserve 6-arg mock/patcher compatibility; callee defaults to False.
                 _finalize_cron_session(session_db, agent, job_id, job_name, cron_session_id,
-                                       workdir=workdir)
+                                       workdir=workdir, **({"failed": True} if failed else {}))
         finally:
             _teardown_cron_agent(agent, job_id)
 

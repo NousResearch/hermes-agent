@@ -918,9 +918,11 @@ def maybe_auto_title(
     title_preview: str | None = None,
     *,
     persistence=None,
+    instant_only: bool = False,
 ) -> Optional[threading.Thread]:
     """Instant inline title, then a daemon-thread upgrade. Call at the START of a turn, before the model.
 
+    ``instant_only`` writes the derived title and skips the model upgrade (one-shot sessions).
     Returns the upgrade thread: already started, or — when ``title_upgrade_must_wait_for_turn`` — left
     UNSTARTED for the caller to hand to ``start_title_upgrade`` once the turn's model request settled."""
     if not session_db or not session_id or not user_message:
@@ -953,6 +955,8 @@ def maybe_auto_title(
         return None
     apply_instant_title(session_db, session_id, user_message, title_callback, title_preview=title_preview,
                         persistence=persistence)
+    if instant_only:  # keep the derived title; skip the paid model upgrade
+        return None
     if not _model_title_upgrade_enabled():
         logger.debug("Instant title persisted; model upgrade disabled by auxiliary.title_generation.model_upgrade_enabled=false")
         return None

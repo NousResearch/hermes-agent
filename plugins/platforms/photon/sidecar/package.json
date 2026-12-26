@@ -1,24 +1,32 @@
 {
   "name": "@hermes-agent/photon-sidecar",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Spectrum-ts bridge for the Hermes Agent Photon platform plugin.",
   "type": "module",
   "main": "index.mjs",
   "scripts": {
     "start": "node index.mjs",
-    "postinstall": "node patch-spectrum-mixed-attachments.mjs"
+    "test": "node --test test/*.test.mjs",
+    "smoke:spectrum": "node --test test/spectrum-compat.test.mjs"
   },
   "engines": {
     "node": ">=24"
   },
   "dependencies": {
+    "@spectrum-ts/core": "12.16.0",
+    "@spectrum-ts/imessage-local": "12.16.0",
     "spectrum-ts": "12.16.0"
   },
   "overrides": {
     "css-what": "8.1.0",
     "undici": "7.30.3",
     "protobufjs": "8.8.1",
+    "@opentelemetry/resources": "2.12.1",
+    "@opentelemetry/sdk-metrics": "2.12.1",
+    "@opentelemetry/sdk-trace-base": "2.12.1",
+    "@opentelemetry/sdk-logs": "0.223.2",
+    "@opentelemetry/exporter-metrics-otlp-http": "0.223.2",
     "@opentelemetry/otlp-transformer": "0.223.2",
     "@opentelemetry/otlp-exporter-base": "0.223.2",
     "@opentelemetry/exporter-trace-otlp-http": "0.223.2",

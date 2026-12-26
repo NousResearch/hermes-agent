@@ -13,9 +13,11 @@
  * dialogs and the backend share the filesystem for local and pooled backends.
  */
 
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { isLayoutNode, normalize } from '@/components/pane-shell/tree/model'
 import { $layoutTree, markActivePreset, persistTree } from '@/components/pane-shell/tree/store'
-import { exportProfileArchive, importProfileArchive } from '@/hermes'
+import { exportProfileArchive, getApiRequestConnection, importProfileArchive } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { UnsupportedProfileExportRouteError } from '@/lib/browser-profile'
 import { dropBrowserProfilePrefs } from '@/lib/browser-profile-prefs'
@@ -35,6 +37,7 @@ import {
   selectProfile,
   setProfileColor
 } from './profile'
+import { $connection } from './session'
 
 /** Filename of the overlay inside the archive (profile root). */
 export const DESKTOP_OVERLAY_FILENAME = 'desktop.json'
@@ -189,6 +192,22 @@ function isUnsupportedDownloadRouteError(error: unknown): boolean {
   }
 }
 
+// A fleet menu can target a different machine than the active conversation.
+// Even the local registry entry can delegate to a per-profile SSH override.
+async function canSaveProfileLocally(profile: string, connectionId?: null | string): Promise<boolean> {
+  const owner = connectionId || getApiRequestConnection()
+
+  const mode = $connection.get()?.mode
+
+  if (owner ? owner !== LOCAL_CONNECTION_ID : mode && mode !== 'local') {
+    return false
+  }
+
+  const config = await window.hermesDesktop?.getConnectionConfig?.(profile)
+
+  return !config || config.mode === 'local'
+}
+
 /** Pick a save location and export `profile` (default: the active one).
  *  Returns the archive path (or downloaded filename in the browser), or null when cancelled. */
 export async function runExportProfileFlow(
@@ -227,17 +246,26 @@ export async function runExportProfileFlow(
     }
   }
 
-  const output = await pick({
-    title: translateNow('profiles.exportProfile'),
-    defaultPath: `${target}.tar.gz`,
-    filters: ARCHIVE_FILTERS
-  })
-
-  if (!output) {
-    return null
-  }
-
   try {
+    if (!(await canSaveProfileLocally(target, options?.connectionId))) {
+      notifyError(
+        new Error(translateNow('promptNotices.desktopCommands.exportRemote')),
+        translateNow('profiles.failedExport')
+      )
+
+      return null
+    }
+
+    const output = await pick({
+      title: translateNow('profiles.exportProfile'),
+      defaultPath: `${target}.tar.gz`,
+      filters: ARCHIVE_FILTERS
+    })
+
+    if (!output) {
+      return null
+    }
+
     const archive = await exportProfileBundle(target, output)
     notify({ kind: 'success', title: translateNow('profiles.exported'), message: archive })
 

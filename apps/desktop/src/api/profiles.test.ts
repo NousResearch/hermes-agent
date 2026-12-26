@@ -6,7 +6,13 @@ import { transferAgents as transferAgent, undoAgentsTransfer as undoTransfer } f
 import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '@/store/agent-transfer'
 
 import { setApiRequestConnection, setApiRequestLocalMode } from './client'
-import { createProfile, deleteProfile, PROFILE_CREATE_TIMEOUT_MS, renameProfile } from './profiles'
+import {
+  createProfile,
+  deleteProfile,
+  exportProfileArchive,
+  PROFILE_CREATE_TIMEOUT_MS,
+  renameProfile
+} from './profiles'
 
 vi.mock('@/store/user-device', () => ({ forgetUserDeviceAgent: vi.fn() }))
 vi.mock('@/lib/hermes-cloud-agents', () => ({ connectCloudAgent: async () => 'saved', transferRequest: vi.fn() }))
@@ -146,4 +152,23 @@ describe('createProfile request timeout', () => {
       })
     )
   })
+})
+
+it('keeps a native save path on this device even if the active gateway changed while picking it', async () => {
+  const previous = window.hermesDesktop
+  const api = vi.fn(async () => ({ archive: '/tmp/agent.tar.gz', ok: true }))
+  window.hermesDesktop = { api } as unknown as Window['hermesDesktop']
+  setApiRequestConnection('ssh-1')
+
+  try {
+    await exportProfileArchive('glam', { output: '/tmp/agent.tar.gz' })
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'local', profile: 'glam', path: '/api/profiles/glam/export' })
+    )
+    await exportProfileArchive('glam')
+    expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: 'ssh-1' }))
+  } finally {
+    setApiRequestConnection(null)
+    window.hermesDesktop = previous
+  }
 })

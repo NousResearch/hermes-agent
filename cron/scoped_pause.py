@@ -357,7 +357,8 @@ def _build_snapshot(
 ) -> ScopedPauseTargetSnapshot:
     revision = _compute_job_revision(job)
     active = _target_active_reason(job, target_job_id, bound_home) is not None
-    repeat = job.get("repeat") if isinstance(job.get("repeat"), Mapping) else {}
+    raw_repeat = job.get("repeat")
+    repeat = raw_repeat if isinstance(raw_repeat, Mapping) else {}
     raw_completed = repeat.get("completed", 0)
     repeat_completed = raw_completed if type(raw_completed) is int and raw_completed >= 0 else 0
     raw_times = repeat.get("times")

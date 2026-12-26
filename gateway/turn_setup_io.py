@@ -26,19 +26,37 @@ def _housekeeping_executor_factory():
     try:
         from gateway.run import _gateway_runner_ref
         runner = _gateway_runner_ref()
+    except ImportError:
+        # Module not importable yet = intentional early-import / bare-test context: quiet
+        # default. Any OTHER exception here is unexpected (the factory only runs post-init)
+        # and must be observable, not silently folded into the no-runner path.
+        runner = None
     except Exception:
-        runner = None  # module not resolvable yet (early import) — treated as no-runner
+        logger.warning(
+            "housekeeping factory could not resolve the gateway runner ref; "
+            "falling back to width 4",
+            exc_info=True,
+        )
     if runner is not None:
-        # Runner is live: its config is authoritative. A failure here is a real
-        # misconfiguration — surface it instead of silently caching the fallback width.
-        try:
-            workers = max(1, int(getattr(getattr(runner, "config", None), "housekeeping_max_workers", 4) or 4))
-        except Exception:
+        # Runner is live: its config is authoritative. A missing/None config or an
+        # unreadable width is a real misconfiguration — surface it instead of silently
+        # caching the fallback width (an intentional default is distinguishable from a
+        # broken one: config present + attribute absent is the documented default).
+        cfg = getattr(runner, "config", None)
+        if cfg is None:
             logger.warning(
-                "housekeeping_max_workers unreadable on live runner; pinning housekeeping pool "
-                "to fallback width 4 — check the gateway config knob",
-                exc_info=True,
+                "housekeeping_max_workers unavailable: live runner has no config object; "
+                "pinning housekeeping pool to fallback width 4",
             )
+        else:
+            try:
+                workers = max(1, int(getattr(cfg, "housekeeping_max_workers", 4) or 4))
+            except Exception:
+                logger.warning(
+                    "housekeeping_max_workers unreadable on live runner; pinning housekeeping pool "
+                    "to fallback width 4 — check the gateway config knob",
+                    exc_info=True,
+                )
     return ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hermes-gateway-hk")
 
 

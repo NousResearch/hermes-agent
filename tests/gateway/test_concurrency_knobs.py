@@ -156,3 +156,55 @@ def test_housekeeping_factory_warns_when_runner_config_unreadable(monkeypatch, c
     assert any("housekeeping_max_workers" in rec.getMessage() for rec in caplog.records), \
         "fallback with a live runner present must be logged, not silent"
     pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_warns_when_runner_config_missing(monkeypatch, caplog):
+    # A live runner with config=None (round-3 nano BLOCKER) must warn, not silently default.
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    class _RunnerNoConfig:
+        config = None
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: _RunnerNoConfig())
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    assert any("no config object" in rec.getMessage() for rec in caplog.records), \
+        "runner present with no config must be observable, not a silent default"
+    pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_warns_on_unexpected_ref_failure(monkeypatch, caplog):
+    # A non-ImportError failure resolving the runner ref (round-3 nano BLOCKER) is
+    # unexpected post-init and must be observable, not folded into the quiet no-runner path.
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    def _boom():
+        raise RuntimeError("weakref resolution exploded")
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", _boom)
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    assert any("could not resolve the gateway runner" in rec.getMessage() for rec in caplog.records), \
+        "unexpected ref-resolution failure must warn, not silently default"
+    pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_silent_on_no_runner(monkeypatch, caplog):
+    # The intentional no-runner case (early import / bare test) stays QUIET — no warning.
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: None)
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    assert not [rec for rec in caplog.records if "housekeeping" in rec.getMessage().lower()], \
+        "no-runner fallback is the documented quiet case and must not warn"
+    pool.shutdown(wait=False)

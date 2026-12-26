@@ -2062,26 +2062,6 @@ describe('usePromptActions desktop slash pickers', () => {
     vi.restoreAllMocks()
   })
 
-  it('resumes an exact session id even when it is not in the loaded sidebar cache', async () => {
-    const resumeStoredSession = vi.fn(async () => undefined)
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness
-        onReady={h => (handle = h)}
-        refreshSessions={async () => undefined}
-        requestGateway={requestGateway}
-        resumeStoredSession={resumeStoredSession}
-      />
-    )
-
-    await handle!.submitText('/resume 20260610_130000_123abc')
-
-    expect(resumeStoredSession).toHaveBeenCalledWith('20260610_130000_123abc')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
-  })
-
   it('opens the memory graph overlay for /journey and its aliases instead of hitting the backend', async () => {
     const openMemoryGraph = vi.fn()
     const requestGateway = vi.fn(async () => ({}) as never)

@@ -806,6 +806,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   useAskHermesRun(openNewSessionTile, closeSettings)
 
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
+  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
+    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
 
   const branchInNewChat = useCallback(
     async (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
@@ -844,6 +846,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     getRouteToken,
     handleSkinCommand,
     openMemoryGraph: openStarmap,
+    openPickedSession: sessionId => openSessionFromPicker(sessionId, navigate),
     refreshSessions,
     requestGateway,
     resumeStoredSession: resumeSession,
@@ -876,7 +879,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   })
 
   // The popped-out pet overlay's bridge back into the app.
-  usePetBridge({ requestGateway, resumeSession, submitText: submitToFrontChat(submitText) })
+  usePetBridge({ openStoredSession, requestGateway, submitText: submitToFrontChat(submitText) })
 
   // Quick Entry text and a message held until sign up ride the same submit path the composer uses.
   useQuickEntryBridge({ submitText: submitToFrontChat(submitText), submitTextToNewSession })
@@ -1101,9 +1104,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
     return () => registerPaneCloser('workspace')
   }, [navigate])
-
-  const openStoredSession = (sessionId: string, session?: SessionInfo) =>
-    openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)
 
   // The controller's entire callback surface, gathered into the stable
   // `actions` bag. `nextActions` is TS-checked against WiringActions each

@@ -20,7 +20,7 @@ import time
 from contextlib import suppress
 from enum import Enum, auto
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, Iterator, List, NamedTuple, Optional, Tuple
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError,
     CODEX_ACCESS_TOKEN_REFRESH_SKEW_SECONDS, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_TOKEN_URL,
@@ -828,7 +828,16 @@ class _ProbeAuth(Enum):
 
 
 _ProbeOutcome = bool | _ProbeAuth | None
-_codex_quota_probe_cache: dict[str, tuple[float, _ProbeOutcome]] = {}
+
+
+class _Usage(NamedTuple):
+    """Endpoint-scoped usage; refresh and first-hand quota failures remain token-wide."""
+    at: float
+    result: _ProbeOutcome
+    routes: dict[str, tuple[float, _ProbeOutcome]]
+
+
+_codex_quota_probe_cache: dict[str, tuple[float, _ProbeOutcome] | _Usage] = {}
 _codex_quota_probe_lock = threading.Lock()
 
 
@@ -883,27 +892,114 @@ def _probe_codex_quota_restored(
     min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> _ProbeOutcome:
     """Only True releases a hold. False means limited, None unknown, _ProbeAuth a sign-in decision.
 
-    Probes are throttled per access token (module-local cache) so the hot selection path can fire
-    this freely.
+    Usage answers are scoped to the endpoint; auth decisions and live 429s cover the token.
     """
-    from hermes_cli.auth import _codex_quota_probe_cache, _nonempty_str
+    from hermes_cli.auth import _codex_quota_probe_cache
     token = _stripped(access_token)
     # Real Codex access tokens are JWTs. Refusing to probe non-JWT tokens avoids pointless
     # network calls for corrupt/placeholder entries (and keeps hermetic test fixtures offline).
     if not token or not _decode_jwt_claims(token):
         return None
     cache_key = _codex_quota_probe_cache_key(token)
+    usage_url = _codex_usage_probe_url(base_url)
     now = time.monotonic()
     with _codex_quota_probe_lock:
         cached = _codex_quota_probe_cache.get(cache_key)
+        routes = cached.routes if isinstance(cached, _Usage) else {}
+        previous = routes.get(usage_url) if isinstance(cached, _Usage) else cached
         retry = False
-        if cached is not None and now - cached[0] < min_interval_seconds:
-            retry = cached[1] is _ProbeAuth.RETRY
+        if previous is not None and now - previous[0] < min_interval_seconds:
+            retry = previous[1] is _ProbeAuth.RETRY
             if not retry:
-                return cached[1]
-        # Reserve the slot immediately so concurrent selectors don't stampede the endpoint.
+                return previous[1]
+        # Reserve the token while in flight. A live 429 invalidates ALL its route answers.
         reservation = (now, None)
         _codex_quota_probe_cache[cache_key] = reservation
+    result = _fetch_codex_usage(token, usage_url, retry)
+    with _codex_quota_probe_lock:
+        current = _codex_quota_probe_cache.get(cache_key)
+        if current is not reservation:
+            return False if current and current[1] is False else None
+        if isinstance(result, _ProbeAuth):
+            _codex_quota_probe_cache[cache_key] = (now, result)
+        else:
+            routes = {url: item for url, item in routes.items() if now - item[0] < min_interval_seconds}
+            routes[usage_url] = (now, result)
+            _codex_quota_probe_cache[cache_key] = _Usage(now, result, routes)
+    return result
+
+
+def observe_codex_quota(token: str, base_url: str) -> Callable[[], bool] | None:
+    """Stage a fresh result without spending a refresh grant or changing the selector cache.
+
+    Only the owner of a still-current hold may publish it. A newer probe, rotation or live
+    429 wins, including one between HTTP completion and the next scheduler tick.
+    """
+    if not _decode_jwt_claims(token):
+        return None
+    key = _codex_quota_probe_cache_key(token)
+    url = _codex_usage_probe_url(base_url)
+    now = time.monotonic()
+    with _codex_quota_probe_lock:
+        before = _codex_quota_probe_cache.get(key)
+        if before and now - before[0] < CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS and not isinstance(before[1], bool):
+            return None
+    if _fetch_codex_usage(token, url, False) is not True:
+        return None
+
+    def publish() -> bool:
+        with _codex_quota_probe_lock:
+            if _codex_quota_probe_cache.get(key) is not before:
+                return False
+            _codex_quota_probe_cache[key] = _Usage(now, True, {url: (now, True)})
+            return True
+
+    return publish
+
+
+def _usage_limit_restored(limit: object) -> Optional[bool]:
+    if not isinstance(limit, dict):
+        return None
+    if limit.get("allowed") is False or limit.get("limit_reached") is True:
+        return False
+    if limit.get("allowed", True) is not True or limit.get("limit_reached", False) is not False:
+        return None
+    seen = False
+    for key in ("primary_window", "secondary_window"):
+        window = limit.get(key)
+        if window is None:
+            continue
+        if not isinstance(window, dict):
+            return None
+        used = window.get("used_percent")
+        if not isinstance(used, (int, float)) or isinstance(used, bool) or not used >= 0:
+            return None
+        if used >= 100:
+            return False
+        seen = True
+    return True if seen else None
+
+
+def _usage_restored(payload: object) -> Optional[bool]:
+    # An open account window is not enough if a model-specific limit is exhausted (#97315).
+    if not isinstance(payload, dict):
+        return None
+    result = _usage_limit_restored(payload.get("rate_limit"))
+    additional = payload.get("additional_rate_limits")
+    if result is not True or additional is None:
+        return result
+    if not isinstance(additional, list):
+        return None
+    for extra in additional:
+        if not isinstance(extra, dict):
+            return None
+        result = _usage_limit_restored(extra.get("rate_limit"))
+        if result is not True:
+            return result
+    return True
+
+
+def _fetch_codex_usage(token: str, usage_url: str, retry: bool) -> _ProbeOutcome:
     result: _ProbeOutcome = None
     try:
         # Account/residency headers from the JWT (required for some account shapes).
@@ -912,23 +1008,9 @@ def _probe_codex_quota_restored(
             "Authorization": f"Bearer {token}", "Accept": "application/json",
             "User-Agent": "codex-cli", **codex_account_headers(token)}
         with _codex_http_client(timeout=10.0) as client:
-            response = client.get(_codex_usage_probe_url(base_url), headers=headers)
+            response = client.get(usage_url, headers=headers)
         if response.status_code == 200:
-            payload = response.json() or {}
-            # A model-scoped allowance (``additional_rate_limits``) at 100% still 429s that
-            # model, so it counts against "restored" like the account-wide windows (#97315).
-            windows = [payload.get("rate_limit") or {}] + [
-                extra.get("rate_limit") or {}
-                for extra in (payload.get("additional_rate_limits") or [])
-                if isinstance(extra, dict)]
-            worst_used: Optional[float] = None
-            for rate_limit in windows:
-                for key in ("primary_window", "secondary_window"):
-                    used = (rate_limit.get(key) or {}).get("used_percent")
-                    if isinstance(used, (int, float)):
-                        worst_used = max(worst_used or 0.0, float(used))
-            if worst_used is not None:
-                result = worst_used < 100.0
+            return _usage_restored(response.json())
         elif response.status_code == 401:
             result = _ProbeAuth.DENIED if retry else _ProbeAuth.REJECTED
         elif response.status_code == 429:
@@ -936,12 +1018,6 @@ def _probe_codex_quota_restored(
     except Exception:
         logger.debug("Codex quota probe failed", exc_info=True)
         result = None
-    with _codex_quota_probe_lock:
-        current = _codex_quota_probe_cache.get(cache_key)
-        if current is not reservation:  # a live 429 replaced the slot while this probe was in flight
-            result = current[1] if current is not None else None
-        else:
-            _codex_quota_probe_cache[cache_key] = (now, result)
     return result
 
 
@@ -1087,6 +1163,8 @@ def _check_codex_mirrored_probe(token: str) -> None:
     from hermes_cli.auth import _codex_quota_probe_cache
     with _codex_quota_probe_lock:
         cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    if isinstance(cached, _Usage):
+        cached = cached.routes.get(_codex_usage_probe_url(_codex_pool_route_base_url(DEFAULT_CODEX_BASE_URL)))
     if not cached or time.monotonic() - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
         return
     if cached[1] is not False and not isinstance(cached[1], _ProbeAuth):

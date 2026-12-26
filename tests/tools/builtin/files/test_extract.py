@@ -362,6 +362,35 @@ def test_sqlite_overview_says_when_wal_commits_are_missing(wal_db, monkeypatch, 
     assert "NOTE" in content and f"{path.name}-wal" in content and "## orders" in content
 
 
+@pytest.mark.parametrize("cause", [
+    "too_large", pytest.param("fifo_wal", marks=pytest.mark.platforms("posix"))])
+def test_sqlite_overview_does_not_read_what_it_will_refuse(wal_db, monkeypatch, cause):
+    """A database over the limit is refused on its size, not after a checksum of all of it, and a pipe at
+    ``-wal`` is never opened: that would wait for a writer until the terminal times out."""
+    source, conn = wal_db
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    path = source.with_name("copy.db")
+    path.write_bytes(source.read_bytes())
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "5")
+    run, ran = ShellFileOperations._exec, []
+
+    def record(self, command, *args, **kwargs):
+        result = run(self, command, *args, **kwargs)
+        ran.append((command, result.exit_code))
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "_exec", record)
+    if cause == "too_large":
+        monkeypatch.setattr(read_extract, "MAX_DOCUMENT_BYTES", 1024)
+        assert "too large" in json.loads(read_file_tool(str(path), task_id="wal-read"))["error"]
+        assert not [command for command, _ in ran if "cksum" in command]
+    else:
+        os.mkfifo(f"{path}-wal")
+        content = _read_db(path)
+        assert "NOTE" in content and "## orders" in content
+        assert 124 not in [code for _, code in ran]  # 124: the command timed out
+
+
 def test_anydoc_availability_size_limits_pdf_gap_map_and_ocr_gating(tmp_path, monkeypatch):
     assert is_extractable_document("a.ipynb") and is_extractable_document("a.docx")
     assert not is_extractable_document("a.py")

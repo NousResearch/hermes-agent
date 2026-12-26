@@ -43,7 +43,7 @@ def _fingerprint(file_ops: ShellFileOperations, path: str, wal_path: str) -> str
     """Changes when a checkpoint writes the main file, or the log starts over (its header gets new salts).
     Empty when the backend has no ``cksum``."""
     main, wal = file_ops._escape_shell_arg(path), file_ops._escape_shell_arg(wal_path)
-    result = file_ops._exec(f"{{ cksum < {main}; head -c 32 {wal} | cksum; }} 2>/dev/null")
+    result = file_ops._exec(f"{{ cksum < {main}; [ -f {wal} ] && head -c 32 {wal} | cksum; }} 2>/dev/null")
     return _strip_terminal_fence_leaks(result.stdout).strip()
 
 
@@ -54,7 +54,9 @@ def read_sqlite_snapshot(file_ops: ShellFileOperations, path: str, max_bytes: in
     A checkpoint in between is not: it can leave an old main copy beside a log that already dropped the
     commits that copy lacks. So a pair counts only if neither happened while it was read."""
     path = file_ops._expand_path(path)
-    if not _in_wal_mode(file_ops, path):
+    # read_file_bytes refuses a file that is too large or could block; ask before anything else opens it.
+    size, status = file_ops._probe_regular_file(path)
+    if status != "ok" or size > max_bytes or not _in_wal_mode(file_ops, path):
         return SqliteSnapshot(file_ops.read_file_bytes(path, max_bytes=max_bytes))
     wal_path = _wal_path(file_ops, path)
     if get_read_block_error(wal_path):

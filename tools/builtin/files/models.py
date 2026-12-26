@@ -135,6 +135,9 @@ def _replace_sentence(text: Optional[str], old: str, new: str) -> Optional[str]:
     return " ".join(piece.strip() for piece in text.split(old) if piece.strip()) or None
 
 
+SEARCH_INTERRUPTED = "search_interrupted"  # a ``limit_reason``
+
+
 @dataclass
 class SearchResult:
     """Result from searching."""

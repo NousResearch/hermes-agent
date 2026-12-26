@@ -108,6 +108,35 @@ def test_decompose_with_fanout_creates_children(kanban_home):
     assert c1.assignee == "engineer"
 
 
+def test_decompose_normalizes_assignee_case_to_roster_profile(kanban_home, caplog):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="write release notes", triage=True)
+
+    llm_payload = jsonlib.dumps({
+        "fanout": True,
+        "rationale": "assign the writing",
+        "tasks": [
+            {"title": "write", "body": "draft notes", "assignee": " Writer ", "parents": []},
+        ],
+    })
+
+    patches = _patch_list_profiles(["orchestrator", "writer"])
+    for p in patches:
+        p.start()
+    try:
+        with _patch_aux_client(llm_payload):
+            outcome = decomp.decompose_task(tid, author="me")
+    finally:
+        for p in patches:
+            p.stop()
+
+    assert outcome.ok, outcome.reason
+    with kbc.connect() as conn:
+        child = kb.get_task(conn, outcome.child_ids[0])
+    assert child.assignee == "writer"
+    assert "picked unknown assignee" not in caplog.text
+
+
 def test_decompose_fanout_children_inherit_root_assignee_when_unrouted(kanban_home):
     """Unrouted children fall back to the ROOT task's assignee, not
     the decomposer's active profile (#114294). The active profile here is ``private``

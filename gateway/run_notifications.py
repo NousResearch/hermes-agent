@@ -968,6 +968,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if getattr(source, "message_id", None):
                 from gateway.session_identity import replace_source
                 source = replace_source(source, message_id=None)
+            # An equal route copy is not the registered local object; recover it only on an exact match.
+            recover = getattr(adapter, "kept_source", None)
+            if callable(recover):
+                source = recover(source)
             synth_event = MessageEvent(
                 text=synth_text, message_type=MessageType.TEXT, source=source, internal=True,
                 metadata=metadata,

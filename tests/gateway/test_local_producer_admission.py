@@ -703,6 +703,30 @@ async def test_detached_process_batch_checks_its_profile_after_a_restart(gateway
 
 
 @pytest.mark.asyncio
+async def test_an_equivalent_local_route_copy_keeps_the_canonical_notification_identity(gateway):
+    authority = gateway.primary
+    desktop = gateway.connect(authority, provider='local', profile_id=authority.profile_id,
+                              instance_id=authority.instance_id)
+    sid = gateway.create(authority, desktop, 'desktop', 'gui', model='desk-model').session_id
+    live = authority.sessions[sid]
+    route = live.route
+    entry = gateway.runner.session_store._entries[route]
+    original = live.source
+    from dataclasses import replace
+    from gateway.session import SessionEntry
+    gateway.runner.session_store.publish_external_route(SessionEntry.from_dict(entry.to_dict()))
+    published = gateway.runner.session_store._entries[route]
+    assert published is not entry and published.origin is not original
+    assert published.origin.to_dict() == original.to_dict()
+    event = gateway.process_event(authority, sid, 'completion', process='proc_equivalent', output='done')
+    assert await gateway.runner._inject_watch_notification('[fixture result]', event)
+    await gateway.settled(authority, sid, len(gateway.rows(authority, sid)))
+    published.origin = replace(original, user_id='uid:foreign')
+    foreign = gateway.process_event(authority, sid, 'completion', process='proc_foreign', output='no')
+    assert await gateway.runner._inject_watch_notification('[foreign result]', foreign) is False
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('origin', ['created', 'legacy'])
 async def test_a_served_profiles_desktop_session_admits_its_own_process_notices(gateway, origin):
     secondary = gateway.secondary

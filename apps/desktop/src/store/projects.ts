@@ -29,6 +29,7 @@ import {
 } from '@/store/gateway'
 import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
+import { followMovedSessionCwd } from '@/store/moved-session-cwd'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { evictRemovedPortalRows } from '@/store/portal-project-delta'
@@ -949,6 +950,7 @@ export async function moveSessionToProject(
     )
   }
   patchSessionRow()
+  followMovedSessionCwd(sessionId, moved)
 
   if (backendCapable) {
     const isExplicitProject = Boolean(

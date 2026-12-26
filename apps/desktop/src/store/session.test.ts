@@ -19,6 +19,7 @@ vi.mock('@/hermes', () => ({
 import { deferred } from '../test/deferred'
 import { makeSessionInfo } from '../test/session-info'
 
+import { followMovedSessionCwd } from './moved-session-cwd'
 import {
   $activeSessionId,
   $connection,
@@ -75,6 +76,7 @@ import {
   setSessions,
   shouldMigrateComposerScope,
   touchSessionActivity,
+  workspaceCwdBelongsToSelectedSession,
   workspaceCwdForNewSession
 } from './session'
 import { tombstoneSessions, untombstoneSessions } from './session-removal'
@@ -1790,5 +1792,59 @@ describe('knownSessionOwner', () => {
     setSessionOwnerHint('hidden-session', owner)
 
     expect(knownSessionOwner([], 'hidden-session')).toEqual(owner)
+  })
+})
+
+describe('followMovedSessionCwd', () => {
+  afterEach(() => {
+    $currentCwd.set('')
+    $selectedStoredSessionId.set(null)
+    $sessions.set([])
+  })
+
+  it('moves the live cwd when the moved chat is the selected one', () => {
+    setSessions([makeSessionInfo({ id: 'moved', cwd: '/old' })])
+    setSelectedStoredSessionId('moved')
+    $currentCwd.set('/old')
+
+    followMovedSessionCwd('moved', '/new')
+
+    expect($currentCwd.get()).toBe('/new')
+    expect(workspaceCwdBelongsToSelectedSession()).toBe(true)
+  })
+
+  it('matches a moved chat by lineage alias', () => {
+    setSessions([makeSessionInfo({ id: 'tip', _lineage_ids: ['root', 'tip'], _lineage_root_id: 'root', cwd: '/old' })])
+    setSelectedStoredSessionId('tip')
+    $currentCwd.set('/old')
+
+    followMovedSessionCwd('root', '/new')
+
+    expect($currentCwd.get()).toBe('/new')
+  })
+
+  it('leaves the live cwd alone when a background chat moves', () => {
+    setSessions([
+      makeSessionInfo({ id: 'open', cwd: '/open' }),
+      makeSessionInfo({ id: 'background', cwd: '/old' })
+    ])
+    setSelectedStoredSessionId('open')
+    $currentCwd.set('/open')
+
+    followMovedSessionCwd('background', '/new')
+
+    expect($currentCwd.get()).toBe('/open')
+  })
+
+  it('does nothing with no selected session or an empty target', () => {
+    setSessions([makeSessionInfo({ id: 'moved', cwd: '/old' })])
+    $currentCwd.set('/old')
+
+    followMovedSessionCwd('moved', '/new')
+    expect($currentCwd.get()).toBe('/old')
+
+    setSelectedStoredSessionId('moved')
+    followMovedSessionCwd('moved', '  ')
+    expect($currentCwd.get()).toBe('/old')
   })
 })

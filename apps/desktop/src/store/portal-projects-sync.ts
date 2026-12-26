@@ -21,6 +21,7 @@ import {
   gatewayRouteState,
   requestGatewayForAgent
 } from '@/store/gateway'
+import { followMovedSessionCwd } from '@/store/moved-session-cwd'
 import { notifyError } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
 import { setPortalProjectTrees } from '@/store/portal-project-trees'
@@ -691,6 +692,7 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
         : row
     )
   )
+  followMovedSessionCwd(sessionId, cwd)
   refreshActiveProjectStores(owner)
 }
 function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {

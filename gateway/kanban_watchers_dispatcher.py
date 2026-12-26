@@ -26,6 +26,12 @@ def _kbd():
     from hermes_cli import kanban_db_dispatch
     return kanban_db_dispatch
 
+
+def _kgd():
+    from hermes_cli import kanban_global_dispatch
+    return kanban_global_dispatch
+
+
 _CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
 
 
@@ -46,6 +52,10 @@ class _DispatcherSettings:
     reconcile_orphans: bool
     default_assignee: Optional[str]
     max_in_progress_per_profile: Optional[int]
+    dispatch_strategy: str = "board"
+    """``"board"`` (legacy per-board ticks) or ``"global_priority"`` (one
+    cross-board sweep selecting by card priority). Resolved at boot; restart
+    to apply, like the other non-cap settings."""
 
 
 def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettings:
@@ -106,6 +116,15 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         logger.info("kanban dispatcher: default_assignee=%r (unassigned ready tasks "
                     "will route to this profile)", default_assignee)
 
+    # Opt-in cross-board card-priority selection; resolved once at boot like
+    # the other non-cap settings (restart to apply). Invalid values warn and
+    # fall back to the legacy per-board strategy.
+    dispatch_strategy = _kgd().resolve_dispatch_strategy(kanban_cfg)
+    if dispatch_strategy != _kgd().STRATEGY_BOARD:
+        logger.info("kanban dispatcher: dispatch_strategy=%s (selects the highest-priority "
+                    "eligible cards across all boards for the shared worker budget)",
+                    dispatch_strategy)
+
     return _DispatcherSettings(
         interval=interval,
         max_spawn=max_spawn,
@@ -119,6 +138,7 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
         # Per-profile concurrency cap: no single profile's local model / API
         # quota / browser pool gets overwhelmed by a fan-out.
         max_in_progress_per_profile=_positive_int_setting(kanban_cfg, "max_in_progress_per_profile"),
+        dispatch_strategy=dispatch_strategy,
     )
 
 
@@ -280,7 +300,8 @@ class _KanbanDispatcher:
         fingerprint = self.board_db_fingerprint(slug)
         if not self._quarantine_lifted(slug, fingerprint):
             return None
-        kwargs = {k: v for k, v in asdict(self.settings).items() if k != "interval"}
+        kwargs = {k: v for k, v in asdict(self.settings).items()
+                  if k not in ("interval", "dispatch_strategy")}
         try:
             # No explicit init_db(): connect() runs the migration once per
             # process (see the matching note in the notifier collector).
@@ -312,9 +333,26 @@ class _KanbanDispatcher:
                 with contextlib.suppress(Exception):
                     conn.close()
 
-    def tick_once(self) -> list[tuple[str, Optional[object]]]:
-        """Run one dispatch_once per board. Returns (slug, result) pairs."""
+    def tick_once(self) -> list[tuple[Optional[str], Optional[object]]]:
+        """Run one dispatch pass. Returns (slug, result) pairs.
+
+        The legacy ``"board"`` strategy ticks every board in enumeration
+        order; ``"global_priority"`` runs ONE cross-board sweep that selects
+        by card priority and reports the aggregated result as ``(None, res)``.
+        """
+        if self.settings.dispatch_strategy == _kgd().STRATEGY_GLOBAL_PRIORITY:
+            return self._tick_global()
         return [(slug, self.tick_once_for_board(slug)) for slug in self._board_slugs()]
+
+    def _tick_global(self) -> list[tuple[Optional[str], Optional[object]]]:
+        kwargs = {k: v for k, v in asdict(self.settings).items()
+                  if k not in ("interval", "dispatch_strategy")}
+        try:
+            res = _kgd().dispatch_all_once(**kwargs)
+        except Exception:  # health: allow BLE001 -- a failed sweep is logged and reported as (None, None); the watcher loop must not die
+            logger.exception("kanban dispatcher: global dispatch sweep failed")
+            return [(None, None)]
+        return [(None, res)]
 
     def ready_nonempty(self) -> bool:
         """Is there a ready+assigned+unclaimed task on ANY board the dispatcher would spawn for?

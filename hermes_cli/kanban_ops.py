@@ -16,6 +16,7 @@ from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
+from hermes_cli import kanban_global_dispatch as kgd
 from hermes_cli.kanban_output import _err, _fmt_ts, _print_json
 
 
@@ -60,13 +61,19 @@ def _cmd_tail(args: argparse.Namespace) -> int:
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Same kanban.* caps as the gateway ticker; CLI --max beats kanban.max_spawn.
     caps = kbd.resolve_dispatch_caps(getattr(args, "max", None))
-    with kbc.connect_closing() as conn:
-        res = kbd.dispatch_once(
-            conn,
-            dry_run=args.dry_run,
-            failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
-            **caps,
+    dry_run = bool(args.dry_run)
+    failure_limit = int(getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT))
+    if kgd.resolve_dispatch_strategy(_kanban_config()) == kgd.STRATEGY_GLOBAL_PRIORITY:
+        # Parity with the embedded dispatcher: one cross-board sweep selects
+        # the highest-priority eligible cards instead of per-board order.
+        res = kgd.dispatch_all_once(
+            dry_run=dry_run, failure_limit=failure_limit, **caps,
         )
+    else:
+        with kbc.connect_closing() as conn:
+            res = kbd.dispatch_once(
+                conn, dry_run=dry_run, failure_limit=failure_limit, **caps,
+            )
     if getattr(args, "json", False):
         _print_json({
             **{k: getattr(res, k)

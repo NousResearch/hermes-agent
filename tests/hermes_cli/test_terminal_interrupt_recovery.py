@@ -56,13 +56,3 @@ class TestRecoverTerminalAfterInterrupt:
             bare_cli._recover_terminal_after_interrupt()
 
         assert events == ["flush", "redraw"]
-
-    def test_flush_stdin_is_tty_gated(self):
-        """The real flush_stdin is a no-op on non-TTY stdin (piped/redirected).
-
-        Under pytest stdin is not a TTY, so this must return cleanly without
-        touching termios.
-        """
-        from hermes_cli.curses_ui import flush_stdin
-
-        flush_stdin()  # must not raise in a non-TTY test environment

@@ -645,6 +645,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 
@@ -661,7 +663,8 @@ def _prompt_builtin(module: str, fn: str, kw: str = ""):
 
     def cmd(rid, params, session, name, arg):
         build = getattr(_tools_mod(module), fn)
-        return _ok(rid, {"type": "send", "message": build(**{kw: arg}) if kw else build(arg)})
+        msg = build(**{kw: arg}) if kw else build(arg)
+        return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
     return cmd
 
 
@@ -683,8 +686,8 @@ def _cmd_init(rid, params, session, name, arg):
         cwd = get_session_cwd(skey) if skey else None
     if not (cwd and os.path.isdir(cwd)):  # a deleted project/removed worktree must not win
         cwd = _session_cwd(session) if session else None
-    return _ok(rid, {"type": "send", "message": build_init_prompt_for_cwd(
-        extra=arg, cwd=cwd, session_key=skey)})
+    msg = build_init_prompt_for_cwd(extra=arg, cwd=cwd, session_key=skey)
+    return _ok(rid, {"type": "send", "message": msg, "display": _skill_scaffold_projection(msg)})  # ty: ignore[unresolved-reference]  # rebound from server.py
 
 
 def _cmd_moa(rid, params, session, name, arg):
@@ -809,6 +812,8 @@ def _cmd_goal(rid, params, session, name, arg):
             return _exec_out(rid, result.output)
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
+            from hermes_cli.goal_command import resume_token
+            payload["goal_resume"] = resume_token(mgr.state, result.prompt)
             payload["notice"] += "\nContinuing now — taking the next step."
             payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
@@ -1644,6 +1649,12 @@ def _(rid, params: dict) -> dict:
 
 # ─── Plugins ─────────────────────────────────────────────────────────────────
 def _plugin_rows() -> list[dict]:
+    # One catalog read for the listing's same-source lookups (pinned repo-link installs).
+    with _tools_mod("hermes_cli.plugins_cmd_catalog").same_source_snapshot():
+        return _plugin_rows_in_snapshot()
+
+
+def _plugin_rows_in_snapshot() -> list[dict]:
     pc = _tools_mod("hermes_cli.plugins_cmd")
     cat = _tools_mod("hermes_cli.plugins_cmd_catalog")
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()
@@ -1680,6 +1691,7 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
+            **(cat.installed_source_fields(_dir_path) if _dir_path else {}),
             **provenance,
             "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}
@@ -1733,7 +1745,7 @@ def _plugins_toggle(rid, params):
         return _err(rid, 4019, "plugins.toggle requires a 'key' or 'name'")
     _ensure_plugin_activation_listener()
     toggle = _tools_mod("hermes_cli.plugins_cmd").dashboard_set_agent_plugin_enabled
-    result = toggle(ident, enabled=bool(params.get("enable")))
+    result = toggle(ident, enabled=bool(params.get("enable")), force=params.get("force") is True)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "toggle failed")
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
@@ -1843,7 +1855,8 @@ def _plugins_remove(rid, params):
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.remove requires a 'name'")
-    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(name)
+    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(
+        name, force=params.get("force") is True)
     return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "remove failed")
 
 

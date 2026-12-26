@@ -46,9 +46,14 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
-vi.mock('@/store/gateway-shared-route', () => ({
-  sharedPrimaryRoute: (...args: unknown[]) => mockState.sharedPrimaryRoute(...args)
-}))
+vi.mock('@/store/gateway-shared-route', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    sharedPrimaryRoute: (...args: unknown[]) => mockState.sharedPrimaryRoute(...args)
+  }
+})
 
 vi.mock('@/store/projects', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()
@@ -455,9 +460,8 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     })
 
     expect(refreshSessions).toHaveBeenCalledTimes(1)
-    expect(refreshMessagingSessions).toHaveBeenCalledTimes(1)
+    expect(refreshMessagingSessions).not.toHaveBeenCalled()
     expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
-
     // Legacy empty `{}` payload also falls back to full refresh.
     await act(async () => {
       vi.advanceTimersByTime(10_100)

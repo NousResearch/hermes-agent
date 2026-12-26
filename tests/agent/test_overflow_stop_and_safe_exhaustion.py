@@ -304,7 +304,7 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
     """The real idle pass runs; Stop pressed inside its compaction skips preflight and the prune."""
     import time
 
-    from agent.turn_context_compaction import run_turn_start_compaction
+    from agent.compaction.turn_context_compaction import run_turn_start_compaction
 
     agent = _agent()
     agent.compression_idle_compact_after_seconds = 60
@@ -317,10 +317,10 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
         return messages, system
 
     admitted = SimpleNamespace(tokens=50_000, floor_tokens=10_000, last_compaction_tokens=0)
-    with patch("agent.turn_context_compaction.idle_compaction_admission", return_value=admitted), \
+    with patch("agent.compaction.turn_context_compaction.idle_compaction_admission", return_value=admitted), \
             patch.object(agent, "_compress_context", side_effect=stopped_pass), \
-            patch("agent.turn_context_compaction._preflight_compression", side_effect=lambda *a: later.append("preflight")), \
-            patch("agent.turn_proactive_prune.turn_start_cold_prune", side_effect=lambda *a: later.append("prune")):
+            patch("agent.compaction.turn_context_compaction._preflight_compression", side_effect=lambda *a: later.append("preflight")), \
+            patch("agent.compaction.turn_proactive_prune.turn_start_cold_prune", side_effect=lambda *a: later.append("prune")):
         run_turn_start_compaction(
             agent, messages=[{"role": "user", "content": "old"}, {"role": "assistant", "content": "a"}],
             system_message=None, active_system_prompt=None, conversation_history=[], current_turn_user_idx=-1,

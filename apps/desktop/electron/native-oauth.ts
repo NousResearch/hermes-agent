@@ -27,7 +27,9 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
+import type { IncomingHttpHeaders } from 'node:http'
 
+import { headerValue } from './api-transport'
 import type { CloudMachineLink } from './cloud-machines-types'
 import { type AdvertisedAuthProvider, oauthGuardMayHardFail } from './native-auth-decisions'
 import { CLOUD_AGENT_TOKEN_PROVIDER, PORTAL_TOKEN_PROVIDER } from './portal-oauth'
@@ -42,7 +44,13 @@ export interface NativePkcePair {
   method: 'S256'
 }
 
+// Keep a local fingerprint through legacy rotations, never a gateway-issued identity.
+export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
+  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex') : ''
+
 export interface NativeTokenSet {
+  legacyKey?: string
+  loginId?: string
   accessToken: string
   refreshToken: string
   expiresAt: number
@@ -157,6 +165,34 @@ export function nativeRefreshUrl(baseUrl: string): string {
   return `${parsed.protocol}//${parsed.host}${prefix}/auth/native/refresh`
 }
 
+export type PostNativeJson = (
+  url: string,
+  body: unknown,
+  opts: { timeoutMs: number; onHeaders: (headers: IncomingHttpHeaders) => void }
+) => Promise<any>
+
+/**
+ * POST to `/auth/native/token` or `/auth/native/refresh`. The gateway names the
+ * login in a header; v1.1.0 has it only in the body, older ones nowhere.
+ */
+export async function requestNativeTokens(
+  post: PostNativeJson,
+  url: string,
+  body: unknown,
+  timeoutMs: number
+): Promise<NativeTokenSet> {
+  let loginId = ''
+
+  const reply = await post(url, body, {
+    timeoutMs,
+    onHeaders: headers => {
+      loginId = headerValue(headers, 'x-hermes-login-id')
+    }
+  })
+
+  return parseTokenResponse(loginId ? { ...reply, login_id: loginId } : reply)
+}
+
 /**
  * The user backed out of a loopback sign-in: pressed Deny on the
  * authorization server's page (RFC 6749 §4.1.2.1 `error=access_denied`) or
@@ -246,6 +282,7 @@ export function parseTokenResponse(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refresh_token || ''),
+    ...(body?.login_id && { loginId: String(body.login_id) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: DESKTOP_RESERVED_PROVIDERS.has(provider) ? '' : provider,
     userId: String(body?.user_id || '')
@@ -271,6 +308,8 @@ export function parseStoredTokenSet(body: any): NativeTokenSet {
   return {
     accessToken,
     refreshToken: String(body?.refreshToken || ''),
+    ...(body?.loginId && { loginId: String(body.loginId) }),
+    ...(body?.legacyKey && { legacyKey: String(body.legacyKey) }),
     expiresAt: Number.isFinite(expiresAt) ? expiresAt : 0,
     provider: String(body?.provider || ''),
     userId: String(body?.userId || ''),

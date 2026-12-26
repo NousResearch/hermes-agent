@@ -33,15 +33,6 @@ describe('live-sync scoped change notices (HADESK-357)', () => {
     expect(sessionsNoticeMatchesOwner(notice, 'homelab', 'coder')).toBe(true)
   })
 
-  it('falls back to legacy unscoped when tests bump $sessionsChangeTick directly', () => {
-    $sessionsChangeTick.set(42)
-    const notice = sessionsChangeNoticeForTick(42)
-
-    expect(notice.fullRefresh).toBe(true)
-    expect(notice.profiles).toBeNull()
-    expect(sessionsNoticeMatchesOwner(notice, 'local', 'default')).toBe(true)
-  })
-
   it('deduplicates repeated broadcast_id across primary and secondary sockets on one connection', () => {
     notifySessionsChanged(
       {

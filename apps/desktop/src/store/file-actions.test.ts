@@ -11,18 +11,8 @@ import {
   beginInlineRename,
   cancelInlineRename,
   downloadRemoteFile,
-  executeFileRename,
-  shouldOfferRemoteFileDownload
+  executeFileRename
 } from './file-actions'
-
-describe('shouldOfferRemoteFileDownload', () => {
-  it('is only for files on a remote backend', () => {
-    expect(shouldOfferRemoteFileDownload(false, true)).toBe(true)
-    expect(shouldOfferRemoteFileDownload(true, true)).toBe(false)
-    expect(shouldOfferRemoteFileDownload(false, false)).toBe(false)
-    expect(shouldOfferRemoteFileDownload(true, false)).toBe(false)
-  })
-})
 
 describe('downloadRemoteFile', () => {
   const saveGatewayFile = vi.fn()

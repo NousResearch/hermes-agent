@@ -1,4 +1,4 @@
-"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v0.27.0.
+"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v1.3.0.
 
 Session storage sits behind the storage interface (``persistence`` and ``persistence_assembly``). This module forwards
 the names the plugin guide lists under "``hermes_state`` deprecated: use the storage interface" to that interface and
@@ -25,7 +25,7 @@ if _typing.TYPE_CHECKING:
     from pathlib import Path
     from typing import Any, Optional
 
-_REMOVAL_RELEASE = "v0.27.0"
+_REMOVAL_RELEASE = "v1.3.0"
 _MIGRATION_GUIDE = (
     "https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#hermes_state-deprecated-use-the-storage-interface"
 )
@@ -621,7 +621,7 @@ def _first_warning() -> "bool":
 def _engine_session_db(engine: "Any", db_path: "Path", read_only: "bool") -> "_SessionDB":
     """The ``SessionDB`` Hermes hands a plugin context engine as ``session_db``. The stand-in's one warning goes to an
     engine with a session hook that cannot take ``persistence``, naming its class."""
-    from agent.context_compressor_summary import accepts_keyword_argument
+    from agent.compaction.context_compressor_summary import accepts_keyword_argument
 
     db = _SessionDB(db_path, read_only=read_only)
     hooks = [getattr(engine, name, None) for name in ("bind_session_state", "on_session_start")]

@@ -1,0 +1,37 @@
+sha: "c59eb41355df03f03e830d625ae0702fd8189566"
+version: "0.5.0"
+name: hermes-unifi
+title: UniFi Network Insights
+repo: https://github.com/ragnarok22/hermes-unifi
+maintainer: ragnarok22
+tier: community
+category: tools
+requires_hermes: '>=0.23.6'
+description: "Ask Hermes in the CLI or chat who’s on your UniFi network, which devices are offline and why Wi-Fi might be slow. Use 12 read-only tools or explore the dashboard in Desktop and Webapp. Disclosure — sends your local UniFi API key only to the console address you configure and your Site Manager key only to api.ui.com; in auto mode it tries the cloud first and falls back to the local console. Read-only: it makes GET requests and cannot change the network. Device, client and network names, IDs and metrics can reach your model; IP and MAC address fields are off by default. Enable either this plugin or the separate \"unifi\" plugin in a profile, not both, because two of their tools share names. No telemetry or background network polling."
+docs_url: https://github.com/ragnarok22/hermes-unifi/blob/c59eb41355df03f03e830d625ae0702fd8189566/README.md#setup
+image: https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/marketplace-cover.webp
+screenshots:
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/troubleshooting.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/overview.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/clients.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/devices.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/device-statistics.webp
+- https://raw.githubusercontent.com/ragnarok22/hermes-unifi/c59eb41355df03f03e830d625ae0702fd8189566/assets/screenshots/diagnostics.webp
+readme: true
+capabilities:
+  provides_tools:
+  - unifi_list_cloud_hosts
+  - unifi_list_cloud_sites
+  - unifi_status
+  - unifi_list_sites
+  - unifi_list_devices
+  - unifi_get_device
+  - unifi_device_stats
+  - unifi_list_clients
+  - unifi_get_client
+  - unifi_list_networks
+  - unifi_list_wifi
+  - unifi_diagnose
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

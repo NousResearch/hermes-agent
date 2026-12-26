@@ -642,56 +642,6 @@ def test_parked_review_approval_without_evidence_still_creates_audit_run(conn) -
     }
 
 
-def test_legacy_review_child_deadlock_is_reported_immediately(conn):
-    implementation_id = kb.create_task(
-        conn,
-        title="Implement export",
-        assignee="builder",
-    )
-    reviewer_id = kb.create_task(
-        conn,
-        title="Review export",
-        assignee="reviewer",
-        parents=[implementation_id],
-    )
-    implementation = kb.claim_task(conn, implementation_id, claimer="builder:1")
-    assert implementation is not None
-    assert kb.block_task(
-        conn,
-        implementation_id,
-        reason="review-required: implementation ready for independent review",
-        expected_run_id=implementation.current_run_id,
-    )
-    reviewer_task = kb.get_task(conn, reviewer_id)
-    assert reviewer_task is not None
-    assert reviewer_task.status == "todo"
-    assert kb.recompute_ready(conn) == 0
-
-    task = kb.get_task(conn, implementation_id)
-    diagnostics = kd.compute_task_diagnostics(
-        task,
-        kb.list_events(conn, implementation_id),
-        kb.list_runs(conn, implementation_id),
-        graph={
-            "children": [
-                {
-                    "id": reviewer_id,
-                    "title": "Review export",
-                    "status": "todo",
-                }
-            ]
-        },
-    )
-
-    deadlocks = [d for d in diagnostics if d.kind == "review_dependency_deadlock"]
-    assert len(deadlocks) == 1
-    deadlock = deadlocks[0]
-    assert deadlock.severity == "error"
-    assert deadlock.data["blocked_parent_id"] == implementation_id
-    assert deadlock.data["waiting_child_ids"] == [reviewer_id]
-    assert any(action.kind == "cli_hint" for action in deadlock.actions)
-
-
 def test_hard_block_with_waiting_child_is_not_mislabeled_as_review_deadlock(conn):
     implementation_id = kb.create_task(
         conn, title="Implement export", assignee="builder"

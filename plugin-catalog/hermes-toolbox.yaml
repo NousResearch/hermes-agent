@@ -1,22 +1,20 @@
 name: hermes-toolbox
 title: Hermes Toolbox
 repo: https://github.com/medking82/hermes-toolbox
-sha: 809ec774cf4e253286e18151b9ebeb8116b81bd6
-version: "2.0.0-beta.5"
-requires_hermes: ">=1.0.4"
+sha: e9f763344d62e5ca9cd11c860cfb7dae83209887
+version: "5.6.1"
+requires_hermes: ">=1.0.7"
 maintainer: medking82
 tier: community
 category: desktop
-description: "Preview follow-up prompts, ask for a second opinion and track native delegation in Hermes Desktop. Disclosure — Optional AI suggestions automatically send a filtered excerpt of each completed reply, and the manual advisor sends the two fields you type, to the Hermes auxiliary model you configure for Toolbox, which may be an external paid provider; the optional delegation guidance adds fixed instructions to your turns and tags completed delegate_task results, and new chats carry a random one-time identifier in the model-facing message."
-image: https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/hero.jpg
-screenshots:
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/strip.png
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/first.png
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/809ec774cf4e253286e18151b9ebeb8116b81bd6/docs/toolbox.png
+description: "Adds one tool, subscription_team, and per-chat switches (off by default) so the main model can ask the tier above for advice or hand team_role subtasks to cheaper models on the same Codex or local Magpie subscription. Disclosure — adds one tool (subscription_team) and a delegation backend, with switches for each chat that are off by default. With the advisor on, the model can send a question and context, with secrets redacted, to a stronger model on the same subscription; with team roles on, it can run subtasks on other models of that subscription. Both use your subscription quota and need permissions you grant in Hermes settings. You can also turn the switches on for a whole profile, which then covers chats outside Desktop. Optional AI suggestions (off by default) send a filtered excerpt of your message and the end of each reply to the model you set for that task, which may be a paid outside provider. Optional guidance (off by default) adds fixed notes to your turns and to tool results. The optional Jev gate (off by default) sends your message, redacted and shortened, to the local Magpie gateway or, if you enter a TypeSafe key, to api.typesafe.ai. The Codex model list and allowance are read through Hermes; the plugin never sees that sign-in."
+image: https://raw.githubusercontent.com/medking82/hermes-toolbox/e9f763344d62e5ca9cd11c860cfb7dae83209887/docs/hero.jpg
 known_issues:
-  - "Beta for the local default Desktop profile only. Optional AI can send reply excerpts or advisor inputs to a configured provider and may incur charges."
+  - "Tested on Linux x64 with Hermes 1.0.7 and a Codex subscription. Magpie and AGY routes have unit tests only; direct Claude has no team roles (no plugin route to its model list)."
+  - "Runs in-process only: under plugins.isolation: host the plugin cannot see the live session and collaboration is refused. Gateway auto-resumed team-role children are refused."
+  - "On a capacity error ctx.llm may retry once on the main model; Toolbox discards that answer, but the call is made."
 capabilities:
-  provides_tools: []
-  provides_hooks: [pre_llm_call, post_llm_call, post_tool_call, pre_tool_call, transform_tool_result]
+  provides_tools: [subscription_team]
+  provides_hooks: [pre_llm_call, post_llm_call, transform_tool_result]
   provides_middleware: []
   requires_env: []

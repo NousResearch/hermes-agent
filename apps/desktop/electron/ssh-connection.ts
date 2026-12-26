@@ -726,6 +726,7 @@ class SshConnection {
   port: number
   keyPath: string
   controlPath: string
+  readonly connectionKey: string
   /** ssh client binary every spawn uses (resolveSshBinary; bare `ssh` by default). */
   sshBinary: string
   _spawnFn: any
@@ -766,14 +767,14 @@ class SshConnection {
     // persistent `ssh -N -L` child per tunnel. Empty controlPath routes the
     // pure builders onto their no-mux form.
     this._mux = opts.mux ?? process.platform !== 'win32'
-    this.controlPath = this._mux
-      ? controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
-          keyPath: this.keyPath,
-          ownershipId: opts.ownershipId,
-          scope: opts.scope,
-          effectiveConfigFingerprint: opts.effectiveConfigFingerprint
-        })
-      : ''
+    // The control socket identity still distinguishes targets on non-mux transports.
+    this.connectionKey = controlSocketPath(this.user, this.host, this.port, opts.controlDir, {
+      keyPath: this.keyPath,
+      ownershipId: opts.ownershipId,
+      scope: opts.scope,
+      effectiveConfigFingerprint: opts.effectiveConfigFingerprint
+    })
+    this.controlPath = this._mux ? this.connectionKey : ''
     this._tunnels = new Map()
     this._controlMasters = opts.controlMasterHolders || sharedControlMasterHolders
     this._forwardedSpecs = new Set()

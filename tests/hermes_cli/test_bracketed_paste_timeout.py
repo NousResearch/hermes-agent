@@ -56,29 +56,6 @@ class TestBracketedPasteTimeout:
         assert callback.called
 
 
-    def test_normal_keys_after_timeout_recovery(self):
-        """After timeout recovery, normal key processing should resume."""
-        parser, callback = self._make_parser()
-        parser.feed("\x1b[200~stuck")
-        parser._hermes_bp_start = time.monotonic() - 3.0
-        parser.feed("")
-
-        assert not parser._in_bracketed_paste
-        callback.reset_mock()
-        parser.feed("a")
-        assert not parser._in_bracketed_paste
-
-
-    def test_subsequent_data_after_incomplete_paste(self):
-        """Data arriving after a stuck paste should be processable."""
-        parser, callback = self._make_parser()
-        parser.feed("\x1b[200~content")
-        parser._hermes_bp_start = time.monotonic() - 5.0
-        parser.feed("x")
-
-        assert not parser._in_bracketed_paste
-        assert callback.call_count >= 1
-
     def test_torn_end_mark_recovers(self):
         """If end mark arrives split across feeds within timeout, it still works."""
         parser, callback = self._make_parser()

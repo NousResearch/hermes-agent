@@ -162,7 +162,8 @@ def check_provenanced(
     row = prov.row or {}
     catalog_value = row.get("catalog")
     catalog: dict = catalog_value if isinstance(catalog_value, dict) else {}
-    catalog_name = catalog.get("name") or row.get("catalog_name")
+    from hermes_cli.plugins_cmd_catalog import recorded_catalog_name
+    catalog_name = recorded_catalog_name(prov.name, row)
     if catalog_name:
         from hermes_cli.plugin_catalog import find_removed, get_live_catalog_entry
 
@@ -458,10 +459,12 @@ def run_checks(
         fetch = default_fetch
     if ls_remote is None:
         ls_remote = default_ls_remote
-    results = [
-        check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
-        for p in plugins_provenance(plugins_dir)
-    ]
+    from hermes_cli.plugins_cmd_catalog import same_source_snapshot
+    with same_source_snapshot():  # one catalog read for every pinned repo-link row
+        results = [
+            check_provenanced(p, fetch=fetch, ls_remote=ls_remote)
+            for p in plugins_provenance(plugins_dir)
+        ]
     if include_pip:
         if pip_pypi_latest is None:
             pip_pypi_latest = _default_pypi_latest

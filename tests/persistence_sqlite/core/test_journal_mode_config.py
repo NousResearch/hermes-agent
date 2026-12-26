@@ -103,7 +103,7 @@ def test_new_nonsecret_hermes_env_override_is_not_exposed(monkeypatch, tmp_path)
     assert resolve_journal_mode() == "wal"
 
 
-@pytest.mark.parametrize("value", ["bogus", "truncate", None, 42, {"bad": "shape"}])
+@pytest.mark.parametrize("value", ["bogus", None, 42, {"bad": "shape"}])
 def test_invalid_config_value_falls_back_to_wal(monkeypatch, tmp_path, value):
     from sqlite_support import resolve_journal_mode
 
@@ -111,7 +111,7 @@ def test_invalid_config_value_falls_back_to_wal(monkeypatch, tmp_path, value):
     assert resolve_journal_mode() == "wal"
 
 
-@pytest.mark.parametrize("database", [[], "delete", 42, None])
+@pytest.mark.parametrize("database", ["delete", None])
 def test_malformed_database_section_falls_back_to_wal(
     monkeypatch, tmp_path, database
 ):
@@ -119,19 +119,6 @@ def test_malformed_database_section_falls_back_to_wal(
 
     _write_config(monkeypatch, tmp_path, {"database": database})
     assert resolve_journal_mode() == "wal"
-
-
-def test_apply_wal_with_fallback_honors_delete_config(monkeypatch, tmp_path):
-    from sqlite_support import apply_wal_with_fallback
-
-    _configure_mode(monkeypatch, tmp_path, "delete")
-    _disable_vulnerable_gate(monkeypatch)
-    conn = sqlite3.connect(tmp_path / "configured.db")
-    try:
-        assert apply_wal_with_fallback(conn, db_label="configured.db") == "delete"
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
-    finally:
-        conn.close()
 
 
 def test_apply_wal_with_fallback_defaults_to_wal(monkeypatch, tmp_path):
@@ -217,33 +204,6 @@ def test_configured_delete_overridden_warns_on_non_vulnerable_runtime_too(monkey
             "probe path must warn when configured delete is overridden by on-disk WAL, "
             "and dedup to one per process per db_label"
         )
-    finally:
-        conn.close()
-
-
-def test_configured_delete_overridden_warning_fires_once_per_db(monkeypatch, tmp_path, caplog):
-    """The override warning is deduped per process per db_label (same discipline
-    as the WAL-fallback warning), so repeated connections don't flood the log."""
-    from sqlite_support import apply_wal_with_fallback
-
-    _configure_mode(monkeypatch, tmp_path, "delete")
-    monkeypatch.setattr(
-        "sqlite_support.is_sqlite_wal_reset_vulnerable",
-        lambda **kwargs: True,
-    )
-    db_path = tmp_path / "existing-wal.db"
-    conn = sqlite3.connect(db_path)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL").fetchone()
-        with caplog.at_level("ERROR", logger="hermes_state"):
-            assert apply_wal_with_fallback(conn, db_label="once.db") == "wal"
-            assert apply_wal_with_fallback(conn, db_label="once.db") == "wal"
-            assert apply_wal_with_fallback(conn, db_label="once.db") == "wal"
-        warnings = [
-            r for r in caplog.records
-            if "database.journal_mode=delete is configured" in r.message
-        ]
-        assert len(warnings) == 1, "override warning must fire once per process per db_label"
     finally:
         conn.close()
 

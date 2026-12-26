@@ -136,6 +136,7 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool, wakes: b
         return True
     if not sys.stdin.isatty():
         return False
+    from hermes_cli.cli_typeahead import ask_startup_question
     print(
         f"\n⚠ Hermes is about to register a shell hook that will run a\n  command on your behalf.\n\n"
         f"    Event:   {event}\n    Command: {command}\n"
@@ -144,7 +145,7 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool, wakes: b
         + "\n  Commands run with your full user credentials.  Only approve\n  commands you trust."
     )
     try:
-        answer = input("Allow this hook to run? [y/N]: ").strip().lower()
+        answer = ask_startup_question("Allow this hook to run? [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print()  # keep the terminal tidy after ^C
         return False

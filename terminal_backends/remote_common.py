@@ -142,16 +142,17 @@ REMOTE_KILL_TIMEOUT_S = 5.0
 
 
 def launch_remote_kill(argv: list[str], *, timeout: float = REMOTE_KILL_TIMEOUT_S,
-                       label: str = "remote-kill") -> subprocess.Popen | None:
+                       label: str = "remote-kill", env: dict[str, str] | None = None) -> subprocess.Popen | None:
     """Start ``argv`` (a kill that runs on the far side: ``ssh … bash -c``, ``docker exec …``) and
     return at once. ``_kill_process`` runs inside the timeout path of ``_wait_for_process``, under
     the ``run_bounded_sync`` backstop that allows only ``_EXECUTE_WAIT_BOUND_GRACE_S`` past the
     command's timeout, and ``kill_live_foreground_processes`` calls it once per live command on exit
     paths, so a kill that waited for its round trip made timeouts late and serialized shutdown.
     A daemon thread reaps the client and kills it after ``timeout`` so a dead link cannot leave it
-    behind; its own session lets it finish if this host exits first."""
+    behind; its own session lets it finish if this host exits first. ``env``: the client's
+    environment (``None`` inherits this process's)."""
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                 # its own session lets the kill land if this host hard-exits first
                                 # detached-spawn: ok — bounded by the reaper thread below
                                 start_new_session=True)

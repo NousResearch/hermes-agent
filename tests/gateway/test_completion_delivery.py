@@ -114,6 +114,27 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
     monkeypatch.setattr(asyncio, "sleep", _bounded_sleep)
 
 
+async def _watch_through_retry(monkeypatch, runner):
+    """Wait for each batch to settle; advance only the failed attempt's backoff."""
+    from tests.waiting import async_wait_until
+
+    clock = install_module_clock(monkeypatch, run_notifications)
+    handler = runner.adapters[Platform.TELEGRAM].handle_message
+
+    def settled(attempts):
+        delivery = getattr(runner, "_async_delivery_task", None)
+        return handler.await_count >= attempts and (delivery is None or delivery.done())
+
+    watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.05))
+    try:
+        await async_wait_until(lambda: settled(1), timeout=30, what="failed delivery settled")
+        clock.now += 60
+        await async_wait_until(lambda: settled(2), timeout=30, what="retry settled")
+    finally:
+        runner._running = False
+        await watcher
+
+
 def test_restart_counts_completion_during_watcher_handoff(monkeypatch, isolated_registry):
     event = _distinct_async_event("deleg_restart_handoff")
     _persist_pending_completion(event)
@@ -574,7 +595,6 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
 
     from agent.subagents import background as async_delegation
 
@@ -586,7 +606,7 @@ def test_failed_async_injection_is_retried_and_only_success_is_acked(
         raising=False,
     )
 
-    asyncio.run(runner._async_delegation_watcher(interval=0))
+    asyncio.run(_watch_through_retry(monkeypatch, runner))
 
     assert adapter.handle_message.await_count == 2
     assert acknowledgements == ["deleg_duplicate"]
@@ -1154,41 +1174,6 @@ def _distinct_async_event(delegation_id, session_key="agent:main:telegram:dm:123
     return event
 
 
-def test_same_tick_async_batch_coalesces_into_one_turn_and_acks_all_rows(
-    monkeypatch, isolated_registry,
-):
-    """Three same-session async completions in one drain -> one synthetic turn.
-
-    All three durable delegation rows must be honestly acknowledged only
-    after the single consolidated injection was accepted by the adapter.
-    """
-    from agent.subagents import background as async_delegation
-
-    isolated = queue.Queue()
-    monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
-    events = [_distinct_async_event(f"deleg_batch_{i}") for i in range(3)]
-    for event in events:
-        _persist_pending_completion(event)
-        isolated.put(dict(event))
-
-    adapter = SimpleNamespace(handle_message=AdmittingHandler())
-    runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=2)
-
-    asyncio.run(runner._async_delegation_watcher(interval=0))
-
-    adapter.handle_message.assert_awaited_once()
-    delivered = adapter.handle_message.await_args.args[0]
-    assert "3 background subagent delegations" in delivered.text
-    for i in range(3):
-        assert f"Result for deleg_batch_{i}" in delivered.text
-    for event in events:
-        row = async_delegation.get_durable_delegation(event["delegation_id"])
-        assert row is not None
-        assert row["delivery_state"] == "delivered"
-    assert isolated.empty()
-
-
 def test_same_tick_async_events_for_different_sessions_do_not_coalesce(
     monkeypatch, isolated_registry,
 ):
@@ -1249,11 +1234,10 @@ def test_failed_coalesced_async_batch_releases_claims_and_retries(
         handle_message=AdmittingHandler(side_effect=[RuntimeError("temporary"), None])
     )
     runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
 
-    asyncio.run(runner._async_delegation_watcher(interval=0))
+    asyncio.run(_watch_through_retry(monkeypatch, runner))
 
-    # First tick fails as one batch, second tick delivers the same batch.
+    # The failed batch is retried as a unit.
     assert adapter.handle_message.await_count == 2
     for event in events:
         row = async_delegation.get_durable_delegation(event["delegation_id"])

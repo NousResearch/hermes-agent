@@ -1,5 +1,69 @@
-import { normalizeWs as normalizedText } from './parts'
+import { appendAssistantTextPart, chatMessageText, normalizeWs as normalizedText, partsText } from './parts'
 import type { ChatMessage, ChatMessagePart } from './types'
+
+/** Merge the journal's last assistant row into the base's live projection row.
+ *
+ * The journal carries structure (tool calls, reasoning) the backend snapshot
+ * lacks; the backend text may be newer than the journal's last throttled
+ * write. Keep the journal's parts, but let the longer text win — and keep the
+ * BASE row's id so live deltas keep appending to the row the stream handler
+ * already targets.
+ */
+function hasStructuralParts(message: ChatMessage): boolean {
+  return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
+}
+
+export function overlayProjectionRow(projection: ChatMessage, journalRow: ChatMessage, rewrite: boolean): ChatMessage {
+  // A projected error (retained failed turn) must survive the overlay.
+  const error = projection.error ?? journalRow.error
+
+  const merged: ChatMessage = {
+    ...journalRow,
+    ...projection,
+    parts: journalRow.parts,
+    id: projection.id,
+    pending: projection.pending,
+    ...(error ? { error } : {})
+  }
+
+  if (!rewrite && chatMessageText(projection).length <= chatMessageText(journalRow).length) {
+    return merged
+  }
+
+  // Backend text is newer than the journal's last throttled write — swap it
+  // into the journal's first text part, keeping tool calls and reasoning.
+  // When the journal already carries structure, only accept a *strict*
+  // extension of the answer text. A longer flat dump that starts with
+  // thinking chatter must not overwrite / insert as answer text (#76444).
+  const projectionText = chatMessageText(projection)
+  const journalText = chatMessageText(journalRow).trim()
+
+  if (!rewrite && hasStructuralParts(journalRow)) {
+    const next = projectionText.trim()
+
+    if (!journalText || !next.startsWith(journalText)) {
+      return merged
+    }
+  }
+
+  const parts: ChatMessagePart[] = []
+  let textReplaced = false
+
+  for (const part of journalRow.parts) {
+    if (part.type !== 'text') {
+      parts.push(part)
+    } else if (!textReplaced) {
+      parts.push({ ...part, text: projectionText })
+      textReplaced = true
+    }
+  }
+
+  if (!textReplaced) {
+    parts.push(...projection.parts.filter(part => part.type === 'text'))
+  }
+
+  return { ...merged, parts }
+}
 
 function sameOccurrencePart(stored: ChatMessagePart, local: ChatMessagePart): boolean {
   if (stored.type === 'tool-call' && local.type === 'tool-call') {
@@ -64,6 +128,140 @@ export function sameToolCall(stored: ChatMessagePart, local: ChatMessagePart): b
   )
 }
 
+type ToolCall = Extract<ChatMessagePart, { type: 'tool-call' }>
+
+function mergeToolCall(stub: ToolCall, part: ToolCall): ToolCall {
+  const completed = stub.result !== undefined && part.result === undefined ? stub : part
+  return { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
+}
+
+// Hydration may project the answer separately from the tool history. In
+// that case prose has a turn-wide ordinal; thoughts still belong to the
+// interval after their preceding tool, regardless of bubble boundaries.
+function snapshotSlots(parts: ChatMessagePart[], projectedText: boolean) {
+  const cursor = { text: 0, reasoning: 0 }
+  let anchored = true
+  return (part: ChatMessagePart) => {
+    if (part.type === 'tool-call') {
+      const index = parts.findIndex(other => sameToolCall(part, other))
+      // Reordered parallel calls must not rewind the interval.
+      anchored = index >= 0
+      cursor.reasoning = Math.max(cursor.reasoning, index + 1)
+      if (!projectedText) { cursor.text = Math.max(cursor.text, index + 1) }
+      return parts[index]
+    }
+    const kind = part.type
+    if (kind !== 'reasoning' && kind !== 'text') { return }
+    const projected = projectedText && kind === 'text'
+    if (!anchored && !projected) { return }
+    while (cursor[kind] < parts.length) {
+      const candidate: ChatMessagePart = parts[cursor[kind]]
+      if (candidate.type === 'tool-call' && !projected) { break }
+      cursor[kind]++
+      if (candidate.type === kind) { return candidate }
+    }
+    return undefined
+  }
+}
+
+// Only grow a thought at its own slot. History and the journal can each
+// be the newer side; keep the durable occurrence and its metadata.
+function mergeSnapshotSlot(part: ChatMessagePart, candidate: ChatMessagePart): ChatMessagePart | undefined {
+  if (part.type === 'tool-call' && candidate.type === 'tool-call') { return mergeToolCall(candidate, part) }
+  if ((part.type !== 'text' && part.type !== 'reasoning') || candidate.type !== part.type) { return }
+  if (part.type === 'reasoning' && candidate.type === 'reasoning' && part.parentId !== candidate.parentId) { return }
+  if (part.sourceRowId != null && candidate.sourceRowId != null && part.sourceRowId !== candidate.sourceRowId) { return }
+  const current = normalizedText(part.text)
+  const saved = normalizedText(candidate.text)
+  if (current.startsWith(saved)) { return part }
+  if (part.type === 'reasoning' && saved.startsWith(current)) { return { ...part, text: candidate.text } }
+}
+
+// Compare the whole prefix without rewriting the snapshot. When history
+// covers the tools, keep its single Markdown part with all its metadata.
+// Otherwise only the journal tells us which response each fragment belongs
+// to: deltas and the final replace just the text after the last tool.
+function projectedRemainder(
+  parts: ChatMessagePart[],
+  row: ChatMessage,
+  answer: Extract<ChatMessagePart, { type: 'text' }>,
+  covered: ReadonlyMap<ChatMessagePart, unknown>
+) {
+  const saved = parts.filter(part => part.type === 'text')
+  const source = answer.sourceRowId
+  if (source != null && saved.some(part => part.sourceRowId != null && part.sourceRowId !== source)) { return }
+  const prefix = partsText(saved)
+  if (!prefix.trim() || !answer.text.startsWith(prefix)) { return }
+
+  const first = parts.indexOf(saved[0])
+  // A live buffer can extend past a trailing tool even if the journal
+  // stopped right at the call. A stored or sealed answer ends at its row.
+  const end = row.pending && row.rowId == null ? parts.length : parts.findLastIndex(part => part.type === 'text') + 1
+  const newProgress = (part: ChatMessagePart) => part.type !== 'text' && !covered.has(part)
+  if (!parts.slice(0, end).some(newProgress)) {
+    return [...row.parts, ...parts.slice(end).filter(newProgress)]
+  }
+  // A correction seals one Markdown document. Only an open response
+  // needs a separate post-tool target for the next delta or final.
+  if (row.pending && parts.slice(first, end).some(part => part.type === 'tool-call')) {
+    const suffix = answer.text.slice(prefix.length)
+    return suffix ? appendAssistantTextPart(parts, suffix) : parts
+  }
+  return [...parts.slice(0, first), answer, ...parts.slice(first + 1).filter(part => part.type !== 'text')]
+}
+
+export function matchSnapshotParts(rows: ChatMessage[], saved: ChatMessage[]) {
+  const parts = saved.flatMap(row => row.parts)
+  const last = rows.length - 1
+  const separate = rows.slice(0, last).every(row => row.parts.every(part => part.type !== 'text'))
+  const prose = rows[last].parts.filter(part => part.type === 'text')
+  // On replay the projected row may already contain recovered tools.
+  const single = separate && prose.length === 1
+  const projectedText = single || (separate && prose.length === rows[last].parts.length)
+  const slot = snapshotSlots(parts, projectedText)
+  const covered = new Map<ChatMessagePart, { row: number; anchor: ChatMessagePart }>()
+  const stored = rows.map((row, i) => ({
+    ...row,
+    parts: row.parts.flatMap(part => {
+      const candidate = slot(part)
+      if (!candidate) { return part }
+      const anchor = mergeSnapshotSlot(part, candidate)
+      if (!anchor) {
+        // Preserve incompatible thoughts separately. The journal occurrence
+        // occupies its own slot so the next replay finds it there.
+        if (i === last || part.type !== 'reasoning') { return part }
+        covered.set(candidate, { row: i, anchor: candidate })
+        return [candidate, part]
+      }
+      covered.set(candidate, { row: i, anchor })
+      return anchor
+    })
+  }))
+  // Insert new thoughts at their next anchor, never by replaying them
+  // from the start of a folded row. New tools follow the durable calls
+  // even when parallel calls arrived out of order.
+  const remainder: ChatMessagePart[] = []
+  let target: { row: number; anchor: ChatMessagePart } | undefined
+  for (const part of parts.toReversed()) {
+    const match = covered.get(part)
+    if (match || part.type !== 'reasoning') { target = match }
+    if (!target || target.row === last) {
+      remainder.push(part)
+    } else if (!match) {
+      const dest = stored[target.row].parts
+      dest.splice(dest.indexOf(target.anchor), 0, part)
+      target = { row: target.row, anchor: part }
+    }
+  }
+  remainder.reverse()
+  const flat = single ? projectedRemainder(remainder, stored[last], prose[0], covered) : undefined
+  return {
+    stored,
+    complete: parts.every(part => covered.has(part) || (flat !== undefined && part.type === 'text')) && !saved.some(row => row.error),
+    remainder: flat ?? remainder
+  }
+}
+
 // The journal keeps tool identities and order but omits payloads. Within
 // each tool interval consume reasoning once, ignoring intervening prose.
 export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessage {
@@ -76,8 +274,7 @@ export function mergeProgress(saved: ChatMessage, live: ChatMessage): ChatMessag
         : parts.findIndex((p, i) => i >= cursor && p.type === 'tool-call' && !p.toolCallId && p.toolName === part.toolName)
       const stub = parts[index]
       if (stub?.type === 'tool-call') {
-        const completed = stub.result !== undefined && part.result === undefined ? stub : part
-        parts[index] = { ...stub, ...part, ...completed, args: Object.keys(part.args ?? {}).length ? part.args : stub.args }
+        parts[index] = mergeToolCall(stub, part)
         cursor = index + 1
       } else {
         cursor = parts.push(part)

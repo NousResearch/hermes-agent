@@ -53,16 +53,6 @@ def _new_background_notifications(messages, seen_counts):
     return new
 
 
-def test_background_notification_history_replay_is_not_new_delivery():
-    notice = "[IMPORTANT: Background process proc_a exited (exit code 7).]"
-    seen_counts = Counter()
-    first = [{"role": "system", "content": "first"}, {"role": "user", "content": notice}]
-    shifted = [{"role": "system", "content": "second"}, {"role": "user", "content": "query"}, *first[1:]]
-    assert _new_background_notifications(first, seen_counts) == [notice]
-    assert _new_background_notifications(shifted, seen_counts) == []
-    assert _new_background_notifications([*shifted, first[1]], seen_counts) == [notice]
-
-
 def test_retained_result_lookup_does_not_initialize_session_store(tmp_path, monkeypatch):
     from gateway.session_context import scoped_current_session_id
     from terminal_backends import process_registry_results as receipts

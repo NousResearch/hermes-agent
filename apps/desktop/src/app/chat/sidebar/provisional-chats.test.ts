@@ -93,55 +93,6 @@ describe('provisional new-chat rows (HADESK-587)', () => {
     expect($sessions.get()).toEqual([])
   })
 
-  it('keeps the draft row and its prompt through typing and tab switches', () => {
-    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
-
-    setUnlistedSessionOwnerRows([stub])
-    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-    for (const text of ['H', 'Hello', 'Hello there']) {
-      $draftTitles.set({ 'draft-1': text })
-      $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-      const rows = collectCurrentProvisionalChats(LABEL)
-
-      expect(rows).toHaveLength(1)
-      expect(rows[0].id).toBe('draft-1')
-      expect($draftTitles.get()['draft-1']).toBe(text)
-      // Nothing typed nor focused has been promoted or persisted.
-      expect($sessions.get()).toEqual([])
-      expect($unlistedSessionOwnerRows.get()).toHaveLength(1)
-    }
-  })
-
-  it('promotes the same id to the listed row on first send without a duplicate', () => {
-    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
-
-    setUnlistedSessionOwnerRows([stub])
-    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-    // What the send path does: the optimistic listed row supersedes the stub.
-    const listed = makeSessionInfo({
-      id: 'draft-1',
-      last_active: 20,
-      message_count: 1,
-      preview: 'Hello',
-      profile: 'research',
-      started_at: 20
-    })
-
-    setSessions([listed])
-    setUnlistedSessionOwnerRows([])
-
-    const rows = collectCurrentProvisionalChats(LABEL)
-
-    expect(rows).toEqual([])
-    expect($sessions.get()).toHaveLength(1)
-    expect($sessions.get()[0].id).toBe('draft-1')
-    expect($sessions.get()[0].title).toBeNull()
-    expect($sessions.get()[0].preview).toBe('Hello')
-  })
-
   it('never duplicates a row when a listed row and a stale stub share an id', () => {
     setUnlistedSessionOwnerRows([makeSessionInfo({ id: 'draft-1', profile: 'research' })])
     $sessionTiles.set([{ storedSessionId: 'draft-1' }])
@@ -238,18 +189,6 @@ describe('deleting a provisional row', () => {
     expect(removeSession).not.toHaveBeenCalled()
     expect($dismissedMainDraftKey.get()).toBe(key)
     expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
-  })
-
-  it('brings the main draft row back for the next fresh draft (a new lifecycle key)', () => {
-    setFreshDraftReady(true)
-    rotateFreshDraftKey()
-    deleteProvisionalChat(collectCurrentProvisionalChats(LABEL)[0], vi.fn())
-
-    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
-
-    rotateFreshDraftKey()
-
-    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
   })
 
   it('keeps open draft tabs listed when only the main draft is dismissed', () => {

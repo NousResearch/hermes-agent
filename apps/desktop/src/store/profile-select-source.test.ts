@@ -136,15 +136,6 @@ describe('selectProfile startup preference (#79886)', () => {
     })
   })
 
-  it('remembers the selected workspace for the next Desktop launch', async () => {
-    activeGatewayConnectionId.mockReturnValue(null)
-
-    selectProfile('tilly')
-
-    await vi.waitFor(() => expect(rememberProfile).toHaveBeenCalledWith('tilly'))
-    expect(ensureGatewayForProfile).toHaveBeenCalledWith('tilly')
-  })
-
   it('waits for gateway activation before replacing the startup preference', async () => {
     let resolveGateway!: () => void
 

@@ -1871,7 +1871,9 @@ async def _standalone_send(
             # 2. Each attachment as a separate /send-attachment call; media_files is
             #    List[Tuple[path, is_voice]] (filter_media_delivery_paths).
             for media_path, is_voice in media_files or []:
-                safe_path = BasePlatformAdapter.validate_media_delivery_path(str(media_path))
+                # As in _sidecar_send_attachment: the sender already validated this delivery's private copy.
+                safe_path = (str(media_path) if str(media_path) in BasePlatformAdapter.staged_media_paths.get()
+                             else BasePlatformAdapter.validate_media_delivery_path(str(media_path)))
                 if not safe_path:
                     logger.warning("[photon] standalone send skipping unsafe path")
                     continue

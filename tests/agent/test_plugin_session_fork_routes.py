@@ -82,6 +82,7 @@ def probe(monkeypatch):
 def _wire(agent, seen):
     """Give ``agent`` a live memory provider serving MEMORY and a context engine serving CONTEXT."""
     agent._memory_manager = _SpyMemory(seen)
+    agent._memory_provider_tool_names = {MEMORY}
     agent._context_engine_tool_names = {CONTEXT}
     agent.context_compressor = SimpleNamespace(
         handle_tool_call=lambda name, args, **kw: seen.append(("context", name)) or json.dumps({"route": "context"}))

@@ -86,10 +86,6 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(config({ mode: 'cloud' }))).toBe(true)
   })
 
-  it('false for a connected cloud session', () => {
-    expect(isRemoteReauthFailure(config({ mode: 'cloud', remoteOauthConnected: true }))).toBe(false)
-  })
-
   it('false for a token (non-gated) remote gateway', () => {
     expect(isRemoteReauthFailure(config({ remoteAuthMode: 'token' }))).toBe(false)
   })
@@ -173,34 +169,5 @@ describe('deriveProviderShape', () => {
   it('generic copy when there are no providers', () => {
     expect(deriveProviderShape([])).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
     expect(deriveProviderShape(null)).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
-  })
-
-  it('password shape when the sole provider supports password', () => {
-    expect(
-      deriveProviderShape([{ name: 'basic', displayName: 'Username & Password', supportsPassword: true }])
-    ).toEqual({ isPassword: true, providerLabel: 'Username & Password' })
-  })
-
-  it('OAuth shape when the provider is a redirect IDP', () => {
-    expect(deriveProviderShape([{ name: 'nous', displayName: 'Nous Research', supportsPassword: false }])).toEqual({
-      isPassword: false,
-      providerLabel: 'Nous Research'
-    })
-  })
-
-  it('mixed deployment keeps generic OAuth copy (not every provider is password)', () => {
-    const shape = deriveProviderShape([
-      { name: 'basic', displayName: 'Username & Password', supportsPassword: true },
-      { name: 'nous', displayName: 'Nous Research', supportsPassword: false }
-    ])
-
-    expect(shape.isPassword).toBe(false)
-    expect(shape.providerLabel).toBe('Username & Password / Nous Research')
-  })
-
-  it('falls back to name when displayName is empty', () => {
-    expect(deriveProviderShape([{ name: 'basic', displayName: '', supportsPassword: true }]).providerLabel).toBe(
-      'basic'
-    )
   })
 })

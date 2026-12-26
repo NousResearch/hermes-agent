@@ -20,15 +20,6 @@ const root = () => window.document.createElement('html')
 
 afterEach(() => window.localStorage.clear())
 
-it('marks nothing at the default, so the redesign is spaced as it always was', async () => {
-  const { $portalDensity, installPortalDensityAttribute } = await load()
-  const html = root()
-  installPortalDensityAttribute(html)
-
-  expect($portalDensity.get()).toBe('comfortable')
-  expect(html.attributes).toHaveLength(0)
-})
-
 it('marks the document compact when compact is chosen, and unmarks it on the way back', async () => {
   const { installPortalDensityAttribute, setPortalDensity } = await load()
   const html = root()

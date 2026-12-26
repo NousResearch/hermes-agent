@@ -123,6 +123,22 @@ export function isNeutralFailure(toolName: string | undefined, result: unknown):
   return !String(error).includes('ROLLBACK FAILED')
 }
 
+/** A job the user left out on a batched schedule card (`declined: true`), alone or as every failing
+ *  call of a tool_call batch: an answer, not a failure. */
+export function isLeftOut(result: unknown): boolean {
+  const record = parseMaybeObject(result)
+
+  if (record.declined === true) {
+    return true
+  }
+
+  const failed = (Array.isArray(record.results) ? record.results : [])
+    .map(parseMaybeObject)
+    .filter(inner => inner.success === false || Boolean(inner.error))
+
+  return failed.length > 0 && failed.every(inner => inner.declined === true)
+}
+
 /** A call that reported failure, from the part's flag or its result body.
  *  Explicit success beats stale envelope errors, as in individual rows. */
 export function toolCallFailed(part: { isError?: boolean; result?: unknown; toolName?: string }): boolean {
@@ -130,6 +146,7 @@ export function toolCallFailed(part: { isError?: boolean; result?: unknown; tool
 
   return (
     !isNeutralFailure(part.toolName, part.result) &&
+    !isLeftOut(part.result) &&
     result.success !== true &&
     result.ok !== true &&
     Boolean(part.isError || result.success === false || result.ok === false || extractToolErrorMessage(part.result))

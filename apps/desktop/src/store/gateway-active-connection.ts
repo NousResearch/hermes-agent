@@ -1,6 +1,6 @@
 import type { HermesConnection } from '@/global'
 import { gatewayState } from '@/store/gateway-registry-state'
-import { setConnection } from '@/store/session'
+import { setComposerSelectionOwner, setConnection } from '@/store/session'
 
 // The active-connection descriptor the registry publishes to the window
 // (config.onActiveConnectionChanged: $connection + Electron's recorded route).
@@ -10,11 +10,15 @@ const g = gatewayState()
 // Window opens it), so showing the primary again must publish the primary's
 // own descriptor -- every door and eviction fallback lands in applyActive.
 // Only after another descriptor replaced it: primary -> primary is no churn.
-export function republishPrimaryConnection(): void {
+export function republishPrimaryConnection(registryOwner?: string, profile?: string): void {
   const connection = g.foreignDescriptorPublished ? g.config?.primaryConnection?.() : null
 
   if (connection) {
     publishActiveConnection(connection, false)
+  }
+
+  if (registryOwner && profile) {
+    setComposerSelectionOwner(registryOwner, profile)
   }
 }
 

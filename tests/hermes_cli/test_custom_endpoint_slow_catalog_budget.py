@@ -136,3 +136,33 @@ def test_chat_picker_shows_a_slow_catalog_on_the_next_open(monkeypatch):
         answer.set()
         server.shutdown()
         models._probe_neg_cache.clear()
+
+
+def test_dead_endpoints_do_not_each_get_the_full_wait(monkeypatch):
+    """A sleeping Ollama host shares one wait across its two lists, and on Refresh Models an endpoint
+    nobody is using gets the short wait, then the full one in the background."""
+    from types import SimpleNamespace
+
+    from hermes_cli import model_switch_providers as msp, models, models_local
+
+    clock, waits = [0.0], []
+
+    def dead(*_args, timeout, **_kwargs):
+        waits.append(timeout)
+        clock[0] += timeout
+
+    monkeypatch.setattr(msp, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(models_local, "fetch_ollama_local_models", dead)
+    monkeypatch.setattr(models_local, "should_use_ollama_native_catalog", lambda *_a, **_k: True)
+    monkeypatch.setattr(models, "fetch_api_models", dead)
+    msp._fetch_picker_live_models(
+        "k", "http://asleep:11434/v1", "ollama", False, timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, cache=False)
+    assert waits == [5.0, CUSTOM_ENDPOINT_PROBE_TIMEOUT - 5.0]
+
+    waits.clear()
+    monkeypatch.setattr(models_local, "should_use_ollama_native_catalog", lambda *_a, **_k: False)
+    monkeypatch.setattr(models, "_spawn_swr_refresh", lambda _key, fetch: fetch())
+    list_authenticated_providers(
+        current_provider="openrouter", user_providers={"other": {"base_url": "http://asleep:9000/v1", "api_key": "k"}},
+        refresh=True)
+    assert waits == [5.0, CUSTOM_ENDPOINT_PROBE_TIMEOUT]

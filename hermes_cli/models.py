@@ -2304,8 +2304,7 @@ def probe_api_models(
     if alternate_base and alternate_base != normalized:
         candidates.append((alternate_base, True))
 
-    tried: list[str] = []
-    _neg_key = _probe_neg_key(normalized)
+    tried, _neg_key = [], _probe_neg_key(normalized)
     if _neg_key is not None:
         _neg_seen = _probe_neg_cache.get(_neg_key)
         if _neg_seen is not None and (time.monotonic() - _neg_seen) < _PROBE_NEG_TTL:
@@ -2332,12 +2331,13 @@ def probe_api_models(
     _ssl_context = _custom_provider_ssl_context(normalized)
     if _ssl_context is not None:
         _open_kwargs["ssl_context"] = _ssl_context
-    all_timed_out = True
+    all_timed_out, started = True, time.monotonic()
     for candidate_base, is_fallback in candidates:
         url = candidate_base.rstrip("/") + "/models"
         tried.append(url)
         try:
-            data = _get_json(url, timeout=timeout, headers=headers, **_open_kwargs)
+            data = _get_json(url, headers=headers, **_open_kwargs, timeout=max(  # one wait for both URLs
+                timeout - (time.monotonic() - started), min(timeout, 5.0)) if is_fallback else timeout)
         except Exception as exc:
             # TLS, authentication and parsing failures must not hide corrected settings.
             cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc

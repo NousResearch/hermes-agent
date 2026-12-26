@@ -1,6 +1,6 @@
 name: bs-mcp
 repo: https://github.com/estrellametal1/bs-mcp
-sha: 94b09dada4e33deed1d3c318f0c79bd2e333636f
+sha: 49aad05d6d5501a3130215efb34d3fc3b1664154
 description: >-
   BS MCP - Brain Slayer MCP Connector: local-first Model Context Protocol gateway
   (durable job dispatcher, peer message broker, isolated Windows executor,

@@ -1,6 +1,6 @@
 name: bs-task-manager
 repo: https://github.com/estrellametal1/bs-task-manager
-sha: 9f5492a3ef29cb6bc4b962503a9fcc8fe19e28d1
+sha: ed717bb1a13ace942dd86ca4f10eeb4b3eaae970
 subdir: hermes-plugin
 description: >-
   Loopback-only Hermes tools for a running local BS Task Manager (BrainSlayer OS)
@@ -15,7 +15,7 @@ description: >-
 maintainer: Estrella Metal Productions
 tier: community
 category: tools
-docs_url: https://github.com/estrellametal1/bs-task-manager/blob/9f5492a3ef29cb6bc4b962503a9fcc8fe19e28d1/hermes-plugin/README.md
+docs_url: https://github.com/estrellametal1/bs-task-manager/blob/ed717bb1a13ace942dd86ca4f10eeb4b3eaae970/hermes-plugin/README.md
 version: "1.0.0"
 platforms: []
 requires_hermes: ">=0.21.5"

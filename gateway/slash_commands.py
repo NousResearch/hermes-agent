@@ -96,11 +96,11 @@ def _nested_dict(root: dict, *keys: str) -> dict:
 def _write_raw_config_leaf(config_path: Path, keys: tuple, value) -> None:
     """Set one leaf through a strict raw round-trip. The behavioral read is fail-open (``{}``) and
     expanded, so writing it back wipes the file after a read error and persists ``${VAR}`` values."""
-    from hermes_cli.config import read_user_config_raw
-    raw = read_user_config_raw(config_path)
+    from hermes_cli.config import user_config_edit
     *parents, leaf = keys
-    _nested_dict(raw, *parents)[leaf] = value
-    atomic_config_write(config_path, raw)
+    with user_config_edit(config_path) as raw:  # another process may be saving a different key
+        _nested_dict(raw, *parents)[leaf] = value
+        atomic_config_write(config_path, raw)
 
 
 def _preview(text: str, limit: int = 60) -> str:
@@ -327,14 +327,11 @@ class GatewaySlashCommandsMixin(
         from gateway.run import _gateway_config_home
         # Persist to config (default) unless --session opted out, mirroring the text /model command path
         # above so a picked model survives across sessions like a typed one (#49066).
-        from hermes_cli.config import read_user_config_raw
         config_path = _gateway_config_home() / "config.yaml"
         session_key = self._session_key_for_source(event.source)
 
         def _set_approval(enabled: bool):
-            user_config = read_user_config_raw(config_path)
-            user_config.setdefault(section, {})["write_approval"] = bool(enabled)
-            atomic_config_write(config_path, user_config)
+            _write_raw_config_leaf(config_path, (section, "write_approval"), bool(enabled))
             # Evict any cached agent for this session so the next message rebuilds with the correct
             # session_id end-to-end — mirrors /branch and /reset. Without this, the cached AIAgent (and its
             # memory provider, which cached `_session_id` during initialize()) keeps writing into the wrong

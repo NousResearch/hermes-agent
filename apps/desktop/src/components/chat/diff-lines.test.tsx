@@ -78,3 +78,13 @@ describe('FileDiffPanel survives a failed lazy syntax-diff chunk', () => {
     expect(container.textContent).not.toContain(WORKSPACE_FALLBACK_TEXT)
   })
 })
+
+describe('FileDiffPanel with a `-- comment` change', () => {
+  it('paints the removed comment as a removal, not as unchanged text', () => {
+    const diff = ['--- a/q.sql', '+++ b/q.sql', '@@ -1,2 +1,2 @@', '--- old note', '+-- new note', ' SELECT 1;'].join('\n')
+    const { container } = renderQuietly(<FileDiffPanel diff={diff} path="q.unknown" />)
+    const removed = [...container.querySelectorAll('span')].find(row => row.textContent === '-- old note')
+
+    expect(removed?.className).toContain('--ui-diff-remove-background')
+  })
+})

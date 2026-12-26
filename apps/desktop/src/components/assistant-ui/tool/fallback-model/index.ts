@@ -2,6 +2,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
 import { connectorOutcomeUnknown } from '@/lib/connector-tools'
+import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { normalizeExternalUrl } from '@/lib/external-link'
 import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
 import { shellCopy } from '@/lib/shell-copy'
@@ -54,13 +55,19 @@ export interface DiffLineStats {
 }
 
 export function countDiffLineStats(diff: string): DiffLineStats {
+  const lines = diff.split('\n')
+  const headers = diffFileHeaderRows(lines)
   let added = 0
   let removed = 0
 
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+') && !line.startsWith('+++')) {
+  for (const [index, line] of lines.entries()) {
+    if (headers.has(index)) {
+      continue
+    }
+
+    if (line.startsWith('+')) {
       added += 1
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
+    } else if (line.startsWith('-')) {
       removed += 1
     }
   }

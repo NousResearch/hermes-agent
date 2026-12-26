@@ -7,6 +7,7 @@ import { chunkLines, type LineChunk, useFixedRowWindow } from '@/components/chat
 import { exceedsHighlightBudget, SHIKI_THEME } from '@/components/chat/shiki-highlighter'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useSeenOnce } from '@/hooks/use-seen-once'
+import { diffFileHeaderRows } from '@/lib/diff-file-headers'
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { cn } from '@/lib/utils'
 
@@ -67,26 +68,19 @@ const PREVIEW_OVERSCAN_LINES = 400
 const DIFF_BOX_CLASS =
   '-mx-1.5 -mb-1.5 max-h-[12rem] max-w-none min-w-0 overflow-auto overscroll-x-contain overscroll-y-auto font-mono text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] leading-relaxed text-(--ui-text-secondary)'
 
-function diffKind(line: string): DiffKind {
-  if (line.startsWith('+') && !line.startsWith('+++')) {
-    return 'add'
-  }
+const DIFF_KIND_BY_MARKER: Record<string, DiffKind> = { '+': 'add', '-': 'remove', ' ': 'context' }
 
-  if (line.startsWith('-') && !line.startsWith('---')) {
-    return 'remove'
-  }
+// Kind per line, with the leading +/-/space gutter dropped so changes read by
+// color alone (the rest of the indentation stays). A later file's `---`/`+++`
+// header rows are neither an add nor a remove and keep their text.
+function classifyDiffLines(lines: string[]): ParsedHunk['lines'] {
+  const headers = diffFileHeaderRows(lines)
 
-  return 'context'
-}
+  return lines.map((line, index) => {
+    const kind = headers.has(index) ? undefined : DIFF_KIND_BY_MARKER[line[0]]
 
-// Drop the leading +/-/space gutter so changes read by color alone, keeping the
-// rest of the indentation intact.
-function stripDiffMarker(line: string): string {
-  if (diffKind(line) !== 'context' || line.startsWith(' ')) {
-    return line.slice(1)
-  }
-
-  return line
+    return kind ? { kind, text: line.slice(1) } : { kind: 'context', text: line }
+  })
 }
 
 // Git-style unified diffs arrive with a file-header preamble — `diff --git`,
@@ -137,7 +131,10 @@ function parseHunks(diff: string): ParsedHunk[] {
   const hunks: ParsedHunk[] = []
   let active: null | ParsedHunk = null
 
-  for (const line of stripDiffFileHeaders(diff).split('\n')) {
+  const lines = stripDiffFileHeaders(diff).split('\n')
+  const classified = classifyDiffLines(lines)
+
+  for (const [index, line] of lines.entries()) {
     if (line.startsWith('@@')) {
       const match = /@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
 
@@ -157,7 +154,7 @@ function parseHunks(diff: string): ParsedHunk[] {
       continue
     }
 
-    active.lines.push({ kind: diffKind(line), text: stripDiffMarker(line) })
+    active.lines.push(classified[index])
   }
 
   return hunks
@@ -172,9 +169,7 @@ function parseDiff(diff: string): DiffLine[] {
 
   if (hunks.length === 0) {
     // Fallback for unexpected non-hunk payloads.
-    return stripDiffFileHeaders(diff)
-      .split('\n')
-      .map(line => ({ kind: diffKind(line), text: stripDiffMarker(line) }))
+    return classifyDiffLines(stripDiffFileHeaders(diff).split('\n'))
   }
 
   const out: DiffLine[] = []

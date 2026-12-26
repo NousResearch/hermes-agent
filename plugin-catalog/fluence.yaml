@@ -1,0 +1,22 @@
+name: fluence
+title: "Fluence Inference"
+repo: https://github.com/danielsdlv/hermes-provider-fluence
+sha: 92af2a1944c9d6b474d94c118d6ff4d733497101
+description: >-
+  Fluence Inference model provider for OpenAI-compatible chat. Hermes sends
+  conversation content, tool definitions and results, and FLUENCE_API_KEY to
+  https://api.fluence.cloud/v1, which routes each request to an upstream model
+  provider. The model list is read from the same host. The plugin stores no
+  credentials and sends no telemetry.
+maintainer: danielsdlv
+tier: community
+category: models
+docs_url: https://github.com/danielsdlv/hermes-provider-fluence#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FLUENCE_API_KEY
+requires_hermes: ">=0.23.0"

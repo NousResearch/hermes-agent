@@ -377,8 +377,8 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
 
 
 def _model_output_limit(agent: Any) -> Optional[int]:
-    """The model's real max output tokens when Hermes knows it, else None: Claude on the Messages wire
-    and on Bedrock Converse (the Converse builder sends that same ceiling when no cap is configured)."""
+    """The model's real max output tokens when Hermes knows it, else None: Claude on the Messages wire,
+    and on Bedrock Converse whatever ceiling the builder sends when no cap is configured."""
     model = getattr(agent, "model", None) or ""
     api_mode = getattr(agent, "api_mode", None)
     # Local: only these wires need the adapter modules.
@@ -386,8 +386,8 @@ def _model_output_limit(agent: Any) -> Optional[int]:
         from agent.anthropic_adapter import _get_anthropic_max_output
         return _get_anthropic_max_output(model)
     if api_mode == "bedrock_converse":
-        from agent.bedrock_adapter import claude_output_ceiling
-        return claude_output_ceiling(model)
+        from agent.bedrock_adapter import converse_output_ceiling
+        return converse_output_ceiling(model)
     return None
 
 

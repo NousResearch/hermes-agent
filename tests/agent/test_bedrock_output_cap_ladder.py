@@ -46,3 +46,9 @@ def test_ladder_knows_the_claude_ceiling_on_converse():
     assert _model_output_limit(_bedrock_agent(model="amazon.nova-pro-v1:0")) is None
     # Already at the ceiling: a retry must not ask Bedrock for more than the model allows.
     assert boosted_output_cap(_bedrock_agent(), 128_000, 1) == 128_000
+
+
+def test_ladder_stops_at_a_card_stated_ceiling():
+    agent = _bedrock_agent(model="global.amazon.ergo-1.0")
+    sent = _sent_cap(agent)
+    assert boosted_output_cap(agent, sent, 1) == sent

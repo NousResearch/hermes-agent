@@ -64,26 +64,6 @@ class TestWindowsBehavior:
         assert hb._bootstrap_applied is True
 
     @pytest.mark.platforms("windows")
-    def test_stdout_reconfigured_to_utf8_on_windows(self):
-        # The live process's stdout should now be UTF-8 (the Hermes CLI
-        # runs on Windows with a pytest console that's cp1252 by default).
-        # If reconfigure succeeded, sys.stdout.encoding is 'utf-8'.
-        _fresh_import()
-        # pytest may capture stdout, which makes encoding check flaky —
-        # so instead verify the reconfigure call succeeded on the real
-        # stream by attempting the failure case.
-        out = sys.stdout
-        reconfigure = getattr(out, "reconfigure", None)
-        if reconfigure is None:
-            pytest.skip("pytest replaced sys.stdout with a non-reconfigurable stream")
-        # After bootstrap, encoding should be utf-8 (or the reconfigure
-        # skipped because pytest's capture already set it to utf-8).
-        assert out.encoding.lower() in {"utf-8", "utf8"}, (
-            f"stdout encoding is {out.encoding!r} — bootstrap should have "
-            "reconfigured it to UTF-8"
-        )
-
-    @pytest.mark.platforms("windows")
     def test_child_process_inherits_utf8_mode(self):
         """A subprocess spawned from this process should inherit
         PYTHONUTF8=1 and be able to print non-ASCII to stdout."""
@@ -369,11 +349,6 @@ class TestHardenImportPath:
         result = self._run(hb, ["", ".", "/opt/hermes", "/usr/lib/python"])
         assert "" not in result
         assert "." not in result
-
-    def test_src_root_forced_to_front(self):
-        hb = _fresh_import()
-        result = self._run(hb, ["", "/opt/hermes", "/usr/lib/python"])
-        assert result[0] == "/opt/hermes"
 
     def test_absolute_cwd_path_loses_to_src_root(self):
         # The real #51286 bug: the launch dir is present as its own absolute

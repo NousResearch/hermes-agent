@@ -75,6 +75,7 @@ export const deGatewayHost: GatewayHostTranslations = {
       'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',
     computerUseOn: 'Computersteuerung ist verfügbar.',
     computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
-    failed: 'Einstellung konnte nicht geändert werden'
+    failed: 'Einstellung konnte nicht geändert werden',
+    notAsked: 'Noch nicht gefragt: Hermes fragt, wenn dieser Agent zum ersten Mal auf diesen Computer zugreift.'
   }
 }

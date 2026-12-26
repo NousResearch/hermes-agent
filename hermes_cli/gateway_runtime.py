@@ -456,7 +456,7 @@ def run_elsewhere_verdict(home: str | Path) -> GatewayDiscovery | None:
     return GatewayDiscovery("inaccessible", reason_code="profile_runs_elsewhere", detail=elsewhere.message()[:500])
 
 
-def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -> GatewayDiscovery:
+def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path] | None) -> GatewayDiscovery:
     """Discovery, except that a gateway an older Hermes left on this home is stopped once (like
     ``hermes gateway stop``) and reported as retiring; a refusal keeps ``incompatible`` + its remedy.
     A profile a plugin runs elsewhere is refused before discovery, so ``ensure`` neither starts it
@@ -465,7 +465,7 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
     if (refused := run_elsewhere_verdict(home)) is not None:
         return refused
     observed = discover_gateway_endpoint(home, timeout=remaining(deadline))
-    if observed.state != "incompatible" or observed.reason_code != "runtime_protocol":
+    if replaced is None or observed.state != "incompatible" or observed.reason_code != "runtime_protocol":
         return observed
     if home in replaced:
         return GatewayDiscovery("incompatible", reason_code="runtime_protocol", detail=_REPLACE_FAILED_DETAIL)
@@ -479,7 +479,7 @@ def _observe_replacing_stale(home: Path, deadline: float, replaced: set[Path]) -
 
 
 def _upgrade_sessions_only(home: Path, observed: GatewayDiscovery, deadline: float,
-                           replaced: set[Path], *, full: bool) -> GatewayDiscovery:
+                           replaced: set[Path] | None, *, full: bool) -> GatewayDiscovery:
     """A full-gateway caller found a ready ``--sessions-only`` owner (the dashboard relay's on-demand
     gateway): end it once, through the same planned stop the older-owner replace uses, and report it as
     retiring so ensure starts the full gateway (the installed service, or an unmanaged one). Any other
@@ -488,7 +488,9 @@ def _upgrade_sessions_only(home: Path, observed: GatewayDiscovery, deadline: flo
     with live work (a turn, a manual Run now, a delegation) or one that cannot say is never stopped: the
     caller attaches to it, and a later full start replaces it once idle."""
     endpoint = observed.endpoint
-    if not full or observed.state != "ready" or endpoint is None or not endpoint.sessions_only or home in replaced:
+    if not full or replaced is None or home in replaced:
+        return observed
+    if observed.state != "ready" or endpoint is None or not endpoint.sessions_only:
         return observed
     if _owner_has_live_work(control_home_for(home, endpoint)):
         return observed
@@ -512,16 +514,18 @@ def _spawn_mode(sessions_only: bool) -> dict:
 
 
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
-                           idle_exit: bool = False, sessions_only: bool = False) -> GatewayDiscovery:
+                           idle_exit: bool = False, sessions_only: bool = False,
+                           replace_existing: bool = True) -> GatewayDiscovery:
     """``_ensure_gateway_runtime`` under the request's ``lock_decision`` for *profile_home*: the
-    discoveries it runs for the resolved owner home reuse that decision."""
+    discoveries it runs for the resolved owner home reuse that decision. Update rollback sets
+    ``replace_existing=False``: it may restore an absent gateway, never stop a new owner."""
     with lock_decision(profile_home) as repair:
         return _ensure_gateway_runtime(profile_home, timeout=timeout, idle_exit=idle_exit,
-                                       sessions_only=sessions_only, repair=repair)
+                                       sessions_only=sessions_only, repair=repair, replace_existing=replace_existing)
 
 
 def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, idle_exit: bool,
-                            sessions_only: bool, repair: bool) -> GatewayDiscovery:
+                            sessions_only: bool, repair: bool, replace_existing: bool) -> GatewayDiscovery:
     """Ensure once; pending remains pending at deadline.
 
     ``timeout`` None: :data:`DEFAULT_ENSURE_TIMEOUT`, extended while the pending start's owner keeps
@@ -565,7 +569,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
     # still held for a moment after its control socket closes, which reads as "starting"), then
     # start the replacement this call owes the client.
     retiring = False
-    replaced: set[Path] = set()
+    replaced: set[Path] | None = set() if replace_existing else None
     delay = 0.025
     try:
         while True:

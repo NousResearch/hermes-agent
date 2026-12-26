@@ -84,18 +84,24 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
     attempt = 0
     while True:
         attempt += 1
+        reading_mount = False
         try:
             file_obj = await source.get_file()
-            if local_root and (host_path := await asyncio.to_thread(
-                    local_bot_api_path, getattr(file_obj, "file_path", None), local_root)):
-                return file_obj, await asyncio.to_thread(host_path.read_bytes)
+            if local_root:
+                reading_mount = True
+                host_path = await asyncio.to_thread(local_bot_api_path, getattr(file_obj, "file_path", None), local_root)
+                if host_path:
+                    return file_obj, await asyncio.to_thread(host_path.read_bytes)
+                reading_mount = False
             return file_obj, bytes(await file_obj.download_as_bytearray())
         except Exception as exc:
             if not delays or not is_retryable_fetch_error(exc):
                 raise
             delay = delays.pop(0)
+            # Filesystem errors can include the full mounted path, including the bot-token directory.
+            detail = type(exc).__name__ if reading_mount else _redact_telegram_error_text(exc)
             logger.warning("[Telegram] %s: fetch failed on attempt %d/%d (%s), retrying in %ss",
-                           what, attempt, len(FETCH_RETRY_DELAYS) + 1, _redact_telegram_error_text(exc), delay)
+                           what, attempt, len(FETCH_RETRY_DELAYS) + 1, detail, delay)
             await asyncio.sleep(delay)
 
 
@@ -113,6 +119,7 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
     if status == "ok":
         spoken = getattr(reply_msg, "voice", None) is not None and not getattr(
             getattr(reply_msg, "from_user", None), "is_bot", False)
+        # Keep the attachment identity until the receiving profile rehomes the event.
         note = f"[Replied-to {cached.kind} '{cached.display_name}' saved at: {cached.path}]"
         if spoken:
             # The typed reply, not the replied-to speech or this note, answers a pending clarify.

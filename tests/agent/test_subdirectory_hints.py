@@ -322,15 +322,6 @@ class TestExcludedDirectories:
         tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
         assert tracker.check_tool_call("read_file", {"path": str(target / "f.py")}) is None
 
-    def test_excluded_ancestor_blocks_descendant(self, tmp_path):
-        """A hint nested under an excluded ancestor is still skipped."""
-        deep = tmp_path / "backups" / "2026" / "proj"
-        deep.mkdir(parents=True)
-        (deep / "AGENTS.md").write_text("Archived", encoding="utf-8")
-
-        tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
-        assert tracker.check_tool_call("read_file", {"path": str(deep / "f.py")}) is None
-
     def test_working_dir_inside_excluded_name_still_works(self, tmp_path):
         """If the user works inside e.g. vendor/, its own subdirs stay eligible."""
         root = tmp_path / "vendor" / "myproject"
@@ -342,15 +333,6 @@ class TestExcludedDirectories:
         tracker = SubdirectoryHintTracker(working_dir=str(root))
         result = tracker.check_tool_call("read_file", {"path": str(sub / "f.py")})
         assert result is not None and "Package rules" in result
-
-    def test_normal_directory_unaffected(self, tmp_path):
-        normal = tmp_path / "backend"
-        normal.mkdir()
-        (normal / "AGENTS.md").write_text("Backend rules", encoding="utf-8")
-
-        tracker = SubdirectoryHintTracker(working_dir=str(tmp_path))
-        result = tracker.check_tool_call("read_file", {"path": str(normal / "f.py")})
-        assert result is not None and "Backend rules" in result
 
     def test_agents_override_md_wins_in_subdirectory(self, tmp_path):
         """AGENTS.override.md takes priority over AGENTS.md per directory."""

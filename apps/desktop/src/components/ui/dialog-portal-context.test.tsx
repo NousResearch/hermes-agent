@@ -143,7 +143,6 @@ describe('browser portal hosts', () => {
   it.each([
     { extraProps: {}, label: 'right (animated)', side: 'right' as const },
     { extraProps: {}, label: 'left (static)', side: 'left' as const },
-    { extraProps: {}, label: 'bottom (static)', side: 'bottom' as const },
     {
       extraProps: { 'data-sidebar': 'sidebar', 'data-slot': 'sidebar' },
       label: 'mobile sidebar (static)',

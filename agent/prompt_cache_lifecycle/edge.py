@@ -71,7 +71,7 @@ def _compressor_blocked(agent: Any) -> Optional[str]:
 
 
 def _rough_tokens(agent: Any, messages: Optional[list] = None) -> int:
-    from agent.conversation_compression_manual import estimate_request_tokens
+    from agent.compaction.conversation_compression_manual import estimate_request_tokens
 
     return estimate_request_tokens(agent, list(getattr(agent, "_session_messages", None) or ())
                                    if messages is None else messages)

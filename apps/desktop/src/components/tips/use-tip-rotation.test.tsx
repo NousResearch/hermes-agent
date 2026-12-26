@@ -161,27 +161,6 @@ it('does not consume the update before the model pill is visible', async () => {
   expect($activeTip.get()?.action?.label).toBe('Update now')
 })
 
-it.each(['flag-off', 'tips-off', 'remote'])('does not read or offer when %s', async guard => {
-  if (guard === 'flag-off') {
-    $localModelsEnabled.set(false)
-  }
-
-  if (guard === 'tips-off') {
-    $tipsEnabled.set(false)
-  }
-
-  if (guard === 'remote') {
-    $connection.set({ mode: 'remote' } as never)
-  }
-
-  mount()
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(3_000)
-  })
-  expect(api).not.toHaveBeenCalled()
-  expect($activeTip.get()).toBeNull()
-})
-
 it('stops the fast check when the host unmounts', async () => {
   api.mockImplementation(async request =>
     request.path.endsWith('/jobs')

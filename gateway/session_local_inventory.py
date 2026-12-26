@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from persistence.core.answering import awaited_task, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -261,8 +262,8 @@ def session_inventory(authority, policy, agent, cwd):
     with owner_scope(authority):
         config = policy.config(authority, secrets=False) if policy is not None else {}
         if agent is not None:
-            from agent.voice_turn_route import session_runtime_view
-            info["provider"] = _session_provider(session_runtime_view(agent), config if policy is not None else None)
+            from agent.voice_turn_route import next_turn_view
+            info["provider"] = _session_provider(next_turn_view(agent), config if policy is not None else None)
             info["tools"] = _grouped(getattr(agent, "tools", None))
             info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""
             compressor = getattr(agent, "context_compressor", None)
@@ -334,7 +335,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
 
         async def _build():
             try:
-                result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
+                result = await to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
                     cache[post_key] = (time.monotonic(), copy.deepcopy(result))
@@ -346,7 +347,8 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 if inflight.get(key) is task:
                     inflight.pop(key, None)
 
-        task = loop.create_task(_build())
+        # Nobody awaits the rebuild behind a stale answer: it is not answering this client.
+        task = loop.create_task(_build() if entry is not None and serve_stale else awaited_task(_build()))
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
     if entry is not None and serve_stale:
@@ -380,7 +382,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    info, usage = await to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
     inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s,
@@ -401,8 +403,8 @@ def agent_inventory(agent) -> dict:
     length. Cheap attribute reads, safe on the agent thread at turn end."""
     info: dict = {}
     with contextlib.suppress(Exception):
-        from agent.voice_turn_route import session_runtime_view
-        info["provider"] = _session_provider(session_runtime_view(agent))
+        from agent.voice_turn_route import next_turn_view
+        info["provider"] = _session_provider(next_turn_view(agent))
     with contextlib.suppress(Exception):
         info["tools"] = _grouped(getattr(agent, "tools", None))
     info["system_prompt"] = getattr(agent, "_cached_system_prompt", "") or ""

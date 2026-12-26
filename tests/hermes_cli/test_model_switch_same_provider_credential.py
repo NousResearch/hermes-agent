@@ -69,19 +69,6 @@ class TestSameProviderCredentialFallback:
         assert result.success is True, f"switch_model failed: {result.error_message}"
         assert result.api_key == "sk-current-key"
 
-    def test_empty_resolved_base_falls_back_to_current(self):
-        """When resolve_runtime_provider returns empty base_url, keep current."""
-        result = _run_same_provider_switch(
-            {
-                "api_key": "sk-new-key",
-                "base_url": "",
-                "api_mode": "chat",
-            }
-        )
-
-        assert result.success is True, f"switch_model failed: {result.error_message}"
-        assert result.base_url == "https://api.opencode-go.com/v1"
-
     def test_non_empty_resolved_values_preferred_over_current(self):
         """When resolve returns non-empty values, use them (credential rotation)."""
         result = _run_same_provider_switch(

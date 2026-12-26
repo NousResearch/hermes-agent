@@ -13,6 +13,7 @@ import {
   advanceMainDraftGeneration,
   type ComposerAttachment,
   type ComposerDraftSyncMode,
+  draftKey,
   freshDraftScope,
   isFreshDraftScope,
   mainComposerScope,
@@ -37,6 +38,7 @@ import { adoptInterruptedSend, type InterruptedSendHandlers, restoreInterruptedS
 import { $composerPopout } from '@/store/composer-popout'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { notify } from '@/store/notifications'
+import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-target'
 import { $portalShell } from '@/store/shell-variant'
 
 import { type ComposerStoreWriter, createComposerStoreWriter } from '../composer-store-writer'
@@ -137,7 +139,7 @@ export function useComposerDraft({
   visibleRef.current = paneVisible
   const floating = useStoreSelector($composerPopout, state => state.poppedOut)
   // Which composer this is on the focus bus + which attachment set it owns.
-  const { attachments: attachmentScope, target } = useComposerScope()
+  const { attachments: attachmentScope, target, sessionKey } = useComposerScope()
 
   // Coarse edges only — these flip rarely (empty↔non-empty, the `?` help sigil,
   // steerable-vs-slash), so typing within a line costs no render.
@@ -173,6 +175,8 @@ export function useComposerDraft({
 
   const editorRef = useRef<HTMLDivElement | null>(null)
   const draftRef = useRef('')
+  const fileGeneration = useRef({ pendingPastes: 0 })
+  const hasPendingFiles = () => fileGeneration.current.pendingPastes > 0
   // The uncertain send this draft was restored from, while the text is still exactly that send.
   const draftRetryRef = useRef<ComposerDraftRetry | undefined>(undefined)
   const pendingDraftPersistRef = useRef<{ scope: string | null; text: string } | null>(null)
@@ -397,7 +401,7 @@ export function useComposerDraft({
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
   const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    (isFreshDraftScope(a) || !a ? null : a) === (isFreshDraftScope(b) || !b ? null : b)
+    draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {
@@ -811,6 +815,8 @@ export function useComposerDraft({
 
     // Takes back a draft that is still exactly `retry`'s send under its identity: words AND
     // attachments, since a file attached after the offer makes it the user's new message.
+    const replyScope = sessionKey ?? activeQueueSessionKey
+    let offeredQuote: ReturnType<typeof replyTargetFor>
     const clearRestoredDraft = (retry: ComposerDraftRetry) => {
       const stored = readDraftRetry(activeQueueSessionKey)
 
@@ -822,6 +828,10 @@ export function useComposerDraft({
         return
       }
 
+      if (offeredQuote && replyTargetFor(replyScope) === offeredQuote) {
+        clearReplyTarget(replyScope)
+      }
+
       stashAt(activeQueueSessionKey, '', [])
       writeDraftRetry(activeQueueSessionKey, undefined)
       draftRetryRef.current = undefined
@@ -829,23 +839,31 @@ export function useComposerDraft({
     }
 
     const interruptedSend: InterruptedSendHandlers = {
-      offer: retry => {
+      offer: (retry, recoveredAttachments, replyTo) => {
         // Re-read after the owner check: anything typed or attached meanwhile keeps the composer,
         // and the send stays journaled for a later load.
         if (
           draftScopeRef.current !== activeQueueSessionKey ||
           syncDraftFromEditor().trim() ||
+          replyTargetFor(replyScope) ||
+          hasPendingFiles() ||
           attachmentScope.$attachments.get().length > 0
         ) {
           return false
         }
 
-        // Re-offered as text: attachment bytes do not outlive the page, so the identity names exactly
-        // what is offered and Enter on it is the explicit retry of that send.
-        stashAt(activeQueueSessionKey, retry.text, [])
-        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: [] })
-        loadIntoComposer(retry.text, [])
-        noteAttachmentsNotRestored(retry)
+        if (replyTo) {
+          offeredQuote = replyTo
+          setReplyTarget(replyScope, replyTo)
+        }
+
+        stashAt(activeQueueSessionKey, retry.text, recoveredAttachments)
+        rememberDraftRetry(activeQueueSessionKey, { ...retry, attachmentIds: retryAttachmentIds(recoveredAttachments) })
+        loadIntoComposer(retry.text, recoveredAttachments)
+
+        if (!recoveredAttachments.length) {
+          noteAttachmentsNotRestored(retry)
+        }
 
         return true
       },
@@ -984,7 +1002,9 @@ export function useComposerDraft({
     draftScopeRef,
     draftRef,
     editorRef,
+    fileGeneration,
     focusInput,
+    hasPendingFiles,
     hasText,
     insertInlineRefs,
     insertText,

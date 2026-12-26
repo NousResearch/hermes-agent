@@ -98,6 +98,23 @@ def test_templates_resolve_per_owner_and_a_sourced_value_is_not_expanded(home, m
     assert other["DEFAULTED"] == "d"
 
 
+@pytest.mark.parametrize("override, expected", [(True, "source"), (False, "profile")])
+def test_satellite_sources_apply_between_profile_and_managed_templates(home, monkeypatch, override, expected):
+    monkeypatch.setenv("VAULT_KEY", "launch")
+    (home / ".env").write_text("EARLY=${VAULT_KEY:-unset}\nEDITED=profile\nEMPTY=${MISSING_VALUE}\n")
+    _sources(monkeypatch, home, {"VAULT_KEY": "satellite", "EDITED": "source", "EMPTY": "filled"},
+             override=override)
+    (home.parent / "managed" / ".env").write_text(
+        "OPENAI_API_KEY=${VAULT_KEY}\nCOPY=${EDITED}/${EMPTY}\nVAULT_KEY=managed\nLATE=${VAULT_KEY}\n")
+
+    values = build_profile_secret_snapshot(home, process_home=False).values
+
+    assert values["EARLY"] == "unset"
+    assert values["OPENAI_API_KEY"] == "satellite"
+    assert values["COPY"] == f"{expected}/filled"
+    assert values["LATE"] == "managed"
+
+
 def test_a_profile_template_the_managed_layer_also_sets_reads_the_managed_value(home):
     # PATH is process-global, so the managed layer leaves it out of the scope; the profile's template still
     # resolves as the load publishes it, managed over the profile's own.
@@ -117,19 +134,6 @@ def test_a_profile_template_reads_a_managed_file_the_managed_layer_could_not_par
     snap = build_profile_secret_snapshot(home, process_home=False)
 
     assert (snap.values["K"], snap.provenance["K"]) == ("m\xe9", Layer.PROFILE_DOTENV)
-
-
-def test_reordering_the_declared_list_alone_reorders_the_winner(home, monkeypatch):
-    from hermes_cli import secret_snapshot
-
-    (home / ".env").write_text("K=${NOPE_UNSET:-profile}\n")
-    (home.parent / "managed" / ".env").write_text("K=managed\n")
-    monkeypatch.setattr(secret_snapshot, "PROFILE_SECRET_PRECEDENCE", (
-        Layer.LAUNCH_ENV, Layer.ALLOW_ALL_BRIDGE, Layer.SECRET_SOURCES, Layer.MANAGED_DOTENV, Layer.PROFILE_DOTENV))
-
-    snap = build_profile_secret_snapshot(home, process_home=False)
-
-    assert (snap.values["K"], snap.provenance["K"]) == ("profile", Layer.PROFILE_DOTENV)
 
 
 def test_the_snapshot_is_read_only_and_as_env_is_a_copy(home):

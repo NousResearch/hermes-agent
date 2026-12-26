@@ -19,10 +19,12 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { recordIaAction } from '@/store/ia-metrics'
 import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
@@ -32,7 +34,7 @@ import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
-import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
+import { $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
@@ -104,6 +106,7 @@ import {
   type SettingsPageSearchState,
   useSettingsPageSearch
 } from './settings-page-search'
+import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
 import { TerminalFontSetting } from './terminal-font-setting'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -469,7 +472,7 @@ function AppearanceThemeSettings({
   const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
-  const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
+  const activeProfileKey = useStore($focusedWindowProfile)
   const a = t.settings.appearance
   const galleryWheelRef = useWheelHandoff<HTMLDivElement>(compact)
   // One box does double duty: filter installed themes live (below), and run a
@@ -644,6 +647,7 @@ function UiScaleRow({ copy }: RowProps) {
     <ListRow
       action={
         <SegmentedControl
+          className="appearance-text-size-control"
           onChange={id => {
             triggerHaptic('selection')
             setZoomPercent(Number(id))
@@ -652,6 +656,7 @@ function UiScaleRow({ copy }: RowProps) {
           value={matchedScalePreset ?? ('' as UiScalePreset)}
         />
       }
+      className="appearance-text-size-row"
       description={copy?.[1] ?? a.uiScaleDesc(zoomPercent)}
       id={settingElementId(ids.uiScale)}
       title={copy?.[0] ?? a.uiScaleTitle}
@@ -850,9 +855,11 @@ function WindowDeviceRows() {
     <>
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
-      <div id={settingElementId(ids.minimizeToTray)}>
-        <MinimizeToTraySetting />
-      </div>
+      {Boolean(window.hermesDesktop?.minimizeToTray) && (
+        <div id={settingElementId(ids.minimizeToTray)}>
+          <MinimizeToTraySetting />
+        </div>
+      )}
       {/* Linux has neither half of this setting, so do not offer a dead lever. */}
       {TRANSLUCENCY_SUPPORTED && <WindowTranslucencySetting />}
     </>
@@ -1314,6 +1321,22 @@ function EdgeHoverRevealRow() {
   )
 }
 
+function ComposerAutopredictRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($composerAutopredict)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.composerAutopredictDesc}
+      id={settingElementId(ids.composerAutopredict)}
+      label={a.composerAutopredictTitle}
+      onChange={setComposerAutopredict}
+    />
+  )
+}
+
 function BackdropRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1365,6 +1388,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('window-layout') && <FileBrowserRow />}
       {show('window-layout') && <ComposerPopoutRow />}
       {show('general') && <ResumeLastSessionSetting />}
+      {show('chat-display') && <ComposerAutopredictRow />}
       {show('chat-display') && <ReactionsRow />}
       {show('general') && <TipsRow />}
       {show('general') && <ToursRow />}
@@ -1373,72 +1397,70 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
   )
 }
 
-interface AdvancedGroupProps {
-  title: string
-  children: ReactNode
-}
-
-function AdvancedGroup({ title, children }: AdvancedGroupProps) {
-  return (
-    <section className="global-settings-section">
-      <h3 className="appearance-advanced-group-title">{title}</h3>
-      <div>{children}</div>
-    </section>
-  )
-}
-
-/** Redesigned Appearance › Advanced (829:2712): Text, Chat and Layout as drawn, then the controls
- *  that only mean something on this computer (theme gallery, window chrome, pet — note 832:2953). */
+/** The redesigned Appearance page after Reading: Text, Chat, Layout and this device, each a
+ *  settings group over its own card. Rendered directly on the overview, never behind a disclosure. */
 export function AppearanceAdvancedSettings() {
   const { locale } = useI18n()
   const copy = appearanceAdvancedCopy(locale)
+  const pages = useSettingsPagesCopy()
   const [query, setQuery] = useState('')
   // Portal-only surface, and the portal shell has no vibe hearts.
   const portal = usePortalShell()
 
   useEffect(() => resetTranslucencyPeek, [])
+
   return (
-    <div className="appearance-advanced-groups">
-      <AdvancedGroup title={copy.groups.text}>
-        <UiScaleRow copy={copy.interfaceScale} />
-        <div id={settingElementId(ids.chatFont)}>
-          <ChatFontSetting />
-        </div>
-        <TextDirectionRow copy={copy.textDirection} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.chat}>
-        <ToolCallsRow copy={copy.toolCalls} />
-        <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
-        <CollapseThinkingRow copy={copy.collapseThinking} />
-        <LinkPreviewsRow copy={copy.linkPreviews} />
-        <ReactionsRow copy={copy.reactions} />
-        {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
-        <BubbleRow copy={copy.bubble} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.layout}>
-        <SpacingRow />
-        <ReadingWidthRow />
-        <ThreadTimelineRow copy={copy.timeline} />
-        <ModelPricingRow copy={copy.pricing} />
-        <WelcomeScreenRow copy={copy.welcome} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.device}>
-        <AppearanceThemeSettings compact includeId={false} query={query} setQuery={setQuery} />
-        <div id={settingElementId(ids.terminalFont)}>
-          <TerminalFontSetting />
-        </div>
-        <WindowDeviceRows />
-        <BackdropRow />
-        <FileBrowserRow />
-        <ComposerPopoutRow />
-        <ResumeLastSessionSetting />
-        {/* Tips and tours: the overview's one "Tips & guided tours" switch, with the tip reset. */}
-        <div id={settingElementId(ids.pet)}>
-          <PetSettings />
-        </div>
-      </AdvancedGroup>
+    <>
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.text}>
+        <SettingsCard>
+          <UiScaleRow copy={copy.interfaceScale} />
+          <div id={settingElementId(ids.chatFont)}>
+            <ChatFontSetting />
+          </div>
+          <TextDirectionRow copy={copy.textDirection} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.chat}>
+        <SettingsCard>
+          <ToolCallsRow copy={copy.toolCalls} />
+          <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
+          <CollapseThinkingRow copy={copy.collapseThinking} />
+          <LinkPreviewsRow copy={copy.linkPreviews} />
+          <ReactionsRow copy={copy.reactions} />
+          {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
+          <BubbleRow copy={copy.bubble} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.layout}>
+        <SettingsCard>
+          <SpacingRow />
+          <ReadingWidthRow />
+          <ThreadTimelineRow copy={copy.timeline} />
+          <ModelPricingRow copy={copy.pricing} />
+          <WelcomeScreenRow copy={copy.welcome} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.device}>
+        <SettingsCard>
+          <AppearanceThemeSettings compact includeId={false} query={query} setQuery={setQuery} />
+          <div id={settingElementId(ids.terminalFont)}>
+            <TerminalFontSetting />
+          </div>
+          <WindowDeviceRows />
+          <BackdropRow />
+          <FileBrowserRow />
+          <ComposerPopoutRow />
+          <ResumeLastSessionSetting />
+          <div className="global-settings-card-body pt-3" id={settingElementId(ids.pet)}>
+            <PetSettings />
+          </div>
+        </SettingsCard>
+      </SettingsGroup>
       <AppearanceExtraSlot />
-    </div>
+    </>
   )
 }
 

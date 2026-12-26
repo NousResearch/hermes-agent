@@ -16,10 +16,12 @@ import signal
 import time
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
+from functools import partial
 from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
+from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
@@ -39,6 +41,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
@@ -101,6 +104,7 @@ class GatewayStartupMixin:
     _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
+        config: GatewayConfig
         session_store: SessionStore
 
     @staticmethod
@@ -150,6 +154,9 @@ class GatewayStartupMixin:
         until it finishes, else a user message can race it)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         try:
+            from gateway.run_restored_delivery import startup_resume_superseded
+            if startup_resume_superseded(self, event, session_key):  # the finally releases our slot
+                return
             prime_revived_egress(adapter, event)
             await adapter.handle_message(event)
             session_tasks = getattr(adapter, "_session_tasks", {})
@@ -157,9 +164,11 @@ class GatewayStartupMixin:
             if task is not None:
                 await asyncio.shield(task)
         finally:
-            # Release the pre-claimed slot if handle_message raised before _handle_message took ownership.
             _pre_state = self._peek_session_state(session_key)
-            if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
+            _claim_ts = (event.metadata or {}).get("resume_claim_ts")
+            if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL and (
+                _claim_ts is None or _pre_state.turn.started_ts == _claim_ts
+            ):
                 self._release_running_agent_state(session_key)
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
@@ -213,23 +222,23 @@ class GatewayStartupMixin:
         self._startup_warmup_task = asyncio.ensure_future(self._warm_turn_prerequisites())
 
     async def _run_boot_probe_in_launch_scope(self, fn):
-        """Run a boot-time probe on the default executor under the LAUNCH profile's scope when
-        multiplexing (the ``_discover_gateway_mcp_tools`` shape). Boot probes (``check_fn``s) read profile-scoped secrets; an unscoped read under multiplex fails
-        closed, so routing overrides resolve as absent and default routing applies. ``copy_context``
-        carries the contextvars across the executor hop; single-profile keeps environ semantics."""
+        """Run a boot probe on the default executor, under the LAUNCH profile's scope when multiplexing (the
+        ``_discover_gateway_mcp_tools`` shape): probes read profile-scoped secrets, which fail closed unscoped.
+        ``copy_context`` carries the contextvars across the hop. A SystemExit (remote config) skips the probe."""
         loop = asyncio.get_running_loop()
-        if getattr(self.config, "multiplex_profiles", False):
-            from gateway.run import _async_profile_runtime_scope
-            from hermes_constants import get_hermes_home
-            try:
-                async with _async_profile_runtime_scope(get_hermes_home()):
-                    return await loop.run_in_executor(None, copy_context().run, fn)
-            except Exception:
-                # Same fallback as load_gateway_config_for_runner: a scope that cannot be built must not
-                # abort startup; the probe runs unscoped as it did before.
-                logger.debug("multiplex launch-scope entry failed for boot probe %s; running unscoped",
-                             getattr(fn, "__name__", fn), exc_info=True)
-        return await loop.run_in_executor(None, copy_context().run, fn)
+        try:
+            if getattr(self.config, "multiplex_profiles", False):
+                from gateway.run import _async_profile_runtime_scope
+                from hermes_constants import get_hermes_home
+                try:
+                    async with _async_profile_runtime_scope(get_hermes_home()):
+                        return await loop.run_in_executor(None, copy_context().run, fn)
+                except Exception:  # as load_gateway_config_for_runner: no scope, so the probe runs unscoped
+                    logger.debug("multiplex launch-scope entry failed for boot probe %s; running unscoped",
+                                 getattr(fn, "__name__", fn), exc_info=True)
+            return await loop.run_in_executor(None, copy_context().run, fn)
+        except SystemExit as exc:  # a warm-up must never end the event loop
+            logger.warning("Boot probe %s skipped: config read exited (%s)", getattr(fn, "__name__", fn), exc)
 
     async def _warm_turn_prerequisites(self) -> None:
         """Initialize turn machinery on an executor thread before the gate opens. Never raises: a
@@ -243,12 +252,12 @@ class GatewayStartupMixin:
             tool_count = await self._run_boot_probe_in_launch_scope(_warm_turn_machinery_sync)
             logger.info(
                 "Turn machinery warmed in %.1fs (%d tool schema(s) materialized)",
-                time.monotonic() - t0, tool_count,
+                time.monotonic() - t0, tool_count or 0,
             )
         # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
         # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
-        from agent.process_bootstrap import warm_openai_sdk
-        self._sdk_warmup_task = asyncio.get_running_loop().run_in_executor(None, warm_openai_sdk)
+        from agent.turn_preload import finish_boot_warmup
+        self._sdk_warmup_task = asyncio.ensure_future(self._run_boot_probe_in_launch_scope(finish_boot_warmup))
 
     async def _await_startup_warmup(self) -> None:
         """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks
@@ -508,7 +517,7 @@ class GatewayStartupMixin:
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_failed
+            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -526,12 +535,14 @@ class GatewayStartupMixin:
                 content = row.get("marker", RECOVERED_MARKER) + content
             metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             try:
-                if getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay":
-                    result = await send_relay_obligation(self, adapter, row, content, metadata)
-                    if result is None:
-                        continue  # deferred before sending; the claim's attempt was refunded
-                else:
-                    result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
+                relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
+                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
+                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
+                if (row.get("session_key") or "").startswith("cron:"):
+                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
+                result = await send
+                if relay and result is None:
+                    continue  # deferred before sending; the claim's attempt was refunded
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
@@ -548,7 +559,7 @@ class GatewayStartupMixin:
                     await self._release_runtime_claim_quiet(
                         row["obligation_id"], "failed to refund unsent relay obligation %s", error=error)
                 else:
-                    await asyncio.to_thread(mark_failed, row["obligation_id"], error)
+                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error)
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.
         with _log_suppressed(logging.DEBUG, "arming flood redelivery timers failed", exc_info=True):
@@ -624,52 +635,49 @@ class GatewayStartupMixin:
             logger.warning("Skipping auto-resume for %s: authorization check failed: %s", session_key, exc)
         return False
 
-    def _schedule_resume_pending_sessions(self, platform=None) -> int:
+    def _schedule_resume_pending_sessions(self, platform=None, *, candidates=None, started=None) -> int:
         """Auto-continue fresh restart-interrupted sessions: synthesize an empty-text turn (the
         ``_is_resume_pending`` injection path owns the wording). Sessions whose adapter is offline stay
         ``resume_pending`` for the reconnect watcher, which re-calls this scoped to that ``platform``;
-        sessions with a running agent are skipped so none is resumed twice."""
-        from gateway.run import (
-            _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-        )
-        window = _auto_continue_freshness_window()
-        candidates = self._resume_pending_candidates(platform)
-        if candidates is None:
+        sessions with a running agent are skipped so none is resumed twice. *candidates* / *started*: the
+        deferred pass over an already-selected list, collecting the resume tasks it starts."""
+        if candidates is None and (candidates := self._resume_pending_candidates(platform)) is None:
             return 0
+        from gateway.run import _AGENT_PENDING_SENTINEL, _auto_continue_freshness_window
+        from gateway.run_restored_delivery import resumable, resume_interruption_token
+        window = _auto_continue_freshness_window()
+        # One claim per interruption per process: resume_pending outlives a failed resume, so each
+        # adapter reconnect would otherwise replay it. A new interruption moves the marker.
+        claims = self.__dict__.setdefault("_resume_interruption_claims", {})
+        ready = [
+            (e, r) for e in candidates
+            if claims.get(e.session_key) != resume_interruption_token(e)
+            and (r := resumable(self, e, window, recheck=started is not None))
+        ]
+        # Cold/reloading owner allowlists of resumable entries: those wait off the loop, the rest go now (#152902).
+        if started is None and (homes := self._unready_authorization_homes(r[0] for _, r in ready)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            cold = [e for e, r in ready if self._authorization_home_for_source(r[0]) in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            ready = [(e, r) for e, r in ready if self._authorization_home_for_source(r[0]) not in homes]  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            task = self._retain_background_task(asyncio.create_task(self._resume_candidates_when_prepared(homes, cold)))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if getattr(self, "_startup_restore_in_progress", False):  # the restore gate waits for it and its turns
+                self._startup_restore_tasks = [*(getattr(self, "_startup_restore_tasks", None) or []), task]
         scheduled = 0
-        for entry in candidates:
-            # Canonical admissions own restart decisions, including unknown pauses.
-            # Legacy synthetic resume must not race their restored FIFO.
-            from gateway.session_authorities import all_authorities, holds_admission
-            if any(holds_admission(authority, entry.session_id) for authority in all_authorities(self)):
-                continue
-            # Epoch math: the marker was stamped naive-local by the previous process, possibly
-            # on the other side of a DST change; wall-clock subtraction is off by the shift.
-            marker = entry.last_resume_marked_at or entry.updated_at
-            if not _is_fresh_gateway_interruption(marker, window_secs=window):
-                continue
-            # Already being resumed (e.g. scheduled at startup, still in-flight) — no second turn.
-            if self._is_session_running(entry.session_key):
-                continue
-            source = self._restored_source(entry)
-            adapter = self._delivery_adapter_for(source)
-            if adapter is None:
-                logger.debug(
-                    "Skipping auto-resume for %s: adapter not ready for %s", entry.session_key,
-                    getattr(source.platform, "value", source.platform),
-                )
-                continue
+        for entry, (source, adapter) in ready:
             if not self._resume_owner_authorized(entry.session_key, source):
                 continue
             # Claim the slot *before* spawning so an inbound message arriving before the task's first
             # await queues instead of building a duplicate AIAgent.
+            token = resume_interruption_token(entry)
+            claim_ts = time.time()
             _resume_state = self._session_state(entry.session_key)
+            claims[entry.session_key] = token
             _resume_state.turn.agent = _AGENT_PENDING_SENTINEL
-            _resume_state.turn.started_ts = time.time()
+            _resume_state.turn.started_ts = claim_ts
             note_running_chat_owner(self, entry.session_key, source)  # this loop runs in the launch scope
             self._persist_active_agents()
             # Empty-text internal event: the _is_resume_pending branch prepends the reason-aware note.
-            event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True)
+            event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True, metadata={
+                "resume_interruption": token, "resume_session_id": entry.session_id, "resume_claim_ts": claim_ts})
             task = self._retain_background_task(
                 asyncio.create_task(self._run_startup_resume_event(adapter, event, entry.session_key))
             )
@@ -678,6 +686,8 @@ class GatewayStartupMixin:
                 if tasks is None:
                     tasks = self._startup_restore_tasks = []
                 tasks.append(task)
+            if started is not None:
+                started.append(task)
             scheduled += 1
         if scheduled:
             logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", scheduled)
@@ -739,11 +749,14 @@ class GatewayStartupMixin:
         finished its turn (the marker is held until the reply is ledgered), so nothing re-runs it —
         the old 120 s recency sweep re-answered every recently active chat. Returns (resumed,
         ledgered)."""
-        from gateway.run import _float_env
+        from gateway.session_lifecycle import crash_turn_max_age
         resumed = ledgered = 0
-        max_age = max(60 * 60, int(max(1.0, _float_env("HERMES_AGENT_TIMEOUT", 1800)) * 2))
+        max_age = crash_turn_max_age()
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
+        with _log_suppressed(logging.WARNING, "Crash-left strike counting on startup failed: %s"):
+            from gateway.stuck_loop_counts import count_crash_left_turns
+            await count_crash_left_turns(self, max_age)
         with _log_suppressed(logging.WARNING, "Exact active-turn recovery on startup failed: %s"):
             resumed = await self.async_session_store.recover_interrupted_turns(max_age_seconds=max_age)
         return resumed, ledgered
@@ -804,11 +817,12 @@ class GatewayStartupMixin:
         from gateway.run_turn import _unexpected_silence_reply
         from gateway.warning_notifications import diagnostic_turn_muted
         from hermes_cli.timefmt import coerce_epoch
+        from session_rules.turns import is_interrupted_fragment as _interrupted_fragment
         visible = [m for m in history if m.get("role") not in ("session_meta", "system")]
         last = visible[-1] if visible else {}
         if (last.get("role") != "assistant" or last.get("tool_calls") or not isinstance(last.get("content"), str)
-                or (coerce_epoch(last.get("timestamp")) or 0) < started):
-            return None
+                or _interrupted_fragment(last) or (coerce_epoch(last.get("timestamp")) or 0) < started):
+            return None  # an interrupted fragment (handle_api_interrupt) is never delivered as the answer
         prompt = next((m for m in reversed(visible) if m.get("role") == "user"), {})
         if is_machinery_display_kind(prompt.get("display_kind")):
             try:  # the owning profile's display policy, as the adapter reads it at delivery
@@ -1265,7 +1279,7 @@ class GatewayStartupMixin:
                 continue
             enabled_platform_count += 1
             build_print = await asyncio.to_thread(self._primary_build_print, platform, platform_config)
-            adapter = await self._prepare_primary_adapter(platform, platform_config, build_print)
+            adapter = await self._prepare_primary_adapter(platform, platform_config, build_print, defer_install=True)
             if adapter:
                 _pending_connects.append((platform, platform_config, adapter))
         return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
@@ -1561,6 +1575,8 @@ class GatewayStartupMixin:
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
         from gateway.shutdown_flush import recover_gateway_pending
         await self._start_post_connect_services(connected_count)
+        from hermes_cli.mem_trim import freeze_boot_heap  # later idle full collections skip the boot heap (#153727)
+        freeze_boot_heap(reason="gateway boot")
         # Let fresh adapters settle before lifecycle sends (helps Discord thread deliveries).
         if connected_count > 0:
             await asyncio.sleep(1.0)
@@ -1889,8 +1905,8 @@ class GatewayStartupMixin:
         return kind if kind in _HANDOFF_SHARED_CHAT_TYPES else "dm"
 
     def _handoff_session_key(self, dest, profile_name: Optional[str]) -> str:
-        """Destination session_key by the adapters' own rules. Thread keys omit user_id so the next
-        message shares it. Namespaced to the queuing profile (else a multiplexed gateway builds
+        """Destination session_key by the store's group and thread policy.
+        Namespaced to the queuing profile (else a multiplexed gateway builds
         ``agent:main:...`` while the profile's adapter routes on ``agent:<profile>:...``); the store
         resolver is only the root fallback. The isinstance check is load-bearing: a Mock store returns
         a truthy MagicMock."""
@@ -1913,8 +1929,9 @@ class GatewayStartupMixin:
         store = getattr(self.async_session_store, "_store", self.async_session_store)
         return build_session_key(
             dm_thread_key_source(dest.source, extra, lambda: session_db_for_source(store, dest.source)),
-            group_sessions_per_user=extra.get("group_sessions_per_user", True),
-            thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=handoff_profile,
+            # Match SessionStore's gateway policy, not a secondary's freshly loaded platform extras.
+            group_sessions_per_user=self.config.group_sessions_per_user,
+            thread_sessions_per_user=self.config.thread_sessions_per_user, profile=handoff_profile,
         )
 
     async def _handoff_repoint(self, dest, session_key: str, cli_session_id: str):

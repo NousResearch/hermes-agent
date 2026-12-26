@@ -556,7 +556,7 @@ MODEL_SWITCH_ERR_RESET_WITH_FLAGS = "reset_with_flags"
 MODEL_SWITCH_ERROR_TEXT = {
     MODEL_SWITCH_ERR_ONCE_WITH_GLOBAL: "/model --once cannot be combined with --global",
     MODEL_SWITCH_ERR_ONCE_REQUIRES_TARGET: "/model --once requires a model or provider.",
-    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max or ultra.",
+    MODEL_SWITCH_ERR_BAD_REASONING: "/model --reasoning takes none, minimal, low, medium, high, xhigh, max, ultra or persistent.",
     MODEL_SWITCH_ERR_RESET_WITH_FLAGS: (
         "/model reset takes no flags — it clears this session's model override so the "
         "configured default applies again.")}
@@ -1764,7 +1764,7 @@ def _build_switch_result(st: _Switch) -> ModelSwitchResult:
         st.base_url = normalize_opencode_base_url(st.target_provider, st.api_mode, st.base_url)
 
     capabilities = get_model_capabilities(st.target_provider, st.new_model, allow_network=True)
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
     runtime_capabilities = resolve_native_compaction_capabilities(
         model=st.new_model, base_url=st.base_url, provider=st.target_provider,
         is_codex_backend=st.target_provider.strip().lower() == "openai-codex")
@@ -1933,7 +1933,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
     config lock, once one exists, must wrap the same section."""
     from pathlib import Path
     from hermes_cli.config import _CONFIG_LOCK, atomic_config_replace, get_config_path, read_user_config_raw
-    from hermes_cli.config_backend import supports_file_tooling, write_config_keys
+    from hermes_cli.config_backend import finish_interactive_config_save, supports_file_tooling
     path = Path(config_path) if config_path else get_config_path()
     planned_from = (raw_cfg := read_user_config_raw(path)).get("model")
     alias_credential = alias_credential_on_disk(raw_cfg, result)
@@ -1967,10 +1967,7 @@ def persist_model_selection(result: ModelSwitchResult, config_path: Any = None) 
         else:
             config["model"] = merged
         atomic_config_replace(path, config)
-    try:  # owner-only: config files contain API keys
-        os.chmod(path, 0o600)
-    except (OSError, NotImplementedError):
-        pass
+    finish_interactive_config_save(path)
 
 
 def _scoped_key_env(name: str) -> str:

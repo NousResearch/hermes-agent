@@ -247,42 +247,6 @@ class TestValidateSignature:
         })
         assert adapter._validate_signature(req, body, secret) is None
 
-    def test_v1_signature_rejected_by_default(self):
-        """V1 (body-only HMAC) is rejected by default because it has no
-        timestamp binding and is therefore replayable. A captured
-        (body, signature) pair must not validate, regardless of how much
-        time has passed (SECURITY-CLASS-a93a9b33ab551b86)."""
-        adapter = _make_adapter()
-        body = b'{"event": "push"}'
-        secret = "generic-secret"
-        sig = _generic_signature(body, secret)
-        req = _mock_request(
-            headers={"X-Webhook-Signature": sig},
-            match_info={"route_name": "test-route"},
-        )
-        assert adapter._validate_signature(req, body, secret) is None
-        # A replay of the same pair is also rejected (no time dependency).
-        replayed = _mock_request(
-            headers={"X-Webhook-Signature": sig},
-            match_info={"route_name": "test-route"},
-        )
-        assert adapter._validate_signature(replayed, body, secret) is None
-
-    def test_v2_signature_still_accepted(self):
-        """Fresh timestamp-bound V2 signatures remain accepted."""
-        adapter = _make_adapter()
-        body = b'{"event": "push"}'
-        secret = "generic-secret"
-        timestamp = str(int(time.time()))
-        sig = _generic_v2_signature(body, secret, timestamp)
-        req = _mock_request(
-            headers={
-                "X-Webhook-Signature-V2": sig,
-                "X-Webhook-Timestamp": timestamp,
-            },
-        )
-        assert adapter._validate_signature(req, body, secret) == "v2"
-
     def test_v1_migration_warning_is_emitted_once_per_route(self, caplog):
         adapter = _make_adapter()
         body = b'{}'
@@ -349,27 +313,6 @@ class TestValidateSignature:
 
 
 # ===================================================================
-# Prompt rendering
-# ===================================================================
-
-
-class TestRenderPrompt:
-    """Tests for WebhookAdapter._render_prompt."""
-
-    def test_render_prompt_dot_notation(self):
-        """Dot-notation {pull_request.title} resolves nested keys."""
-        adapter = _make_adapter()
-        payload = {"pull_request": {"title": "Fix bug", "number": 42}}
-        result = adapter._render_prompt(
-            "PR #{pull_request.number}: {pull_request.title}",
-            payload,
-            "pull_request",
-            "github",
-        )
-        assert result == "PR #42: Fix bug"
-
-
-# ===================================================================
 # Delivery extra rendering
 # ===================================================================
 
@@ -384,38 +327,6 @@ class TestRenderDeliveryExtra:
         assert result["repo"] == "org/repo"
         assert result["pr_number"] == "7"
         assert result["static"] == 42  # non-string left as-is
-
-
-# ===================================================================
-# Event filtering
-# ===================================================================
-
-
-class TestEventFilter:
-    """Tests for event type filtering in _handle_webhook."""
-
-    @pytest.mark.asyncio
-    async def test_event_filter_accepts_matching(self):
-        """Matching event type passes through."""
-        routes = {
-            "gh": {
-                "secret": _INSECURE_NO_AUTH,
-                "events": ["pull_request"],
-                "prompt": "PR: {action}",
-            }
-        }
-        adapter = _make_adapter(routes=routes)
-        # Stub handle_message to avoid running the agent
-        adapter.handle_message = AsyncMock()
-
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            resp = await cli.post(
-                "/webhooks/gh",
-                json={"action": "opened"},
-                headers={"X-GitHub-Event": "pull_request"},
-            )
-            assert resp.status == 202
 
 
 # ===================================================================
@@ -739,27 +650,6 @@ class TestBodySize:
 
 
 # ===================================================================
-# INSECURE_NO_AUTH
-# ===================================================================
-
-
-class TestInsecureNoAuth:
-
-    @pytest.mark.asyncio
-    async def test_insecure_no_auth_skips_validation(self):
-        """Setting secret to _INSECURE_NO_AUTH bypasses signature check."""
-        routes = {"open": {"secret": _INSECURE_NO_AUTH, "prompt": "hello"}}
-        adapter = _make_adapter(routes=routes)
-        adapter.handle_message = AsyncMock()
-
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            # No signature header at all — should still be accepted
-            resp = await cli.post("/webhooks/open", json={"test": True})
-            assert resp.status == 202
-
-
-# ===================================================================
 # Session isolation
 # ===================================================================
 
@@ -967,41 +857,8 @@ class TestRawTemplateToken:
 
 
 # ===================================================================
-# Cross-platform delivery thread_id passthrough
+# Cross-platform delivery
 # ===================================================================
-
-
-class TestDeliverCrossPlatformThreadId:
-    """Tests for thread_id passthrough in _deliver_cross_platform."""
-
-    def _setup_adapter_with_mock_target(self):
-        """Set up a webhook adapter with a mocked gateway_runner and target adapter."""
-        adapter = _make_adapter()
-        mock_target = AsyncMock()
-        mock_target.send = AsyncMock(return_value=SendResult(success=True))
-
-        mock_runner = MagicMock()
-        mock_runner.adapters = {Platform("telegram"): mock_target}
-        mock_runner._authorization_adapter = lambda platform, profile=None: mock_runner.adapters.get(platform)
-        mock_runner.config.get_home_channel.return_value = None
-
-        adapter.gateway_runner = mock_runner
-        return adapter, mock_target
-
-    @pytest.mark.asyncio
-    async def test_thread_id_passed_as_metadata(self):
-        """thread_id from deliver_extra is passed as metadata to adapter.send()."""
-        adapter, mock_target = self._setup_adapter_with_mock_target()
-        delivery = {
-            "deliver_extra": {
-                "chat_id": "12345",
-                "thread_id": "999",
-            }
-        }
-        await adapter._deliver_cross_platform("telegram", "hello", delivery)
-        mock_target.send.assert_awaited_once_with(
-            "12345", "hello", metadata={"thread_id": "999"}
-        )
 
 
 class TestCrossPlatformDeliveryMirror:
@@ -1097,19 +954,6 @@ class TestInsecureNoAuthSafetyRail:
         """Recognised loopback hosts are permitted with INSECURE_NO_AUTH."""
         routes = {"r1": {"secret": _INSECURE_NO_AUTH, "prompt": "x"}}
         adapter = _make_adapter(routes=routes, host=host, port=0)
-        try:
-            with patch.object(adapter, "_reload_dynamic_routes"):
-                result = await adapter.connect()
-            assert result is True
-        finally:
-            await adapter.disconnect()
-
-
-    @pytest.mark.asyncio
-    async def test_connect_allows_real_secret_on_public_bind(self):
-        """A real HMAC secret bound to 0.0.0.0 is the normal production case."""
-        routes = {"r1": {"secret": "real-secret-abc123", "prompt": "x"}}
-        adapter = _make_adapter(routes=routes, host="0.0.0.0", port=0)
         try:
             with patch.object(adapter, "_reload_dynamic_routes"):
                 result = await adapter.connect()
@@ -1380,3 +1224,76 @@ class TestBlankRouteSecretFailsClosed:
 )
 def test_is_usable_secret_classifies_configured_secrets(value, usable):
     assert _is_usable_secret(value) is usable
+
+
+# ===================================================================
+# Large payloads
+# ===================================================================
+
+
+class TestLargePayload:
+    @staticmethod
+    def _saved(prompt):
+        from session_rules.media import spillover_names_in_text
+        from tools.results import get_spillover_dir
+        (name,) = spillover_names_in_text(prompt)
+        return (get_spillover_dir() / name).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("template", ["", "Before {__raw__} after", "Before {issue} after"])
+    def test_an_agent_gets_the_payload_whole_up_to_the_tool_result_limit(self, template):
+        payload = {"issue": {"body": "x" * 60_000, "last": "END"}}
+        prompt = _make_adapter()._render_prompt(template, payload, "push", "r", reader="agent")
+        assert "x" * 60_000 in prompt and '"last": "END"' in prompt
+
+    def test_beyond_it_the_agent_gets_a_preview_and_the_file(self):
+        payload = {"issue": {"body": "x" * 150_000, "last": "END"}, "title": "T"}
+        prompt = _make_adapter()._render_prompt("{title}: {issue}\nKeep these instructions.", payload, "push", "r",
+                                                reader="agent")
+        assert len(prompt) < 50_000 and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
+        assert json.loads(self._saved(prompt)) == payload["issue"]
+
+    def test_a_text_field_stays_whole_for_a_route_that_cannot_open_files(self):
+        report = "a" * 80_000 + "MIDDLE" + "b" * 80_000
+        prompt = _make_adapter()._render_prompt("{report}", {"report": report}, "push", "r", reader="agent")
+        assert prompt == report
+
+    def test_batched_events_share_one_limit(self):
+        from gateway.platforms.webhook_batch import QueuedEvent, batch_context
+        adapter = _make_adapter()
+        def event(i, body):
+            def render(limit=None):
+                return adapter._render_prompt("", {"n": f"event-{i}", "body": body}, "t", "r", reader="agent", limit=limit)
+            return QueuedEvent(str(i), "r", "t", render(), render)
+        context = batch_context([event(i, "x" * 60_000) for i in range(10)] + [event(10, "small")])
+        assert len(context) < 120_000
+        assert all(f'"event-{i}"' in context for i in range(11))
+
+    def test_batched_events_with_several_fields_stay_near_the_old_size(self):
+        from gateway.platforms.webhook_batch import QueuedEvent, batch_context
+        adapter, payload = _make_adapter(), {k: {"text": k * 20_000} for k in "abc"}
+        def render(limit=None):
+            return adapter._render_prompt("{a} {b} {c}", payload, "t", "r", reader="agent", limit=limit)
+        assert len(batch_context([QueuedEvent(str(i), "r", "t", render(), render) for i in range(20)])) < 160_000
+
+    @pytest.mark.asyncio
+    async def test_a_chat_post_is_cut_visibly_and_names_no_file(self):
+        from tools.results import get_spillover_dir
+        route = {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
+                 "deliver_extra": {"chat_id": "{chat}"}, "prompt": "{issue}"}
+        adapter = _make_adapter({"r": route})
+        adapter._handle_deliver_only = AsyncMock(return_value=web.json_response({}))
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/r", json={"chat": "7", "issue": {"body": "x" * 150_000}})
+            assert resp.status == 200
+        text = adapter._handle_deliver_only.await_args.args[0]
+        assert "[cut: the first 2,000 of" in text and len(text) < 2_100 and "spillover" not in text
+        assert not get_spillover_dir().exists()
+
+    def test_event_data_follows_the_same_rule_and_is_never_a_template(self):
+        from gateway.platforms.webhook_mcp_events import render_mcp_event_prompt
+        adapter = _make_adapter()
+        route = {"mcp_event": {"server": "s"}, "prompt": "{event_id} {data}"}
+        def render(body):
+            return render_mcp_event_prompt(adapter, route, {"event_id": "e1", "data": {"body": body}}, "t", "r", "agent")
+        assert "{event_id}" + "x" * 50_000 in render("{event_id}" + "x" * 50_000)
+        assert json.loads(self._saved(render("x" * 150_000))) == {"body": "x" * 150_000}

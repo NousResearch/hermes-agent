@@ -8,8 +8,9 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.session_authority import LiveSession, SessionAuthority
+from gateway.session_contract import Submission
 from tests.fixtures.storage_holder import raw_holder
-from tests.gateway.test_session_authority_cancel_settlement import REF, _authority, _submit
+from tests.gateway.test_session_authority_cancel_settlement import ACTOR, REF, _authority, _submit
 
 
 class Agent:
@@ -39,6 +40,9 @@ class Turn:
             await asyncio.wait_for(self.release.wait(), 30)
             if row['payload']['text'] == fail:
                 raise RuntimeError('the receiving turn failed')
+            # As a real turn: once its worker returned, its result waits in pending_results for settlement.
+            authority.pending_results[row['admission_id']] = {'result': {'final_response': 'done', 'messages': []},
+                                                              'usage': {}}
             return 'done'
         monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
 
@@ -248,3 +252,98 @@ async def test_pending_rows_name_the_controls_the_owner_serves(tmp_path, monkeyp
                                                      for r in authority._pending_rows(REF))}
     assert pending['follower'].get('controls') == ['steer', 'replace']
     assert not pending['head'].get('controls'), 'a started row has no queued-row controls'
+
+
+REPLY = {'author': 'assistant', 'excerpt': 'the earlier answer', 'message_id': 'assistant-3'}
+
+
+def _quoted_submission(request_id, text='why?'):
+    """A queued submission carrying a quote target, as the client's `reply_to` arrives."""
+    return Submission(request_id=request_id, ref=REF,
+                      payload={'text': text, 'reply_to': REPLY}, intent='queue')
+
+
+@pytest.mark.asyncio
+async def test_a_quoted_queued_row_offers_replace_but_never_steer(tmp_path, monkeypatch):
+    """A steer carries no display metadata: transferring the text would drop the quote."""
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        await _submit(authority, 'head')
+        quoted = await authority.submit(ACTOR, _quoted_submission('quoted'))
+        pending = {row['input_id']: row for row in
+                   (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
+        assert pending['quoted'].get('controls') == ['replace']
+        assert pending['head'].get('controls') == ['steer', 'replace']
+
+        steer = await _call(_connection(authority), 'prompt.steer_queued',
+                            admission_id=quoted.admission_id)
+        assert steer['error']['data']['reason'] == 'unsupported_control', steer
+        assert authority.persistence.admissions.get(admission_id=quoted.admission_id).status == 'queued'
+
+
+@pytest.mark.asyncio
+async def test_replace_queued_keeps_the_committed_quote_when_the_edit_omits_it(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        original = _quoted_submission('quoted')
+        original.payload['clarify_batch'] = True
+        quoted = await authority.submit(ACTOR, original)
+        reply = await _call(_connection(authority), 'prompt.replace_queued',
+                            admission_id=quoted.admission_id, submission_id='quoted-edited',
+                            text='why, edited?')
+        assert 'error' not in reply, reply
+        replaced = next(row for row in authority.persistence.admissions.list(session_id='s')
+                        if row.request_id == 'quoted-edited')
+        assert replaced.payload['display_v1']['reply_to'] == REPLY
+        assert replaced.payload['cli_turn_v1'] == {'clarify_batch': True}
+
+
+@pytest.mark.asyncio
+async def test_replace_queued_carries_a_new_reply_target_the_edit_supplies(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        quoted = await authority.submit(ACTOR, _quoted_submission('quoted'))
+        newer = {'author': 'user', 'excerpt': 'a newer quote', 'message_id': 'user-9'}
+        reply = await _call(_connection(authority), 'prompt.replace_queued',
+                            admission_id=quoted.admission_id, submission_id='quoted-moved',
+                            text='why?', reply_to=newer)
+        assert 'error' not in reply, reply
+        replaced = next(row for row in authority.persistence.admissions.list(session_id='s')
+                        if row.request_id == 'quoted-moved')
+        assert replaced.payload['display_v1']['reply_to'] == newer
+
+
+@pytest.mark.asyncio
+async def test_slash_command_queued_row_is_not_offered_steer_and_refuses_steer(tmp_path, monkeypatch):
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(authority, '_schedule', lambda ref: None)
+    with db:
+        await _submit(authority, 'head')
+        slash = await authority.submit(
+            ACTOR, Submission(request_id='slash', ref=REF, payload={'text': '  /status'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='plain', ref=REF, payload={'text': 'follow up'}, intent='queue')
+        )
+        await authority.submit(
+            ACTOR, Submission(request_id='path', ref=REF, payload={'text': '/home/me/app.py is the wrong file'}, intent='queue')
+        )
+        pending = {row['input_id']: row for row in
+                   (asdict(authority._pending_receipt(r)) for r in authority._pending_rows(REF))}
+        assert pending['slash'].get('controls') == ['replace']
+        assert pending['plain'].get('controls') == ['steer', 'replace']
+        assert pending['path'].get('controls') == ['steer', 'replace']
+
+        steer = await _call(_connection(authority), 'prompt.steer_queued',
+                            admission_id=slash.admission_id)
+        assert steer['error']['data']['reason'] == 'unsupported_control', steer
+        assert authority.persistence.admissions.get(admission_id=slash.admission_id).status == 'queued'
+
+

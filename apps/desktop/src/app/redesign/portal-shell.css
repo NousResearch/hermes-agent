@@ -110,30 +110,28 @@
     border-start-end-radius: 0;
   }
 
-  /* The 6px of canvas above the frame is the window's drag strip (the frame itself starts below
-     it), so the whole top edge still moves the window without a band. */
+  /* The 6px of canvas above the frame (plus the frame's 1px top hairline) is a continuous drag
+     strip so the top edge moves the window seamlessly into the Chats header and chat bar. */
   :root[data-shell='portal'] [data-contrib-shell]::before {
     content: '';
     position: fixed;
     z-index: 1;
     inset: 0 0 auto;
-    block-size: var(--portal-workspace-inset-top);
+    block-size: calc(var(--portal-workspace-inset-top) + 1px);
+    pointer-events: none;
     -webkit-app-region: drag;
   }
 
-  /* The rail's top, where the traffic lights sit, drags too: its buttons start below it. */
+  /* The rail's top padding above the brand row drags across both collapsed and expanded states,
+     tracking native OS chrome clearance at every zoom level. */
   :root[data-shell='portal'] [data-slot='global-nav']::before {
     content: '';
     position: absolute;
     inset: 0 0 auto;
-    block-size: var(--portal-rail-top);
+    block-size: max(3.5rem, var(--window-native-top, 0px));
+    pointer-events: none;
     -webkit-app-region: drag;
   }
-
-  :root[data-shell='portal'] [data-slot='global-nav'][data-collapsed='false']::before {
-    block-size: 3.25rem;
-  }
-
   /* Browser host has no native window drag strip; hiding ::before keeps header controls clickable. */
   html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='global-nav']::before {
     display: none;
@@ -346,7 +344,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   margin-bottom: 0.5rem;
   padding-inline: 0;
   padding-inline-start: calc(1.125rem - 0.75rem * var(--nav-p));
-  -webkit-app-region: no-drag;
+  user-select: none;
+}
+
+@media (min-width: 640px) {
+  :root[data-shell='portal'] .portal-nav-header {
+    -webkit-app-region: drag;
+  }
 }
 :root[data-shell='portal'] [data-collapsed='true'] .portal-nav-header {
   margin-bottom: 0.25rem;
@@ -432,6 +436,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   border-radius: var(--portal-radius-control);
   color: var(--portal-nav-ink);
   opacity: var(--nav-search-opacity);
+  -webkit-app-region: no-drag;
 }
 
 :root[data-shell='portal'] .portal-nav-search-btn:hover {
@@ -1133,6 +1138,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding-inline-start: 0.5rem;
 }
 
+/* A chat tab's live mark takes the same 13px lead lane as a tool icon: the label keeps the icon-lane
+   inset as it appears, and the 11px spinner never crowds the first glyph. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] .portal-row-mark {
+  inline-size: 0.8125rem;
+  block-size: 0.8125rem;
+}
+
 /* The leading tool icon keeps its 16px inset from the tab's edge (12px padding + 4px) so the wider
    padding leaves the icon lane — and the × the side-panel strip swaps over it — where it was. */
 :root[data-shell='portal']
@@ -1345,6 +1357,14 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   user-select: none;
+}
+
+/* Compact Simple chat: the band is the same 48px navigation row every page opens with, its one
+   44px menu target centred (2px over and under), the identity chip beside it (HADESK-999). */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+    padding-block: 0.125rem;
+  }
 }
 
 /* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
@@ -1668,10 +1688,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @supports (bottom: anchor(--a top, 0px)) {
-  :where(:root[data-shell='portal']) .hermes-toast-region {
+  :where(:root[data-shell='portal']:not([data-discovery-splash])) .hermes-toast-region {
     /* The dock's own floor band is stage-coloured padding: rest on the card, not on that band. */
     bottom: calc(anchor(--portal-toast-floor top, var(--portal-workspace-inset-bottom)) + 0.75rem);
   }
+}
+
+/* Reserve the region at the stage floor under a splash and keep long/expanded notices scrollable. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region {
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* In this reversed column a shrinking deck pushes older cards out of the scroll range. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region > * {
+  flex-shrink: 0;
 }
 
 /* A sheet's action row sits in that corner, portalled after the toast region, so it cannot be the
@@ -1696,10 +1728,10 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
-/* A live Light/Dark switch paints the new mode at once (themes/context.tsx holds transitions for its
-   first frames): an easing colour would otherwise cross the new background and blank its label. The
-   one !important here: it must beat every transition declaration, whatever its specificity. */
-:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after) {
+/* Paint the new palette at once so labels never ease through their new background.
+   Opacity-only fades don't interpolate colours, and their transitionend can release
+   resources (e.g. the generated image placeholder's canvas). */
+:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after):not(.transition-opacity) {
   transition: none !important;
 }
 

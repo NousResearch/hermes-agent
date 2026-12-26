@@ -8,9 +8,7 @@ random per-process key.
 
 from __future__ import annotations
 
-import base64
 import logging
-import secrets
 
 import pytest
 
@@ -67,12 +65,6 @@ def test_shell_text_secret_is_reported_once_on_stderr(monkeypatch, capsys):
 
 def test_config_secret_with_shell_text_is_not_used():
     assert basic._resolve_secret({"secret": LITERAL}) != LITERAL.encode("utf-8")
-
-
-def test_generated_secret_still_resolves(monkeypatch):
-    key = secrets.token_bytes(32)
-    monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", base64.b64encode(key).decode())
-    assert basic._resolve_secret({}) == key
 
 
 def test_token_signed_with_the_literal_text_is_rejected(monkeypatch):

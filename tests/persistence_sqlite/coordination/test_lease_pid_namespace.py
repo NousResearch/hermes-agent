@@ -8,6 +8,7 @@ The local namespace is pinned so the invariants hold on every host.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -59,6 +60,53 @@ def test_turn_lease_of_sibling_namespace_is_not_stolen(backend, scope_a) -> None
     legacy = f"pid={_dead_pid()}:turn=old:platform=x"
     assert leases.try_acquire_turn_lease(session_id="legacy", holder=legacy, ttl_seconds=300) is True
     assert leases.try_acquire_turn_lease(session_id="legacy", holder=contender, ttl_seconds=300) is False
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("pid_text", [
+    str(2 ** 70),  # past the C int range
+    "1e309",  # a float that parses as inf
+    "[" * 1990 + "0" + "]" * 1990,  # fits the 4096-byte read; exhausts the JSON decoder's recursion on 3.11
+], ids=["huge-int", "inf", "deep-nesting"])
+def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path, pid_text) -> None:
+    """A malformed holder record is indeterminate: the timed-out acquire defers instead of raising."""
+    import fcntl
+
+    lock_path = tmp_path / "state.db.lock"
+    with open(lock_path, "w+b") as holder, open(lock_path, "a+b") as contender:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holder.write(f'{{"pid": {pid_text}, "pidns": {json.dumps(_OURS)}, "start_ticks": 1}}'.encode())
+        holder.flush()
+
+        acquired, handle = state_common._acquire_db_flock(str(lock_path), contender, 0.05, 0.01, "test lock")
+
+        assert acquired is False
+        assert handle is contender
+        assert os.stat(lock_path).st_ino == os.fstat(holder.fileno()).st_ino, \
+            "an unprovable holder's lock must not be broken (a break unlinks and recreates the file)"
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("start_ticks", ["bad", [], 1.5, True])
+def test_a_live_holder_with_a_malformed_start_time_is_not_provably_dead(start_ticks) -> None:
+    """Only an int start time that differs from the live process's proves the PID was recycled."""
+    record = {"pid": os.getpid(), "pidns": _OURS, "start_ticks": start_ticks}
+    assert state_common._lock_holder_provably_dead(record) is False
+
+
+@pytest.mark.platforms("posix")
+def test_a_huge_holder_timestamp_still_defers_the_fts_rebuild(tmp_path) -> None:
+    """The deferral warning describes the holder; an acquired_at past float range must not raise there."""
+    import fcntl
+
+    db_path = tmp_path / "state.db"
+    with open(f"{db_path}.fts_rebuild.lock", "w+b") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holder.write(f'{{"pid": 1, "pidns": {json.dumps(_OURS)}, "acquired_at": 1{"0" * 400}}}'.encode())
+        holder.flush()
+
+        with state_common.fts_rebuild_admission(db_path, timeout_seconds=0) as admitted:
+            assert admitted is False
 
 
 def test_flock_holder_record_qualifies_pid_namespaces(monkeypatch, tmp_path) -> None:

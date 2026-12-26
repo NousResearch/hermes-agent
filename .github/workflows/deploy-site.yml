@@ -15,6 +15,8 @@ on:
       # Catalog entry/removal merges must republish /docs/api/plugin-catalog.json —
       # installed clients fetch it for live catalog refresh.
       - 'plugin-catalog/**'
+      # Same for the revoked skills list (/docs/api/revoked-skills.json).
+      - 'hermes_cli/data/revoked-skills.json'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
     inputs:
@@ -147,35 +149,16 @@ jobs:
           mkdir -p "$inputs"
           INDEX_PATH="$inputs/skills-index.json"
 
+          min_generated_at=''
+          # A reused artifact or live index can predate a source retirement, so
+          # publicationIndex() filters retired rows before publishing. The gate
+          # applies the same shared filter and minimum (scripts/ci/
+          # validate_deploy_index.py + skills-index-policy.json), so a snapshot
+          # that passes the raw row count but shrinks below the floor after
+          # filtering falls through to the next input or a fresh crawl here
+          # instead of aborting the deploy at publication time.
           validate_index() {
-            python3 - "$INDEX_PATH" <<'PY'
-          import json
-          import sys
-          from datetime import datetime, timedelta, timezone
-          from pathlib import Path
-
-          path = Path(sys.argv[1])
-          try:
-              data = json.loads(path.read_text(encoding="utf-8"))
-          except Exception as exc:
-              print(f"invalid skills index JSON: {exc}", file=sys.stderr)
-              sys.exit(1)
-          skills = data.get("skills")
-          if not isinstance(skills, list) or len(skills) < 1500:
-              count = len(skills) if isinstance(skills, list) else "missing"
-              print(f"skills index too small: {count}", file=sys.stderr)
-              sys.exit(1)
-          # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
-          try:
-              age = datetime.now(timezone.utc) - datetime.fromisoformat(data.get("generated_at"))
-          except (TypeError, ValueError):
-              print("skills index has no valid generated_at", file=sys.stderr)
-              sys.exit(1)
-          if age > timedelta(hours=26):
-              print(f"skills index is stale: generated {data['generated_at']}", file=sys.stderr)
-              sys.exit(1)
-          print(f"skills index ready: {len(skills)} skills")
-          PY
+            python3 scripts/ci/validate_deploy_index.py "$INDEX_PATH" "$min_generated_at"
           }
 
           crawl() {
@@ -197,6 +180,14 @@ jobs:
               stars="$(find "$tmpdir" -name plugin-stars.json -type f | head -n 1 || true)"
               [ -n "$stars" ] && cp "$stars" "$inputs/plugin-stars.json"
               if [ -n "$candidate" ]; then
+                # A rerun of trigger-deploy can dispatch an older, still valid artifact.
+                # Use the mirror only as a freshness floor, never as input to Pages.
+                mirror="$tmpdir/mirror.json"
+                if curl -fsSL --compressed --max-time 45 \
+                  "https://hermes-assets.nousresearch.com/api/skills-index.json" -o "$mirror" && \
+                  INDEX_PATH="$mirror" validate_index; then
+                  min_generated_at="$(jq -r .generated_at "$mirror")"
+                fi
                 cp "$candidate" "$INDEX_PATH"
                 if validate_index; then
                   exit 0
@@ -366,3 +357,79 @@ jobs:
           script: |
             await require('./apps/docs/scripts/deploy-pages.cjs')({github, context, core,
               artifactId: process.env.PAGES_ARTIFACT_ID});
+
+      # The R2 credentials live in the release-signing environment, which this Pages job cannot
+      # also hold; hand it every feed Pages just served. catalog_feeds.FEEDS picks what to mirror.
+      - name: Hand the catalog feeds to the R2 mirror
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: catalog-feeds
+          path: apps/docs/.cache/catalogs/*.json
+          if-no-files-found: error
+          # Long enough to re-run a failed mirror job alone (while it is still the newest run).
+          retention-days: 7
+
+  # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
+  # (hermes-assets: api/<name>) and purges their CDN77 copies. Pushes and dispatches on main: the
+  # twice-daily skills-index.yml refresh arrives as a dispatch, and clients read the mirror first.
+  # A release deploys its tag, which may be older than main, so it must not move the mirror.
+  publish-catalog-feeds:
+    needs: deploy-docs
+    if: github.repository == 'NousResearch/hermes-agent' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read  # the newest-run check and the purge read this workflow's runs
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: catalog-feeds
+          path: ${{ runner.temp }}/catalog-feeds
+      # The pages group orders first attempts, not re-runs: re-running an older run's job would
+      # put its older feeds over a newer run's. Only the newest Deploy Site push or dispatch run on
+      # main mirrors; an older one leaves the feeds to it (re-run that one instead).
+      - name: Check this is the newest mirroring run on main
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&per_page=50" \
+            --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0].id')"
+          if [ "$newest" = "$GITHUB_RUN_ID" ]; then
+            echo 'newest=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Deploy Site run $newest is newer and mirrors its own catalog feeds; this run does not overwrite them."
+          fi
+      # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
+      # an unprovisioned release-signing environment skips the mirror instead of failing main.
+      - name: Upload the catalog feeds to R2
+        id: upload
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != '' && steps.newest.outputs.newest == 'true'
+        run: python3 -m scripts.releases.catalog_feeds publish --dir "$RUNNER_TEMP/catalog-feeds"
+      - name: Purge the CDN77 cache of every R2 object this run wrote
+        # The release workflows' purge: list what R2 changed since this run was created. Also after
+        # a failed upload, which may have replaced one feed. Never a reason to fail the deploy.
+        if: ${{ !cancelled() && steps.upload.conclusion != 'skipped' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+          CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+        run: |
+          since="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at)"
+          python3 -m scripts.releases.cdn77 purge --since "$since"
+      - name: Report the unprovisioned mirror
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID == ''
+        run: echo "::notice::CLOUDFLARE_R2_* secrets are not configured; the catalog feeds were not mirrored to R2."

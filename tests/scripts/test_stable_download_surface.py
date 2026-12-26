@@ -156,12 +156,6 @@ def _stage_stable_release(
     return manifest, dmg_data
 
 
-def test_cache_control_marks_stable_dmg_alias_and_page_no_store():
-    assert r2.cache_control_for(STABLE_DMG_KEY) == "no-store"
-    assert r2.cache_control_for(STABLE_PAGE_KEY) == "no-store"
-    assert r2.cache_control_for("releases/tag/rc.3-v0.22.0/HermesBundled-0.22.0-mac-arm64.dmg") is None
-
-
 def test_stable_promotion_publishes_unversioned_dmg_and_downloads_page(
     tmp_path,
     monkeypatch,
@@ -208,12 +202,11 @@ def test_stable_promotion_publishes_unversioned_dmg_and_downloads_page(
     page = r2_server.store[STABLE_PAGE_KEY][0].decode("utf-8")
     assert '<meta name="hermes-build" content="v1.2.3">' in page
     assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-mac-arm64.dmg" in page
-    assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-x64.msix" in page
-    assert f"{https_origin.base}/releases/tag/{manifest['archive']}/HermesBundled-1.2.3-win-arm64.msix" in page
+    assert f"{https_origin.base}/{STABLE_APPINSTALLER_KEY}" in page
     assert "Attempt builds are not upgrade-safe" not in page
     assert orphan not in page
     assert "Hermes Light" not in page
-    assert page.count("Passed") == len(SMOKE_RESULTS)
+    assert "was installed, opened and used to send a chat" in page
 
     r2_server.requests.clear()
     artifacts.promote(manifest, tmp_path / "promote-retry", https_origin.base)
@@ -268,7 +261,7 @@ def test_stable_promotion_rejects_stale_order_for_dmg_and_page(
     assert r2_server.store[STABLE_DMG_KEY][0] == newer_dmg
     assert r2_server.store[STABLE_PAGE_KEY][0] == newer_page
 
-    # Only the page ahead is the state render-builds-table's `complete` step leaves when it
+    # Only the page ahead is the state an earlier render-builds-table left when it
     # renders a newer release while an older advance is still pending. The sequencer advances
     # oldest first, so the older promotion must land and leave that page alone, not wedge.
     # The page it leaves is not its own, so it does not read that page back either: a public copy

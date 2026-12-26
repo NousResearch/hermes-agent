@@ -261,8 +261,12 @@ class _LineClient:
             logger.debug("LINE loading indicator failed: %s", exc)
 
     async def fetch_content(self, message_id: str) -> bytes:
+        # LINE message ids are numeric; anything else would rewrite the authenticated URL path.
+        if not (isinstance(message_id, str) and message_id.isascii() and message_id.isdigit()
+                and str(int(message_id)) == message_id):
+            raise ValueError("LINE content: invalid message id")
         async with self._session(30.0) as session:
-            url = LINE_CONTENT_URL_FMT.format(message_id=message_id)
+            url = LINE_CONTENT_URL_FMT.format(message_id=int(message_id))
             async with session.get(url, headers={"Authorization": f"Bearer {self._token}"}) as resp:
                 if resp.status >= 400:
                     raise RuntimeError(f"LINE content {resp.status}")
@@ -743,9 +747,7 @@ class LineAdapter(BasePlatformAdapter):
         for token, (path, exp) in list(self._media_tokens.items()):
             if now > exp:
                 self._media_tokens.pop(token, None)
-                if path in self._media_temp_paths:
-                    self._media_temp_paths.discard(path)
-                    _unlink_quietly(path)
+                self._expire_link(path)
         resolved = str(Path(file_path).resolve())
         token = secrets.token_urlsafe(32)
         self._media_tokens[token] = (resolved, now + self._media_ttl)
@@ -766,7 +768,21 @@ class LineAdapter(BasePlatformAdapter):
         return f"{base}{DEFAULT_MEDIA_PATH_PREFIX}/{token}/{_urlquote(filename, safe='')}"
 
     def _serve_file(self, path: Path) -> str:
-        return self._media_url(self._register_media(str(path.resolve())), path.name)
+        resolved = path.resolve()
+        # LINE fetches after send returns, when the gateway drops its private staging
+        # directory. Keep an independent link for this URL, not a second media copy.
+        if str(resolved) in self.staged_media_paths.get():
+            link = Path(tempfile.gettempdir()).resolve() / f"line-{secrets.token_hex(16)}{resolved.suffix}"
+            os.link(resolved, link)
+            token = self._register_media(str(link), cleanup=True)
+            asyncio.get_running_loop().call_later(self._media_ttl, self._expire_link, str(link))
+            return self._media_url(token, path.name)
+        return self._media_url(self._register_media(str(resolved)), path.name)
+
+    def _expire_link(self, path: str) -> None:
+        if path in self._media_temp_paths:
+            self._media_temp_paths.discard(path)
+            _unlink_quietly(path)
 
     def _missing_public_url(self) -> bool:
         """True when no LINE_PUBLIC_URL is set and the bind host is wildcard/dual-stack ``None``."""

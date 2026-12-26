@@ -6,6 +6,7 @@ Only the model is scripted: registry, child build, store, dispatch and completio
 """
 
 import json
+import sqlite3
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +42,7 @@ class _ScriptedModel:
     def __call__(self, **kw):
         from hermes_constants import get_hermes_home
 
-        child = MagicMock()
+        child = MagicMock(_delegate_continue_history=None)
         child.session_id = kw.get("session_id") or f"child-sess-{len(self.builds)}"
         child.model, child.provider = kw.get("model"), kw.get("provider")
         child._parent_session_id = kw.get("parent_session_id")  # the ownership spine, as AIAgent stamps it
@@ -187,6 +188,26 @@ def test_an_inherited_route_refuses_once_the_parent_switched_provider():
         _completion(out["delegation_id"])
     assert (model.builds[1]["provider"], model.builds[1]["base_url"]) == ("openrouter", "https://openrouter.ai/api/v1")
 
+
+def test_a_continue_refused_at_admission_can_be_continued_again():
+    from agent.subagents.spawn import delegate_task
+    from agent.subagents.registry import _recent_subagents
+
+    model = _ScriptedModel()
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        with patch("agent.subagents.background._persist_dispatch", side_effect=OSError("disk full")):
+            out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                           parent_agent=parent))
+        assert out.get("reason") == "admission_failed", out
+        assert len(model.turns) == 1 and "resume" in _recent_subagents[sid]  # never ran, nothing consumed
+
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="more", background=True,
+                                       parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+    assert [turn["message"] for turn in model.turns][1:] == ["more"]
 
 def test_continue_on_a_running_child_points_to_steer():
     from agent.subagents.spawn import _register_subagent, _unregister_subagent, delegate_task
@@ -507,3 +528,77 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
             assert close_done.wait(10)
             if attempted and attempted.get("status") == "dispatched":
                 _completion(attempted["delegation_id"])
+
+
+@pytest.mark.parametrize("retained", ["both", "record", "memory"])
+@pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
+def test_a_child_at_its_iteration_limit_still_owes_its_structured_answer(finished, retained):
+    """A child stopped by its iteration limit was continued without its ``output_schema``: prose came back with no
+    ``schema_valid`` and no correction turn. The limit's own summary gets that correction too, on the first run and on
+    a continue. A finished child already gave that answer; its follow-up is a new request. *retained*: what survived
+    of the first run, its durable record (a restart), its in-process spec (the record expired) or both."""
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.spawn import delegate_task
+    from hermes_constants import get_hermes_home
+
+    schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
+    if retained == "record":
+        schema = {}  # An empty schema still requires syntactically valid JSON.
+    replies = iter([('{"count": 1}', True), ("three of them", True)] if finished else [
+        ("still counting", False), ('{"count": 1}', True), ("three of them", False), ('{"count": 3}', True)])
+    model = _ScriptedModel()
+
+    def build(**kw):
+        child = model(**kw)
+        run_turn = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            text, completed = next(replies)
+            return {**run_turn(user_message, **rest), "final_response": text, "completed": completed,
+                    "turn_exit_reason": "text_response" if completed else "max_iterations_reached(1/1)"}
+        child.run_conversation.side_effect = run_conversation
+        return child
+
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=build):
+        out = json.loads(delegate_task(tasks=[{"goal": "count the files", "output_schema": schema}], background=True,
+                                       parent_agent=parent))
+        first = _completion(out["delegation_id"])["results"][0]
+        assert first["schema_valid"] is True and json.loads(first["summary"]) == {"count": 1}
+        assert first["exit_reason"] == ("completed" if finished else "max_iterations")
+        sid = out["subagent_ids"][0]
+        wait_until(lambda: _recent_subagents[sid]["state"] == "resumable", what="the first run to settle")
+        if retained == "record":
+            _recent_subagents.clear()
+        elif retained == "memory":
+            with sqlite3.connect(get_hermes_home() / "state.db") as db:
+                assert db.execute("DELETE FROM resumable_subagents WHERE subagent_id = ?", (sid,)).rowcount == 1
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                       parent_agent=parent))
+        entry = _completion(out["delegation_id"])["results"][0]
+
+    if finished:
+        assert entry["summary"] == "three of them" and "schema_valid" not in entry and len(model.turns) == 2
+    else:
+        assert entry["schema_valid"] is True and json.loads(entry["summary"]) == {"count": 3}
+        assert "OUTPUT CONTRACT" in model.turns[3]["message"] and len(model.turns) == 4
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_schema_retry_preserves_partial_answer_or_explicit_stop(blocked):
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _validate_child_output_schema
+
+    def retry(**kwargs):
+        assert not blocked, "a BLOCKED report must not trigger a correction"
+        return {"failed": True, "completed": False, "final_response": "Usage limit reached", "api_calls": 1}
+
+    child = SimpleNamespace(_delegate_output_schema={}, run_conversation=retry)
+    text = "BLOCKED: could not confirm the last write" if blocked else "Found three matching files"
+    result = {"final_response": text, "api_calls": 1}
+    outcome = _validate_child_output_schema(child, result, 0, "task", None)
+    assert result["final_response"] == text
+    assert outcome.valid is False and outcome.errors
+    assert outcome.retries == (0 if blocked else 1)
+    assert result["api_calls"] == 1 + outcome.retries

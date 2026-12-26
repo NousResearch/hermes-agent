@@ -215,7 +215,6 @@ class TestRetrieval:
     def _fake_catalog(self):
         """Build a catalog directly without touching the registry."""
         from tools.deferral import CatalogEntry
-        from tools.tool_search_catalog import _tokenize, _entry_search_text
         defs = [
             _td("github_create_issue", "Open a new issue in a GitHub repository",
                 {"title": {"type": "string"}, "body": {"type": "string"}}),
@@ -233,7 +232,6 @@ class TestRetrieval:
                 name=fn["name"], description=fn["description"],
                 schema=d, source="mcp", source_name="mcp-test",
             )
-            e._tokens = _tokenize(_entry_search_text(d))
             catalog.append(e)
         return catalog
 
@@ -310,6 +308,20 @@ def test_search_stops_rephrased_misses_without_blocking_progress_or_new_turns():
     loaded, fresh = search(turn + "2", "terminal", "unknown")
     assert loaded["loaded"] == ["terminal"]
     assert not fresh.get("notice")
+
+
+def test_a_loaded_tool_that_only_mentions_the_words_does_not_claim_a_publish_request():
+    from tools.deferral import dispatch_tool_search
+
+    delegate = _td("delegate_task", "Spawn isolated subagents that run and publish work. Never wait on transcripts, "
+                                    "artifact files or CI.")
+    groups = json.loads(dispatch_tool_search(
+        {"queries": ["hosted artifacts", "artifact_publish", "spawn subagents", "attach a pdf"]},
+        current_tool_defs=[delegate]))["results"]
+
+    assert [(g["outcome"], g.get("loaded")) for g in groups] == [
+        ("none", None), ("none", None), ("loaded", ["delegate_task"]), ("none", None)]
+    assert ["third-party public host" in g["hint"] for g in groups] == [True, True, False, False]
 
 
 class TestRelevanceFloor:

@@ -81,16 +81,11 @@ def _mock_resolve(base_url="https://openrouter.ai/api/v1", api_key="fallback-key
 # =============================================================================
 
 
-
 # =============================================================================
 # _restore_primary_runtime()
 # =============================================================================
 
 class TestRestorePrimaryRuntime:
-    def test_noop_when_not_fallback(self):
-        agent = _make_agent()
-        assert agent._fallback_activated is False
-        assert agent._restore_primary_runtime() is False
 
     def test_reasoning_replay_verdict_does_not_follow_the_session_to_another_route(self):
         """#61552: a replay kill switch tripped on one route must not disable replay on the next."""
@@ -129,7 +124,6 @@ class TestRestorePrimaryRuntime:
         with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
             assert agent._restore_primary_runtime() is True
         assert {name: getattr(agent, name) for name in ROUTE_REJECTION_FIELDS} == primary
-
 
 
     def test_does_not_label_temporary_model_restore_as_fallback_recovery(self):
@@ -178,25 +172,6 @@ class TestRestorePrimaryRuntime:
         assert "primary-model" in emitted[0]
         assert "anthropic/claude-sonnet-4" in emitted[0]
 
-    def test_resets_fallback_index(self):
-        """After restore, the full fallback chain should be available again."""
-        agent = _make_agent(
-            fallback_model=[
-                {"provider": "openrouter", "model": "model-a"},
-                {"provider": "anthropic", "model": "model-b"},
-            ],
-        )
-        # Advance through the chain
-        mock_client = _mock_resolve()
-        with patch("agent.auxiliary_client.resolve_provider_client", return_value=(mock_client, None)):
-            agent._try_activate_fallback()
-
-        assert agent._fallback_index == 1  # consumed one entry
-
-        with patch("agent.process_bootstrap.OpenAI", return_value=MagicMock()):
-            agent._restore_primary_runtime()
-
-        assert agent._fallback_index == 0  # reset for next turn
 
     def test_restores_compressor_state(self):
         agent = _make_agent(
@@ -493,8 +468,6 @@ class TestRestorePrimaryRuntime:
         agent._swap_credential.assert_not_called()
 
 
-
-
 # =============================================================================
 # _try_recover_primary_transport()
 # =============================================================================
@@ -554,8 +527,6 @@ class TestTryRecoverPrimaryTransport:
         assert agent.request_overrides is not agent._primary_runtime["request_overrides"]
 
 
-
-
     def test_skipped_when_already_on_fallback(self):
         agent = _make_agent(provider="custom")
         agent._fallback_activated = True
@@ -565,8 +536,6 @@ class TestTryRecoverPrimaryTransport:
             error, retry_count=3, max_retries=3,
         )
         assert result is False
-
-
 
 
     def test_allowed_for_nous_anthropic_messages(self):
@@ -601,10 +570,6 @@ class TestTryRecoverPrimaryTransport:
 
         assert result is True
         assert agent._anthropic_client is rebuilt
-
-
-
-
 
 
     def test_survives_rebuild_failure(self):

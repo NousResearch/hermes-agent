@@ -93,12 +93,11 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   const lastError = jobs.find(j => j.status === 'error')
 
-  // Until something is servable (runtime + at least one model), the pane
-  // leads with the quickstart hero. A running quickstart pins this view so
-  // its progress has a home even after a remount.
+  // Keep an active Quickstart visible across remounts. After a bundle upgrade
+  // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
 
-  const needsSetup = !status.runtime_installed || status.models.length === 0
+  const needsSetup = status.models.length === 0
   // The setup hero is reserved for an automatic recommendation. A
   // spilled model remains visible below, but setup must not silently choose it.
   const heroModel = catalog.find(c => c.recommended && c.fits) ?? null

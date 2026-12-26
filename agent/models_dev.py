@@ -78,6 +78,8 @@ class ModelInfo:
         return "pdf" in self.input_modalities
     def supports_audio_input(self) -> bool:
         return "audio" in self.input_modalities
+    def supports_video_input(self) -> bool:
+        return "video" in self.input_modalities
     def format_capabilities(self) -> str:
         """Human-readable capabilities, e.g. 'reasoning, tools, vision, PDF'."""
         flags = (

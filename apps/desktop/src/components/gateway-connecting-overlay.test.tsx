@@ -1,17 +1,20 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useRememberedNavigation } from '@/app/contrib/hooks/use-remembered-navigation'
 import { en } from '@/i18n/en'
-import { $desktopBoot } from '@/store/boot'
+import { $desktopBoot, registerBootRetry } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { $introView } from '@/store/onboarding-intro'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
-import { setGatewayState } from '@/store/session'
+import { setGatewayState, setRememberedSessionId } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { makeSessionInfo } from '@/test/session-info'
 
 import { BootFailureOverlay } from './boot-failure-overlay'
 import { GatewayConnectingOverlay } from './gateway-connecting-overlay'
+import { $firstRunRemoteSetupOpen, FirstRunRemoteSetupHost } from './shell-modal-hosts'
 
 // Repro for the "remote gateway → stuck on CONNECTING, no way to settings"
 // report. The connecting overlay (full-screen, pointer-events on) used
@@ -78,6 +81,123 @@ const isRecoveryShown = () =>
   )
 
 describe('connecting overlay vs recovery surface', () => {
+  it.each([true, false])('only a slow remote-only boot offers an early retry or another address (Light=%s)', async light => {
+    vi.useFakeTimers()
+    const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
+    const retry = vi.fn()
+    const unregister = registerBootRetry(retry)
+    vi.stubGlobal('hermesDesktop', {
+      remoteOnlyBackend: light,
+      cloud: { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) },
+      getConnectionConfig: async () => ({ envOverride: false }),
+      resetBootstrap
+    })
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+      const { container } = render(<><GatewayConnectingOverlay /><FirstRunRemoteSetupHost /></>)
+      expect(isRecoveryShown()).toBe(false)
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+      expect(isRecoveryShown()).toBe(light)
+      if (light) {
+        fireEvent.click(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' })) })
+        expect(screen.getByText('No cloud machines yet')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
+        const toggle = screen.getByRole('button', { name: 'Switch account' })
+        fireEvent.keyDown(toggle, { key: 'Enter' })
+        // A body portal can receive clicks even while hidden behind the setup overlay.
+        const item = within(container).getByRole('menuitem', { name: 'Sign in to another account' })
+        fireEvent.keyDown(item, { key: 'Escape' })
+        await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+        expect(toggle.ownerDocument.activeElement).toBe(toggle)
+        fireEvent.click(screen.getByRole('button', { name: en.common.back }))
+        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: en.install.backToSetup }))
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
+        expect(resetBootstrap).toHaveBeenCalledOnce()
+        expect(retry).toHaveBeenCalledOnce()
+        await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
+        expect(retry).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      unregister()
+      $firstRunRemoteSetupOpen.set(false)
+      vi.useRealTimers()
+    }
+  })
+
+  it.each<[string, boolean, (button: HTMLElement) => void]>([
+    ['click', true, button => fireEvent.pointerDown(button)],
+    ['Enter', true, button => fireEvent.keyDown(button, { key: 'Enter' })],
+    ['Tab then Space', true, button => {
+      fireEvent.keyDown(window.document.body, { key: 'Tab' })
+      button.focus()
+      fireEvent.keyDown(button, { key: ' ' })
+    }],
+    ['typing before Retry', false, button => {
+      fireEvent.keyDown(window.document.body, { key: 't' })
+      fireEvent.pointerDown(button)
+    }],
+    ['another address', false, () => {
+      fireEvent.pointerDown(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+    }],
+    ['shortcut on Retry', false, button => fireEvent.keyDown(button, { key: 'Enter', ctrlKey: true })]
+  ])('slow Light boot: %s leaves restore eligible = %s', async (_action, restore, input) => {
+    vi.useFakeTimers()
+    vi.stubGlobal('hermesDesktop', {
+      remoteOnlyBackend: true,
+      getConnectionConfig: async () => ({ envOverride: false }),
+      resetBootstrap: async () => ({ ok: true })
+    })
+    const retry = vi.fn()
+    const unregister = registerBootRetry(retry)
+    const navigate = vi.fn()
+    const chat = makeSessionInfo({ id: 'saved-chat', profile: 'default', connection_id: 'local' })
+    setRememberedSessionId(chat.id, 'default')
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+      const view = renderHook(
+        (ready: boolean) =>
+          useRememberedNavigation({
+            activeProfile: 'default',
+            locationPathname: '/',
+            navigate,
+            profileReady: ready,
+            resumeExhaustedSessionId: null,
+            resumeLastSession: true,
+            routedSessionId: null,
+            sessions: ready ? [chat] : []
+          }),
+        { initialProps: false }
+      )
+      render(<GatewayConnectingOverlay />)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000)
+      })
+      const button = screen.getByRole('button', { name: en.boot.failure.retry })
+
+      input(button)
+      await act(async () => {
+        fireEvent.click(button)
+      })
+      expect(retry).toHaveBeenCalledOnce()
+      view.rerender(true)
+
+      if (restore) {
+        expect(navigate).toHaveBeenCalledWith('/saved-chat', { replace: true })
+      } else {
+        expect(navigate).not.toHaveBeenCalled()
+      }
+    } finally {
+      unregister()
+      setRememberedSessionId(null, 'default')
+      vi.useRealTimers()
+    }
+  })
+
   it('post-boot socket drops do not re-cover the app with the initial loading screen', async () => {
     // 1. Initial boot succeeded: gateway opened, boot completed (no error).
     setGatewayState('open')

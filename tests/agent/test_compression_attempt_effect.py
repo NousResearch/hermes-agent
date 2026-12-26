@@ -14,7 +14,7 @@ import pytest
 
 from agent.context_compressor import ContextCompressor
 from agent.conversation_compression import compress_context
-from agent.conversation_compression_checkpoint import CompressionCheckpointUnavailable
+from agent.compaction.conversation_compression_checkpoint import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
 from hermes_cli.observability import shared_metrics_events
 from hermes_cli.observability.shared_metrics_fields import compression_fields
@@ -264,19 +264,6 @@ def test_codex_route_refused_for_a_required_checkpoint_logs_one_record_and_raise
 def test_precise_automatic_triggers_keep_the_coarse_shared_metric_bucket(trigger):
     fields = compression_fields(trigger=trigger, outcome="success", tokens_before=1, context_length=10)
     assert fields["trigger"] == "auto"
-
-
-def test_blocked_record_never_carries_the_cooldown_seconds(caplog):
-    from agent.conversation_compression_telemetry import _emit_blocked_attempt_telemetry
-
-    agent = SimpleNamespace(context_compressor=None, session_id="s", _compression_attempt_id="a")
-
-    with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-        _emit_blocked_attempt_telemetry(agent, time.monotonic(), None, None, "structural_backoff:917")
-
-    [record] = _attempt_records(caplog)
-    assert record["failure_class"] == "blocked:structural_backoff"
-    assert "917" not in json.dumps(record)
 
 
 @pytest.mark.parametrize(

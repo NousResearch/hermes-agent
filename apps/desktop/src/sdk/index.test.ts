@@ -528,3 +528,23 @@ describe('host.openWorkspace approval scope', () => {
     expect(paneData('scope-probe')).toBeUndefined()
   })
 })
+
+describe('host.openWorkspace plugin caption frame', () => {
+  it('wraps headerVeto workspaces in a data-plugin-page frame and leaves tabbed workspaces unwrapped', () => {
+    const closeVeto = host.openWorkspace('veto-probe', { headerVeto: true, render: () => 'veto-body' })
+    const closeTabbed = host.openWorkspace('tabbed-probe', { render: () => 'tabbed-body' })
+
+    try {
+      const vetoPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:veto-probe')
+      const tabbedPane = registry.getArea('panes').find(pane => pane.id === 'plugin-workspace:tabbed-probe')
+      const vetoTree = vetoPane?.render?.() as { props?: { 'data-plugin-page'?: string; children?: { props?: { children?: unknown } } } }
+
+      expect(vetoTree?.props?.['data-plugin-page']).toBe('')
+      expect(vetoTree?.props?.children?.props?.children).toBe('veto-body')
+      expect(tabbedPane?.render?.()).toBe('tabbed-body')
+    } finally {
+      closeVeto()
+      closeTabbed()
+    }
+  })
+})

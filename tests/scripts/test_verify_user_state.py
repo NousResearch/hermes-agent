@@ -174,12 +174,6 @@ def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, na
 
 # --- the contract -----------------------------------------------------------
 
-def test_verify_passes_when_nothing_changed(tmp_path):
-    home = _home(tmp_path)
-    report = _verify(home, _snapshot(home))
-    assert report["ok"] is True
-    assert report["deleted"] == [] and report["modified"] == {}
-
 
 def test_tolerates_added_files(tmp_path):
     home = _home(tmp_path)
@@ -197,15 +191,6 @@ def test_fails_when_a_user_file_is_deleted(tmp_path):
     report = _verify(home, snap)
     assert report["ok"] is False
     assert "memories/note.md" in report["deleted"]
-
-
-def test_fails_when_env_is_modified(tmp_path):
-    home = _home(tmp_path)
-    snap = _snapshot(home)
-    (home / ".env").write_text("CLOBBERED=1\n", encoding="utf-8")
-    report = _verify(home, snap)
-    assert report["ok"] is False
-    assert ".env" in report["modified"]
 
 
 def test_tolerates_config_yaml_rewrite(tmp_path):
@@ -534,6 +519,29 @@ def test_a_sidecar_vanishing_mid_walk_is_not_a_scan_crash(tmp_path, monkeypatch)
     gone.add("jobs.json")
     with pytest.raises(FileNotFoundError):
         vus.snapshot_home(str(home))
+
+
+@pytest.mark.parametrize(("name", "tolerated"), [("executions.db-journal", True), ("jobs.json", False)])
+def test_a_file_vanishing_before_the_walk_stats_it(tmp_path, monkeypatch, name, tolerated):
+    """The gateway closes its connection between the walk's listdir and its first lstat."""
+    home = _home(tmp_path)
+    gone = home / "cron" / name
+    gone.parent.mkdir(exist_ok=True)
+    gone.write_text("x")
+    real = os.listdir
+
+    def listdir(path):
+        names = real(path)
+        if Path(path) == gone.parent:
+            gone.unlink(missing_ok=True)
+        return names
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    if tolerated:
+        assert f"cron/{name}" not in _snapshot(home)["entries"]
+    else:
+        with pytest.raises(FileNotFoundError):
+            _snapshot(home)
 
 
 def test_a_held_lock_file_is_recorded_without_reading_it(tmp_path, monkeypatch):

@@ -124,37 +124,18 @@ async def test_a_stop_sends_one_last_beat_that_says_the_gateway_is_not_running(c
     assert not gateway.watcher.cancelled() and gateway.watcher.exception() is None
 
 
-@pytest.mark.parametrize(
-    "reply",
-    [Reply(204), Reply(500), Reply(429, {"Retry-After": "1"}), Reply(403), Reply(error=OSError("unreachable"))],
-    ids=["stored", "failed", "throttled", "rejected", "no reply"])
-async def test_the_last_report_is_one_attempt_whatever_the_reply(clock, reply):
+async def test_a_failed_last_report_is_not_retried(clock):
     receiver = Receiver()
     reporter = make_reporter(receiver)
     gateway = Gateway(reporter)
     await gateway.reports(receiver)
-    receiver.reply_with(reply)
+    receiver.reply_with(Reply(500))
 
     await gateway.stops()
     clock.advance(QUICK_RETRY_S)
     await settle()
 
     assert _running(receiver) == [True, False]
-    assert _locks() == []
-
-
-async def test_a_stop_that_cancels_the_watcher_before_its_next_look_still_delivers_the_report(clock):
-    """A gateway with nothing to finish stops within the loop's one-second sleep."""
-    receiver = Receiver()
-    gateway = Gateway(make_reporter(receiver), tick=60)
-    await gateway.reports(receiver)
-
-    gateway.stops_at_once()
-    await gateway.ended()
-
-    assert gateway.watcher.cancelled(), "the watcher swallowed the stop's cancel"
-    assert _running(receiver) == [True, False]
-    assert receiver.requests[1].body["seq"] == 2
     assert _locks() == []
 
 

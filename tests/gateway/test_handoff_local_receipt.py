@@ -592,12 +592,12 @@ def _serve(tmp_path, monkeypatch):
     return root, bot
 
 
-async def _boot(root, bot):
+async def _boot(root, bot, policy):
     """One gateway process: a real runner whose runtime builds one authority per served home."""
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
     from gateway.run_runtime import initialize_gateway_runtime
-    config = GatewayConfig()
+    config = GatewayConfig(**policy)
     config.multiplex_profiles = True
     config._runtime_profile_homes = (('default', root), ('bot', bot))
     runner = GatewayRunner(config)
@@ -613,9 +613,14 @@ def _shutdown(runner):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('policy, thread_id, suffix', [
+    ({}, None, ':system:handoff'),
+    ({'group_sessions_per_user': False}, None, ''),
+    ({'thread_sessions_per_user': True}, '42', ':42:system:handoff'),
+])
 @pytest.mark.parametrize('handed_off_by', ['this build', 'an older build'])
 async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_restart(
-        tmp_path, monkeypatch, handed_off_by):
+        tmp_path, monkeypatch, handed_off_by, policy, thread_id, suffix):
     """The reporter's topology: a named bot profile under a multiplexed gateway. The chat lives in
     that profile's own store, the handoff watcher's ``_process_handoff`` runs in its scope and keys
     the lane ``agent:bot:...``; after a restart the Webapp still finds and opens it there."""
@@ -635,9 +640,9 @@ async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_re
     root, bot = _serve(tmp_path, monkeypatch)
     process_ownership.reserve([root, bot])
     try:
-        runner = await _boot(root, bot)
+        runner = await _boot(root, bot, policy)
         runner._profile_adapters = {'bot': {Platform.TELEGRAM: SimpleNamespace(
-            create_handoff_thread=AsyncMock(return_value=None))}}
+            create_handoff_thread=AsyncMock(return_value=thread_id))}}
         runner._handle_message = AsyncMock(return_value='')  # the synthetic handoff turn itself
         async with _async_profile_runtime_scope(bot):
             warm = active_authority(runner)
@@ -660,14 +665,15 @@ async def test_a_named_profiles_handed_off_bot_chat_opens_on_its_lane_after_a_re
                 assert transcript_target(warm, ref) == warm.physical_target(ref)
         _shutdown(runner)
 
-        runner = await _boot(root, bot)
+        runner = await _boot(root, bot, policy)
         async with _async_profile_runtime_scope(bot):
             cold = active_authority(runner)
             webapp = SessionActor('webapp', cold.profile_id, frozenset({'session:read', 'session:control'}), 'browser')
             assert resolve_titled_session(cold, webapp, 'Bot Chat') == ref
             cold.authorize(webapp, ref, 'session:control')  # pin, rename, archive
             live = cold.sessions[ref.session_id]
-            assert live.source.platform == Platform.TELEGRAM and live.route.startswith('agent:bot:telegram:')
+            assert live.source.platform == Platform.TELEGRAM
+            assert live.route == 'agent:bot:telegram:group:-1001' + suffix
             assert not _receipt_held(cold, ref.session_id)
         _shutdown(runner)
         with sqlite3.connect(root / 'state.db') as conn:  # never the default profile's store

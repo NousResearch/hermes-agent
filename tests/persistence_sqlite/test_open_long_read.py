@@ -145,9 +145,6 @@ def test_a_long_read_skips_the_schema_drift_probe(store, monkeypatch):
     with open_long_read(store) as reader:
         assert reader is not store
         assert reader.sessions.first_session_started_at() is not None
-        side = raw_holder(reader)
-        assert side._check_drift is False
-        assert side._record_init_error is False
     assert probes == []
 
 

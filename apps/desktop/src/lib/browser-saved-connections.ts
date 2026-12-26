@@ -218,13 +218,15 @@ export function createBrowserSavedConnections({
       return listInFlight
     }
 
-    const pending = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
+    const pending: Promise<DesktopConnectionsRegistry> = api<DesktopConnectionsRegistry | null>({ path: ROUTE })
       .then(read => {
         if (!Array.isArray(read?.connections)) {
           throw new Error('Hermes did not return the saved connections')
         }
 
-        return publish(read)
+        // A successful mutation retired this GET. Its callers need the newer
+        // list too, not a stale snapshot that could close a saved gateway.
+        return listInFlight !== pending && snapshot ? snapshot : publish(read)
       })
       .finally(() => {
         if (listInFlight === pending) {
@@ -239,6 +241,7 @@ export function createBrowserSavedConnections({
 
   const mutated = async <T extends { registry: DesktopConnectionsRegistry }>(request: HermesApiRequest) => {
     const result = await api<T>(request)
+    listInFlight = null
     publish(result.registry)
 
     return result

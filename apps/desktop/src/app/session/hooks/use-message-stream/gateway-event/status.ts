@@ -21,7 +21,13 @@ import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred 
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { applyGoalStatusText } from '@/store/goals'
 import { dispatchNativeNotification } from '@/store/native-notifications'
-import { isDiskFullErrorMessage, notify, notifyError } from '@/store/notifications'
+import {
+  DISK_FULL_NOTIFICATION_TTL_MS,
+  diskFullNotificationKey,
+  isDiskFullErrorMessage,
+  notify,
+  notifyError
+} from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { flashPetActivity, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
@@ -33,6 +39,7 @@ import type { GatewayEventContext, GatewayEventDeps } from './types'
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
   return {
+    ...(event.connectionId && event.profile ? { agent: { connectionId: event.connectionId, profile: event.profile } } : {}),
     backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
     sessionId: explicitSid || null
   }
@@ -66,14 +73,15 @@ function toastGatewayError(
   errorMessage: string,
   surface: ErrorSurface | null,
   toastMessage: string,
-  onScreen: boolean
+  onScreen: boolean,
+  diskFullToastId: string
 ): void {
   if (onScreen && surface) {
     return
   }
 
   if (surface?.code === 'disk_full') {
-    notifyError(new Error(errorMessage), translateNow('notifications.errors.diskFull'))
+    notifyError(new Error(errorMessage), translateNow('notifications.errors.diskFull'), { id: diskFullToastId })
 
     return
   }
@@ -85,6 +93,26 @@ function toastGatewayError(
     message: toastMessage,
     title: translateNow('assistant.thread.errorToastTitle')
   })
+}
+
+/** The shared claim for a gateway error that is the disk filling up: one alert
+ *  per (connection, profile), however many chats it broke. `alert` is absent
+ *  for every other error, so the caller spreads it unconditionally. */
+function diskFullErrorClaim(
+  ctx: GatewayEventContext,
+  surface: ErrorSurface | null,
+  errorMessage: string
+): { alert?: { coalesceKey: string; coalesceTtlMs: number }; toastId: string } {
+  const toastId = diskFullNotificationKey(
+    ctx.event.connectionId ?? null,
+    ctx.event.profile ?? ctx.deps.activeGatewayProfile
+  )
+
+  if (surface?.code !== 'disk_full' && !isDiskFullErrorMessage(errorMessage)) {
+    return { toastId }
+  }
+
+  return { alert: { coalesceKey: toastId, coalesceTtlMs: DISK_FULL_NOTIFICATION_TTL_MS }, toastId }
 }
 
 function recoverGatewayErrorSurface(rawSurface: unknown, errorMessage: string): ErrorSurface | null {
@@ -175,6 +203,24 @@ function appendNoticeOnce(
   )
 }
 
+function appendStatusNotice(ctx: GatewayEventContext, sessionId: string): void {
+  const { deps, event, payload, occurredAt } = ctx
+  const text = coerceGatewayText(payload?.text).trim()
+
+  // Proposed jobs are not saved until the turn-end card settles.
+  if (payload?.kind === 'schedule_outcome') {
+    if (text) {
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, id: noticeId('schedule-outcome', event), text })
+    }
+  } else if (isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
+    appendNoticeOnce(deps, sessionId, {
+      at: occurredAt,
+      id: noticeId('fallback-switch', event, '', occurredAt),
+      text
+    })
+  }
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -263,17 +309,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       void refreshBackgroundProcesses(sessionId)
     } else if (sessionId && payload?.kind === 'goal') {
       applyGoalStatusText(sessionId, coerceGatewayText(payload?.text))
-    } else if (sessionId && isFallbackSwitchStatus(payload?.kind, coerceGatewayText(payload?.text))) {
-      // A provider/model switch is durable: the TUI paints it on the status rail, but Desktop
-      // used to swallow every non-compaction status.update, so the reply came from a different
-      // model with no indication.
-      const text = coerceGatewayText(payload?.text).trim()
-
-      appendNoticeOnce(deps, sessionId, {
-        at: occurredAt,
-        id: noticeId('fallback-switch', event, '', occurredAt),
-        text
-      })
+    } else if (sessionId) {
+      appendStatusNotice(ctx, sessionId)
     }
 
     return true
@@ -427,8 +464,13 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       flashPetActivity({ error: true })
     }
 
+    // Every session failing on the same full disk describes one problem, so the
+    // alert and its toast collapse per (connection, profile) instead of stacking.
+    const { alert, toastId } = diskFullErrorClaim(ctx, surface, errorMessage)
+
     dispatchNativeNotification({
       body: toastMessage,
+      ...alert,
       kind: 'turnError',
       sessionId,
       title: translateNow('notifications.native.turnErrorTitle')
@@ -437,7 +479,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     if (looksLikeProviderSetup) {
       requestDesktopOnboarding(errorMessage)
     } else {
-      toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent)
+      toastGatewayError(errorMessage, surface, toastMessage, isActiveEvent, toastId)
     }
 
     if (sessionId) {

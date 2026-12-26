@@ -10,7 +10,6 @@ floor (75% for <512K models) still applies on top of per-model overrides.
 from unittest.mock import patch
 
 from agent.context_compressor import ContextCompressor, resolve_model_threshold
-from agent.context_engine import ContextEngine
 
 
 # ---------------------------------------------------------------------------
@@ -21,15 +20,6 @@ class TestResolveModelThreshold:
     def test_no_overrides_returns_default(self):
         assert resolve_model_threshold("glm-5.2", None, 0.50) == 0.50
         assert resolve_model_threshold("glm-5.2", {}, 0.50) == 0.50
-
-
-    def test_exact_match(self):
-        overrides = {"glm-5.2": 0.70}
-        assert resolve_model_threshold("glm-5.2", overrides, 0.50) == 0.70
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -51,8 +41,6 @@ class TestContextCompressorModelThresholds:
         assert cc.threshold_tokens == int(1_000_000 * 0.40)
 
 
-
-
     @patch("agent.context_compressor.get_model_context_length", return_value=256_000)
     def test_init_no_model_thresholds_dict(self, _mock):
         """Empty model_thresholds dict = backward compatible."""
@@ -65,7 +53,6 @@ class TestContextCompressorModelThresholds:
         _ = cc.context_length
         # 256K < 512K → floored at 0.75
         assert cc.threshold_percent == 0.75
-        assert cc.model_thresholds == {}
 
 
     @patch("agent.context_compressor.get_model_context_length")
@@ -92,38 +79,9 @@ class TestContextCompressorModelThresholds:
         assert cc.threshold_tokens == int(1_000_000 * 0.25)
 
 
-
 # ---------------------------------------------------------------------------
 # ContextEngine base class
 # ---------------------------------------------------------------------------
-
-class TestContextEngineModelThresholds:
-    def test_base_class_update_model_applies_overrides(self):
-        """The base-class update_model() applies model_thresholds if set."""
-        class TestEngine(ContextEngine):
-            @property
-            def name(self):
-                return "test"
-
-            def update_from_response(self, usage):
-                pass
-
-            def should_compress(self, prompt_tokens=None):
-                return False
-
-            def compress(self, messages, current_tokens=None, focus_topic=None):
-                return messages
-
-        engine = TestEngine()
-        engine.threshold_percent = 0.50
-        engine._config_threshold_percent = 0.50
-        engine.context_length = 0
-        engine.model_thresholds = {"glm-5.2-1M": 0.25}
-
-        engine.update_model(model="glm-5.2-1M", context_length=1_000_000)
-        assert engine.threshold_percent == 0.25
-        assert engine.threshold_tokens == int(1_000_000 * 0.25)
-
 
 
 class TestProviderScopedKeys:

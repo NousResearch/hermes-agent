@@ -13,11 +13,11 @@ import {
   useI18n,
   useValue
 } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { $canonicalRoomLive, canonicalRoomLiveKey } from './canonical-group-details'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
-import { disbandGatewayGroupRoom, type GatewayGroupRoom } from './canonical-group-registry'
+import { disbandGatewayGroupRoom, type GatewayGroupRoom, requestRoomMenuAction } from './canonical-group-registry'
 import { RoomBotAvatar } from './group-room-avatar'
 import { AvatarStack } from './group-room-ui'
 import { useBots } from './i18n'
@@ -40,6 +40,12 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
   const live = useValue($canonicalRoomLive)[canonicalRoomLiveKey(room.binding, room.binding.roomId)]
   const state = live?.needsYou ? 'needsYou' : live?.failed ? 'failed' : live?.working ? 'working' : null
   const memberCount = group.memberCount(room.members.length)
+
+  const pendingEdit = useRef<'rename' | 'settings' | null>(null)
+  const edit = (action: 'rename' | 'settings') => {
+    pendingEdit.current = action
+    onOpen()
+  }
 
   const open = () => {
     haptic('tap')
@@ -111,8 +117,16 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
             </span>
           </RowButton>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent onCloseAutoFocus={event => {
+          const action = pendingEdit.current
+          if (!action) {return}
+          pendingEdit.current = null
+          event.preventDefault()
+          requestRoomMenuAction(room.key, action)
+        }}>
           <ContextMenuItem onSelect={onOpen}>{labels.openGroup}</ContextMenuItem>
+          <ContextMenuItem onSelect={() => edit('rename')}>{labels.rename}</ContextMenuItem>
+          <ContextMenuItem onSelect={() => edit('settings')}>{labels.roomSettings}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => setConfirming(true)} variant="destructive">
             {group.disbandAction}

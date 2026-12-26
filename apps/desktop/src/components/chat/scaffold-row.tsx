@@ -28,6 +28,9 @@ export const SCAFFOLD_META_CLASS =
  *  icon, spinner. Same box on every line, so the labels share a left edge. */
 export const SCAFFOLD_GLYPH_CLASS = 'grid size-3.5 shrink-0 place-items-center'
 
+/** The muted success ink a settled task's `Complete` and a connection's `Connected` share. */
+export const WORK_STATUS_SUCCESS_CLASS = 'text-ds-success'
+
 /**
  * One scaffold line. `children` is the label and whatever trails it in flow
  * (meta, diff counts); `trailing` reserves a right-side slot for a live timer.

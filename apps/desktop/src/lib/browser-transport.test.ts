@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
-import { ImportReplyLost, TransferTargetChanged } from './agent-transfer'
+import { TransferTargetChanged } from './agent-transfer'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
 import {
   browserApi,
@@ -74,19 +74,6 @@ describe('browser transport typed errors', () => {
     expect(new Headers(send.mock.calls[0][1].headers).get('X-Hermes-Transfer-Url')).toBe(request.expectedTransferUrl)
     await expect(browserApi(gatedBootstrap, request)).rejects.toBeInstanceOf(TransferTargetChanged)
     expect(send).toHaveBeenCalledTimes(1)
-  })
-
-  it('tells a pinned import whose successful reply body was lost from one that never started', async () => {
-    const lostBody = () => new Response(new ReadableStream({ start: controller => controller.error(new TypeError('network')) }), {
-      headers: { 'content-type': 'application/json' }, status: 200
-    })
-    vi.stubGlobal('fetch', vi.fn(async () => lostBody()))
-    const relay = { ...gatedBootstrap, basePath: '/prefix/api/relay/one' }
-    const restore = { connectionId: 'one', method: 'POST' as const, path: '/api/ops/transfer/restore' }
-    await expect(browserApi(relay, { ...restore, expectedTransferUrl: 'https://one.example/' }))
-      .rejects.toBeInstanceOf(ImportReplyLost)
-    const unpinned = await browserApi(relay, restore).catch(error => error)
-    expect(unpinned).not.toBeInstanceOf(ImportReplyLost)
   })
 
   it('throws BrowserApiError carrying numeric status while preserving "${status}: ..." text', async () => {

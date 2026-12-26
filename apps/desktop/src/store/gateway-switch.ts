@@ -7,15 +7,18 @@ import { resetSidebarBatchCapability } from '@/hermes'
 import { resetGithubPrPreviews } from '@/lib/github-pr-links'
 import { resetLinearIssuePreviews } from '@/lib/linear-issue-links'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
+import { resetArchiveUndoHistory } from '@/store/archive-undo'
 import { clearArtifactRegistry } from '@/store/artifacts'
 import { invalidateCronJobsRequests, setCronJobs } from '@/store/cron'
 import { resetDeadSessionPrune } from '@/store/dead-session-prune'
 import { bumpPrimaryGatewayGeneration } from '@/store/gateway-primary-route'
 import { resetSessionsLimit } from '@/store/layout'
 import { resetLiveSync } from '@/store/live-sync'
+import { clearNotifications } from '@/store/notifications'
 import { resetPendingOnboardingDecision } from '@/store/onboarding-run'
 import { invalidateProfileListFetches } from '@/store/profile'
 import { exitProjectScope } from '@/store/project-scope'
+import { resetProviderAuthHealthForGatewaySwitch } from '@/store/provider-auth-health'
 import { clearLiveReactionOverlays } from '@/store/reactions-local'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
 import {
@@ -24,7 +27,6 @@ import {
   setCronSessions,
   setCurrentBranch,
   setCurrentCwdTransient,
-  setFreshDraftReady,
   setMessages,
   setMessagingListServer,
   setMessagingPlatformTotals,
@@ -234,6 +236,12 @@ export function wipeSessionListsForGatewaySwitch(): void {
   // has never seen them, so drop the "already pushed" bookkeeping and let the
   // next reconcile re-assert the whole set against the new backend.
   resetSessionPinMirror()
+  // A pending Undo entry names a chat on the outgoing backend. Its restore
+  // would ride the new connection (and could hit an unrelated same-id copy),
+  // so drop the entry and its toast with the rest of that backend's state.
+  resetArchiveUndoHistory()
+  resetProviderAuthHealthForGatewaySwitch()
+  clearNotifications()
   // Project ids belong to the outgoing backend's projects.db; a scope left
   // entered would root the next draft's cwd in the old source's project.
   exitProjectScope()
@@ -285,7 +293,10 @@ export function wipeSessionListsForGatewaySwitch(): void {
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   setMessages([])
-  setFreshDraftReady(true)
+  // Whether the pane is a ready blank draft is the lifecycle's call
+  // (beforeConnectionSwitch): a chat the address still names stays un-bound
+  // so route resume reopens it. Forcing a draft here left that address on a
+  // spinner nothing resolves (#174092).
 
   // The draft workspace belongs to the outgoing backend. Nothing downstream
   // clears it: ensureDefaultWorkspaceCwd only seeds a NON-empty remembered

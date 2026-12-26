@@ -56,6 +56,7 @@ class TurnRetryState:
     native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
     audio_too_large_retry_attempted: bool = False
+    payload_image_shrink_attempts: int = 0
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_visit: int | None = None
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
@@ -73,6 +74,8 @@ class TurnRetryState:
     auth_failover_attempted: bool = False
     # Post-exhaustion auto-recovery cycles spent on this API call (agent.auto_recovery_cycles caps it).
     auto_recovery_cycles_used: int = 0
+    # Seconds this API call already spent waiting for the network (agent.offline_wait_minutes caps it).
+    offline_waited_s: float = 0.0
 
     # Restart signals (read by the outer loop after the attempt)
     restart_with_compressed_messages: bool = False

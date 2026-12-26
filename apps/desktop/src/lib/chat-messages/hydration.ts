@@ -12,9 +12,11 @@ import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
 import { splitFencedCode } from '@/lib/markdown-preprocess'
 import { liftMediaHints } from '@/lib/media-attachments'
 import { isTodoToolName } from '@/lib/todos'
+import { parseReplyTo } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
 import { startsHiddenTurn } from './hidden-turn'
+import { asyncResultBody, internalNotificationNotice } from './internal-notification'
 import {
   assistantTextPart,
   chatMessageText,
@@ -25,7 +27,9 @@ import {
   textPart
 } from './parts'
 import { parsePluginCard } from './plugin-card'
+import { legacyCronReport, scheduledReportField } from './scheduled-report'
 import { storedRendererId, storedRowId } from './stored-ids'
+import { storedSubmissionIds } from './submission-ids'
 import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
@@ -110,15 +114,15 @@ function persistedMediaRefs(text: string) {
     .join('')
     .trim()
 
-  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
 }
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string) {
+export function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
-  const media = persistedMediaRefs(images.cleanedText)
+  const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)
   const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
   const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs, ...clips.refs]
 
@@ -275,6 +279,41 @@ function isMachineNotice(displayKind: SessionMessage['display_kind']): boolean {
   return displayKind !== undefined && (NOTICE_DISPLAY_KINDS as readonly string[]).includes(displayKind)
 }
 
+// main's check for a process notice stored as a plain user row, kept for rows written before producers
+// declared their presentation (a released standalone TUI stored a single watch match this way).
+const LEGACY_PROCESS_NOTICE_RE = /^\[IMPORTANT: Background process [\s\S]*\]$/
+
+/** The presentation a generic or untyped prompt row's producer declared
+ *  (`session_rules/display_kinds.py::PRESENTATION_KEY`): `notice` for a delivered background result,
+ *  `user` for words a person wrote. A row stored before the declaration existed has none. */
+function declaredPresentation(message: SessionMessage): 'notice' | 'user' | undefined {
+  if (message.display_kind && message.display_kind !== 'internal_notification') {
+    return undefined
+  }
+
+  const declared = parseDisplayMetadata(message.display_metadata)?.presentation
+
+  return declared === 'notice' || declared === 'user' ? declared : undefined
+}
+
+/** A row renders as a notice by its producer's declaration alone; an undeclared (older) row by its kind,
+ *  exactly as before the declaration existed (a generic `internal_notification` stayed a user row). */
+function isNoticeRow(message: SessionMessage | undefined): boolean {
+  const declared = message && declaredPresentation(message)
+
+  return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)
+}
+
+/** An undeclared user row in main's process-notice shape: rendered as main rendered it. */
+function legacyNoticeField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'legacyProcessNotice'> {
+  return message.role === 'user' &&
+    declaredPresentation(message) === undefined &&
+    !isMachineNotice(message.display_kind) &&
+    LEGACY_PROCESS_NOTICE_RE.test(displayContentForMessage(message.role, content).trim())
+    ? { legacyProcessNotice: true }
+    : {}
+}
+
 // A remote backend older than this app serves display_metadata as raw JSON text,
 // and `in` throws on a primitive — which used to fail the whole session resume.
 function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): null | Record<string, unknown> {
@@ -337,7 +376,10 @@ function failedTurnRetryField(
   // earlier visible prompt would rewind a different turn.
   const sourceUser = messages.slice(0, index).findLast(candidate => candidate.role === 'user')
 
-  if (!sourceUser || sourceUser.display_kind === 'hidden') {
+  // A notice-started turn (a delivered result) has no prompt of the user's to resend.
+  const noticePrompt = sourceUser?.display_kind !== CONTENT_REFUSED_DISPLAY_KIND && isNoticeRow(sourceUser)
+
+  if (!sourceUser || sourceUser.display_kind === 'hidden' || noticePrompt) {
     return {}
   }
 
@@ -436,17 +478,35 @@ function timelineDisplayText(metadata: SessionMessage['display_metadata']): stri
   return typeof text === 'string' && text.trim() ? text : undefined
 }
 
-function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId'> {
-  const id = message.role === 'user' ? parseDisplayMetadata(message.display_metadata)?.submission_id : undefined
+function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId' | 'submissionIds'> {
+  const [first, ...rest] = message.role === 'user' ? storedSubmissionIds(message.display_metadata) : []
 
-  return typeof id === 'string' && id ? { submissionId: id } : {}
+  return first ? { submissionId: first, ...(rest.length > 0 ? { submissionIds: [first, ...rest] } : {}) } : {}
 }
 
 // `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+// `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
+// header renders after reload and compaction even though the original may be gone.
+function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
+  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+
+  return replyTo ? { replyTo } : {}
+}
+
 function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
   return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
     ? { voiceAside: true }
     : {}
+}
+
+function messageUidField(message: SessionMessage): Pick<ChatMessage, 'messageUid'> {
+  const uid = message.message_uid
+
+  if (typeof uid === 'string' && uid) {
+    return { messageUid: uid }
+  }
+
+  return {}
 }
 
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
@@ -491,40 +551,6 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
   )
 }
 
-// Only parse producer-owned boundaries, never render the model's task preamble.
-// Older backends can persist an unwrapped result rather than an envelope.
-function asyncResultBody(content: string): string | undefined {
-  let bodies = [content]
-
-  if (content.startsWith('[IMPORTANT: ')) {
-    // Background-process completion: one `[IMPORTANT: …]` block per process, a batch header first.
-    bodies = content
-      .split(/\n\n(?=\[IMPORTANT: )/)
-      .map(block => block.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, ''))
-      .filter(block => !/^\d+ background processes completed\./.test(block))
-  } else if (content.startsWith('[ASYNC DELEGATION')) {
-    if (content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')) {
-      // Task goals can span lines; stopping at a newline leaks the next goal and transcript footer.
-      bodies = content.split(/^--- [✓✗⚠] TASK \d+\/\d+(?:: [\s\S]*?)? {2}\(status=[^\n]*\) ---\r?\n/gm).slice(1)
-    } else {
-      const result = content.match(/^--- (?:RESULT|ERROR) ---\r?\n/m)
-      bodies = result ? [content.slice(result.index! + result[0].length)] : []
-    }
-  }
-
-  return (
-    bodies
-      .map(body => {
-        const output = body.startsWith('Cron job ') ? body.match(/^--- JOB OUTPUT ---\r?\n/m) : null
-        const result = output ? body.slice(output.index! + output[0].length) : body
-
-        return result.replace(/\nFull live transcript \(complete tool\/assistant trace\): [^\n]*\n*$/, '').trim()
-      })
-      .filter(Boolean)
-      .join('\n\n') || undefined
-  )
-}
-
 function timelineDisplayContent(message: SessionMessage, content: string): string {
   if (message.display_kind === 'model_switch') {
     return 'model changed'
@@ -558,7 +584,34 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
     return timelineDisplayText(message.display_metadata) ?? content
   }
 
+  if (declaredPresentation(message) === 'notice') {
+    return internalNotificationNotice(content, timelineDisplayText(message.display_metadata)).title
+  }
+
   return content
+}
+
+// The collapsible result under a background notice: the producer's envelope parsed out,
+// or an internal notification's result without the text addressed to the model.
+// An internal notification's result is tool output: it renders verbatim (`log`), never as Markdown.
+function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'asyncResult' | 'asyncResultKind'> {
+  if (declaredPresentation(message) === 'notice') {
+    // The same text the title is parsed from; an empty body still marks the turn a notice started.
+    return {
+      asyncResult: internalNotificationNotice(
+        displayContentForMessage(message.role, content),
+        timelineDisplayText(message.display_metadata)
+      ).body,
+      asyncResultKind: 'log'
+    }
+  }
+
+  return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
+    ? {
+        asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)),
+        asyncResultKind: message.display_kind === 'process_complete' ? ('process' as const) : ('delegation' as const)
+      }
+    : {}
 }
 
 /** Each text part keeps the stored row it came from, its session, and whether compaction archived it. */
@@ -815,7 +868,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timelineDisplayContent(message, displayContentForMessage(message.role, content))
     )
 
-    const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
+    const displayRole = isNoticeRow(message) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -825,7 +878,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const userRefs = displayRole === 'user' && rawDisplayContent ? userTurnAttachmentRefs(rawDisplayContent) : null
+    const userRefs =
+      displayRole === 'user' && rawDisplayContent
+        ? userTurnAttachmentRefs(rawDisplayContent, {
+            keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
+          })
+        : null
     const displayContent = userRefs ? userRefs.text : rawDisplayContent
     const extractedAttachmentRefs = userRefs?.refs
 
@@ -959,14 +1017,15 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
-      ...(message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
-        ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
-        : {}),
-      ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...asyncResultField(message, content),
+      ...legacyNoticeField(message, content),
+      ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...messageUidField(message),
       ...promptSubmission(message),
+      ...replyToField(message),
       ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

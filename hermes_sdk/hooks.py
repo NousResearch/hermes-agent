@@ -700,9 +700,7 @@ def lower(token: Hook[object, object], result: object) -> str | dict[str, object
             return {"action": "modify", "args": args["patch"]}
         case RequestApproval():
             return {"action": "approve", **args}
-        case BlockTurn():
-            return {"action": "block", **args}
-        case BlockText():
+        case BlockTurn() | BlockText():
             return {"action": "block", **args}
         case AddContext(text):
             return {"context": text}

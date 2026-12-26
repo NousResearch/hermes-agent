@@ -612,6 +612,49 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         with reply_file_off():
             await self._run_loop()
 
+    async def _prepare_done_tick(self) -> bool:
+        """Finalize buffers, handle silence markers, and run ``pre_gateway_text_send``; False stops the turn."""
+        self._flush_think_buffer()
+        # A bare intentional-silence marker (NO_REPLY / [SILENT]): the gateway's whole-response
+        # filter runs too late for a streamed preview, so retract it here instead of finalizing.
+        if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+            await self._suppress_silence_marker()
+            return False
+        # Drop a closing marker before any overflow split: cut off on its own, it
+        # would read as a bare marker the cleaner keeps. The transcript keeps it.
+        self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+        # Fire on the final assembled text only — never on individual streaming deltas.
+        if not self._accumulated:
+            return True
+        try:
+            from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
+            _hook_text, _hook_blocked = await _apply_hooks(
+                self._accumulated,
+                platform=getattr(self.adapter, "name", ""),
+                session_id=self.session_id or "",
+                chat_id=self.chat_id,
+                mode="streaming",
+                is_edit=bool(self._message_id),
+                finalize=True,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
+            logger.warning(
+                "pre_gateway_text_send hook error (fail-open, chat=%s): %s",
+                self.chat_id, _hook_err,
+            )
+            _hook_text, _hook_blocked = self._accumulated, False
+        if _hook_blocked:
+            await self._suppress_blocked_text()
+            if not _hook_text:
+                return False
+            self._accumulated = self._stream_ledger = _hook_text
+        elif _hook_text != self._accumulated:
+            self._accumulated = self._stream_ledger = _hook_text
+            self._redacted_prefix = self._settled_for = ""
+        return True
+
     async def _run_loop(self) -> None:
         self._len_fn, self._safe_limit = self._resolve_length_budget()
         await self._start_transports()
@@ -632,49 +675,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     await self._eager_reopen_seed()
                     continue
 
-                if tick.got_done:
-                    self._flush_think_buffer()
-                    # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
-                    # gateway's whole-response filter runs too late for a streamed
-                    # preview, so retract it here instead of finalizing.
-                    if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
-                        await self._suppress_silence_marker()
-                        return
-                    # Drop a closing marker before any overflow split: cut off on its own, it
-                    # would read as a bare marker the cleaner keeps. The transcript keeps it.
-                    self._accumulated = _strip_trailing_silence_marker(self._accumulated)
-                    # --- pre_gateway_text_send hook (outbound interception) ---
-                    # Fire on the final assembled text only — never on
-                    # individual streaming deltas — to avoid performance
-                    # overhead and partial-text mutations.
-                    if self._accumulated:
-                        try:
-                            from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
-                            _hook_text, _hook_blocked = await _apply_hooks(
-                                self._accumulated,
-                                platform=getattr(self.adapter, "name", ""),
-                                session_id=self.session_id or "",
-                                chat_id=self.chat_id,
-                                mode="streaming",
-                                is_edit=bool(self._message_id),
-                                finalize=True,
-                            )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
-                            logger.warning(
-                                "pre_gateway_text_send hook error (fail-open, chat=%s): %s",
-                                self.chat_id, _hook_err,
-                            )
-                            _hook_text, _hook_blocked = self._accumulated, False
-                        if _hook_blocked:
-                            await self._suppress_blocked_text()
-                            if not _hook_text:
-                                return
-                            self._accumulated = self._stream_ledger = _hook_text
-                        elif _hook_text != self._accumulated:
-                            self._accumulated = self._stream_ledger = _hook_text
-                            self._redacted_prefix = self._settled_for = ""
+                if tick.got_done and not await self._prepare_done_tick():
+                    return
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)

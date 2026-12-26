@@ -561,10 +561,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _proxy_error_result(text: str) -> dict[str, Any]:
         return {"final_response": text, "messages": [], "api_calls": 0, "tools": []}
 
-    def _proxy_stream_consumer(
-        self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current,
-        session_id: Optional[str] = None,
-    ):
+    def _proxy_stream_consumer(self, source: SessionSource, event_message_id, _thread_metadata, _run_still_current, session_id: Optional[str] = None):
         """Platform stream consumer for the proxy path when streaming is enabled, else ``None``."""
         from gateway.run import _load_gateway_config, _platform_config_key
         from gateway.run_config_loaders import streaming_config_for_source
@@ -590,8 +587,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return GatewayStreamConsumer(
                 adapter=_adapter, chat_id=source.chat_id, config=_consumer_cfg,
                 metadata=_thread_metadata, on_before_finalize=_pause_typing_before_finalize,
-                initial_reply_to_id=event_message_id, run_still_current=_run_still_current,
-                session_id=session_id,
+                initial_reply_to_id=event_message_id, run_still_current=_run_still_current, session_id=session_id,
             )
         except Exception as _sc_err:
             logger.debug("Proxy: could not set up stream consumer: %s", _sc_err)
@@ -657,10 +653,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)
         _stream_consumer = (
             None if scheduled_heartbeat
-            else self._proxy_stream_consumer(
-                source, event_message_id, _thread_metadata, _run_still_current,
-                session_id=session_id,
-            )
+            else self._proxy_stream_consumer(source, event_message_id, _thread_metadata, _run_still_current, session_id=session_id)
         )
         stream_task = asyncio.create_task(_stream_consumer.run()) if _stream_consumer else None
 

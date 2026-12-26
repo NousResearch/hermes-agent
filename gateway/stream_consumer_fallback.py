@@ -631,15 +631,15 @@ class StreamFallbackMixin:
         split ids), and resets buffer and delivery state so blocked text cannot remain
         visible or be reported as delivered.
         """
-        if self._native_stream_opened:
-            await self._close_empty_native_bubble("Blocked-text native stream close failed: %s")
+        if self._native_stream_opened:  # ty: ignore[missing-attribute]
+            await self._close_empty_native_bubble("Blocked-text native stream close failed: %s")  # ty: ignore[missing-attribute]
 
         stale_ids = (
-            self._stale_preview_ids()
+            self._stale_preview_ids()  # ty: ignore[missing-attribute]
             | self._segment_preview_message_ids
             | self._superseded_reply_ids
         )
-        await self._delete_previews(stale_ids, label="Blocked-text")
+        await self._delete_previews(stale_ids, label="Blocked-text")  # ty: ignore[missing-attribute]
         self._preview_message_ids = set()
         self._segment_preview_message_ids = set()
         self._superseded_reply_ids = set()
@@ -653,5 +653,5 @@ class StreamFallbackMixin:
         self._already_sent = False
         self._last_edit_overflowed = False
         self._preview_uncertain = False
-        self._clear_turn_final_flags()
+        self._clear_turn_final_flags()  # ty: ignore[missing-attribute]
         logger.info("Suppressed streamed outbound text blocked by pre_gateway_text_send (chat=%s)", self.chat_id)

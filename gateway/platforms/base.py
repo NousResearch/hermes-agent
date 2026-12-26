@@ -4075,44 +4075,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
-        """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
-        if text_content:
-            # --- pre_gateway_text_send hook (outbound interception) ---
-            try:
-                from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
-                text_content, _hook_blocked = await _apply_hooks(
-                    text_content,
-                    platform=self.name,
-                    session_id=getattr(event, "session_id", "") or "",
-                    chat_id=event.source.chat_id,
-                    mode="non_streaming",
-                    is_edit=False,
-                    finalize=True,
-                    runner=self.gateway_runner,
-                    source=event.source,
-                )
-                if _hook_blocked:
-                    logger.info(
-                        "[%s] Outbound text blocked by pre_gateway_text_send plugin hook",
-                        self.name,
-                    )
-                    if not text_content:
-                        return
-            except asyncio.CancelledError:
-                raise
-            except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
-                logger.warning(
-                    "[%s] pre_gateway_text_send hook error (fail-open): %s",
-                    self.name, _hook_err,
-                )
-        if not text_content:
-            return
-        result, delivery_adapter = await self.send_final_ledgered(
-            event, session_key, text_content, metadata,
-            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
-        record_delivery(result)
-        if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
-            delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+        """Normal-lane final: outbound text hook, ledger bracket, and ephemeral delete."""
+        from gateway.run_outbound_hooks import send_final_text_with_hooks
+        await send_final_text_with_hooks(
+            self, event, session_key, text_content, metadata,
+            is_ephemeral_response, ephemeral_ttl, record_delivery, _reply_anchor_for_event(event))
 
     async def _notify_turn_error(self, event: MessageEvent, e: BaseException) -> Optional[dict]:
         """Tell the user a turn failed rather than leaving radio silence (last resort:

@@ -89,3 +89,41 @@ async def apply_text_send_hooks(
         if action == "allow":
             break
     return text, False
+
+
+async def send_final_text_with_hooks(
+    adapter: Any, event: Any, session_key: str, text_content: str, metadata: dict[str, Any],
+    is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Any, reply_to: Any,
+) -> None:
+    """Apply ``pre_gateway_text_send`` and deliver through ``adapter.send_final_ledgered``."""
+    if text_content:
+        try:
+            text_content, blocked = await apply_text_send_hooks(
+                text_content,
+                platform=adapter.name,
+                session_id=getattr(event, "session_id", "") or "",
+                chat_id=event.source.chat_id,
+                mode="non_streaming",
+                is_edit=False,
+                finalize=True,
+                runner=adapter.gateway_runner,
+                source=event.source,
+            )
+            if blocked:
+                logger.info("[%s] Outbound text blocked by pre_gateway_text_send plugin hook", adapter.name)
+                if not text_content:
+                    return
+        except asyncio.CancelledError:
+            raise
+        except Exception as err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
+            logger.warning("[%s] pre_gateway_text_send hook error (fail-open): %s", adapter.name, err)
+    if not text_content:
+        return
+    result, delivery_adapter = await adapter.send_final_ledgered(
+        event, session_key, text_content, metadata,
+        reply_to=reply_to, is_ephemeral_response=is_ephemeral_response,
+    )
+    record_delivery(result)
+    if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
+        delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+

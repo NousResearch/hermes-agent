@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional
 
-from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
 from agent.context_compressor import ContextCompressor
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (

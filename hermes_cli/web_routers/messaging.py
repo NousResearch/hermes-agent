@@ -161,11 +161,13 @@ def _require_platform(platform_id: str) -> dict[str, Any]:
 
 def _platform_enablement(
     platform_id: str, entry: dict[str, Any], env_on_disk: dict[str, str], scoped: bool,
-    read_config: Callable[[], Any], source_keys: Collection[str] = (),
+    source_keys: Collection[str] = (), read_config: Optional[Callable[[], Any]] = None,
 ) -> tuple[bool, bool, dict | None]:
     """(enabled, configured, home_channel). Profile-scoped: the profile's config.yaml, .env and
-    enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``)."""
+    enabled secret sources only, never ``load_gateway_config()`` (see ``builtin_platform_status``).
+    *read_config*: the response's shared read of that config (``_platform_payloads``)."""
     required = entry["required_env"]
+    read_config = read_config or (load_config if scoped else gateway_config_module.load_gateway_config)
     if scoped:
         # ``source_keys``: names the profile's enabled secret sources resolved (1Password, Bitwarden, a plugin).
         configured = bool(required) and all(env_on_disk.get(key) or key in source_keys for key in required)
@@ -250,7 +252,7 @@ def _messaging_platform_payload(
             "value": value if info["is_list"] else None, **info,
         })
 
-    enabled, configured, home_channel = _platform_enablement(platform_id, entry, env_on_disk, scoped, read_config, source_keys)
+    enabled, configured, home_channel = _platform_enablement(platform_id, entry, env_on_disk, scoped, source_keys, read_config)
     if gateway_running and runtime_platform.get("mirrored_from") and platform_id in _LISTENER_MIRRORS:
         # Served secondary: the default's shared listener already answers this platform at
         # /p/<profile>/... (enabling it locally 409s), so the secondary's own empty config
@@ -325,6 +327,8 @@ def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, An
     # One response must agree on liveness and relay policy, even during a restart.
     # Keep the cache inside the bound profile and preserve each card's error fallback: ``cache``
     # keeps only a successful read, so a failed config read is retried by the next card, as before.
+    # Liveness is the ladder /api/status uses, so the sidebar strip and the Channels page agree; it takes
+    # ``scoped_dir`` because gateway/status readers do NOT follow the HERMES_HOME contextvar override.
     read_config = cache(load_config if scoped else gateway_config_module.load_gateway_config)
     relay_disabled = frozenset() if scoped else _relay_disabled_platform_ids(read_config)
     gateway_running = resolve_gateway_liveness(

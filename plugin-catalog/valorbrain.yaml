@@ -1,0 +1,17 @@
+name: valorbrain
+repo: https://github.com/ValorBrain/hermes-valorbrain
+sha: a1869ccce6785520ba52d50e0b51f552a3f6553b
+version: "1.0.1"
+title: ValorBrain
+description: "Memory that a team's agents share: decisions with who made them and why, facts with the date they became true, and handoffs. What relates to a message is added to it, and six tools search and write. The setup also offers a read-only demo with made-up data that needs no account. Maintained by Valor Digital, which makes ValorBrain. Disclosure: in workspace mode the text of each message (up to 4,000 characters) goes to mcpbrain.valor.digital to look for related memory, unless the recall setting is off. What the agent passes to a tool is sent too: saved entries can be read by everyone in the workspace, and the text of a search can stay in its search log. Replies, tool output, files and Hermes's built-in memory are not sent. In demo mode only the searches go to demo.valorbrain.si, with no account attached."
+maintainer: ValorBrain
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/ValorBrain/hermes-valorbrain#readme
+image: https://raw.githubusercontent.com/ValorBrain/hermes-valorbrain/a1869ccce6785520ba52d50e0b51f552a3f6553b/docs/banner.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

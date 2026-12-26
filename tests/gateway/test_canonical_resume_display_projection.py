@@ -116,3 +116,30 @@ async def test_the_loop_runs_while_a_resume_projects_its_transcript(tmp_path, mo
     assert progressed == [True]
     raw = conversation(db, 'old-tui', ConversationRequest(include_row_ids=True))
     assert reply['result']['display_messages'] == project(raw, str(tmp_path))
+
+
+@pytest.mark.asyncio
+async def test_a_chat_deleted_while_its_resume_projects_answers_not_found(tmp_path, monkeypatch):
+    from gateway import session_controls
+    db, native = await _native(tmp_path, monkeypatch)
+    _seed(db)
+    other = session_controls.AuthorityConnection(native.authority, object(), {
+        'provider': 'local', 'user_id': 'native', 'profile_id': str(tmp_path), 'instance_id': 'owner'})
+    read = (await other.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 'old-tui'}}))['result']
+    project, started, deleted = session_controls.display_projection, threading.Event(), threading.Event()
+
+    def held(rows, profile_home):
+        started.set()
+        assert deleted.wait(10)
+        return project(rows, profile_home)
+
+    monkeypatch.setattr(session_controls, 'display_projection', held)
+    resume = asyncio.create_task(native.dispatch({'id': 2, 'method': 'session.resume', 'params': {
+        'session_id': 'old-tui', 'display_projection': True}}))
+    await async_wait_until(started.is_set)
+    gone = await other.dispatch({'id': 3, 'method': 'session.mutate', 'params': {
+        'session_id': 'old-tui', 'request_id': 'delete', 'expected_revision': read['revision'],
+        'expected_generation': read['execution_generation'], 'operation': 'delete', 'payload': {}}})
+    deleted.set()
+    assert 'result' in gone, gone
+    assert (await resume)['error']['data']['reason'] == 'not_found'

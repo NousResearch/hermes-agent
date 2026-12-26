@@ -1017,6 +1017,8 @@ class AuthorityConnection:
             # fields (``display_content``, ``display_kind``); ``content`` stays the stored text.
             from hermes_cli.web_routers.sessions import _project_for_display
             transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
+        # A delete can land during the awaits above: it answers not_found, never a KeyError below.
+        self.authority.authorize(self.actor, ref, 'session:read')
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,

@@ -73,7 +73,7 @@ def list_context_file_sources(
     suppressed = cwd_path is not None and _pb._project_context_suppressed(cwd, cwd_path, allow_install_tree_fallback)
     sources: list[dict[str, Any]] = []
     winner: Optional[str] = None
-    for kind, label, path, content in _pb.discover_context_files(cwd_path) if cwd_path is not None else ():
+    for kind, label, path, content in _pb.discover_context_files(cwd_path, home=home_override) if cwd_path is not None else ():
         if content is None:  # refused by containment; stat would follow the link to the refused target
             content, status = "", "skipped"
         elif not content:

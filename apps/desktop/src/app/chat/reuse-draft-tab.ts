@@ -1,5 +1,4 @@
 import { defaultNewSessionTarget } from '@/app/session/new-session-route'
-import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import { freshDraftScope, requestComposerDraftSync, takeSessionDraft } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
@@ -18,6 +17,7 @@ import {
   getSessionOwnerHints,
   sessionMatchesStoredId
 } from '@/store/session'
+import { focusMainChatTab } from '@/store/session-focus'
 import { $sessionStates, $sessionTiles, focusOpenSession, type SessionTile } from '@/store/session-states'
 
 import { mainChatOccupied } from '../open-session'
@@ -131,8 +131,7 @@ function mainIsUntouchedDraft(): boolean {
  */
 export function frontUntouchedDraftTab(): boolean {
   if (mainIsUntouchedDraft()) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
+    focusMainChatTab()
 
     return true
   }

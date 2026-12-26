@@ -1186,10 +1186,19 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
 test('reviewRevert moves untracked files to the Trash instead of deleting them', async () => {
   const dir = makeRepo()
   const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+  // Windows forbids quotes in file names.
+  const oddName = process.platform === 'win32' ? 'new é 😀.txt' : 'new "quoted" é 😀.txt'
 
   tempDirs.push(trash)
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'cache/\n')
+  execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'ignore'], { cwd: dir })
+  // The discarded .gitignore edit hid this folder; restoring the file exposes it to the clean.
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'cache/\ndrafts/\n')
+  fs.mkdirSync(path.join(dir, 'drafts'))
+  fs.writeFileSync(path.join(dir, 'drafts', 'd.txt'), 'd\n')
   fs.writeFileSync(path.join(dir, 'tracked.txt'), 'edited\n')
-  fs.writeFileSync(path.join(dir, 'new "quoted" é.txt'), 'new\n')
+  fs.writeFileSync(path.join(dir, oddName), 'new\n')
   fs.mkdirSync(path.join(dir, 'newdir'))
   fs.writeFileSync(path.join(dir, 'newdir', 'a.txt'), 'a\n')
   fs.mkdirSync(path.join(dir, 'nested'))
@@ -1198,8 +1207,8 @@ test('reviewRevert moves untracked files to the Trash instead of deleting them',
   const trashItem = async (target: string) => fs.renameSync(target, path.join(trash, path.basename(target)))
   const result = await reviewRevert(dir, null, 'git', { trashItem })
 
-  assert.deepEqual([...result.trashed].sort(), ['new "quoted" é.txt', 'newdir'])
-  assert.equal(fs.readFileSync(path.join(trash, 'new "quoted" é.txt'), 'utf8'), 'new\n')
+  assert.deepEqual([...result.trashed].sort(), ['drafts', oddName, 'newdir'])
+  assert.equal(fs.readFileSync(path.join(trash, oddName), 'utf8'), 'new\n')
   assert.equal(fs.readFileSync(path.join(trash, 'newdir', 'a.txt'), 'utf8'), 'a\n')
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8').replace(/\r\n/g, '\n'), 'tracked\n')
   assert.equal(fs.existsSync(path.join(dir, 'nested', '.git')), true)

@@ -577,8 +577,8 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
   return { ok: true }
 }
 
-// `git clean -n` prints `Would remove <path>` per entry; a path with a quote,
-// backslash or control character comes back C-quoted even with quotePath off.
+// `git clean -n` prints `Would remove <path>` per entry; with core.quotePath on, a
+// path with a quote, backslash, control or non-ASCII byte comes back C-quoted in ASCII.
 function unquoteGitPath(raw: string): string {
   if (!raw.startsWith('"') || !raw.endsWith('"')) {
     return raw
@@ -611,16 +611,26 @@ function unquoteGitPath(raw: string): string {
 // files to the Trash instead of deleting them"). An entry the Trash refuses
 // (no trash on this volume, permissions) is left for the clean that follows,
 // which is the old behaviour; nested repositories are never listed by -n.
-async function trashUntracked(git, cwd: string, cleanTarget: string[], trashItem): Promise<string[]> {
-  const listing = await git.raw(['-c', 'core.quotePath=false', 'clean', '-nd', ...cleanTarget]).catch(() => '')
+// Git translates `Would remove`, so the listing runs in the C locale.
+async function trashUntracked(gitBin: string, cwd: string, cleanTarget: string[], trashItem): Promise<string[]> {
+  const config = [...GIT_CONFIG, 'core.quotePath=true'].flatMap(entry => ['-c', entry])
+
+  const listing = await execGit(gitBin, [...config, 'clean', '-nd', ...cleanTarget], {
+    cwd,
+    env: { ...simpleGitHostEnv(process.env, gitBin), LC_ALL: 'C' }
+  }).then(
+    result => result.stdout,
+    () => ''
+  )
+
   const trashed: string[] = []
 
-  for (const line of String(listing).split('\n')) {
+  for (const line of listing.split('\n')) {
     if (!line.startsWith('Would remove ')) {
       continue
     }
 
-    const rel = unquoteGitPath(line.slice('Would remove '.length).trimEnd()).replace(/\/$/, '')
+    const rel = unquoteGitPath(line.slice('Would remove '.length)).replace(/\/$/, '')
 
     try {
       await trashItem(path.join(cwd, rel))
@@ -638,16 +648,16 @@ async function trashUntracked(git, cwd: string, cleanTarget: string[], trashItem
 // the caller passes one (Electron's shell.trashItem), else are deleted.
 async function reviewRevert(repoPath, filePath, gitBin, deps: { trashItem?: (target: string) => Promise<void> } = {}) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, requireGit(gitBin))
-  const trashed = deps.trashItem ? await trashUntracked(git, cwd, filePath ? ['--', filePath] : [], deps.trashItem) : []
+  const bin = requireGit(gitBin)
+  const git = gitFor(cwd, bin)
+  const target = filePath ? ['--', filePath] : []
 
-  if (filePath) {
-    await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
-    await git.raw(['clean', '-fd', '--', filePath]).catch(() => undefined)
-  } else {
-    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw(['clean', '-fd']).catch(() => undefined)
-  }
+  await git.raw(['checkout', 'HEAD', '--', filePath || '.']).catch(() => undefined)
+
+  // After the checkout: restoring an edited .gitignore changes what the clean removes.
+  const trashed = deps.trashItem ? await trashUntracked(bin || 'git', cwd, target, deps.trashItem) : []
+
+  await git.raw(['clean', '-fd', ...target]).catch(() => undefined)
 
   return { ok: true, trashed }
 }

@@ -80,8 +80,17 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
     return dict(raw) if isinstance(raw, dict) else {}
 
 
+def path_text(path: Any) -> Any:
+    """A folder path as the ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
+    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
+    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
+    if not isinstance(path, str) or path.isascii():
+        return path
+    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
+
+
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
-    prefix = cwd_prefix.rstrip("/\\") or cwd_prefix
+    prefix = path_text(cwd_prefix.rstrip("/\\") or cwd_prefix)
     # ``_``/``%`` are LIKE wildcards but ordinary path characters: unescaped, a
     # prefix also matches sibling directories. The ``=`` arm keeps the raw prefix.
     esc = _escape_like(prefix)
@@ -94,7 +103,7 @@ def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
 def _workspace_key_clause(key: str) -> tuple[str, list[str]]:
     """WHERE for ``workspace_key(row) == key``: git_repo_root equals ``key``, or (rows predating
     per-session git metadata) cwd is at/under ``key``."""
-    prefix = key.rstrip("/\\") or key
+    prefix = path_text(key.rstrip("/\\") or key)
     cwd_clause, cwd_params = _cwd_prefix_clause(prefix)
     return (
         f"(s.git_repo_root = ? OR (COALESCE(s.git_repo_root, '') = '' AND {cwd_clause}))",
@@ -576,7 +585,9 @@ def update_session_cwd(
     if not session_id or not cwd:
         return None
     branch = (git_branch or "").strip()
-    repo_root = (git_repo_root or "").strip()
+    # git probes decode with errors="replace", so a root above such a cwd is not a distinct key: record none.
+    repo_root = (git_repo_root or "").strip() if path_text(cwd) == cwd else ""
+    cwd = path_text(cwd)
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if current is None:
@@ -609,7 +620,8 @@ def publish_session_git_metadata(
         return False
     fields = [
         (col, val) for col, val in (
-            ("git_branch", (git_branch or "").strip()), ("git_repo_root", (git_repo_root or "").strip()),
+            ("git_branch", (git_branch or "").strip()),
+            ("git_repo_root", (git_repo_root or "").strip() if path_text(cwd) == cwd else ""),
         ) if val
     ]
     if not fields:
@@ -617,7 +629,7 @@ def publish_session_git_metadata(
     return holder._write_rowcount(
         f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
         "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, cwd, generation],
+        [val for _, val in fields] + [session_id, path_text(cwd), generation],
     ) == 1
 
 

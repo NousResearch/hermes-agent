@@ -1049,12 +1049,12 @@ def _resolve_workspace_key() -> Optional[str]:
     from hermes_cli._subprocess_compat import bounded_git_probe
     # The user's own environment: a GIT_DIR/GIT_WORK_TREE pair names the workspace they resume in.
     top = bounded_git_probe(["git", "rev-parse", "--show-toplevel"], timeout=5, env=os.environ)
-    if top:
-        return os.path.abspath(top)
     try:
-        return os.getcwd()
+        cwd = os.getcwd()
     except Exception:
-        return None
+        return os.path.abspath(top) if top else None
+    # The probe's decoding merges folder names that are not valid UTF-8, so such a cwd is its own key.
+    return os.path.abspath(top) if top and not re.search("[\ud800-\udfff]", cwd) else cwd
 
 
 @contextlib.contextmanager

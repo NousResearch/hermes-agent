@@ -271,11 +271,12 @@ def test_a_full_gateway_caller_starts_the_installed_service_after_the_upgrade(ho
                           GatewayDiscovery("absent"), _ready(home)])
     spawned = _spawns(monkeypatch)
     started = []
-    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: "unit")
+    unit = service.ExistingService("systemd", ("true",))
+    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda h, deadline: unit)
     monkeypatch.setattr(service, "start_existing_gateway_service", lambda s, deadline: started.append(s))
     monkeypatch.setattr(replace, "replace_incompatible_owner", lambda h, *, deadline: None)
     assert runtime.ensure_gateway_runtime(home, timeout=5).state == "ready"
-    assert started == ["unit"] and spawned == []
+    assert started == [unit] and spawned == []
 
 
 def test_a_refused_upgrade_attaches_to_the_sessions_only_gateway(home, monkeypatch):

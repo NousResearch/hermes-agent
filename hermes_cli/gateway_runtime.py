@@ -673,7 +673,8 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
                     waiting.update(dict.fromkeys([home] if observed.state == "starting" else [], asked_at))
                     continue
                 # Before the start: a service manager may block on it until it fails.
-                waiting.update(dict.fromkeys((home, target), _awaited_since(service, asked_at)))
+                asked_at = _awaited_since(service, asked_at)
+                waiting[target] = asked_at
                 if service is not None:
                     start_existing_gateway_service(service, deadline=deadline)
                 else:

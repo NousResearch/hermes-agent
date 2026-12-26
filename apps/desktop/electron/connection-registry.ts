@@ -48,6 +48,7 @@ import {
 } from './connection-config'
 import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { machineAbout, type MachineFacts, sameSshHost } from './machine-facts'
 
 export const REGISTRY_VERSION = 2
 
@@ -86,6 +87,9 @@ export interface RegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  /** ssh: what the user says the machine is for, and what a probe measured (machine-facts.ts). */
+  description?: string
+  facts?: MachineFacts
   /** ssh: adopted served-token envelopes keyed by SSH ownership id. Each
    * Desktop profile on one SSH connection owns its own remote serve and lock
    * fingerprint, so one shared `token` made every reconnect reap the other
@@ -1071,6 +1075,7 @@ export interface ConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 /**
@@ -1165,7 +1170,8 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
       kind: 'ssh',
       label,
       ...sshFields,
-      ...sshStoredTokens({ agentExec: input.agentExec, token: input.token }, id)
+      ...sshStoredTokens({ agentExec: input.agentExec, token: input.token }, id),
+      ...machineAbout({ description: input.description })
     }
     return entry
   }
@@ -1267,6 +1273,7 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   inherit('remoteHermesPath')
   inherit('remoteProfile')
   inherit('agentExec')
+  inherit('description')
   // Headers inherit like other dial fields: an edit payload that omits the
   // field keeps the stored set; an explicit payload (even {}) is
   // authoritative so the editor can clear them.
@@ -1492,7 +1499,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
         // persistSshConnectionToken() adopted must be carried explicitly (as the
         // remote/cloud branch does). Losing them on a cold read fails the
         // remote-lifecycle reuse gate and reaps a healthy backend (#103795).
-        Object.assign(clean, sshFields, sshStoredTokens(entry))
+        Object.assign(clean, sshFields, sshStoredTokens(entry), machineAbout(entry))
       }
 
       connections.push(clean)
@@ -1682,15 +1689,19 @@ function isLauncherEntry(entry: Record<string, any>): boolean {
 
 /** Insert or replace by id. Input must already be normalized/validated. */
 export function upsertConnection(registry: ConnectionRegistry, entry: RegistryConnection): ConnectionRegistry {
-  // Edit payloads never carry the per-owner reuse tokens (main adopts them
-  // after a bootstrap), so an ssh edit keeps the stored set.
-  const keepOwnerTokens = (stored: RegistryConnection) =>
-    entry.kind === 'ssh' && stored.kind === 'ssh' && entry.ownerTokens === undefined && stored.ownerTokens
-      ? { ...entry, ownerTokens: stored.ownerTokens }
+  // Edit payloads never carry the per-owner reuse tokens (main adopts them after a bootstrap) or the
+  // measured facts, so an ssh edit keeps the stored ones; facts only while it names the same host.
+  const keepMeasured = (stored: RegistryConnection) =>
+    entry.kind === 'ssh' && stored.kind === 'ssh'
+      ? {
+          ...entry,
+          ...(entry.ownerTokens === undefined && stored.ownerTokens ? { ownerTokens: stored.ownerTokens } : {}),
+          ...(entry.facts === undefined && stored.facts && sameSshHost(entry, stored) ? { facts: stored.facts } : {})
+        }
       : entry
 
   const connections = registry.connections.some(c => c.id === entry.id)
-    ? registry.connections.map(c => (c.id === entry.id ? keepOwnerTokens(c) : c))
+    ? registry.connections.map(c => (c.id === entry.id ? keepMeasured(c) : c))
     : [...registry.connections, entry]
 
   return { ...registry, connections }

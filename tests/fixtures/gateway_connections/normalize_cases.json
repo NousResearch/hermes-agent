@@ -330,6 +330,40 @@
           "machineId": "agt_3"
         }
       ]
+    },
+    "ssh-machine-facts": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "gpu",
+          "kind": "ssh",
+          "label": "GPU",
+          "host": "gpu.lan",
+          "agentExec": true,
+          "description": "  fast\n\n## box ",
+          "facts": {
+            "os": "Linux",
+            "arch": "x64",
+            "hostname": "g\npu",
+            "cores": 64,
+            "memory_gb": 0,
+            "gpus": [
+              "A100 (80 GB)",
+              7,
+              ""
+            ],
+            "junk": "x"
+          }
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -509,6 +543,12 @@
       "kind": "remote",
       "label": "Connection",
       "url": "http://slug1"
+    },
+    {
+      "kind": "ssh",
+      "label": "Noted",
+      "host": "n.lan",
+      "description": " night\njobs "
     }
   ],
   "expected": {
@@ -875,6 +915,36 @@
           "machineId": "agt_3"
         }
       ]
+    },
+    "ssh-machine-facts": {
+      "version": 2,
+      "primary": "local",
+      "launchMode": "primary",
+      "lastUsed": "local",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "gpu",
+          "kind": "ssh",
+          "label": "GPU",
+          "host": "gpu.lan",
+          "agentExec": true,
+          "description": "fast ## box",
+          "facts": {
+            "os": "Linux",
+            "arch": "x64",
+            "hostname": "g pu",
+            "cores": 64,
+            "gpus": [
+              "A100 (80 GB)"
+            ]
+          }
+        }
+      ]
     }
   },
   "expectedSaves": [
@@ -1042,6 +1112,15 @@
         "label": "Connection",
         "url": "http://slug1",
         "authMode": "token"
+      }
+    },
+    {
+      "entry": {
+        "id": "noted",
+        "kind": "ssh",
+        "label": "Noted",
+        "host": "n.lan",
+        "description": "night jobs"
       }
     }
   ]

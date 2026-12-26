@@ -121,6 +121,39 @@ def test_probe_ssh_machine_classifies_success_and_auth_failure(monkeypatch):
     assert "BatchMode" in fail["error"]
 
 
+_SPARK_PROBE = (
+    "Linux\naarch64\nspark2\nHERMES_FACT username=teknium\nHERMES_FACT home=/home/teknium\n"
+    "HERMES_FACT cpu=Cortex-X925 + Cortex-A725\nHERMES_FACT cores=20\nHERMES_FACT memory_kb=127600748\n"
+    "HERMES_FACT gpu=NVIDIA GB10, [N/A]\n")
+
+
+def test_probed_facts_and_description_survive_edits_but_facts_never_follow_the_row_to_another_host(
+        monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("hermes_cli.machines_cmd.resolve_ssh_binary", lambda **_kw: "/usr/bin/ssh")
+    answers = [SshResult(0, _SPARK_PROBE, ""), SshResult(255, "", "Connection refused")]
+    monkeypatch.setattr("hermes_cli.machines_cmd.run_ssh", lambda *_a, **_kw: answers.pop(0))
+
+    rc, out, _ = _run_cli(["add", "spark2", "teknium@10.0.0.2", "--description", "heavy\n\nbuilds", "--json"], capsys)
+    assert rc == 0 and json.loads(out)["probe"]["hermes_installed"] is False
+    facts = {"os": "Linux", "arch": "arm64", "hostname": "spark2", "username": "teknium", "home": "/home/teknium",
+             "cpu": "Cortex-X925 + Cortex-A725", "cores": 20, "memory_gb": 122, "gpus": ["NVIDIA GB10 (shared memory)"]}
+    row = store.find_connection("spark2")
+    assert row["facts"] == facts and row["description"] == "heavy builds"
+
+    assert _run_cli(["test", "spark2"], capsys)[0] == 1  # unreachable now: the last known facts stay
+    assert _run_cli(["deny", "spark2"], capsys)[0] == 0
+    assert _run_cli(["describe", "spark2", "night jobs"], capsys)[0] == 0
+    row = store.find_connection("spark2")
+    assert row["facts"] == facts and row["description"] == "night jobs"
+
+    store.save_connection({"id": "spark2", "kind": "ssh", "label": "spark2", "host": "other@10.0.0.9"})
+    row = store.find_connection("spark2")
+    assert "facts" not in row and row["description"] == "night jobs"
+    store.save_machine_facts({**row, "host": "10.0.0.2"}, facts)  # a probe of the old host landing late
+    assert "facts" not in store.find_connection("spark2")
+
+
 def test_cli_entrypoint_saves_remote_profile_without_global_profile_collision(monkeypatch, tmp_path, capsys):
     from hermes_cli import main as cli_main
 

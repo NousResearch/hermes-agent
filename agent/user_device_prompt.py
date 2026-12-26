@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from tools.user_device.descriptor import (
-    DEVICE_TOOL_NAMES, agent_host_summary, agent_user_device, device_tool_names)
+    DEVICE_TOOL_NAMES, agent_host_summary, agent_user_device, device_summary, device_tool_names)
+from hermes_cli.machine_facts import hardware_summary
 from tools.user_device.machines import agent_machines, machine_target
 
 USER_DEVICE_HEADER = "## User's computer"
@@ -29,16 +30,27 @@ def user_device_block(device: Mapping[str, Any]) -> str:
     return "\n".join([
         USER_DEVICE_HEADER,
         "The user is chatting from the Hermes Desktop app on their own computer, which is connected and lets you "
-        f"act on it. You run on {agent_host_summary()}. Tools with a `device` parameter ({tools}) act on your "
+        f"act on it. Tools with a `device` parameter ({tools}) act on your "
         "machine by default; pass device=\"user\" to act on the user's computer:",
-        f"- OS: {device.get('os_version')} ({device.get('arch')}); hostname {device.get('hostname')}; "
+        f"- User's computer: {device_summary(device)}; hostname {device.get('hostname')}; "
         f"user {device.get('username')}; home {device.get('home')}",
+        f"- Your machine: {agent_host_summary()}",
         shell_line,
         f"- Starting directory: {device.get('cwd')}",
         "Use device=\"user\" when the user asks about or wants something done on their own computer, files or "
         "apps, or when the task needs their local machine. Files, processes and installed programs on the two "
         "machines are separate. Actions on the user's computer may wait for the user to approve them.",
     ])
+
+
+def _machine_lines(machine: Mapping[str, Any]) -> list[str]:
+    facts = machine.get("facts") or {}
+    details = [hardware_summary(facts), *(f"{name} {facts[key]}" for name, key in
+                                          (("hostname", "hostname"), ("user", "username"), ("home", "home")) if key in facts)]
+    known = "; ".join(detail for detail in details if detail)
+    line = f"- `{machine['id']}` ({machine.get('label') or machine['id']}): {machine_target(machine)} (SSH)"
+    note = machine.get("description")
+    return [f"{line}; {known}" if known else line, *([f"  User's note: {note}"] if note else [])]
 
 
 def connected_machines_block(machines: tuple[Mapping[str, Any], ...]) -> str:
@@ -50,7 +62,7 @@ def connected_machines_block(machines: tuple[Mapping[str, Any], ...]) -> str:
         f"your default machine ({agent_host_summary()}):",
     ]
     for machine in machines:
-        lines.append(f"- `{machine['id']}` ({machine.get('label') or machine['id']}): {machine_target(machine)} (SSH)")
+        lines.extend(_machine_lines(machine))
     return "\n".join(lines)
 
 

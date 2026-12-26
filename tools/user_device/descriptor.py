@@ -10,16 +10,17 @@ import contextlib
 import contextvars
 import hashlib
 import json
+import sys
 from typing import Any, Iterator, Mapping, Optional
 
-from hermes_platform.host.summary import os_label
+from hermes_cli.machine_facts import hardware_summary, os_name, this_host_facts
 from terminal_backends.config import _tenv
 
 # Tools whose schema gains ``device`` and whose ``device="user"`` call runs on the user's computer.
 DEVICE_TOOL_NAMES = ("terminal", "read_file", "write_file", "patch", "search_files")
 
 # What the agent's tools and prompt are built from; a change of any of these rebuilds the agent.
-_FINGERPRINT_FIELDS = ("device_id", "os", "os_version", "arch", "hostname", "username", "home", "shell",
+_FINGERPRINT_FIELDS = ("device_id", "os", "arch", "hardware", "hostname", "username", "home", "shell",
                        "shell_available", "cwd", "computer_use")
 
 _build_device: contextvars.ContextVar[Optional[Mapping[str, Any]]] = contextvars.ContextVar(
@@ -54,12 +55,18 @@ def user_device_build_scope(descriptor: Optional[Mapping[str, Any]]) -> Iterator
 
 
 def agent_host_summary() -> str:
-    """The machine the agent's own tools act on, in a few words: this host's OS for the local
-    terminal backend, else the backend (a sandbox is not the gateway host)."""
+    """The machine the agent's own tools act on: this host's OS and hardware for the local terminal
+    backend, else the backend (a sandbox is not the gateway host)."""
     backend = (_tenv("TERMINAL_ENV", "local") or "local").strip().lower()
     if backend != "local":
         return f"the {backend} terminal backend"
-    return os_label()
+    return hardware_summary(this_host_facts()) or os_name(sys.platform)
+
+
+def device_summary(descriptor: Mapping[str, Any]) -> str:
+    """The user's computer: OS, architecture and the hardware an app new enough to measure it declared."""
+    return hardware_summary({**(descriptor.get("hardware") or {}), "os": os_name(str(descriptor.get("os") or "")),
+                             "arch": descriptor.get("arch")})
 
 
 def current_build_device() -> Optional[Mapping[str, Any]]:

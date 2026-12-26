@@ -3,7 +3,8 @@ from types import SimpleNamespace
 
 DEVICE = {"device_id": "testdevice01", "mode": "always", "os": "windows", "os_version": "Windows 11 Pro 23H2",
           "arch": "x64", "hostname": "DESK", "username": "tek", "home": "C:\\Users\\tek", "shell": "Git Bash 2.47.1",
-          "shell_available": True, "cwd": "/c/Users/tek", "temp_dir": "/tmp", "computer_use": False, "app_version": ""}
+          "shell_available": True, "cwd": "/c/Users/tek", "temp_dir": "/tmp", "computer_use": False, "app_version": "",
+          "hardware": {"cpu": "Ryzen 9", "cores": 32, "memory_gb": 254, "gpus": ["RTX 4090 (24 GB)"]}}
 
 
 def _agent(device, toolsets=("terminal", "file")):
@@ -26,7 +27,7 @@ def test_device_parameter_is_per_agent_and_never_touches_the_cached_definitions(
     with_device, cached = _agent(DEVICE)
     for name in ("terminal", "read_file", "write_file", "patch", "search_files"):
         prop = _props(with_device.tools, name)["device"]
-        assert prop["enum"] == ["agent", "user"] and "Windows 11 Pro 23H2" in prop["description"]
+        assert prop["enum"] == ["agent", "user"] and "(Windows, via" in prop["description"]
         assert "device" not in _props(cached, name)
     without, _ = _agent(None)
     assert all("device" not in (t["function"]["parameters"].get("properties") or {}) for t in without.tools)
@@ -40,6 +41,12 @@ def test_stored_prompt_is_reused_only_for_the_same_device():
     on, _ = _agent(DEVICE)
     block = agent_user_device_block(on)
     assert block.startswith("## User's computer") and "Git for Windows" not in block
+    assert "Windows x64, Ryzen 9, 32 cores, 254 GB memory, GPU: RTX 4090 (24 GB); hostname DESK" in block
+    assert "23H2" not in block
+    updated, _ = _agent({**DEVICE, "os_version": "Windows 11 Pro 24H2"})
+    assert agent_user_device_block(updated) == block  # an OS update keeps the cached prompt
+    older_app, _ = _agent({**DEVICE, "hardware": None})
+    assert "- User's computer: Windows x64; hostname DESK" in agent_user_device_block(older_app)
     stored = f"identity\n\n{block}\n\nModel: m\nProvider: p"
     assert _stored_prompt_matches_runtime(on, stored)
     asking, _ = _agent({**DEVICE, "mode": "ask"})

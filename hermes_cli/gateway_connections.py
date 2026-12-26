@@ -48,6 +48,7 @@ from hermes_cli.gateway_connections_normalize import (
     normalize_registry,
     normalize_remote_base_url,
     remove_connection as _remove,
+    same_ssh_host,
     sanitize_header_value,
     set_connection_launch_mode,
     set_last_used_connection,
@@ -75,6 +76,7 @@ __all__ = [
     "read_tokens",
     "remove_connection",
     "save_connection",
+    "save_machine_facts",
     "set_last_used",
     "set_launch_mode",
     "set_primary",
@@ -317,6 +319,17 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
 
     registry, entry = _mutate(change)
     return _public_connection(entry), registry
+
+
+def save_machine_facts(measured: dict, facts: dict) -> None:
+    """Record what a probe of the ssh row *measured* found; dropped when the row is gone or names another
+    host by now."""
+    def change(registry: dict):
+        rows = [{**row, "facts": facts} if row["id"] == measured["id"] and row["kind"] == "ssh"
+                and same_ssh_host(row, measured) else row for row in registry["connections"]]
+        return {**registry, "connections": rows}, None
+
+    _mutate(change)
 
 
 def mutate_registry(change: Callable[[dict], tuple[dict, Any]]) -> dict:

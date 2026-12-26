@@ -12,6 +12,8 @@ import re
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
+from hermes_cli.machine_facts import normalize_description, normalize_facts
+
 REGISTRY_VERSION = 2
 LOCAL_CONNECTION_ID = "local"
 REGISTRY_QUARANTINE_CAP = 20
@@ -330,6 +332,10 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     clean.update(_ssh_fields(ssh))
     if entry.get("agentExec") is True:
         clean["agentExec"] = True
+    if description := normalize_description(entry.get("description")):
+        clean["description"] = description
+    if facts := normalize_facts(entry.get("facts")):
+        clean["facts"] = facts
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -468,6 +474,8 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if cid in RESERVED_DEVICE_NAMES:
             raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
         entry["agentExec"] = True
+    if description := normalize_description(data.get("description")):
+        entry["description"] = description
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -527,7 +535,7 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "description", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")
@@ -548,17 +556,26 @@ def connection_dial_fields_changed(before: dict, after: dict) -> bool:
     return before.get("token") != after.get("token") or before.get("headers") != after.get("headers")
 
 
-def _keep_owner_tokens(entry: dict, stored: dict) -> dict:
-    """Edit payloads never carry the per-owner reuse tokens, so an ssh edit keeps the stored set."""
-    if entry.get("kind") == "ssh" and stored.get("kind") == "ssh" and "ownerTokens" not in entry \
-            and stored.get("ownerTokens"):
-        return {**entry, "ownerTokens": stored["ownerTokens"]}
-    return entry
+def same_ssh_host(a: dict, b: dict) -> bool:
+    return all(a.get(field) == b.get(field) for field in ("host", "user", "port"))
+
+
+def _keep_measured(entry: dict, stored: dict) -> dict:
+    """Edit payloads never carry the per-owner reuse tokens or the measured facts, so an ssh edit keeps the
+    stored ones; facts only while the row still names the machine they were measured on."""
+    if entry.get("kind") != "ssh" or stored.get("kind") != "ssh":
+        return entry
+    kept = {}
+    if "ownerTokens" not in entry and stored.get("ownerTokens"):
+        kept["ownerTokens"] = stored["ownerTokens"]
+    if "facts" not in entry and stored.get("facts") and same_ssh_host(entry, stored):
+        kept["facts"] = stored["facts"]
+    return {**entry, **kept}
 
 
 def upsert_connection(registry: dict, entry: dict) -> dict:
     ids = [c["id"] for c in registry["connections"]]
-    connections = ([_keep_owner_tokens(entry, c) if c["id"] == entry["id"] else c for c in registry["connections"]]
+    connections = ([_keep_measured(entry, c) if c["id"] == entry["id"] else c for c in registry["connections"]]
                    if entry["id"] in ids else [*registry["connections"], entry])
     return {**registry, "connections": connections}
 

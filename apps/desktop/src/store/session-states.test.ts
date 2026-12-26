@@ -452,14 +452,17 @@ describe('SessionTile workspace scope', () => {
     expect(focusedSessionWorkspaceScope()).toEqual(scope)
   })
 
-  it('keeps Bot tabs while a profile publication swaps the Sessions bucket', () => {
+  it('keeps Bot and Sessions tabs when a profile publication switches the active scope', () => {
     const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::writer' }
 
     openSessionTile('sessions-chat')
     openSessionTile('bot-chat', 'center', undefined, undefined, scope)
     $activeGatewayProfile.set('other-profile')
 
+    // The tab strip is cumulative across scopes: a profile/host publication
+    // switches the active scope but does NOT replace the open tabs.
     expect($sessionTiles.get()).toEqual([
+      expect.objectContaining({ storedSessionId: 'sessions-chat' }),
       expect.objectContaining({
         storedSessionId: 'bot-chat',
         workspaceMode: 'bots',

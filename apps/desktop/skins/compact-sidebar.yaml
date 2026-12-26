@@ -1,0 +1,126 @@
+# Compact Sidebar Skin
+# Reduces sidebar visual weight and adds a coherent three-level focus highlight:
+# focused chat row -> its agent -> its machine, all in the same deep-blue style
+# and the same row height. Carets move before names/logos; status dots and
+# collapsed-group actions hide. Top tab boxes keep a fixed width so activation
+# and running-status changes never resize them.
+#
+# Usage: copy to ~/.hermes/skins/compact-sidebar.yaml and set
+#   display.skin: compact-sidebar
+# in ~/.hermes/config.yaml, then restart the Desktop app.
+#
+# Requires the data-active-host attribute on gateway headings (see
+# SimplifiedGatewayHeader.containsFocusedChat) for the machine-level highlight.
+
+name: compact-sidebar
+description: "Compact sidebar: single-line agents, smaller logos, caret-first headers, uniform-height three-level blue focus highlight, content-sized top tabs (capped at 10rem)"
+
+customCSS: |
+  :root .portal-machine-row:before { display: none !important; }
+  :root .portal-section-header { padding-inline: 8px .25rem !important; }
+  :root .portal-section-title { color: var(--ui-text-primary) !important; font-family: var(--portal-font-body) !important; font-size: inherit !important; font-weight: var(--portal-sidebar-row-weight) !important; letter-spacing: normal !important; text-transform: none !important; }
+  :root [data-slot=agent-heading] .portal-agent-text { flex-direction: row !important; align-items: baseline !important; gap: 0.4rem !important; }
+  :root { --portal-sidebar-agent-avatar: 1rem !important; --portal-sidebar-agent-pad-block: 0.2rem !important; --portal-sidebar-agent-gap: 0.4rem !important; --portal-sidebar-machine-head: 1.8rem !important; }
+  /* Unify the three focus boxes to ONE height = machine head height (1.8rem / 28.8px):
+     chat rows (all, so selection doesn't change list rhythm), agent headings, host headings. */
+  :root .portal-session-row { min-height: var(--portal-sidebar-machine-head, 1.8rem) !important; }
+  :root [data-slot=agent-heading] { height: var(--portal-sidebar-machine-head, 1.8rem) !important; min-height: 0 !important; box-sizing: border-box !important; }
+  :root .portal-agent-subtitle { flex: 0 0 auto !important; text-align: end !important; font-size: 0.7rem !important; }
+  :root .portal-agent-name { font-size: 0.8rem !important; font-weight: 500 !important; }
+  :root .portal-agent-header-slot { padding-block: 0.15rem !important; }
+  :root .portal-agent-orb > :is(.portal-agent-orb-art, .portal-agent-orb-photo) { transform: scale(1.0) !important; }
+  :root [data-slot=gateway-heading][data-collapsed=true] .portal-section-action,
+  :root [data-slot=gateway-heading][data-collapsed=true] .portal-row-action { display: none !important; }
+  /* All agent cards: gray fill + gray-white rim */
+  :root { --portal-raw-agent-idle-from: #ffffff0a !important; --portal-raw-agent-idle-to: #ffffff05 !important; --portal-raw-agent-idle-rim: #ffffff18 !important; --portal-raw-agent-chat-from: #ffffff0a !important; --portal-raw-agent-chat-to: #ffffff05 !important; --portal-raw-agent-chat-rim: #ffffff18 !important; --portal-raw-agent-bot-from: #ffffff0a !important; --portal-raw-agent-bot-to: #ffffff05 !important; --portal-raw-agent-bot-rim: #ffffff18 !important; }
+  /* Active agent = agent of the focused chat. Use the app's STABLE state attribute
+     data-active-agent (React sets it from the focused session). Do NOT use
+     :has(.portal-session-row[aria-current=page]): the session list is windowed — scrolling
+     unmounts the current row, :has() stops matching, and sticky host/agent headers lose
+     their highlight. */
+  :root [data-slot=agent-heading][data-active-agent] {
+    background: linear-gradient(125deg, #2727b8, #191a78) !important;
+    outline: 1px solid #858aff8c !important;
+    outline-offset: -1px !important;
+  }
+  /* The current chat row: REUSE the active agent's exact style (gradient + outline ring).
+     The built-in :after overlay (selected fill + its own shadow) sits ABOVE the element
+     background and washes the gradient out — hide it so the row reads like the agent card. */
+  :root .portal-session-row[aria-current=page] {
+    background: linear-gradient(125deg, #2727b8, #191a78) !important;
+    outline: 1px solid #858aff8c !important;
+    outline-offset: -1px !important;
+    border-radius: var(--portal-sidebar-agent-radius, 10px) !important;
+    box-shadow: 0 1px 4px 0 rgba(0, 0, 0, .2) !important;
+  }
+  :root .portal-session-row[aria-current=page]:after {
+    opacity: 0 !important;
+  }
+  /* Inactive agents: subtle gray-white rim */
+  :root [data-slot=agent-heading]:not([data-active-agent]) {
+    outline: 1px solid #ffffff18 !important;
+    outline-offset: -1px !important;
+  }
+  /* All host (machine) headers: original agent-style default blue tint, always.
+     Opaque base layer (var(--portal-sidebar-background)) under the translucent tint so a
+     STUCK (position:sticky) header never shows scrolling content through it. */
+  :root [data-slot=gateway-heading] {
+    background: linear-gradient(115deg, #8791ff14, #ffffff09), var(--portal-sidebar-background) !important;
+    border-radius: var(--portal-sidebar-agent-radius, 10px) !important;
+  }
+  /* Move expand/collapse caret BEFORE the host name (flex order) */
+  :root [data-slot=gateway-heading] .portal-device-caret { order: -1 !important; }
+  /* Section headers (Pinned / Agents): chevron before the label too.
+     .portal-section-title is flex; count badge stays after the label. */
+  :root .portal-section-title .portal-section-chevron { order: -1 !important; }
+  /* Move the agent expand caret BEFORE the logo/orb (same treatment as the host caret).
+     The button may be wrapped in .portal-agent-collapse-hold (search-held tip) — that
+     wrapper is the flex child, so order both. Reset the trailing-action start margin. */
+  :root [data-slot=agent-heading] .portal-agent-collapse,
+  :root [data-slot=agent-heading] .portal-agent-collapse-hold {
+    order: -1 !important;
+    margin-inline-start: 0 !important;
+    margin-inline-end: .125rem !important;
+  }
+  /* Host containing the focused chat: deep blue highlight (same as active agent).
+     data-active-host is set natively by SimplifiedGatewayHeader (containsFocusedChat).
+     Do NOT use aria-current=true here: it tracks the window's own connection, not the
+     focused chat, so it would pin the highlight to the local machine forever. */
+  :root [data-slot=gateway-heading][data-active-host] {
+    background: linear-gradient(125deg, #2727b8, #191a78) !important;
+    outline: 1px solid #858aff8c !important;
+    outline-offset: -1px !important;
+    box-shadow: 0 1px 4px 0 rgba(0, 0, 0, .2) !important;
+  }
+  /* Content-sized top tabs: width follows the label (fit-content), capped at the
+     former fixed length 10rem (160px) so a long title truncates at the same place
+     and a short one (e.g. "K线") shrinks to its text. Vertical rails keep native
+     sizing; overflow scrolls natively. A truncated label shows its full text on
+     the app's stock hover tooltip (PaneTabLabel OverflowTip). */
+  :root[data-shell] [data-zone-tabstrip] [data-slot=pane-tab]:not([data-vertical]) {
+    width: fit-content !important;
+    min-width: 0 !important;
+    max-width: 10rem !important;
+    flex: 0 0 auto !important;
+  }
+
+  /* Move the fold/unfold chats toggle (arrow-bar-left, aria "Hide chats") from the
+     top-right tools cluster to the LEFT edge of the chat bar, beside the sidebar it
+     folds. The bar (parent of portal-chat-bar-tools) is position:relative, so make
+     the tools cluster static and absolutely place the toggle at the bar's left; pad
+     the pane header so the tab strip clears the relocated button. */
+  :root[data-shell='portal'] [data-slot=portal-chat-bar-tools] {
+    position: static !important;
+  }
+  :root[data-shell='portal'] [data-slot=portal-chats-toggle] {
+    position: absolute !important;
+    left: 8px !important;
+    top: 50% !important;
+    transform: translateY(-50%) !important;
+    z-index: 5 !important;
+  }
+  :root[data-shell='portal']
+    div:has(> [data-slot=portal-chat-bar-tools])
+    > [data-slot=context-menu-trigger] {
+    padding-left: 2.25rem !important;
+  }

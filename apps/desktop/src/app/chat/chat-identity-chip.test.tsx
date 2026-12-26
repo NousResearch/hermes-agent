@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneGroupContext } from '@/components/pane-shell/pane-visibility'
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
+import { $chatAgentChipCompact } from '@/store/chat-agent-chip'
 import { $profiles } from '@/store/profile'
 import {
   $activeSessionId,
@@ -102,6 +103,7 @@ function renderInApp(ui: React.ReactNode) {
 describe('floating chat identity chip', () => {
   beforeEach(() => {
     setPortalPreferred(true)
+    $chatAgentChipCompact.set(false)
     $profiles.set([
       { has_env: false, is_default: true, model: null, name: 'default', path: '/p/default', provider: null, skill_count: 0 },
       { has_env: false, is_default: false, model: null, name: 'research', path: '/p/research', provider: null, skill_count: 0 }
@@ -122,6 +124,7 @@ describe('floating chat identity chip', () => {
 
   afterEach(() => {
     setPortalPreferred(false)
+    $chatAgentChipCompact.set(false)
     $profiles.set([])
     cleanup()
     $activeSessionId.set(null)

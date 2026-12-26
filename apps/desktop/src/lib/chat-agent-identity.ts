@@ -146,3 +146,23 @@ export function resolveChatAgent(input: {
     title: profileTitle(profile, connectionId, profiles, roster, activeConnectionId)
   }
 }
+
+/**
+ * The machine a chat's agent lives on, as the chip's leading "host" label shows
+ * it ("This device" locally, the registry connection's label for a remote box).
+ * The roster carries each source's pre-computed connection label; fall back to
+ * the raw connection id only when the roster has not listed that source yet.
+ */
+export function chatHostLabel(
+  connectionId: null | string | undefined,
+  roster: DesktopAgentRoster | null | undefined,
+  localLabel: string
+): string {
+  if (!connectionId || connectionId === 'local') {
+    return localLabel
+  }
+
+  const agent = roster?.agents.find(candidate => candidate.connectionId === connectionId)
+
+  return agent?.connectionLabel || connectionId
+}

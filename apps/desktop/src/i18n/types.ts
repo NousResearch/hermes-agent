@@ -1123,6 +1123,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       voiceShortcutHintDesc: string
       desktopReadAloudTitle: string
       desktopReadAloudDesc: string
+      spokenAcknowledgementsTitle: string
+      spokenAcknowledgementsDesc: string
+      spokenAcknowledgementsOn: string
+      spokenAcknowledgementsTextOnly: string
+      spokenAcknowledgementsOff: string
       showOptions: string
     }
     hudModifier: {

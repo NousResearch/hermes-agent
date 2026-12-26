@@ -100,9 +100,12 @@ def _(rid, params: dict) -> dict:
     """The Desktop and Ink TUI dispatchers call this once per user-typed slash command, locally
     handled ones included; the gateway never counts slash.exec / command.dispatch itself, so
     each command lands exactly once. Always ``{ok: true}`` (the events API never raises)."""
+    from hermes_cli import slash_usage
     from hermes_cli.observability.shared_metrics_events import record_slash_command
 
-    record_slash_command(command=str(params.get("command") or ""), surface=_resolve_session_platform())
+    command = str(params.get("command") or "")
+    record_slash_command(command=command, surface=_resolve_session_platform())
+    slash_usage.note(command)
     return _ok(rid, {"ok": True})
 
 

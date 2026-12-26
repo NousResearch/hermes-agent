@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional, Tuple
 from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
 from prompt_toolkit.completion import Completer, Completion
 
+from hermes_cli import slash_usage
 from hermes_cli.commands import COMMANDS, SUBCOMMANDS
 
 # (config-file signature, personalities) memo for /personality completion.
@@ -273,10 +274,12 @@ class SlashCommandCompleter(Completer):
         skill_commands_provider: Callable[[], Mapping[str, dict[str, Any]]] | None = None,
         command_filter: Callable[[str], bool] | None = None,
         skill_bundles_provider: Callable[[], Mapping[str, dict[str, Any]]] | None = None,
-        plugin_commands_provider: Callable[[], Mapping[str, str] | None] | None = None) -> None:
+        plugin_commands_provider: Callable[[], Mapping[str, str] | None] | None = None,
+        usage_provider: Callable[[], Mapping[str, int]] = slash_usage.counts) -> None:
         self._skill_commands_provider = skill_commands_provider
         self._plugin_commands_provider = plugin_commands_provider
         self._command_filter = command_filter
+        self._usage_provider = usage_provider
         self._skill_bundles_provider = skill_bundles_provider
         # Cached project file list for fuzzy @ completions
         self._file_cache: list[str] = []
@@ -447,9 +450,11 @@ class SlashCommandCompleter(Completer):
         def _cmd_completion(cmd_name: str, meta: str):
             return _completion(self._completion_text(cmd_name, word), word, f"/{cmd_name}", meta)
 
-        for cmd, desc in COMMANDS.items():
-            if self._command_allowed(cmd) and cmd[1:].startswith(word):
-                yield _cmd_completion(cmd[1:], desc)
+        # Most-used first, the rest in registry order; a fully typed name stays on top.
+        used = self._usage_provider()
+        matches = [cmd[1:] for cmd in COMMANDS if self._command_allowed(cmd) and cmd[1:].startswith(word)]
+        for name in sorted(matches, key=lambda n: (n != word, -used.get(n, 0))):
+            yield _cmd_completion(name, COMMANDS[f"/{name}"])
         for cmd, info in self._call_provider(self._skill_bundles_provider).items():
             if cmd[1:].startswith(word):
                 skill_count = len(info.get("skills", []))

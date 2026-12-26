@@ -1,0 +1,21 @@
+name: thine
+title: Thine
+repo: https://github.com/foyer-work/thine-skills
+sha: "a68437104d39a31bd316c833a2ae090471166b4b"
+version: "0.1.1"
+description: "Find decisions in Thine conversations, check exact words in the transcript and turn meeting notes into follow-ups. Thine's hosted MCP server (Streamable HTTP at https://mcp.thine.com/mcp) plus four skills. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to mcp.thine.com. `hermes mcp login thine` signs in to the user's own Thine account with OAuth through auth.thine.com; Hermes stores the token. MCP access needs a Thine Intelligence plan. The server is read-only: it cannot record audio, edit notes or send messages. Results can include other people's words from recorded conversations, and they reach the user's model provider. No code runs locally. The server supplies its tool list at run time, so the pinned commit does not cover it."
+maintainer: Foyer Tech, Inc.
+tier: community
+category: tools
+docs_url: https://www.thine.com/mcp
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "Run `hermes mcp login thine` once after enabling. Until then Thine's tools are unavailable."
+  - "MCP access needs a Thine Intelligence plan."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

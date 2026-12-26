@@ -234,12 +234,18 @@ async def prepare_requested_profile_secrets(profile: Optional[str]) -> None:
     and ``_PULLED_FOR_REQUEST`` lets the scope skip a redundant on-loop hydrate (#152902).
     Best effort: an unknown name or a failing source leaves the handler to meet it as before."""
     from hermes_cli.config_backend import ConfigBackendUnavailable
-    from hermes_cli.env_loader import hydrate_profile_secret_sources, secret_sources_ready
+    from hermes_cli.env_loader import (
+        hydrate_profile_secret_sources,
+        secret_sources_scope_state,
+    )
     if _is_current_profile(profile):
         return
     try:
         profile_dir = _resolve_profile_dir(str(profile).strip())
-        if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_ready(profile_dir):
+        # An attempted-but-unloaded home (warning-only command helper, #166299) reports ready but
+        # still runs its helper on hydrate: retry it off the loop, not inline in the request scope.
+        # One atomic state read decides both markers (#170910 F11).
+        if profile_dir.resolve() == get_process_hermes_home().resolve() or secret_sources_scope_state(profile_dir)[0]:
             return
         await asyncio.to_thread(hydrate_profile_secret_sources, profile_dir)
         _PULLED_FOR_REQUEST.set(hermes_home_key(profile_dir))  # a failed source is not re-pulled on the loop

@@ -330,6 +330,7 @@ class ContextEngine(ABC):
     def select_context(
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
+        trusted_admission: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]] | None:
         """Optionally *select* (replace) the context for THIS request, pre-generation.
 
@@ -345,11 +346,17 @@ class ContextEngine(ABC):
         re-derived on the selected list). ``request_messages`` is the assembled request
         (system prompt + history + ephemeral prefill); ``conversation_messages`` is the
         persisted history for reference only (do not mutate); ``budget_tokens`` is the
-        model's context length or 0 if unknown.
+        model's context length or 0 if unknown. ``trusted_admission`` is the host's
+        admission-boundary metadata for this turn (proven source-mode tri-state + stable
+        turn id, producer contract): the host passes it ONLY when it captured a proven
+        payload for the turn AND the engine declares the parameter, so an
+        absent/unknown/unproven admission leaves the historical call form untouched
+        (legacy inline path). Trust is never inferred from message text, profile or env.
         """
         return None
 
-    def on_turn_complete(self, messages: list[dict[str, Any]], usage: dict[str, Any] | None = None, **kwargs: Any) -> None:
+    def on_turn_complete(self, messages: list[dict[str, Any]], usage: dict[str, Any] | None = None,
+                         turn_status: str | None = None, turn_saved: bool = False, **kwargs: Any) -> None:
         """Observe a finished turn (complement of ``select_context()``) to index/update
         routing state for the next request.
 
@@ -359,6 +366,13 @@ class ContextEngine(ABC):
         transcript mutation). ``usage`` has the ``update_from_response`` shape and is
         ``None`` when no provider response was reached (interrupt). ``kwargs`` may include
         ``turn_id``, ``task_id``, ``api_call_count``, ``interrupted``, ``failed``, ``turn_exit_reason``.
+        ``turn_status`` is the host's outcome verdict for the turn — one of
+        ``"completed"`` / ``"failed"`` / ``"interrupted"`` / ``"cancelled"``, or ``None``
+        when no outcome flag was set — and ``turn_saved`` is the strict ``saved is True``
+        durable-write proof; the host passes both ONLY to engines that declare them, so
+        the legacy hook keeps its historical keyword set. A producer acts on a durable
+        success only on ``turn_status == "completed"`` together with ``turn_saved=True``;
+        anything else means no job.
         """
         return
 

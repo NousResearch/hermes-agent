@@ -1297,6 +1297,23 @@ def _redecorate_prompt_cache_for_provider(
     return messages, prepared, planned_tools
 
 
+def _engine_hook_declares(engine: Any, hook_name: str, *names: str) -> bool:
+    """True only when the engine's own hook ``hook_name`` explicitly declares every name in
+    ``names`` as a keyword parameter.
+
+    ``**kwargs`` does NOT count as declared: the additive optional metadata (``trusted_admission``
+    on ``select_context``, ``turn_status``/``turn_saved`` on ``on_turn_complete``) rides only to
+    engines that spell it in their signature, so legacy overrides keep receiving exactly their
+    historical keyword set. An uninspectable callable counts as not declaring it (fail-open to the
+    historical call form)."""
+    try:
+        parameters = inspect.signature(getattr(engine, hook_name)).parameters
+    except (TypeError, ValueError):
+        return False
+    declared = {p.name for p in parameters.values() if p.kind is not inspect.Parameter.POSITIONAL_ONLY}
+    return all(name in declared for name in names)
+
+
 def _apply_context_engine_selection(
     agent: Any, api_messages: list[dict[str, Any]], conversation_messages: list[dict[str, Any]],
     incoming_message: Optional[dict[str, Any]], *, logger: Any,
@@ -1308,6 +1325,16 @@ def _apply_context_engine_selection(
         return api_messages
 
     session_label = getattr(agent, "session_id", None) or "-"
+    # Producer contract: deliver this turn's admission-boundary payload
+    # (``agent._turn_trusted_admission``, per-turn supply — never a global cross-turn flag)
+    # only when it is present AND the engine declares it; an absent/unknown admission keeps
+    # the historical call form (legacy inline path).
+    admission = getattr(agent, "_turn_trusted_admission", None)
+    admission_kwargs = (
+        {"trusted_admission": admission}
+        if admission is not None and _engine_hook_declares(engine, "select_context", "trusted_admission")
+        else {}
+    )
     # Structural clones: the engine must not be able to write through nested
     # containers into persisted history; only the request list is acted on (#80498).
     try:
@@ -1322,6 +1349,7 @@ def _apply_context_engine_selection(
                 if isinstance(incoming_message, dict) else incoming_message
             ),
             budget_tokens=getattr(engine, "context_length", 0) or 0,
+            **admission_kwargs,
         )
     except Exception:
         logger.warning(
@@ -1358,7 +1386,8 @@ def _notify_context_engine_turn_complete(
     ``saved``/``vetoed``/``completed``/``late_user_stop`` carry the actual durable post-persist
     outcome to the host snapshot path only; they stay OUT of ``**meta`` so the legacy
     ``on_turn_complete`` hook keeps receiving exactly its historical keyword set
-    (exact-signature third-party overrides must not break)."""
+    (exact-signature third-party overrides must not break). The derived
+    ``turn_status``/``turn_saved`` ride likewise only to engines that declare them."""
     engine = getattr(agent, "context_compressor", None)
     from agent.context_engine.host import observe_turn
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
@@ -1367,10 +1396,32 @@ def _notify_context_engine_turn_complete(
                  saved=saved, vetoed=vetoed, completed=completed, late_user_stop=late_user_stop)
     if not engine_overrides_hook(engine, "on_turn_complete"):
         return
+    # Host outcome flags → the producer's durable-success signal. Priority
+    # failed → interrupted → cancelled → completed; no outcome flag set → None.
+    if meta.get("failed", False):
+        turn_status: Optional[str] = "failed"
+    elif meta.get("interrupted", False) or late_user_stop:
+        turn_status = "interrupted"
+    elif vetoed:
+        turn_status = "cancelled"
+    elif completed:
+        turn_status = "completed"
+    else:
+        turn_status = None
+    # Strict saved bool: only a literal ``True`` proves the durable write; ``None`` or any
+    # other value stays ``False`` (the producer schedules a job only on completed + saved).
+    turn_saved = saved is True
+    outcome_kwargs = (
+        {"turn_status": turn_status, "turn_saved": turn_saved}
+        if _engine_hook_declares(engine, "on_turn_complete", "turn_status", "turn_saved")
+        else {}
+    )
     try:
         # Structural clones: dict(m) would let a hook write into nested containers of the
         # persisted transcript (#80498).
-        engine.on_turn_complete([_clone_message_for_send(m) for m in messages], usage=usage, **meta)
+        engine.on_turn_complete(
+            [_clone_message_for_send(m) for m in messages], usage=usage, **meta, **outcome_kwargs
+        )
     except Exception:
         logger.warning(
             "Context engine on_turn_complete hook failed (session=%s)",

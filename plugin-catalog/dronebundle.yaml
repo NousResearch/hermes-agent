@@ -1,0 +1,19 @@
+name: dronebundle
+title: DroneBundle
+repo: https://github.com/DroneBundle/dronebundle-mcp
+sha: "3ff5fedd5eccd3a167e8eab8ae38d9528b567210"
+version: "1.1.0"
+description: "Run your drone operation from chat: projects, jobs, flights, pilots, equipment, maintenance and safety, through DroneBundle's hosted MCP server. 89 tools: 66 that look things up and 23 that make changes. Disclosure: Hermes connects only to api.dronebundle.com. You sign in with your own DroneBundle account (OAuth) and the tools see only what that account can see. Tool inputs are sent to DroneBundle to answer the request. The 23 write tools create and update records in your workspace; the server is marked untrusted, so Hermes asks before each one and refuses them in unattended runs. No code runs locally: no scripts, hooks or background processes. The tools are served by the remote server and can change without a new pin."
+maintainer: DroneBundle
+tier: community
+category: tools
+docs_url: https://dronebundle.com/ai-connectors
+requires_hermes: ">=0.21.6"
+readme: true
+known_issues:
+  - "Needs a DroneBundle account. Sign in once with `hermes mcp login dronebundle` after installing."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

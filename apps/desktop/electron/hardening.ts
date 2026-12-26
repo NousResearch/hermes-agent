@@ -118,6 +118,8 @@ interface SecretFileOptions {
 export type SecretFileAsyncOptions = Pick<SecretFileOptions, 'currentUserSid' | 'encoding' | 'env' | 'platform'> & {
   /** Injectable so the Windows path is testable off Windows. */
   execFile?: SecretFileExecFile
+  /** Once aborted, the write never replaces `targetPath`. */
+  signal?: AbortSignal
 }
 
 /** `%SystemRoot%\System32\whoami.exe`, so Git for Windows' GNU `whoami` cannot shadow it. */
@@ -355,10 +357,11 @@ async function windowsUserSidAsync(options: SecretFileAsyncOptions): Promise<nul
  * steps, order and result; the difference is that `icacls` (one process start
  * per write on Windows, seconds under antivirus) never holds the main process,
  * and with it every window. The caller must not overlap two writes of one
- * `targetPath`: they share its temp name.
+ * `targetPath`: they share its temp name. That name is not the sync writer's,
+ * so a sync write may take over from one still waiting here (see `signal`).
  */
 async function writeSecretFileAtomicAsync(targetPath: string, data: string, options: SecretFileAsyncOptions = {}): Promise<void> {
-  const tmp = targetPath + '.tmp'
+  const tmp = targetPath + '.staged.tmp'
 
   await fs.promises.rm(tmp, { force: true })
   await fs.promises.writeFile(tmp, data, { encoding: options.encoding, mode: SECRET_FILE_MODE })
@@ -375,7 +378,10 @@ async function writeSecretFileAtomicAsync(targetPath: string, data: string, opti
     tightenSecretFileMode(tmp, { platform: options.platform })
   }
 
-  await fs.promises.rename(tmp, targetPath)
+  // In line with the check: a rename left to the thread pool could land after a write that took over.
+  if (!options.signal?.aborted) {
+    fs.renameSync(tmp, targetPath)
+  }
 }
 
 function resolveTimeoutMs(timeoutMs, fallbackMs = DEFAULT_FETCH_TIMEOUT_MS) {

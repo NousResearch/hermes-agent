@@ -32,11 +32,6 @@ from typing import Callable, Dict, Optional, Any, List, Tuple, cast
 
 from agent.async_utils import safe_schedule_threadsafe
 from agent.i18n import t
-from agent.conversation_compression import (
-    COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS, COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE,
-    COMPRESSION_REFUSED_WOULD_GROW_WARNING, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE, COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-    COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
-    PRE_API_COMPRESSION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
 from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_template_to_regex, hidden_outside_dm, is_terminal_failure_status
 import gateway.profile_scope_prefetch as _prefetch
 from agent.compaction.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
@@ -78,8 +73,44 @@ _GATEWAY_PROXY_SSE_BUFFER_MAX_CHARS = 16 * 1024 * 1024
 _TELEGRAM_COMMAND_MENTION_RE = re.compile(r"(?<![\w:/])/([A-Za-z0-9][A-Za-z0-9_-]*)")
 _GATEWAY_HYGIENE_PLATFORM = "gateway_hygiene"
 
-_TELEGRAM_NOISY_STATUS_RE = re.compile(
-    r"("  # transient/auxiliary status that should stay in logs, not gateway chats
+class _LazyRegex:
+    """Compile-on-first-use regex wrapper.
+
+    Keeps ``import gateway.run`` from pulling in the whole ``agent.conversation_compression``
+    import graph (auxiliary_client → codex_runtime → display → tools.results, ~1.4s) at
+    gateway boot; the pattern is only built the first time a status string is filtered.
+    """
+
+    __slots__ = ("_builder", "_compiled")
+
+    def __init__(self, builder):
+        self._builder = builder
+        self._compiled = None
+
+    def _get(self):
+        if self._compiled is None:
+            self._compiled = self._builder()
+        return self._compiled
+
+    def search(self, *a, **k):
+        return self._get().search(*a, **k)
+
+    def match(self, *a, **k):
+        return self._get().match(*a, **k)
+
+    def fullmatch(self, *a, **k):
+        return self._get().fullmatch(*a, **k)
+
+    def __getattr__(self, name):
+        return getattr(self._get(), name)
+
+
+def _build_telegram_noisy_status_re():
+    from agent.conversation_compression import (
+        COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS,
+        COMPRESSION_REFUSED_WOULD_GROW_WARNING)
+    return re.compile(
+        r"("  # transient/auxiliary status that should stay in logs, not gateway chats
     r"auxiliary\s+.+\s+failed"
     r"|compression\s+summary\s+failed"
     r"|fallback\s+context\s+marker"
@@ -110,6 +141,9 @@ _TELEGRAM_NOISY_STATUS_RE = re.compile(
     rf"|{re.escape(COMPACTION_DONE_STATUS)}|{re.escape(COMPRESSION_REFUSED_WOULD_GROW_WARNING)}"
     r")",
     re.IGNORECASE | re.DOTALL)
+
+
+_TELEGRAM_NOISY_STATUS_RE = _LazyRegex(_build_telegram_noisy_status_re)
 
 _HYGIENE_COOLDOWN_LADDER_MULTIPLIERS = (1, 3, 9)
 # Ceiling on an escalated cooldown (cf. _RECONNECT_BACKOFF_CAP): base × ladder can reach 9h ≈ "compaction off".
@@ -318,16 +352,26 @@ def _record_hygiene_cooldown(
 # in) versus unrelated aux/retry chatter (always suppressed on chat surfaces). Failure notices and manual
 # /compress feedback never match _TELEGRAM_NOISY_STATUS_RE in the first place, so they are unaffected by
 # this gate.
-_COMPRESSION_PROGRESS_STATUS_RE = re.compile(
-    "|".join(
-        _status_template_to_regex(_template)
-        for _template in (
-            COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS, PRE_API_COMPRESSION_STATUS_TEMPLATE,
-            PREFLIGHT_COMPRESSION_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
-            COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE,
-            COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
-            COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE)),
-    re.IGNORECASE)
+def _build_compression_progress_status_re():
+    from agent.conversation_compression import (
+        COMPACTION_DONE_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_STATUS,
+        COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE,
+        COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE, COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE,
+        IDLE_COMPACTION_STATUS_TEMPLATE, PRE_API_COMPRESSION_STATUS_TEMPLATE,
+        PREFLIGHT_COMPRESSION_STATUS_TEMPLATE)
+    return re.compile(
+        "|".join(
+            _status_template_to_regex(_template)
+            for _template in (
+                COMPACTION_STATUS, COMPACTION_HEARTBEAT_STATUS, COMPACTION_DONE_STATUS, PRE_API_COMPRESSION_STATUS_TEMPLATE,
+                PREFLIGHT_COMPRESSION_STATUS_TEMPLATE, IDLE_COMPACTION_STATUS_TEMPLATE,
+                COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE,
+                COMPRESSION_RETRY_TOKENS_STATUS_TEMPLATE,
+                COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE)),
+        re.IGNORECASE)
+
+
+_COMPRESSION_PROGRESS_STATUS_RE = _LazyRegex(_build_compression_progress_status_re)
 
 
 def _gateway_compression_progress_notices_enabled() -> bool:

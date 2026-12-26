@@ -11,8 +11,9 @@ so similar or user-quoted text is never swallowed.
 import re
 from typing import Any
 
-from agent.compaction.context_compressor_refill import RAPID_REFILL_WARNING_TEMPLATE
-from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
+# The DM-only status templates live in agent.conversation_compression, whose import graph is
+# heavy (~1.4s: auxiliary_client → codex_runtime → display → tools.results). They are imported
+# on first use inside _dm_only_status_res() so importing gateway.run stays light at boot.
 
 # "" = an unclassified source: keep the warning (the pre-#101003 behaviour) rather than guess it is shared.
 _DM_CHAT_TYPES = frozenset({"dm", "private", "direct", ""})
@@ -45,10 +46,21 @@ EMPTY_LADDER_STATUS_PATTERN = (
     r"|repeatedly\s+returning\s+empty\s+content\s+[—-]+\s+skipping\s+further\s+retries"
 )
 
-_DM_ONLY_STATUS_RES = (
-    _template_regex(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE),
-    _template_regex(RAPID_REFILL_WARNING_TEMPLATE),
-)
+_DM_ONLY_STATUS_RES = None
+
+
+def _dm_only_status_res() -> tuple:
+    """Compile the DM-only warning matchers on first use (imports the compression templates lazily)."""
+    global _DM_ONLY_STATUS_RES
+    if _DM_ONLY_STATUS_RES is None:
+        from agent.compaction.context_compressor_refill import RAPID_REFILL_WARNING_TEMPLATE
+        from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
+
+        _DM_ONLY_STATUS_RES = (
+            _template_regex(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE),
+            _template_regex(RAPID_REFILL_WARNING_TEMPLATE),
+        )
+    return _DM_ONLY_STATUS_RES
 
 
 def status_chat_type(source: Any) -> Any:
@@ -67,4 +79,4 @@ def hidden_outside_dm(chat_type: Any, message: str) -> bool:
     kind = str(getattr(chat_type, "value", chat_type) or "").strip().lower()
     if kind in _DM_CHAT_TYPES:
         return False
-    return any(pattern.fullmatch(message) for pattern in _DM_ONLY_STATUS_RES)
+    return any(pattern.fullmatch(message) for pattern in _dm_only_status_res())

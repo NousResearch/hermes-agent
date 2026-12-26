@@ -13,6 +13,7 @@ import json
 import sqlite3
 from typing import Optional
 
+
 def assign_locked(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) -> bool:
     """Assignee write + ``assigned`` event inside the CALLER's txn; the caller owns
     the commit and the post-commit observer."""
@@ -44,10 +45,6 @@ def assign_locked(conn: sqlite3.Connection, task_id: str, profile: Optional[str]
     return True
 
 
-# Content edits the external API refuses: a finished card's text is a historical record.
-_TERMINAL_EDIT_STATES = frozenset({"done", "archived"})
-
-
 def update_task_fields(
     conn: sqlite3.Connection, task_id: str, *, assign: bool = False, assignee: Optional[str] = None,
     title: Optional[str] = None, body: Optional[str] = None, priority: Optional[int] = None,
@@ -56,10 +53,9 @@ def update_task_fields(
     """Reassign (when ``assign``) and/or edit ``title``/``body``/``priority`` (``None`` =
     unchanged) in ONE transaction; ``False`` when the task does not exist.
 
-    All-or-nothing: a transition landing between the phases makes a later guard raise
-    ``RuntimeError`` and rolls the reassignment back too, so a caller never sees a refusal
-    after the assignee was already persisted (and announced). Title/body edits on a
-    ``done``/``archived`` task raise. Observers fire once, after the combined commit.
+    All-or-nothing: a failure in the later edit rolls the reassignment back too, so a caller
+    never sees an error after the assignee was already persisted (and announced). Observers
+    fire once, after the combined commit.
     """
     from hermes_cli import kanban_db as _kb
 
@@ -69,8 +65,6 @@ def update_task_fields(
             if not assign_locked(conn, task_id, _kb._canonical_assignee(assignee)):
                 return False
             changed.append("assignee")
-        if (title is not None or body is not None) and _kb._task_status(conn, task_id) in _TERMINAL_EDIT_STATES:
-            raise RuntimeError("cannot edit the title/body of a finished task")
         if title is not None or body is not None or priority is not None:
             edited = edit_locked(conn, task_id, title=title, body=body, priority=priority)
             if edited is None:

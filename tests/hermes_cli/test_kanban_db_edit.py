@@ -18,19 +18,19 @@ def kanban_home(tmp_path, monkeypatch):
 
 
 
-def test_mixed_edit_rolls_back_assignment_and_events_on_late_guard(kanban_home, monkeypatch):
+def test_mixed_edit_rolls_back_assignment_and_events_on_late_failure(kanban_home, monkeypatch):
     with kbc.connect() as conn:
         task_id = kb.create_task(conn, title="original")
         before = kb.list_events(conn, task_id)
         real_append = kb._append_event
 
-        def racing_append(conn, tid, kind, payload=None, **kwargs):
+        def failing_append(conn, tid, kind, payload=None, **kwargs):
+            if kind == "edited":
+                raise RuntimeError("late failure")
             real_append(conn, tid, kind, payload, **kwargs)
-            if kind == "assigned":
-                conn.execute("UPDATE tasks SET status = 'done' WHERE id = ?", (tid,))
 
-        monkeypatch.setattr(kb, "_append_event", racing_append)
-        with pytest.raises(RuntimeError, match="finished task"):
+        monkeypatch.setattr(kb, "_append_event", failing_append)
+        with pytest.raises(RuntimeError, match="late failure"):
             update_task_fields(conn, task_id, assign=True, assignee="worker", title="changed")
         task = kb.get_task(conn, task_id)
         assert (task.assignee, task.title, task.status) == (None, "original", "ready")

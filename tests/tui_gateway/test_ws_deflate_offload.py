@@ -61,18 +61,22 @@ async def test_messages_of_every_size_arrive_intact_and_in_order():
 @pytest.mark.asyncio
 async def test_the_loop_answers_pings_while_a_message_compresses_and_a_tiny_one_waits_behind_it(held):
     started, release = held
+    queued = asyncio.Event()
 
     async def endpoint(ws: WebSocket):
         await ws.accept()
-        await asyncio.gather(ws.send_text(LARGE), ws.send_text("tiny"))
+        large = asyncio.create_task(ws.send_text(LARGE))
+        await async_wait_until(started.is_set)
+        tiny = asyncio.create_task(ws.send_text("tiny"))
+        await asyncio.sleep(0)  # it runs until it has to wait: unordered, it would be on the wire now
+        queued.set()
+        await asyncio.gather(large, tiny)
         await ws.receive_text()
 
     async with _listener(endpoint, compressed=True) as url:
         async with connect(url, proxy=None, max_size=None) as client:
-            await async_wait_until(started.is_set)
+            await asyncio.wait_for(queued.wait(), 10)
             await asyncio.wait_for(await client.ping(), 5)
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(client.recv(), 0.1)
             release.set()
             assert [await client.recv(), await client.recv()] == [LARGE, "tiny"]
             await client.send("done")

@@ -162,3 +162,26 @@ def test_save_url_trusted_origin_skips_private_check_on_first_hop_only(monkeypat
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["openai_provider/org/gpt-image-2", "..\\..\\evil", "../../evil", "a:b c"],
+)
+def test_save_bytes_keeps_file_inside_cache_dir_for_any_prefix(monkeypatch, tmp_path, prefix):
+    # Custom OpenAI-compatible model ids contain "/" and become the filename prefix;
+    # the (billed) image must still be cached, never written outside the cache dir.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+    path = provider_media.save_bytes("images", b"png", prefix=prefix, extension="png")
+
+    assert path.read_bytes() == b"png"
+    assert path.parent == provider_media.cache_dir("images")
+
+
+def test_cache_path_leaves_normal_prefix_unchanged(monkeypatch, tmp_path):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+
+    path = provider_media.cache_path("images", "openai_low", "png")
+
+    assert path.name.startswith("openai_low_")

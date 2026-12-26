@@ -33,19 +33,7 @@ def _children(node, value):
             yield index, prefix[index] if index < len(prefix) else node.get("items"), child
 
 
-def _connector_input(path, node, value) -> FileInput | None:
-    for key in ("file_uploadable", "file_download_target"):
-        flag = node.get(key)
-        if flag == "directory" or (flag is True and not isinstance(value, list)):
-            return FileInput(path, "upload" if key == "file_uploadable" else "download",
-                             "directory" if flag == "directory" else "file", value,
-                             node.get("file_constraints") or {})
-    return None
-
-
-def walk_file_inputs(schema: dict, arguments: dict,
-                     match: Callable[[tuple, dict, Any], FileInput | None] = _connector_input) -> list[FileInput]:
-    """Every file argument in ``arguments``. ``match(path, node, value)`` recognises the schema dialect's marker."""
+def walk_file_inputs(schema: dict, arguments: dict) -> list[FileInput]:
     remaining = 100_000
 
     def visit(node, value, path, depth) -> Iterator[FileInput]:
@@ -58,9 +46,13 @@ def walk_file_inputs(schema: dict, arguments: dict,
         node = resolve_local_schema_ref(node, schema)
         if "$ref" in node:
             raise ValueError("Unresolved file schema reference")
-        if (found := match(path, node, value)) is not None:
-            yield found
-            return
+        for key in ("file_uploadable", "file_download_target"):
+            flag = node.get(key)
+            if flag == "directory" or (flag is True and not isinstance(value, list)):
+                yield FileInput(path, "upload" if key == "file_uploadable" else "download",
+                                "directory" if flag == "directory" else "file", value,
+                                node.get("file_constraints") or {})
+                return
         for branch in ("allOf", "anyOf", "oneOf"):
             for option in node.get(branch) or ():
                 yield from visit(option, value, path, depth + 1)

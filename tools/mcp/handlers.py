@@ -862,7 +862,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 server._mark_session_proven()
             image_paths.clear()
             files.received(result)
-            return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
+            rendered = _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
+            return _RefusedRetry(rendered) if files.failed_here else rendered
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)

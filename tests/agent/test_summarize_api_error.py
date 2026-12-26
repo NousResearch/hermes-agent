@@ -124,6 +124,8 @@ def test_gateway_that_answered_keeps_its_status_and_message():
                                   response=httpx.Response(502, json=body, request=request))
 
     assert AIAgent._summarize_api_error(error) == "HTTP 502: connection refused to upstream"
+    in_stream = openai.APIError("connection refused to upstream", request, body=body["error"])  # after a 200
+    assert AIAgent._summarize_api_error(in_stream) == "connection refused to upstream"
 
 
 def test_unread_streaming_response_does_not_crash_and_falls_back_to_exception_message():

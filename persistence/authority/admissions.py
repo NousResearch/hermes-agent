@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import builtins
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, NewType, Protocol, runtime_checkable
 
@@ -117,6 +117,9 @@ class AdmissionRecord:
     outcome: str | None
     owner_epoch: int | None
     generation: int | None
+    #: Epoch seconds of the claim that made the row ``started``, kept when it ends; ``None`` while queued and for a row
+    #: claimed before the store recorded it.
+    started_at: float | None = field(default=None, kw_only=True)
 
     def __post_init__(self) -> None:
         # The stored intent and status are CHECK-constrained sets: built from a row they become their enums (equal to the

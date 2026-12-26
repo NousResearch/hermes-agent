@@ -6,6 +6,7 @@ from ..authority._runtime import (
     _epoch, _linked_worker_execution, _secret_digest, _session, _text, _worker_assignment,
     _worker_public,
 )
+from ..conversation._store.turn_clock import sync_turn_clock
 
 
 def register_worker_execution(holder, *, epoch: int, execution_id: str, session_id: str,
@@ -58,14 +59,17 @@ def adopt_worker_execution(holder, *, epoch: int, execution_id: str, session_id:
         if execution_id.startswith('admission-worker:') and row['owner_epoch'] != epoch:
             raise AuthorityRefusal('stale_epoch')
         # Every member of the linked execution moves together: a grouped claim is one turn.
-        for linked in _linked_worker_execution(
-                conn, session_id, generation, row['owner_epoch'], ('started', 'unknown')):
+        members = _linked_worker_execution(
+            conn, session_id, generation, row['owner_epoch'], ('started', 'unknown'))
+        for linked in members:
             changed = conn.execute("""UPDATE session_admissions SET owner_epoch=?,status='started'
                 WHERE admission_id=? AND generation=? AND owner_epoch=?
                 AND status IN ('started','unknown')""",
                 (epoch, linked['admission_id'], generation, row['owner_epoch']))
             if changed.rowcount != 1:
                 raise AuthorityRefusal('stale_generation')
+        for target in {linked['target_session_id'] for linked in members}:
+            sync_turn_clock(conn, target)  # a turn recovery marked unknown runs again, on its first clock
         changed = conn.execute(
             "UPDATE worker_executions SET owner_epoch=?,status='running' WHERE execution_id=?",
             (epoch, execution_id))

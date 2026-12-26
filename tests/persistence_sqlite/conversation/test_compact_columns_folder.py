@@ -17,7 +17,7 @@ def test_compact_rows_take_the_columns_from_the_stores_own_folder(backend, scope
     ambient.write_text(json.dumps({"schema_hash": hashlib.sha256(SCHEMA_SQL.encode("utf-8")).hexdigest(),
                                    "tables": tables}), encoding="utf-8")
     ambient_bytes = ambient.read_bytes()
-    monkeypatch.setattr(portability, "_session_compact_cols_sql", None)
+    monkeypatch.setattr(portability, "_session_compact_col_names", None)
 
     for scope in (scope_a, scope_b):
         store = backend.open(scope)
@@ -25,6 +25,6 @@ def test_compact_rows_take_the_columns_from_the_stores_own_folder(backend, scope
         entry = store.sessions.summary(f"{scope.name}-1", compact_rows=True)
         assert entry is not None and entry.session.session_id == f"{scope.name}-1"
 
-    assert "ambient_probe" not in portability._session_compact_cols_sql
-    assert "s.started_at" in portability._session_compact_cols_sql
+    names = portability._session_compact_col_names
+    assert names is not None and "ambient_probe" not in names and "started_at" in names
     assert ambient.read_bytes() == ambient_bytes

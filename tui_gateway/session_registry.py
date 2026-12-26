@@ -711,6 +711,8 @@ def _session_live_item(sid: str, session: dict, current_sid: str = "") -> dict:
         "model": str(getattr(agent, "model", "") or _resolve_model()), "preview": preview,
         "session_key": key, "started_at": float(session.get("created_at") or now), "status": status,
         "title": _session_live_title(session, key),
+        # A failed turn's in-flight snapshot is kept for replay after it ended: only a running turn has a clock.
+        "turn_started_at": _turn_started_at(session) if session.get("running") else None,  # ty: ignore[unresolved-reference]
     }
 
 

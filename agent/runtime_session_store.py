@@ -346,6 +346,12 @@ def _advertises_compaction_prompt(adopted):
     return isinstance(adopted, dict) and adopted.get('compaction_prompt') is True
 
 
+def _advertises_turn_clock(adopted):
+    """Whether the owner's ``worker.adopt`` answer says ``session.activity`` accepts ``turn_started_at``. As for
+    ``system_prompt``, an older owner's refusal of the field would block every later write."""
+    return isinstance(adopted, dict) and adopted.get('turn_clock') is True
+
+
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
     """Synchronous durable results with a private byte-bounded retry journal.
 
@@ -366,7 +372,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=None):
         self.rpc = rpc
         self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
-        self.compaction_prompt = _advertises_compaction_prompt(adopted)
+        self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
         self.scope = dict(scope)
         # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
         # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
@@ -551,7 +557,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                     entry = self.journal['pending'][0]
                     if self._unsupported_dispatch(entry['operation'], entry['payload']):
                         raise WorkerPersistenceError('unsupported_producer')
-                    result = self._send_entry(entry)
+                    result = self._send_pending(entry)
                     candidate = dict(self.journal, pending=self.journal['pending'][1:])
                     candidate = self._compression_receipt_journal(candidate, result)
                     self._save(candidate)
@@ -578,6 +584,24 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.failure = None
             self._failure_retryable = False
             return results
+
+    def _send_pending(self, entry):
+        """Send the journal's first entry as journaled: a receipt the previous owner committed answers only that
+        exact digest. The owner can change after a heartbeat was built, and one without ``turn_clock`` refuses its
+        ``turn_started_at``. That refusal committed nothing, so the heartbeat goes once more without the field,
+        journaled first; kept as it was, it would block every later write."""
+        try:
+            return self._send_entry(entry)
+        except Exception as exc:  # health: allow BLE001 -- re-raised unless it is that refusal
+            if (str(exc) != 'invalid_params' or entry['operation'] != 'session.activity'
+                    or 'turn_started_at' not in entry['payload'] or self.owner_takes_turn_clock()):
+                raise
+        payload = {key: value for key, value in entry['payload'].items() if key != 'turn_started_at'}
+        entry = dict(entry, payload=payload)
+        candidate = dict(self.journal, pending=[entry, *self.journal['pending'][1:]])
+        self._save(candidate)
+        self.journal = candidate
+        return self._send_entry(entry)
 
     def _send_entry(self, entry):
         """``worker.persist`` for one journal entry, resent while the owner stays silent.
@@ -681,7 +705,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self.scope = candidate['scope']
             self.journal = candidate
             self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
-            self.compaction_prompt = _advertises_compaction_prompt(adopted)
+            self.compaction_prompt, self.turn_clock = _advertises_compaction_prompt(adopted), _advertises_turn_clock(adopted)
             self.failure = None
             self._failure_retryable = False
 

@@ -19,6 +19,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
     _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
 )
+from persistence.sqlite.conversation._store.turn_clock import _running_claim_started_at, restore_turn_clock
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
 
@@ -193,6 +194,7 @@ def reopen_if_explicitly_closed(
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL "
             "WHERE id = ? AND ended_at = ? AND end_reason = ?",
             (session_id, row["ended_at"], reason))
+        restore_turn_clock(conn, session_id)
         return str(reason)
     reason = holder._execute_write(_do, patience_s=patience_s)
     if reason is not None:
@@ -287,6 +289,7 @@ def reopen_orphaned_compression_session(holder: StoreHolder, session_id: str) ->
             "UPDATE sessions SET ended_at = NULL, end_reason = NULL "
             "WHERE id = ? AND ended_at IS NOT NULL AND end_reason = 'compression'",
             (session_id,))
+        restore_turn_clock(conn, session_id)
         # rowcount==1 is guaranteed by the parent SELECT in this same txn. A False return added past
         # this point must raise instead: the lease DELETE above commits unless _do raises.
         return updated.rowcount == 1
@@ -319,6 +322,11 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     # Compression continuations and forks/branches carry the parent's explicit project membership;
     # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
     inherit_project = "_reset_from" not in (model_config or {})
+    # A turn that compacts mid-run goes on in the child, on the same clock. An automatic end stamp the parent
+    # took meanwhile cleared its own, so the claim still running answers then.
+    turn_started_at = parent["turn_started_at"] if continuation else None
+    if continuation and turn_started_at is None:
+        turn_started_at = _running_claim_started_at(conn, parent_session_id)
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -326,8 +334,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                    parent_session_id, cwd, git_branch, git_repo_root,
                    profile_name, user_id, session_key, chat_id, chat_type,
                    thread_id, display_name, origin_json, pinned, started_at,
-                   archived, auto_archived, project_id
-                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   archived, auto_archived, project_id, turn_started_at
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             child_session_id, source, created_source, model, json.dumps(model_config) if model_config else None,
             system_prompt_hash, parent["tool_names"], parent_session_id, cwd or parent["cwd"], parent["git_branch"],
@@ -341,7 +349,8 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
-            parent["project_id"] if inherit_project else None),
+            parent["project_id"] if inherit_project else None,
+            turn_started_at),
     )
 
 
@@ -408,7 +417,7 @@ def _publish_compression_child_on_conn(
                       user_id, session_key, chat_id, chat_type,
                       thread_id, display_name, origin_json, profile_name, tool_names,
                       archived, auto_archived, pinned, model_config, created_source,
-                      project_id
+                      project_id, turn_started_at
                FROM sessions WHERE id = ?""",
         (parent_session_id,),
     ).fetchone()

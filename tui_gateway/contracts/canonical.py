@@ -262,6 +262,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     archived: bool | None = None
     started_at: float | None = None
     last_active_at: float | None = None
+    # Epoch seconds the running turn started; null while idle, absent from an owner that predates it.
+    turn_started_at: float | None = None
     yolo: bool | None = None
     # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
     approval_mode: str | None = None
@@ -675,11 +677,12 @@ class WorkerAdoption(WorkerExecution):
     ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
     ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
     ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
-    transcript. An owner predating any of them omits it."""
+    transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
     publish_excluded_tail_ids: bool = False
     compaction_prompt: bool = False
+    turn_clock: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

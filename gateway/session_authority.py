@@ -25,7 +25,7 @@ from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold
-from gateway.session_live_listing import masked_pending, shown_before_read
+from gateway.session_live_listing import execution_state, masked_pending, running_turn_started_at, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
@@ -425,13 +425,17 @@ class SessionAuthority:
         return rows if live is None else masked_pending(live, rows, shown)
 
     def _handle(self, ref):
+        return self._handle_and_rows(ref, lambda: self._pending_rows(ref))[0]
+
+    def _handle_and_rows(self, ref, read):
+        """*ref*'s handle and the pending rows ``read()`` it was made from. A claim commits before the stream
+        watermark moves, so what is shown together (``running``, the turn's start) comes from one read."""
         row = authority_persistence(self).sessions.get(ref.session_id)
         if row is None:  # deleted after ``authorize``: the commit lands before the retirement runs
             raise AuthorityRefusal('not_found')
-        pending = self._pending_rows(ref)
-        state = 'unknown' if any(r['status'] == 'unknown' for r in pending) else (
-            'running' if any(r['status'] == 'started' for r in pending) else 'idle')
-        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation, state)
+        pending = read()
+        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation,
+                             execution_state(pending)), pending
 
     async def resolve(self, actor, ref):
         self.authorize(actor, ref, 'session:read')
@@ -489,22 +493,24 @@ class SessionAuthority:
         return snapshot
 
     def _read_attach(self, ref, live, history, prepared):
-        """Worker: ``(handle, pending, history, transcript_target, restored_prompts)`` of *ref* for ``attach``:
+        """Worker: ``(handle, pending, history, transcript_target, restored_prompts, turn_started_at)`` of *ref* for ``attach``:
         storage reads only, with no lock (``attach`` checks the durable fence before it uses them)."""
         from gateway.session_local_recovery import local_history, stored_transcript_target
         from gateway.session_queued_controls import pending_rows
-        handle = self._handle(ref)  # a delete committed since ``authorize`` is not_found
-        pending = tuple(self._pending_receipt(row) for row in pending_rows(self, ref))
+        # A delete committed since ``authorize`` is not_found.
+        handle, shown = self._handle_and_rows(ref, lambda: pending_rows(self, ref))
+        pending, turn_started_at = tuple(map(self._pending_receipt, shown)), running_turn_started_at(shown)
         target = self.unless_deleted(ref, lambda: stored_transcript_target(self, ref, live))
         from gateway.session_prompt_restore import restored_prompts
         lost = {receipt.execution_generation for receipt in pending if receipt.status == 'unknown'}
         restored = restored_prompts(self, ref.session_id, lost) if lost else ()
         if not history:
-            return handle, pending, (), target, restored
+            return handle, pending, (), target, restored, turn_started_at
         rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
-        return handle, pending, rows, None, restored
+        return handle, pending, rows, None, restored, turn_started_at
 
-    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=()):
+    def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=(),
+                     turn_started_at=None):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
         from gateway.session_viewer_close import cancel_orphan_close, unpark_viewers
         unpark_viewers(self, ref.session_id, actor)
@@ -528,7 +534,7 @@ class SessionAuthority:
         live.controls.restored.update((p['prompt_id'], p['execution_generation']) for p in restored)
         epoch, sequence = live.event_stream.watermark()
         return SubscriptionSnapshot(subscription, handle, epoch, sequence, history, pending, prompts,
-                                    transcript_target=target)
+                                    transcript_target=target, turn_started_at=turn_started_at)
 
     def _retire_overflowed(self, session_id, transport):
         """The fanout dropped this peer's backlog: its subscription is over even though the
@@ -608,8 +614,8 @@ class SessionAuthority:
             ticket = live.pending_ticket
         for _ in range(READ_THEN_LOCK_READS):
             fence = events.state_watermark()
-            handle = self._handle(ref)
-            pending = [asdict(self._pending_receipt(row)) for row in pending_rows(self, ref)]
+            handle, rows = self._handle_and_rows(ref, lambda: pending_rows(self, ref))
+            pending = [asdict(self._pending_receipt(row)) for row in rows]
             with events.lock:
                 if live.pending_published > ticket:
                     break  # a read that started later already published newer state
@@ -623,6 +629,7 @@ class SessionAuthority:
                     'queue_held': session_queue_hold.queue_held(live, pending),
                     'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
                     'running': handle.execution_state == 'running',
+                    'turn_started_at': running_turn_started_at(rows),
                     'execution_generation': handle.execution_generation,
                     'revision': handle.revision,
                 }, event_type='session.info')

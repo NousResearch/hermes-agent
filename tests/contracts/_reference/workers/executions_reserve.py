@@ -190,6 +190,7 @@ class ReservationVerbs:
             for member in rows.execution_rows(authority, current):
                 if member["status"] == "started":
                     member["status"] = "unknown"
+            rows.sync_turn_clock(authority, staged.scope, current["target_session_id"])
             rows.bump_revision(authority, current["target_session_id"])
 
     def reserve_child(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, secret: str | WorkerDelegationPayload, profile_id: str, pid: int, birth: float, principal: str, max_concurrent_children: int, max_spawn_depth: int, refused: str | None = None) -> ChildReservation:

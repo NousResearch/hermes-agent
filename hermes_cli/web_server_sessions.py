@@ -501,6 +501,14 @@ def _session_count(store, **filters) -> int:
     return store.sessions.count_sessions(query)
 
 
+def drop_dead_turn_clock(row: dict) -> None:
+    """After ``is_active`` is stamped: a row that is not active runs no turn, so it reports no
+    ``turn_started_at``. A running turn heartbeats at least once a minute; a process killed mid-turn
+    never cleared the clock it left in the row."""
+    if not row["is_active"] and row.get("turn_started_at") is not None:
+        row["turn_started_at"] = None
+
+
 def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
                   compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""

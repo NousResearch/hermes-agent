@@ -184,6 +184,7 @@ def _row(row):
     result.pop('payload_digest')
     result.pop('lineage_json')
     result.pop('retired_at', None)  # tombstone retention stamp, not admission state
+    result.setdefault('started_at', None)  # a tombstone or an unmigrated store has none
     return result
 
 

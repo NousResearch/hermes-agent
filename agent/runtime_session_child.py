@@ -25,6 +25,9 @@ class ChildSessionStore(RuntimeSessionStore):
         # Never adopts: its owner is the parent's, across a restart too.
         return self.parent is not None and self.parent.owner_takes_compaction_prompt()
 
+    def owner_takes_turn_clock(self):
+        return self.parent is not None and self.parent.owner_takes_turn_clock()
+
     @property
     def reserved_session_id(self):
         return self.scope['session_id']

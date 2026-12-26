@@ -23,6 +23,7 @@ import { billingDialogCopy, usageLimitDialog } from '../lib/billingDialog.js'
 import { type ImageAttachment, stageImagePath } from '../lib/imageAttachments.js'
 import { isTodoDone } from '../lib/liveProgress.js'
 import { openExternalUrl } from '../lib/openExternalUrl.js'
+import { ownerPromptHistory } from '../lib/ownerPromptHistory.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import { topLevelSubagents } from '../lib/subagentTree.js'
 import { isPaintableHex, setTerminalBackground, setTerminalForeground } from '../lib/terminalModes.js'
@@ -1135,6 +1136,9 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     // report through sys(), mutate transcript state, and trip React's
     // "too many re-renders" guard in embedded dashboard PTYs.
     ensureAgentsNudgeConfig()
+
+    // The owner's prompt history, for the Up arrow: the TUI never reads the history file itself.
+    void ownerPromptHistory(gw).load()
 
     // Arm "Hey Hermes" if this surface owns it (server gates on config).
     // Fire-and-forget + idempotent server-side, so reconnects are harmless.

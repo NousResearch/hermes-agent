@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
 import {
@@ -15,7 +15,13 @@ import { FakeWebSocket } from '@/test/fake-gateway-socket'
 
 import { loadPromptHistory, promptHistoryEntries, rememberPrompt, resetPromptHistoryCache } from './prompt-history'
 
+beforeEach(() => {
+  // The owners here are current ones: they answer `client.capabilities` and filter prompt history.
+  FakeWebSocket.capabilities = { canonical_prompt_history_filter: true }
+})
+
 afterEach(() => {
+  FakeWebSocket.capabilities = null
   closeSecondaryGateways()
   setPrimaryGateway(null)
   resetPromptHistoryCache()

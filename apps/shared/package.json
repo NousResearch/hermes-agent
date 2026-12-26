@@ -29,7 +29,6 @@
     "./plan-usage": "./src/plan-usage.ts",
     "./portal-shell-flag": "./src/portal-shell-flag.ts",
     "./profile-id": "./src/profile-id.ts",
-    "./prompt-history": "./src/node/prompt-history.ts",
     "./prompt-suggestion": "./src/prompt-suggestion.ts",
     "./provider-auth-health": "./src/provider-auth-health.ts",
     "./provider-names": "./src/provider-names.ts",

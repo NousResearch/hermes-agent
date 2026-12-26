@@ -135,6 +135,11 @@ class ClientCapabilitiesResult(Result):
     #: one card per question. An older owner refuses the unknown key, so a client declares it only when
     #: this is true. (The legacy sidecar always asks the batch at once and is never sent the key.)
     canonical_clarify_batch: bool = False
+    #: The canonical owner on this backend keeps a credential-shaped prompt out of ``prompt.history.*``
+    #: (the same fact ``runtime.describe`` lists as ``prompt-history-filter-v1``). An older owner has the
+    #: methods and no filter: it stores every prompt and serves the whole file, so a client that recalls
+    #: prompts sends neither method unless this is true.
+    canonical_prompt_history_filter: bool = False
     #: This connection keeps ``client.activity`` reports (false on one that keeps no presence, such as
     #: stdio). An older backend refuses the method, so a client reports only on a connection whose
     #: answer said this is true.

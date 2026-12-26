@@ -110,7 +110,7 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
                 server.begin_local_desktop_boot()
     names_owner = bool(getattr(transport, "has_session_authority", False))
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
-            "canonical_clarify_batch": True,
+            "canonical_clarify_batch": True, "canonical_prompt_history_filter": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
             "client_activity_connection": hasattr(getattr(transport, "client_presence", None), "read_client"),
             "project_sessions_paging": True, "device_bridge": True,

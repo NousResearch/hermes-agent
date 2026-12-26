@@ -41,6 +41,7 @@ import { respondToServerRequest } from './serverRequestStore.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
 import { $uiState, getUiState } from './uiStore.js'
+import { draftHistoryText } from './useSubmission.js'
 
 const isCtrl = (key: { ctrl: boolean }, ch: string, target: string) => key.ctrl && ch.toLowerCase() === target
 
@@ -164,7 +165,9 @@ function runDoubleEsc(o: {
 
   if (escAction === 'clear') {
     if (cState.input.trim()) {
-      cActions.pushHistory(cState.input)
+      // The text a submit would store: a chip is its paste and a `\` continuation its lines, so the
+      // owner's credential check reads the draft and not a label.
+      cActions.pushHistory(draftHistoryText(cState.inputBuf, cState.input, cState.tokens))
     }
 
     cActions.clearIn()

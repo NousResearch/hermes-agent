@@ -59,9 +59,21 @@ def trim_snapshot_for_fork(history: Optional[list[dict[str, Any]]]) -> list[dict
     return msgs
 
 
+def _clip_message(text: str, limit: int = _PER_MESSAGE_CHAR_CAP) -> str:
+    if len(text) <= limit:
+        return text
+    total = len(text)
+    probe = f" ... [truncated: {total} chars omitted]"
+    keep = max(0, limit - len(probe))
+    if keep <= 0:
+        return f"[truncated: {total} chars]"[:limit]
+    omitted = total - keep
+    return f"{text[:keep]} ... [truncated: {omitted} chars omitted]"
+
+
 def render_history_for_side_question(history: Optional[list[dict[str, Any]]], char_budget: int = _TRANSCRIPT_CHAR_BUDGET) -> str:
     """Plain-text transcript for the fallback path: newest-biased fit to ``char_budget``,
-    tool calls summarized by name, tool results truncated, system prompt skipped."""
+    tool calls summarized by name, tool results truncated with visible notices, system prompt skipped."""
     lines: list[str] = []
     for msg in history or []:
         if not isinstance(msg, dict):
@@ -73,7 +85,7 @@ def render_history_for_side_question(history: Optional[list[dict[str, Any]]], ch
             lines.append(f"ASSISTANT [called tools: {', '.join(names)}]")
         label = _ROLE_LABELS.get(role)
         if label and text:
-            lines.append(f"{label}: {text[:_PER_MESSAGE_CHAR_CAP]}")
+            lines.append(f"{label}: {_clip_message(text, _PER_MESSAGE_CHAR_CAP)}")
 
     kept: list[str] = []
     used = 0

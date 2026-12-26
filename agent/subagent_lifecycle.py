@@ -198,7 +198,17 @@ def _session_id_of(agent: Any) -> Optional[str]:
 
 
 def _clip(value: Any) -> Optional[str]:
-    return str(value)[:_MAX_RESULT_CHARS] if value is not None else None
+    if value is None:
+        return None
+    text = str(value)
+    if len(text) <= _MAX_RESULT_CHARS:
+        return text
+    total = len(text)
+    probe = f"\n[truncated: shown {_MAX_RESULT_CHARS}/{total} chars]"
+    keep = max(0, _MAX_RESULT_CHARS - len(probe))
+    if keep <= 0:
+        return f"[truncated: 0/{total} chars]"[:_MAX_RESULT_CHARS]
+    return f"{text[:keep]}\n[truncated: shown {keep}/{total} chars]"
 
 
 # Per-field shape check applied to a (possibly deserialized) handle before trusting it.

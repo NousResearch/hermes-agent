@@ -1,4 +1,5 @@
 import {
+  errorMessageOf,
   type GatewayEvent,
   isGatewayReauthRequired,
   isGatewayWebSocketUrl,
@@ -1072,7 +1073,7 @@ export function useGatewayBoot({
           !cancelled && (switchToken === null ? !$gatewaySwitching.get() : isCurrentGatewaySwitch(switchToken))
 
         if (mayPublishFailure) {
-          const message = err instanceof Error ? err.message : String(err)
+          const message = errorMessageOf(err)
           bootFailed = true
           failDesktopBoot(message, sshGatewayAttachErrorKind(err))
 
@@ -1844,7 +1845,7 @@ export function useGatewayBoot({
           return
         }
 
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessageOf(err)
 
         // Main's classification (#82679) still decides every failure it can
         // see. The one it cannot see is the renderer-owned WebSocket dial:

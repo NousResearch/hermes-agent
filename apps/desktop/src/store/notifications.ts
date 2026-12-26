@@ -1,4 +1,4 @@
-import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
+import { errorMessageOf, type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -209,8 +209,13 @@ function activeDiskFullNotificationKey(): string {
   return diskFullNotificationKey(connection?.connectionId, connection?.profile)
 }
 
+// An Error, or the plain object a gateway re-auth is over preload: both name the failure in `message`.
+const carriesMessage = (error: unknown): boolean =>
+  error instanceof Error ||
+  (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string')
+
 const errorText = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : typeof error === 'string' ? error : fallback
+  carriesMessage(error) ? errorMessageOf(error) : typeof error === 'string' ? error : fallback
 
 /** Whether *error* is the storage-full failure: the disk-full summary sentence, an ENOSPC /
  *  SQLITE_FULL / quota phrasing, or a structured storage code in the RPC error data that the
@@ -562,8 +567,7 @@ function logErrorToDesktopLog(error: unknown, fallback: string): void {
   try {
     const label: string = new URLSearchParams(window.location.search).get('win') ?? 'main'
 
-    const raw: string =
-      error instanceof Error ? (error.stack ?? error.message) : typeof error === 'string' ? error : fallback
+    const raw: string = error instanceof Error ? (error.stack ?? error.message) : errorText(error, fallback)
 
     window.hermesDesktop?.logLine?.(`[renderer error:${label}] ${fallback}: ${raw}`)
   } catch {

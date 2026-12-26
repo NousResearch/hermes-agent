@@ -1,8 +1,10 @@
 """Classic terminal presentation of authority events and fenced controls."""
 import asyncio
 from contextlib import suppress
+import json
 import logging
 import sys
+from typing import Any
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
@@ -127,6 +129,7 @@ class GatewayChatView:
         self.quiet = quiet or emitter is not None
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
+        self.output_schema: dict[str, Any] | None = None  # `--output-schema`: the validated JSON Schema the final answer must match
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
         self.unsaved: str | None = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
@@ -633,7 +636,69 @@ class GatewayChatView:
         from hermes_cli.oneshot import _write_usage_file
         result = {**result, "session_id": result.get("session_id") or self.session_id}
         failure = None if outcome in ("completed", "cancelled") else (result.get("error") or outcome or "failed")
+        if result.get("error_type"):  # a completed turn whose answer failed --output-schema
+            failure = result["error"]
         _write_usage_file(self.usage_file, result, failure=failure)
+
+    async def _await_finite(self, admission):
+        """Wait until this invocation's *admission* settles: ``(outcome, text, result)``, or the exit
+        code of a detach (a human is needed). The outcome only says failed/cancelled; a turn stopped by
+        --max-turns settles 'completed' with ``completed: False`` in its committed result."""
+        self.finite_admission = admission
+        for kind, event_admission, payload in self._finite_events:
+            if event_admission == admission and admission not in self.completions:
+                self._dispatch_event(kind, event_admission, payload)
+        self._finite_events.clear()
+        self.changed.set()
+        while admission not in self.completions:
+            self.changed.clear()
+            if self.failure:
+                raise self.failure
+            blocked = self._finite_block(admission)
+            if blocked:
+                return self._detach(blocked)
+            if admission not in self.completions:
+                await self.changed.wait()
+        terminal = self.completions[admission]
+        outcome = terminal.get("outcome")
+        recovered = terminal.get("_receipt")
+        result = dict(recovered.get("result") or {}) if recovered else await self._settled_result(admission)
+        result.update(failed=bool(result.get("failed")) or outcome not in ("completed", "cancelled"),
+                      interrupted=bool(result.get("interrupted")) or outcome == "cancelled",
+                      replay_gap=bool(terminal.get("replay_gap")))
+        return outcome, terminal.get("text") or terminal.get("content") or "", result
+
+    async def _enforce_output_schema(self, schema: dict[str, Any], outcome, text, result):
+        """``--output-schema``: a completed answer that validates gains ``structured_output``; a mismatch
+        gets ONE corrective turn (errors verbatim, contract restated), and a second mismatch settles as a
+        typed ``output_schema_mismatch`` failure. A turn that failed, stopped or was interrupted keeps its
+        own exit contract. Returns ``(outcome, text, result)`` or the exit code of a detach."""
+        from agent.subagents.output_schema import (append_output_contract, build_retry_message,
+                                                   extract_json_candidate, validate_output)
+        errors: list[str] = []
+        for attempt in range(2):
+            if outcome != "completed" or result.get("failed") or result.get("interrupted") \
+                    or result.get("completed") is False:
+                return outcome, text, result
+            ok, errors = validate_output(text, schema)
+            if ok:
+                return outcome, text, {**result, "structured_output": json.loads(extract_json_candidate(text))}
+            if attempt:
+                break
+            calls = result.get("api_calls") or 0
+            self.finite_admission = None  # buffer the corrective turn's events until its receipt names it
+            receipt = await self.submit(append_output_contract(build_retry_message(errors), schema))
+            if not (admission := (receipt or {}).get("admission_id")):
+                raise GatewayClientError("The --output-schema correction turn was not admitted")
+            settled = await self._await_finite(admission)
+            if isinstance(settled, int):
+                return settled
+            outcome, text, result = settled
+            # Token counters in a settled result are session totals already; api_calls counts one turn.
+            result["api_calls"] = calls + (result.get("api_calls") or 0)
+        return outcome, text, {**result, "failed": True, "error_type": "output_schema_mismatch",
+                               "schema_errors": errors,
+                               "error": "final answer does not match --output-schema: " + "; ".join(errors)}
 
     async def run(self, query=None, *, oneshot=False):
         self.quiet = self.quiet or oneshot
@@ -654,43 +719,30 @@ class GatewayChatView:
                 admission = _oneshot_admission(receipt)
                 if admission is None:
                     return 0  # the voice chat ended; no turn was admitted, so none is awaited
-                self.finite_admission = admission
-                for kind, event_admission, payload in self._finite_events:
-                    if event_admission == admission and admission not in self.completions:
-                        self._dispatch_event(kind, event_admission, payload)
-                self._finite_events.clear()
-                self.changed.set()
-                while admission not in self.completions:
-                    self.changed.clear()
-                    if self.failure:
-                        raise self.failure
-                    blocked = self._finite_block(admission)
-                    if blocked:
-                        return self._detach(blocked)
-                    if admission not in self.completions:
-                        await self.changed.wait()
-                terminal = self.completions[admission]
-                outcome = terminal.get("outcome")
-                text = terminal.get("text") or terminal.get("content") or ""
-                # The outcome only says failed/cancelled; a turn stopped by --max-turns settles
-                # 'completed' with ``completed: False`` in its committed result. Judge both with the
-                # in-process exit contracts: `-z` 0/2/130 (1 = no text), `chat -q`/`-Q` 0/1/130.
+                settled = await self._await_finite(admission)
+                if not isinstance(settled, int) and self.output_schema is not None:
+                    settled = await self._enforce_output_schema(self.output_schema, *settled)
+                if isinstance(settled, int):
+                    return settled  # detached: the reason is already reported
+                outcome, text, result = settled
+                # Judge with the in-process exit contracts: `-z` 0/2/130 (1 = no text), `chat -q`/`-Q` 0/1/130.
                 from hermes_cli.oneshot import _oneshot_exit_code
                 from hermes_cli.turn_exit import turn_exit_code
-                recovered = terminal.get("_receipt")
-                result = dict(recovered.get("result") or {}) if recovered else await self._settled_result(admission)
-                result.update(failed=bool(result.get("failed")) or outcome not in ("completed", "cancelled"),
-                              interrupted=bool(result.get("interrupted")) or outcome == "cancelled")
                 exit_code = (_oneshot_exit_code(text, result) if self.unattended
                              else turn_exit_code(result, kanban_worker=False))
                 if self.usage_file:
                     self._write_usage_file(result, outcome)
                 if self.emitter is not None:
-                    return self.emitter.emit_result({**result, "final_response": text,
-                                                     "replay_gap": bool(terminal.get("replay_gap"))},
+                    return self.emitter.emit_result({**result, "final_response": text},
                                                     session_id=self.session_id, exit_code=exit_code)
                 self._report_silent_interrupt(text, result)
-                print(text, flush=True)
+                if result.get("error_type") == "output_schema_mismatch":
+                    # Never print the near-miss: a pipeline reading stdout gets nothing to mis-parse.
+                    print(f"hermes: {result['error']}", file=sys.stderr, flush=True)
+                elif "structured_output" in result:
+                    print(json.dumps(result["structured_output"], ensure_ascii=False), flush=True)
+                else:
+                    print(text, flush=True)
                 self._report_no_reply(exit_code)
                 # Same stderr exit contract as the legacy -Q path: automation wrappers read the
                 # durable id from this line, and it names the physical row (a compaction may have

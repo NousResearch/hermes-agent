@@ -15,6 +15,7 @@ function chat(rows: readonly { slot: string; top: number; text?: string }[]) {
   }
 
   group.dataset.slot = 'aui_message-group'
+  document.body.replaceChildren(view)
   view.append(document.createElement('div'))
   view.firstElementChild!.append(group)
   view.getBoundingClientRect = () => new DOMRect(0, 0, 800, 600)
@@ -47,7 +48,12 @@ it('offers the start of a new reply one stop, and none past a note with work und
 
   start.stopAt(false)
   add({ slot: REPLY, text: 'Checking the build.', top: 900 })
-  add({ slot: TOOL, top: 940 })
+  const work = add({ slot: TOOL, top: 940 })
+  expect(start.stopAt(true)).toBeUndefined()
+
+  // A question card is work too.
+  work.removeAttribute(TOOL)
+  work.dataset.slot = 'clarify-inline'
   expect(start.stopAt(true)).toBeUndefined()
 
   add({ slot: REPLY, text: 'The build is ready.', top: 1000 })
@@ -86,5 +92,35 @@ it('never pulls a reader back to a start that was written while they were not fo
   start.pause()
   view.scrollTop = 3000
   expect(start.stopAt(true)).toBeUndefined()
+  expect(start.stopAt(true)).toBeUndefined()
+})
+
+it('leaves the answer already there alone when a turn goes on without a new prompt', () => {
+  const { add, view } = chat([{ slot: REPLY, text: 'The build is ready.', top: 100 }])
+  const start = new ReplyStart(view)
+
+  view.scrollTop = 1500
+  start.stopAt(false)
+  expect(start.stopAt(true)).toBeUndefined()
+
+  // The next answer opens with the same words and still gets its own stop.
+  add({ slot: REPLY, text: 'The build is ready.', top: 2100 })
+  expect(start.stopAt(true)).toBeGreaterThan(1900)
+})
+
+it('gives no stop to a passed reply after the chat, the bubble or the setting changed', () => {
+  const { add, view } = chat([{ slot: REPLY, text: 'Another chat', top: 100 }])
+  const start = new ReplyStart(view)
+
+  start.stopAt(false)
+  view.querySelector(`[${REPLY}]`)!.remove()
+  add({ slot: REPLY, text: 'Long under way', top: 200 })
+  view.scrollTop = 2000
+  expect(start.stopAt(true)).toBeUndefined()
+
+  setKeepReplyStart(false)
+  add({ slot: REPLY, text: 'Written while off', top: 900 })
+  start.stopAt(true)
+  setKeepReplyStart(true)
   expect(start.stopAt(true)).toBeUndefined()
 })

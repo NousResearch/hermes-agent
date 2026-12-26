@@ -154,6 +154,7 @@ def test_public_lifecycle_runs_host_aggregation(monkeypatch):
         parent_turn_id="turn-1",
         child_session_id="child-session",
         child_role="leaf",
+        child_profile=None,  # a child from an older builder has no profile marker
         child_summary="aggregated",
         child_status="completed",
         # Redacted tool history rides the shared finalization pipeline

@@ -32,6 +32,7 @@ class ChildIdentity:
     parent_ref: Callable[[], Any] | None = None  # weakref to the delegating agent
     parent_epoch: Any = None  # the parent's session-reset epoch the child's spend belongs to
     delegated_from: str | None = None  # parent session the child's row is marked as delegated from
+    child_profile: str | None = None  # registered name for cross-profile hooks, never a path
 
 
 # Attribute each field is read from by the agent's consumers.
@@ -48,6 +49,7 @@ _FIELDS: tuple[tuple[str, str], ...] = (
     ("turn_origin", "_turn_origin"),
     ("parent_ref", "_delegate_parent_ref"),
     ("parent_epoch", "_delegate_parent_epoch"),
+    ("child_profile", "_delegate_child_profile"),
 )
 
 

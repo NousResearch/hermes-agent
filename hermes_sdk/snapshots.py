@@ -414,6 +414,7 @@ class Child(Event):
     parent_turn_id: TurnId | None = None
     child_session_id: SessionId | None = None
     child_role: str | None = None
+    child_profile: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

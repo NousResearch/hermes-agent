@@ -224,6 +224,7 @@ class SubagentEvent:
     child_role: str | None
     status: str | None = None
     duration_ms: int | None = None
+    child_profile: str | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -235,13 +236,15 @@ class _Observer:
         register("subagent_stop", self.stop)
 
     def start(self, *, parent_session_id: str | None, child_session_id: str | None,
-              parent_turn_id: str = "", child_role: str | None = None) -> None:
-        self.notify(SubagentEvent("start", parent_session_id, parent_turn_id, child_session_id, child_role))
+              parent_turn_id: str = "", child_role: str | None = None, child_profile: str | None = None) -> None:
+        self.notify(SubagentEvent("start", parent_session_id, parent_turn_id, child_session_id, child_role,
+                                  child_profile=child_profile))
 
     def stop(self, *, parent_session_id: str | None, child_session_id: str | None, parent_turn_id: str = "",
-             child_role: str | None = None, child_status: str | None = None, duration_ms: int | None = None) -> None:
+             child_role: str | None = None, child_status: str | None = None, duration_ms: int | None = None,
+             child_profile: str | None = None) -> None:
         self.notify(SubagentEvent("stop", parent_session_id, parent_turn_id, child_session_id, child_role,
-                                  child_status, duration_ms))
+                                  child_status, duration_ms, child_profile=child_profile))
 
 
 def plugin_event_name(plugin_id: str, event: str, *, kind: str = "event") -> str:

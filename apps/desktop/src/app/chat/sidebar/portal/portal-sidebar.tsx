@@ -73,7 +73,7 @@ import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
-import { arrangeAgentChats, orderProjectPage } from './agent-chat-order'
+import { arrangeAgentChats, orderProjectChats } from './agent-chat-order'
 import { bucketAgentSessions } from './agent-session-buckets'
 import { CreateAccountCard } from './create-account-card'
 import { PortalAgentProjects } from './portal-agent-projects'
@@ -833,7 +833,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     removedIds: removedSessionIds,
                     searching
                   })
-                  const projectRows = orderProjectPage(view.sessions, allAgentSessionsById, turnActivity)
+                  const projectRows = orderProjectChats(view.sessions, turnActivity)
                   const sortedProjectSessions = sortPortalSessions(projectRows, ordering, dotStates, chatOrder[key], turnActivity)
                   sessionsByProject.set(project.id, [...(draftsByProject.get(project.id) ?? []), ...sortedProjectSessions])
                   projectCounts.set(project.id, view.count)

@@ -3,6 +3,10 @@ import { useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import {
+  LoudestTerminalStatusDot,
+  useLoudestTerminalStatusLabel
+} from '@/app/right-sidebar/terminal/program-status-dot'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
 import { CompactNavButton, CompactNavRow } from '@/app/shell/compact-nav'
@@ -567,11 +571,16 @@ export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' |
 }
 
 /** The chat bar's side-panel toggle: the developer tool panel where it has a column, the pane
- *  sheets below wide (the same right edge the band's button drove). */
+ *  sheets below wide (the same right edge the band's button drove). While the panel is closed no
+ *  terminal tab is on screen, so a program waiting in one shows its status dot here. */
 export function PortalSidePanelToggle() {
   const { t } = useI18n()
   const { right } = useSidebarEdges()
-  const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
+  const terminalStatus = useLoudestTerminalStatusLabel()
+
+  const label = right.open
+    ? t.titlebar.hideRightSidebar
+    : [t.titlebar.showRightSidebar, terminalStatus].filter(Boolean).join(' · ')
 
   return (
     <Tip label={label} placement="toolbar">
@@ -587,7 +596,10 @@ export function PortalSidePanelToggle() {
         type="button"
         variant="ghost"
       >
-        <TitlebarIcon name="layout-sidebar-right" />
+        <span className="relative inline-grid place-items-center">
+          <TitlebarIcon name="layout-sidebar-right" />
+          {!right.open && <LoudestTerminalStatusDot className="absolute -right-1 -top-1" />}
+        </span>
       </Button>
     </Tip>
   )
@@ -629,7 +641,11 @@ function PortalViewMenu() {
         <DropdownMenuItem onSelect={() => toggleTerminalPane()}>
           <Codicon name="terminal" />
           <span className="flex-1">{t.sidebar.terminal}</span>
-          {terminalOpen && <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />}
+          {terminalOpen ? (
+            <Codicon className="text-(--portal-text-brand)" name="check" size="0.8125rem" />
+          ) : (
+            <LoudestTerminalStatusDot />
+          )}
         </DropdownMenuItem>
         {(!compact || hud) && <DropdownMenuSeparator />}
         {!compact && (

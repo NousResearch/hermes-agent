@@ -44,15 +44,28 @@ export function useTerminalProgramStatus(id: string): ProgramStatusSummary | nul
   return summarizeProgramStatus(useStore($terminalProgramStatus)[id])
 }
 
+/** What the loudest terminal reports, in words. */
+export function useLoudestTerminalStatusLabel(): string | null {
+  const { t } = useI18n()
+  const loudest = loudestProgramStatus(useStore($terminalProgramStatus))
+
+  return loudest && programStatusLabel(loudest, t)
+}
+
+/** The loudest terminal's dot, for chrome that stands in for every tab at once. */
+export function LoudestTerminalStatusDot({ className }: { className?: string }) {
+  return (
+    <TerminalProgramStatusDot className={className} summary={loudestProgramStatus(useStore($terminalProgramStatus))} />
+  )
+}
+
 /** The Terminal pane's tab title: the loudest tab's dot follows the word, so a
  *  terminal stacked behind another panel tab still says it is waiting on you. */
 export function TerminalPaneTabTitle({ children }: { children: ReactNode }) {
-  const loudest = loudestProgramStatus(useStore($terminalProgramStatus))
-
   return (
     <span className="inline-flex items-center gap-1.5">
       {children}
-      <TerminalProgramStatusDot summary={loudest} />
+      <LoudestTerminalStatusDot />
     </span>
   )
 }
@@ -60,12 +73,10 @@ export function TerminalPaneTabTitle({ children }: { children: ReactNode }) {
 /** The Terminal pane's tab icon in the redesigned shell, where an inactive tab
  *  folds to its icon alone: the dot rides on the glyph. */
 export function TerminalPaneTabLead() {
-  const loudest = loudestProgramStatus(useStore($terminalProgramStatus))
-
   return (
     <span className="relative inline-grid place-items-center">
       <Codicon name="terminal" size="0.8125rem" />
-      <TerminalProgramStatusDot className="absolute -right-1 -top-0.5" summary={loudest} />
+      <LoudestTerminalStatusDot className="absolute -right-1 -top-0.5" />
     </span>
   )
 }
@@ -73,12 +84,10 @@ export function TerminalPaneTabLead() {
 /** The status bar's terminal toggle glyph. While the pane is hidden its tabs are
  *  too, so the loudest tab's dot rides on the toggle instead. */
 export function TerminalToggleIcon({ showing }: { showing: boolean }) {
-  const loudest = loudestProgramStatus(useStore($terminalProgramStatus))
-
   return (
     <span className="relative grid place-items-center">
       <Terminal className="size-3.5" />
-      {!showing && <TerminalProgramStatusDot className="absolute -right-1 -top-1" summary={loudest} />}
+      {!showing && <LoudestTerminalStatusDot className="absolute -right-1 -top-1" />}
     </span>
   )
 }

@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor
-from agent.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
-from agent.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
+from agent.compaction.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
+from agent.compaction.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
@@ -251,7 +251,7 @@ def test_turn_start_compaction_runs_the_cold_prune():
     agent = MagicMock()
     agent.compression_enabled = False  # skips idle + preflight; the cold prune still owns its own gate
     msgs, idx = _with_turn(_history(3, big={0}))
-    with patch("agent.turn_proactive_prune.turn_start_cold_prune") as cold:
+    with patch("agent.compaction.turn_proactive_prune.turn_start_cold_prune") as cold:
         out = run_turn_start_compaction(
             agent, messages=msgs, system_message=None, active_system_prompt="sys", conversation_history=None,
             current_turn_user_idx=idx, user_message="next question", effective_task_id="t")

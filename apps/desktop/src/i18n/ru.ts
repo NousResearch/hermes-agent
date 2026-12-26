@@ -2948,6 +2948,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    imageAttachmentLimit: limit => `В сообщении может быть не более ${limit} изображений. Удалите лишние и отправьте снова.`,
     ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,

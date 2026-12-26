@@ -29,18 +29,19 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.conversation_compression_codex import _compress_context_via_codex_app_server
+from agent.compaction.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
 from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -2105,15 +2106,8 @@ def conversation_history_after_compression(
 
 
 def _is_real_user_message(message: Any) -> bool:
-    """Distinguish human intent from user-role runtime scaffolding.
-    A compaction summary flipped to ``role="user"`` for alternation is scaffolding and must not short-circuit
-    anchor restoration."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    if is_user_role_scaffolding(message) or not _message_text(message).strip():
-        return False
-    from agent.context_compressor import ContextCompressor
-    return not ContextCompressor._is_synthetic_compression_user_turn(message)
+    """Distinguish human intent from user-role runtime scaffolding."""
+    return _row_is_real_user_message(message)
 
 
 _STEER_FALLBACK_OPEN = "[OUT-OF-BAND USER MESSAGE"

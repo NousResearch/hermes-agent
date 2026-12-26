@@ -143,11 +143,11 @@ def test_an_oversized_image_paste_is_refused_before_its_body_is_read(upload_app,
     longer than the largest image it may carry is refused with 413 at once when Content-Length
     declares it, and otherwise near the cap while it streams in: never read whole into memory,
     and the handler never runs."""
-    from hermes_cli.web_routers import files
+    from hermes_cli.web_routers import chat_image_decode, files
 
     home, _spools = upload_app
     # The base64 length of the largest image the route accepts, plus room for the JSON around it.
-    allowed = 4 * -(-files._CHAT_IMAGE_UPLOAD_MAX_BYTES // 3) + 1024 * 1024
+    allowed = 4 * -(-chat_image_decode._CHAT_IMAGE_UPLOAD_MAX_BYTES // 3) + 1024 * 1024
     prefix = b'{"filename": "huge.png", "data_url": "data:image/png;base64,'
     received = 0
 
@@ -223,7 +223,7 @@ def test_exact_cap_file_survives_multipart_framing(upload_app, chunked):
 
 
 def test_other_upload_routes_keep_their_larger_caps(upload_app, monkeypatch):
-    from hermes_cli.web_routers.files import _CHAT_IMAGE_UPLOAD_MAX_BYTES
+    from hermes_cli.web_routers.chat_image_decode import _CHAT_IMAGE_UPLOAD_MAX_BYTES
 
     home, spools = upload_app
     root = home / "managed"

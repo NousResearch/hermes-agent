@@ -1,6 +1,6 @@
 name: now-running
 repo: https://github.com/JPTranter/HermesNowRunning
-sha: 83848beb664824c00a857563ce6f4b3ab049705b
+sha: 08627ee9daf0ed8aa415f9738f8cb461700391f8
 title: Now Running
 description: >-
   Desktop status-bar chip naming the tool call the focused chat is running: tool
@@ -18,7 +18,7 @@ maintainer: JPTranter
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
-version: "1.0.3"
+version: "1.0.4"
 capabilities:
   provides_tools: []
   provides_hooks: []

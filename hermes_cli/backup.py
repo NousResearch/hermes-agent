@@ -1187,6 +1187,9 @@ def _create_quick_snapshot_locked(
             f"  ⚠ Snapshot: skipping {rel_name} "
             f"({_format_size(size)} exceeds {_format_size(max_file_size)} limit)"
         )
+        if rel_name.endswith("state.db"):
+            print("    state.db is not in this snapshot: a corrupt database will not be "
+                  "auto-restored after the update — `hermes backup` covers that rollback.")
         logger.warning(
             "Quick snapshot skipped %s: %d bytes exceeds %d byte limit",
             rel_name,
@@ -1213,10 +1216,7 @@ def _create_quick_snapshot_locked(
 
     manifest: dict[str, int] = {}  # rel_path -> file size
     failed_dbs: list[str] = []  # present *.db that could not be snapshotted
-    # #68805: track protected DB files skipped for size — they are snapshot
-    # incompleteness just like a failed copy, so pruning must be suppressed
-    # to preserve the older complete snapshot that may contain the only
-    # recoverable database.
+    # Oversized DBs make this snapshot incomplete: keep older recovery points (#68805).
     oversized_skipped: list[str] = []
 
     for rel in _QUICK_STATE_FILES:

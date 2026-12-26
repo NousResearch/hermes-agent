@@ -601,6 +601,7 @@ def _replace_db_file(src: Path, dst: Path, before_publish: Optional[Callable[[],
             if staged["valid"] is not True:
                 logger.error("Refusing unlink+move restore of %s: the staged copy did not verify (%s)",
                              dst, staged["message"])
+                print(f"  ✗ Staged restore copy failed integrity: {staged['message']}; live database left unchanged.")
                 return False
             tmp.chmod(src.stat().st_mode)
             if before_publish is not None:

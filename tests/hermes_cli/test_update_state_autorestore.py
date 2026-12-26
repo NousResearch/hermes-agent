@@ -94,6 +94,69 @@ def _row_count(db_path: Path) -> int:
         conn.close()
 
 
+@pytest.mark.parametrize("entrypoint", ["update-helper", "quick-snapshot"])
+@pytest.mark.parametrize("damage", ["zeroed", "truncated", "missing", "valid"])
+def test_bad_staged_store_copy_refuses_before_touching_live_files(
+    live_db_with_hot_wal, snapshot_db, monkeypatch, capsys, entrypoint, damage,
+):
+    """The real state.db store route must validate its staging copy before publication (#161384)."""
+    from hermes_cli import backup
+    from hermes_cli import sqlite_safe_read
+    from persistence.sqlite.admin import _backup
+
+    live = live_db_with_hot_wal
+    before = {suffix: _sidecar(live, suffix).read_bytes() for suffix in ("", "-wal")}
+    real_connect = sqlite_safe_read.connect_tracked
+    real_copy = _backup._safe_copy_db
+    staged_checks = []
+    real_verify = _backup.verify_sqlite_integrity
+
+    def fail_destination_open(path, *args, **kwargs):
+        if str(path) == str(live):
+            raise sqlite3.OperationalError("forced destination-open failure")
+        return real_connect(path, *args, **kwargs)
+
+    def copy_then_damage(src, dst, **kwargs):
+        copied = real_copy(src, dst, **kwargs)
+        if copied and Path(dst).name == ".state.db.snap_restore" and damage != "valid":
+            if damage == "missing":
+                Path(dst).unlink()
+            else:
+                Path(dst).write_bytes(bytes(4096) if damage == "zeroed" else b"SQLite format 3\x00")
+        return copied
+
+    def verify(path, **kwargs):
+        result = real_verify(path, **kwargs)
+        if Path(path).name == ".state.db.snap_restore":
+            staged_checks.append(result)
+        return result
+
+    monkeypatch.setattr(sqlite_safe_read, "connect_tracked", fail_destination_open)
+    monkeypatch.setattr(_backup, "_safe_copy_db", copy_then_damage)
+    monkeypatch.setattr(_backup, "verify_sqlite_integrity", verify)
+    monkeypatch.setattr(_backup, "foreign_state_db_holders", lambda _path: [])
+    if entrypoint == "update-helper":
+        result = _restore_state_db_from_snapshot(live, snapshot_db)
+    else:
+        (snapshot_db.parent / "manifest.json").write_text('{"files": ["state.db"]}')
+        result = backup.restore_quick_snapshot(snapshot_db.parent.name, hermes_home=live.parent)
+
+    if damage == "valid":
+        assert result is True
+        assert staged_checks and staged_checks[-1]["valid"] is True
+        assert _row_count(live) == SNAPSHOT_ROWS
+        assert not live.with_name(".state.db.snap_restore").exists()
+        return
+    assert result is False
+    assert staged_checks and staged_checks[-1]["valid"] is not True
+    assert {suffix: _sidecar(live, suffix).read_bytes() for suffix in before} == before
+    assert _sidecar(live, "-shm").exists()
+    assert not live.with_name(".state.db.snap_restore").exists()
+    output = capsys.readouterr().out
+    assert "Staged restore copy failed integrity" in output
+    assert staged_checks[-1]["message"] in output
+
+
 def test_restore_helper_serves_snapshot_rows_over_a_hot_wal(
     live_db_with_hot_wal, snapshot_db
 ):
@@ -435,3 +498,45 @@ def test_short_main_file_served_by_a_large_wal_keeps_the_scan_limit(live_db_with
     check = verify_sqlite_integrity(live_db_with_hot_wal, max_bytes=4096)
 
     assert check["valid"] is True and "skipped PRAGMA integrity_check" in check["message"], check
+
+
+def test_restore_line_carries_the_snapshot_timestamp(tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_cmd
+
+    home = tmp_path / "stamp-home"
+    home.mkdir()
+    _make_valid_db(home / "state.db", 3)
+    state = home / "state.db"
+    with sqlite3.connect(state) as conn:
+        page = conn.execute("SELECT rootpage FROM sqlite_master WHERE name='sessions'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    with state.open("r+b") as stream:
+        stream.seek((page - 1) * page_size)
+        stream.write(b"\x00")
+
+    _make_valid_snapshot(home, "20261129-121530-pre-update", 25)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: home)
+    update_cmd._verify_and_restore_state_dbs_post_update("20261129-121530-pre-update")
+
+    out = capsys.readouterr().out
+    assert "✓ Auto-restored from snapshot 20261129-121530-pre-update" in out
+    assert "snapshot taken 2026-11-29 12:15:30 UTC" in out
+
+
+def test_oversized_state_db_warns_it_wont_be_auto_restored(tmp_path, capsys):
+    from hermes_cli.backup import create_quick_snapshot
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("model:\n  provider: openrouter\n")
+    (home / "cron").mkdir()
+    (home / "cron" / "jobs.json").write_text('{"jobs": []}\n')
+    with sqlite3.connect(str(home / "state.db")) as conn:
+        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, data TEXT)")
+        conn.execute("INSERT INTO sessions VALUES ('a', ?)", ("x" * 4096,))
+
+    snap_id = create_quick_snapshot(label="oversized-warn", hermes_home=home, max_file_size=1024, keep=2)
+    assert snap_id is not None
+    out = capsys.readouterr().out
+    assert "state.db is not in this snapshot" in out
+    assert "`hermes backup`" in out

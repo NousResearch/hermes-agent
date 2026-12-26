@@ -236,6 +236,21 @@ def normalize_ssh_config(entry: Any) -> Optional[dict]:
     return out
 
 
+def same_ssh_target(before: Any, after: Any) -> bool:
+    """Whether two rows normalize to the same SSH host/user/port/key/Hermes path."""
+    def key(entry: Any) -> Optional[tuple[str, str, int, str, str]]:
+        if not isinstance(entry, dict):
+            return None
+        ssh = normalize_ssh_config({**entry, "mode": "ssh"})
+        if not ssh:
+            return None
+        return (js_str(ssh.get("host")), js_str(ssh.get("user")), int(ssh.get("port") or 22),
+                js_str(ssh.get("keyPath")), js_str(ssh.get("remoteHermesPath")))
+
+    left, right = key(before), key(after)
+    return left is not None and left == right
+
+
 def _ssh_fields(ssh: dict) -> dict:
     return {k: v for k, v in ssh.items() if k != "mode"}
 
@@ -330,6 +345,8 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     clean.update(_ssh_fields(ssh))
     if entry.get("agentExec") is True:
         clean["agentExec"] = True
+    if entry.get("agentToolsOnly") is True:
+        clean["agentToolsOnly"] = True
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -414,14 +431,16 @@ def normalize_registry(raw: Any) -> dict:
     if not any(c["kind"] == "local" for c in connections):
         connections.insert(0, _local_entry())
     ids = {c["id"] for c in connections}
+    tool_only_ids = {c["id"] for c in connections if c.get("kind") == "ssh" and c.get("agentToolsOnly") is True}
+    usable_ids = ids - tool_only_ids
     stored_primary = js_str(parsed.get("primary")).strip()
-    primary = stored_primary if stored_primary in ids else LOCAL_CONNECTION_ID
+    primary = stored_primary if stored_primary in usable_ids else LOCAL_CONNECTION_ID
     stored_last = js_str(parsed.get("lastUsed")).strip()
     out = {
         "version": REGISTRY_VERSION,
         "primary": primary,
         "launchMode": "last-used" if parsed.get("launchMode") == "last-used" else "primary",
-        "lastUsed": stored_last if stored_last in ids else primary,
+        "lastUsed": stored_last if stored_last in usable_ids else primary,
         "connections": connections,
     }
     if norm.quarantined:
@@ -468,6 +487,8 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if cid in RESERVED_DEVICE_NAMES:
             raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
         entry["agentExec"] = True
+    if data.get("agentToolsOnly") is True:
+        entry["agentToolsOnly"] = True
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -527,11 +548,14 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "agentToolsOnly", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")
         inherit("port")
+    if (data.get("kind") == "ssh" and existing.get("kind") == "ssh"
+            and merged.get("agentToolsOnly") is True and not same_ssh_target(existing, merged)):
+        merged.pop("agentToolsOnly", None)
     return merged
 
 
@@ -542,7 +566,8 @@ def _same_url(a: Any, b: Any) -> bool:
 def connection_dial_fields_changed(before: dict, after: dict) -> bool:
     if before.get("kind") != after.get("kind"):
         return True
-    for field in ("url", "authMode", "org", "host", "user", "port", "keyPath", "remoteHermesPath", "remoteProfile"):
+    for field in ("url", "authMode", "org", "host", "user", "port", "keyPath", "remoteHermesPath", "remoteProfile",
+                  "agentToolsOnly"):
         if before.get(field) != after.get(field):
             return True
     return before.get("token") != after.get("token") or before.get("headers") != after.get("headers")
@@ -591,11 +616,23 @@ def _require(registry: dict, cid: str) -> None:
 
 def set_primary_connection(registry: dict, cid: str) -> dict:
     _require(registry, cid)
+    target = next(c for c in registry["connections"] if c["id"] == cid)
+    if target.get("kind") == "ssh" and target.get("agentToolsOnly") is True:
+        raise ConnectionStoreError(
+            f'"{target.get("label") or cid}" is an SSH machine saved for agent tools only; '
+            "it cannot be the primary gateway."
+        )
     return {**registry, "primary": cid}
 
 
 def set_last_used_connection(registry: dict, cid: str) -> dict:
     _require(registry, cid)
+    target = next(c for c in registry["connections"] if c["id"] == cid)
+    if target.get("kind") == "ssh" and target.get("agentToolsOnly") is True:
+        raise ConnectionStoreError(
+            f'"{target.get("label") or cid}" is an SSH machine saved for agent tools only; '
+            "it cannot be the last-used gateway."
+        )
     return {**registry, "lastUsed": cid}
 
 

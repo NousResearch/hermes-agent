@@ -892,6 +892,20 @@ describe('saved SSH machines in the Webapp', () => {
     return { fetchMock, signals }
   }
 
+  it('leaves a tool-only SSH machine out of the roster and never relays to it', async () => {
+    const { fetchMock } = sshGateway({
+      box: { own: 'default', row: { ...SSH_BOX, agentExec: true, agentToolsOnly: true } }
+    })
+    const desktop = install()
+    const roster = await desktop.getAgentRoster!()
+
+    expect(roster.sources.map(source => [source.connectionId, source.reachable])).toEqual([['local', true]])
+    expect(roster.agents.some(agent => agent.connectionId === 'box')).toBe(false)
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/relay/box/'))).toBe(false)
+    // It stays in the saved machine list for Settings → Machines.
+    expect((await desktop.connections!.list()).connections.map(row => row.id)).toContain('box')
+  })
+
   it("lists a saved SSH machine's profiles in the roster and opens its descriptor, socket and pop-out through the relay", async () => {
     sshGateway({ boxServes: ['default', 'research'] })
     window.history.replaceState(null, '', '/hermes?profile=default#/local-chat')
@@ -1844,25 +1858,22 @@ describe('saved SSH machines in the Webapp', () => {
     window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
 
     try {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (url: URL, init?: RequestInit) => {
-          recorded(requests, url, init)
-          if (url.pathname === '/hermes/api/gateway-connections') {
-            return json(registryWith([MINI]))
-          }
+      vi.stubGlobal('fetch', vi.fn(async (url: URL, init?: RequestInit) => {
+        recorded(requests, url, init)
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
 
-          if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
-            return sidebarPage('hub-1', 2000)
-          }
+        if (url.pathname === '/hermes/api/profiles/sessions/sidebar') {
+          return sidebarPage('hub-1', 2000)
+        }
 
-          if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
-            return sidebarPage('mini-1', 1000)
-          }
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar') {
+          return sidebarPage('mini-1', 1000)
+        }
 
-          return json({})
-        })
-      )
+        return json({})
+      }))
 
       const desktop = install()
       const sidebar = await desktop.api<{ recents: { sessions: Array<{ connection_id?: string; id: string }> } }>({
@@ -1893,41 +1904,38 @@ describe('saved SSH machines in the Webapp', () => {
     window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
 
     try {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (url: URL, init?: RequestInit) => {
-          recorded(requests, url, init)
-          if (url.pathname === '/hermes/api/gateway-connections') {
-            return json(registryWith([MINI]))
+      vi.stubGlobal('fetch', vi.fn(async (url: URL, init?: RequestInit) => {
+        recorded(requests, url, init)
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
+
+        if (
+          url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' ||
+          url.pathname === '/hermes/api/relay/mini/api/profiles/sessions'
+        ) {
+          return json({ detail: 'Not Found' }, 404)
+        }
+
+        if (url.pathname === '/hermes/api/relay/mini/api/sessions') {
+          const limit = Number(url.searchParams.get('limit') || 20)
+          const offset = Number(url.searchParams.get('offset') || 0)
+
+          if (limit > 100) {
+            return json({ detail: 'limit must be <= 100' }, 422)
           }
-
-          if (
-            url.pathname === '/hermes/api/relay/mini/api/profiles/sessions/sidebar' ||
-            url.pathname === '/hermes/api/relay/mini/api/profiles/sessions'
-          ) {
-            return json({ detail: 'Not Found' }, 404)
+          if (url.searchParams.get('source') === 'cron' || url.searchParams.get('exclude_source') === 'cli') {
+            return json({ sessions: [], total: 0 })
           }
+          legacyLimits.push(limit)
+          const windowRows = legacyRows.slice(offset, offset + limit)
+          const pinnedBackfill = legacyRows.slice(offset + limit).filter(row => row.pinned)
 
-          if (url.pathname === '/hermes/api/relay/mini/api/sessions') {
-            const limit = Number(url.searchParams.get('limit') || 20)
-            const offset = Number(url.searchParams.get('offset') || 0)
+          return json({ sessions: [...windowRows, ...pinnedBackfill], total: legacyRows.length })
+        }
 
-            if (limit > 100) {
-              return json({ detail: 'limit must be <= 100' }, 422)
-            }
-            if (url.searchParams.get('source') === 'cron' || url.searchParams.get('exclude_source') === 'cli') {
-              return json({ sessions: [], total: 0 })
-            }
-            legacyLimits.push(limit)
-            const windowRows = legacyRows.slice(offset, offset + limit)
-            const pinnedBackfill = legacyRows.slice(offset + limit).filter(row => row.pinned)
-
-            return json({ sessions: [...windowRows, ...pinnedBackfill], total: legacyRows.length })
-          }
-
-          return json({})
-        })
-      )
+        return json({})
+      }))
 
       const desktop = install()
       const sidebar = await desktop.api<{ recents: { sessions: Array<{ connection_id?: string; id: string }> } }>({
@@ -1944,14 +1952,12 @@ describe('saved SSH machines in the Webapp', () => {
       expect(legacyLimits).toEqual([100, 35])
       expect(archive.sessions).toHaveLength(135)
       expect(archive.sessions.every(row => row.connection_id === 'mini')).toBe(true)
-      expect(
-        requests.some(
-          req =>
-            req.path === '/hermes/api/profiles/sessions/sidebar' ||
-            req.path === '/hermes/api/profiles/sessions' ||
-            req.path === '/hermes/api/sessions'
-        )
-      ).toBe(false)
+      const profilePaths = [
+        '/hermes/api/profiles/sessions/sidebar',
+        '/hermes/api/profiles/sessions',
+        '/hermes/api/sessions'
+      ]
+      expect(requests.some(req => profilePaths.includes(req.path))).toBe(false)
     } finally {
       window.history.replaceState(null, '', '/hermes/')
     }
@@ -1961,28 +1967,25 @@ describe('saved SSH machines in the Webapp', () => {
     window.history.replaceState(null, '', '/hermes/?win=secondary&connectionId=mini&profile=default')
 
     try {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (url: URL) => {
-          if (url.pathname === '/hermes/api/gateway-connections') {
-            return json(registryWith([MINI]))
-          }
+      vi.stubGlobal('fetch', vi.fn(async (url: URL) => {
+        if (url.pathname === '/hermes/api/gateway-connections') {
+          return json(registryWith([MINI]))
+        }
 
-          if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
-            expect(url.searchParams.get('offset')).toBe('500')
+        if (url.pathname === '/hermes/api/relay/mini/api/profiles/sessions') {
+          expect(url.searchParams.get('offset')).toBe('500')
 
-            return json({
-              sessions: [
-                { archived: true, id: 'mini-arch-500', pinned: false, profile: 'default' },
-                { archived: false, id: 'mini-live-pin', pinned: true, profile: 'default' }
-              ],
-              total: 501
-            })
-          }
+          return json({
+            sessions: [
+              { archived: true, id: 'mini-arch-500', pinned: false, profile: 'default' },
+              { archived: false, id: 'mini-live-pin', pinned: true, profile: 'default' }
+            ],
+            total: 501
+          })
+        }
 
-          return json({})
-        })
-      )
+        return json({})
+      }))
 
       const desktop = install()
       const page = await desktop.api<{ sessions: Array<{ connection_id?: string; id: string }> }>({

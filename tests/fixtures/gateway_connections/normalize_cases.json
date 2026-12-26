@@ -85,6 +85,7 @@
           "keyPath": " ~/.ssh/id ",
           "remoteHermesPath": "/opt/hermes",
           "remoteProfile": "coder",
+          "agentToolsOnly": true,
           "token": {
             "encoding": "plain",
             "value": "t"
@@ -376,7 +377,8 @@
         "host": "box.lan",
         "user": "alice",
         "port": 2222,
-        "remoteProfile": "coder"
+        "remoteProfile": "coder",
+        "agentToolsOnly": true
       }
     ]
   },
@@ -555,7 +557,7 @@
       "version": 2,
       "primary": "homelab",
       "launchMode": "last-used",
-      "lastUsed": "box",
+      "lastUsed": "homelab",
       "connections": [
         {
           "id": "local",
@@ -620,6 +622,7 @@
           "keyPath": "~/.ssh/id",
           "remoteHermesPath": "/opt/hermes",
           "remoteProfile": "coder",
+          "agentToolsOnly": true,
           "token": {
             "encoding": "plain",
             "value": "t"
@@ -996,7 +999,8 @@
         "host": "box.lan",
         "user": "alice",
         "port": 2222,
-        "remoteProfile": "coder"
+        "remoteProfile": "coder",
+        "agentToolsOnly": true
       }
     },
     {

@@ -197,6 +197,13 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
     connection_id = str(connection.get("id") or "")
     if not connection_id:
         raise SshReachError("unknown", "SSH connection entry has no id.")
+    if connection.get("agentToolsOnly") is True:
+        raise SshReachError(
+            "hermes-not-found",
+            f'"{connection.get("label") or connection_id}" is an SSH machine saved for agent tools only; '
+            "it does not run a Hermes gateway. "
+            "Retest it in Settings → Machines if Hermes was installed later.",
+        )
     with _connection_lock(connection_id):
         existing = _tunnels.get(connection_id)
         if existing and existing.fingerprint == _fingerprint(connection) and _live_reuse(existing):

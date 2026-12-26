@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
 import { localBootstrapNeeded } from '@/lib/local-backend-probe'
@@ -35,7 +35,7 @@ function persistentGatewayIds(registry: DesktopConnectionsRegistry | null, prima
   // A synced Hermes Cloud machine is kept only once the roster found it awake: a kept socket to a
   // sleeping one redials it every tick and wakes it. Opening it from the UI still dials it.
   return (registry?.connections ?? [])
-    .filter(c => !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
+    .filter(c => !isAgentToolsOnlyConnection(c) && !servedByPrimary(c, primary) && !cloudMachineAsleep(c.id))
     .map(c => c.id)
 }
 

@@ -154,6 +154,56 @@ test('global SSH treats an omitted port as 22 and checks the primary route', () 
   assert.equal(route?.connectionId, 'ssh-primary')
 })
 
+test('global and profile SSH routes refuse a registry host annotated agent tools only', () => {
+  const ssh = { mode: 'ssh', host: 'hass.test', user: 'mike' }
+  const reg = registry('hass-ssh', [
+    { id: 'hass-ssh', kind: 'ssh', label: 'Hass', host: 'hass.test', user: 'mike', port: 22, agentToolsOnly: true }
+  ])
+
+  assert.equal(resolveDesktopRemoteRoute({ config: { mode: 'ssh', remote: ssh }, registry: reg }), null)
+  assert.equal(
+    resolveDesktopRemoteRoute({
+      config: { mode: 'local', profiles: { worker: ssh } },
+      profile: 'worker',
+      registry: reg
+    }),
+    null
+  )
+
+  // A different profile name/key path still targets the same discovery host.
+  const named = registry('hass-ssh', [
+    {
+      id: 'hass-ssh',
+      kind: 'ssh',
+      label: 'Hass',
+      host: 'hass.test',
+      user: 'mike',
+      port: 22,
+      keyPath: '/keys/other',
+      remoteProfile: 'other',
+      agentToolsOnly: true
+    }
+  ])
+
+  assert.equal(
+    resolveDesktopRemoteRoute({
+      config: { mode: 'local', profiles: { worker: { ...ssh, keyPath: '/keys/worker' } } },
+      profile: 'worker',
+      registry: named
+    }),
+    null
+  )
+
+  // An explicit Hermes path override is not vetoed by a discovery verdict for the bare host.
+  const explicit = resolveDesktopRemoteRoute({
+    config: { mode: 'local', profiles: { worker: { ...ssh, remoteHermesPath: '/opt/hermes/bin/hermes' } } },
+    profile: 'worker',
+    registry: named
+  })
+  assert.equal(explicit?.kind, 'ssh')
+  assert.equal(explicit?.source, 'profile')
+})
+
 test('v1 settings SSH pool key ignores registry identity tags', () => {
   const route = resolveDesktopRemoteRoute({
     config: { mode: 'ssh', remote: { mode: 'ssh', host: 'box.test', user: 'hermes' } },
@@ -440,6 +490,22 @@ test('launchMode=primary selects the registry SSH primary and ignores a local v1
   assert.equal(route?.kind, 'ssh')
   assert.equal(route?.source, 'registry')
   assert.equal(route?.connectionId, 'spark')
+})
+
+test('a tool-only SSH primary yields no remote route or boot dial', () => {
+  const reg = registry('hass', [
+    {
+      id: 'hass',
+      kind: 'ssh',
+      label: 'Hass',
+      host: 'hass.lan',
+      agentExec: true,
+      agentToolsOnly: true
+    }
+  ])
+
+  assert.equal(registryPrimaryBootRoute(reg), null)
+  assert.equal(resolveDesktopRemoteRoute({ config: { mode: 'local' }, env: {}, registry: reg }), null)
 })
 
 test('launchMode=last-used does not force the registry primary before a local spawn', () => {

@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
@@ -519,6 +520,22 @@ function hasExplicitStartupTarget(): boolean {
   )
 }
 
+function usableRegistryConnection(
+  registry: DesktopConnectionsRegistry,
+  connectionId: null | string | undefined
+) {
+  return registry.connections.find(
+    connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection)
+  )
+}
+
+function preferredConnectionId(registry: DesktopConnectionsRegistry): string {
+  const primaryId = usableRegistryConnection(registry, registry.primary)?.id ?? LOCAL_CONNECTION_ID
+  const lastUsed = usableRegistryConnection(registry, registry.lastUsed)?.id ?? primaryId
+
+  return registry.launchMode === 'last-used' ? lastUsed : primaryId
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
   // Both counted from window start, not from here: a chat can be opened or
   // started before boot reaches the registry.
@@ -559,28 +576,30 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
   const defaultRoute = $defaultProfileRoute.get()
 
   if (defaultRoute) {
+    const defaultConnectionId = defaultRoute.connectionId
+
+    if (defaultConnectionId === null) {
+      return registry
+    }
+
     if ($activeSessionId.get() || $selectedStoredSessionId.get()) {
       return registry
     }
 
-    const connectionId = defaultRoute.connectionId
+    const usableDefault = registry.connections.some(
+      connection => connection.id === defaultConnectionId && !isAgentToolsOnlyConnection(connection)
+    )
 
-    if (connectionId === null) {
-      return registry
+    if (usableDefault) {
+      await restoreConnection(defaultConnectionId, { profile: defaultRoute.profile, userOpenSince })
+
+      return $connectionsRegistry.get() ?? registry
     }
-
-    if (registry.connections.some(connection => connection.id === connectionId)) {
-      await restoreConnection(connectionId, { profile: defaultRoute.profile, userOpenSince })
-    }
-
-    return $connectionsRegistry.get() ?? registry
+    // A stale default on a removed/tool-only row falls through to the ordinary
+    // primary/last-used fallback instead of stranding boot on an undialable source.
   }
 
-  const lastUsed = registry.connections.some(connection => connection.id === registry.lastUsed)
-    ? registry.lastUsed
-    : registry.primary
-
-  const preferredId = registry.launchMode === 'last-used' ? lastUsed : registry.primary
+  const preferredId = preferredConnectionId(registry)
   const preferred = registry.connections.find(connection => connection.id === preferredId)
   const live = $connection.get()
 

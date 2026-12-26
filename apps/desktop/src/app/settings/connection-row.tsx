@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
@@ -97,6 +98,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
   // another entry (same install_id).
   const sameBackendPeer = sameBackendPeerLabel(conn, peers)
   const peerHint = sameBackendPeer ? s.sameBackendHint(sameBackendPeer) : null
+  const toolOnly = isAgentToolsOnlyConnection(conn)
 
   if (redesign) {
     return (
@@ -126,7 +128,11 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
           {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
           {isPrimary && <Pill>{s.primaryPill}</Pill>}
           {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
-          {conn.kind === 'ssh' && conn.agentExec && <Pill>{agentToolsCopy.rowBadge}</Pill>}
+          {toolOnly ? (
+            <Pill>{agentToolsCopy.toolOnlyBadge}</Pill>
+          ) : (
+            conn.kind === 'ssh' && conn.agentExec && <Pill>{agentToolsCopy.rowBadge}</Pill>
+          )}
         </span>
       }
     />
@@ -164,20 +170,26 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   const agents = connectionAgentCount(conn.id, roster)
   const versionCopy = useMachineVersionCopy()
   const version = useStore($machineVersions)[conn.id]
+  const toolOnly = isAgentToolsOnlyConnection(conn)
 
   // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.
   useEffect(() => void refreshFleetRoster(), [])
   // Each machine's version is its own backend's answer, asked again whenever its row mounts.
-  useEffect(() => void refreshMachineVersion(conn), [conn])
+  // An agent-tools-only host has no Hermes backend to ask.
+  useEffect(() => {
+    if (!toolOnly) {
+      void refreshMachineVersion(conn)
+    }
+  }, [conn, toolOnly])
 
   const description = [
     cloudOrigin
       ? cloudCopy.rowTeam(accountTeamName(cloudOrigin.account))
       : connectionAddress(conn) || kindMeta[conn.kind].desc,
-    machineVersionLine(version, versionCopy),
+    toolOnly ? null : machineVersionLine(version, versionCopy),
     agents === null ? null : pages.gateway.agents(agents),
-    conn.kind === 'ssh' && conn.agentExec ? agentToolsCopy.rowBadge : null,
-    isPrimary ? s.primaryPill : null,
+    toolOnly ? agentToolsCopy.toolOnlyBadge : conn.kind === 'ssh' && conn.agentExec ? agentToolsCopy.rowBadge : null,
+    isPrimary && !toolOnly ? s.primaryPill : null,
     peerHint
   ]
     .filter((part): part is string => Boolean(part))
@@ -298,7 +310,7 @@ function ClassicConnectionActions({
       >
         {testing ? <Loader2 className="animate-spin" /> : s.testConnection}
       </Button>
-      {!isPrimary && (
+      {!isPrimary && !isAgentToolsOnlyConnection(conn) && (
         <Button disabled={busy} onClick={onMakePrimary} size="sm" variant="outline">
           {s.makePrimary}
         </Button>
@@ -363,7 +375,7 @@ function ConnectionManageMenu({
           <RefreshCw />
           {s.testConnection}
         </DropdownMenuItem>
-        {!isPrimary && (
+        {!isPrimary && !isAgentToolsOnlyConnection(conn) && (
           <DropdownMenuItem onSelect={onMakePrimary}>
             <Check />
             {s.makePrimary}

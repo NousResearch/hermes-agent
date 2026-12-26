@@ -43,7 +43,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { cloudMachineLink, type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
-import { normalizeRemoteBaseUrl } from './connection-config'
+import { normalizeRemoteBaseUrl, normalizeSshConfig } from './connection-config'
 import {
   connectionIdForLabel,
   type ConnectionRegistry,
@@ -53,6 +53,7 @@ import {
   reconcileRegistryDrift,
   REGISTRY_QUARANTINE_CAP,
   type RegistryConnection,
+  sameSshRouteTarget,
   uniqueLabel
 } from './connection-registry'
 import { tightenSecretFileMode } from './hardening'
@@ -82,7 +83,7 @@ export interface ImportNotice {
 
 export interface ConnectionsChange {
   connectionId: string
-  reason: 'removed' | 'saved' | 'updated'
+  reason: 'removed' | 'saved' | 'tool-only' | 'updated'
 }
 
 export interface RegistrySnapshots {
@@ -492,6 +493,114 @@ function rebaseOwnerTokens(
   return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
 }
 
+const SSH_DIAL_FIELDS = ['host', 'user', 'port', 'keyPath', 'remoteHermesPath', 'remoteProfile'] as const
+
+function sshFullRouteKey(row: any): null | string {
+  const normalized = normalizeSshConfig({
+    mode: 'ssh',
+    host: row?.host,
+    user: row?.user,
+    port: row?.port,
+    keyPath: row?.keyPath,
+    remoteHermesPath: row?.remoteHermesPath,
+    remoteProfile: row?.remoteProfile
+  })
+
+  return normalized
+    ? JSON.stringify([
+        normalized.host || '',
+        normalized.user || '',
+        normalized.port ?? 22,
+        normalized.keyPath || '',
+        normalized.remoteHermesPath || '',
+        normalized.remoteProfile || ''
+      ])
+    : null
+}
+
+/**
+ * Rebase a changed SSH row over its live disk row.
+ *
+ * - A caller label-only edit racing another writer's SSH-route change starts
+ *   from the live row and applies only the caller's non-SSH fields, so a new
+ *   keyPath/remoteProfile is never paired with the old host (or vice versa).
+ * - Two conflicting SSH-route edits reject instead of composing a mixed route.
+ * - The probe-owned annotation is preserved only when the final target matches
+ *   the live disk row; new rows can never arrive pre-annotated.
+ */
+function rebaseToolOnlyAnnotation(
+  base: RegistryConnection | undefined,
+  next: RegistryConnection,
+  disk: RegistryConnection | undefined
+): RegistryConnection {
+  if (next.kind !== 'ssh') {
+    return next
+  }
+
+  if (!base || base.kind !== 'ssh' || !disk || disk.kind !== 'ssh') {
+    const out = { ...next }
+    delete out.agentToolsOnly
+    return out
+  }
+
+  const callerSshChanged = sshFullRouteKey(base) !== sshFullRouteKey(next)
+  const diskSshChanged = sshFullRouteKey(base) !== sshFullRouteKey(disk)
+
+  if (diskSshChanged) {
+    const nextKey = sshFullRouteKey(next)
+    const diskKey = sshFullRouteKey(disk)
+
+    if (callerSshChanged && !sameJson(nextKey, diskKey)) {
+      throw new Error('This connection changed while it was being saved; reload and edit it again.')
+    }
+
+    if (!callerSshChanged) {
+      const out: RegistryConnection = { ...disk }
+      const protectedFields = new Set<string>(['id', 'kind', 'agentToolsOnly', 'ownerTokens', ...SSH_DIAL_FIELDS])
+      const keys = new Set([...Object.keys(base), ...Object.keys(next)])
+      const baseRecord = base as unknown as Record<string, unknown>
+      const nextRecord = next as unknown as Record<string, unknown>
+      const outRecord = out as unknown as Record<string, unknown>
+
+      for (const key of keys) {
+        if (protectedFields.has(key)) {
+          continue
+        }
+
+        const nextValue = nextRecord[key]
+
+        if (!sameJson(baseRecord[key], nextValue)) {
+          if (nextValue === undefined) {
+            delete outRecord[key]
+          } else {
+            outRecord[key] = nextValue
+          }
+        }
+      }
+
+      if (!sameJson(next.ownerTokens, disk.ownerTokens)) {
+        if (next.ownerTokens === undefined) {
+          delete out.ownerTokens
+        } else {
+          out.ownerTokens = next.ownerTokens
+        }
+      }
+
+      return out
+    }
+  }
+
+  const out: RegistryConnection = { ...next }
+
+  if (sameSshRouteTarget(out, disk) && disk.agentToolsOnly === true) {
+    out.agentToolsOnly = true
+  } else {
+    delete out.agentToolsOnly
+  }
+
+  return out
+}
+
 const disconnectedKey = (item: CloudMachineLink) => `${item.accountId}\0${item.machineId}`
 
 function rebaseDisconnectedCloudMachines(
@@ -524,10 +633,12 @@ export function rebaseRegistry(
 
   for (const entry of next.connections) {
     if (!sameJson(baseById.get(entry.id), entry)) {
-      const merged = rebaseOwnerTokens(
-        baseById.get(entry.id),
-        entry,
-        connections.find(c => c.id === entry.id)
+      const baseRow = baseById.get(entry.id)
+      const diskRow = connections.find(c => c.id === entry.id)
+      const merged = rebaseToolOnlyAnnotation(
+        baseRow,
+        rebaseOwnerTokens(baseRow, entry, diskRow),
+        diskRow
       )
 
       connections = connections.some(c => c.id === entry.id)
@@ -579,7 +690,10 @@ export function registryChanges(before: ConnectionRegistry, after: ConnectionReg
     if (!now) {
       changes.push({ connectionId: entry.id, reason: 'removed' })
     } else if (!sameJson({ ...entry, label: '' }, { ...now, label: '' })) {
-      changes.push({ connectionId: entry.id, reason: 'updated' })
+      const becameToolOnly =
+        entry.kind === 'ssh' && now.kind === 'ssh' && entry.agentToolsOnly !== true && now.agentToolsOnly === true
+
+      changes.push({ connectionId: entry.id, reason: becameToolOnly ? 'tool-only' : 'updated' })
     } else if (entry.label !== now.label) {
       changes.push({ connectionId: entry.id, reason: 'saved' })
     }
@@ -774,6 +888,12 @@ export interface GatewayConnectionsStore {
   readStrict(): ConnectionRegistry
   /** The locked snapshots on either side of this write, including any rebase. */
   write(registry: ConnectionRegistry, editBase?: ConnectionRegistry, onCommitted?: () => void): RegistrySnapshots
+  /**
+   * Apply a narrow mutation to the live on-disk registry under the store lock.
+   * The callback gets the fresh normalized store, not a stale read; returning
+   * `null` leaves disk untouched. Returns whether the registry changed.
+   */
+  mutate(change: (registry: ConnectionRegistry) => ConnectionRegistry | null): boolean
   invalidate(): void
   /** A NativeTokenStoreIo over the tokens file, keyed by connection id (unbound URLs fall back). */
   nativeTokenIo(log?: (message: string) => void): NativeTokenStoreIo
@@ -967,6 +1087,32 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
       return { before: disk, after: stored }
     })
+  }
+
+  function mutate(change: (registry: ConnectionRegistry) => ConnectionRegistry | null): boolean {
+    let changed = false
+
+    withStoreLockSync(file, stillOurs => {
+      const { corrupt, doc } = readDoc<StoreDoc>(file)
+      const disk = normalizeRegistry(doc)
+      const requested = change(disk)
+
+      if (!requested) {
+        return
+      }
+
+      const next = normalizeRegistry(requested)
+
+      if (sameJson(next, disk)) {
+        return
+      }
+
+      const stored = land(doc, corrupt, stillOurs, next)
+      changed = true
+      dropTokens(signedInIdsGone(disk, stored), disk, stored)
+    })
+
+    return changed
   }
 
   /** Forget the sign-ins kept under `ids` (store lock, then tokens lock: the import's order). */
@@ -1203,6 +1349,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
     read,
     readStrict: () => (cache && cacheStamp === stampOf() ? cache : readFresh()),
     write,
+    mutate,
     invalidate: () => {
       cache = null
       cacheStamp = null

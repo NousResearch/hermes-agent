@@ -44,6 +44,10 @@ export function terminalGatewayTarget(
     return 'no-shell'
   }
 
+  if (source.agentToolsOnly === true) {
+    return 'no-shell'
+  }
+
   const scope = backendScopeKey(id, owner.profile)
   const state = pool.get(scope)
 

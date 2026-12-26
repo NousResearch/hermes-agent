@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
@@ -110,7 +110,10 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
     setCreateOpen(true)
   }, [createRequest])
 
-  const connections = registry?.connections
+  const connections = useMemo(
+    () => registry?.connections?.filter(connection => !isAgentToolsOnlyConnection(connection)),
+    [registry?.connections]
+  )
   const rowFacts = useMachineRowFactsOf()
   const activeMachineName = connectionMachineName({
     connectionId: activeConnectionId,

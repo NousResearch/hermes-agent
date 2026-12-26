@@ -71,6 +71,42 @@ async def probe_connection(connection_id: str, actor_token: str = "") -> dict[st
         from hermes_cli import __version__
 
         return {"ok": True, "baseUrl": None, "version": __version__}
+    if entry["kind"] == "ssh":
+        from hermes_cli import gateway_connections_ssh as ssh
+        from hermes_cli.machines_cmd import probe_ssh_machine
+
+        current = store.find_connection(connection_id) or entry
+        discovery = await run_in_threadpool(probe_ssh_machine, current)
+
+        if discovery.get("ok"):
+            status = discovery.get("hermes_status")
+            matched = False
+            if (
+                not current.get("remoteHermesPath")
+                and discovery.get("os") in ("Linux", "Darwin")
+                and status in ("found", "absent")
+            ):
+                updated, matched = await run_in_threadpool(
+                    store.set_agent_tools_only, connection_id, status == "absent", expected=current
+                )
+                if matched:
+                    current = updated or store.find_connection(connection_id) or current
+
+            if matched and current.get("agentToolsOnly") is True and status == "absent":
+                return {
+                    "ok": True,
+                    "baseUrl": None,
+                    "version": None,
+                    "reachable": True,
+                    "ssh": {key: discovery.get(key)
+                            for key in ("os", "arch", "hostname", "hermes_installed", "hermes_path")},
+                }
+        else:
+            kind = str(discovery.get("error_kind") or "unreachable")
+            if kind in ("auth-failed", "unreachable", "timeout", "host-key-changed", "interactive-auth", "credential"):
+                raise ssh.SshReachError(kind, str(discovery.get("error") or "Could not reach the SSH machine."))
+            # Non-POSIX/indeterminate direct discovery: let the gateway tunnel decide below.
+
     # A Cloud machine row (the machine link, whatever its kind) is reached the way the relay
     # reaches it: with its pass, and never while its machine sleeps.
     if entry["kind"] == "ssh" or sync.machine_link(entry) is not None:

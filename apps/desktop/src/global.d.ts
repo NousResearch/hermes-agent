@@ -307,7 +307,7 @@ declare global {
         // secondary gateways scoped to it. Optional: older Electron mains
         // don't emit it.
         onChanged?: (
-          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) => void
+          callback: (payload: { connectionId: string; reason: 'removed' | 'saved' | 'tool-only' | 'updated' }) => void
         ) => () => void
       }
       sshConfigHosts: () => Promise<DesktopSshHostsResult>
@@ -1477,6 +1477,8 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  /** SSH host with no Hermes gateway: only an agent tools target (`device="<id>"`). */
+  agentToolsOnly?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1536,6 +1538,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  agentToolsOnly?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the

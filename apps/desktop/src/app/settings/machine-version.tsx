@@ -1,5 +1,6 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { Button } from '@/components/ui/button'
@@ -223,6 +224,10 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
   const redesign = usePortalShell()
   const [busy, setBusy] = useState(false)
   const updateAll = window.hermesDesktop?.connections?.updateAll
+  const dialable = useMemo(
+    () => connections.filter(connection => !isAgentToolsOnlyConnection(connection)),
+    [connections]
+  )
 
   const run = useCallback(async () => {
     if (!updateAll) {
@@ -233,7 +238,7 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
     // The plan reads these answers, not the shared cache a newer background probe may own.
     const answers = await refreshMachineVersions({ interactive: true }).finally(() => setBusy(false))
     // The confirm names the machines in the order both lists show them.
-    const plan = updateAllPlan(sortConnectionsForDisplay(connections), answers)
+    const plan = updateAllPlan(sortConnectionsForDisplay(dialable), answers)
     const planCopy = machinePlanCopy(locale, redesign, s)
 
     if (plan.run.length === 0) {
@@ -272,9 +277,9 @@ export function useUpdateAllMachines(connections: readonly DesktopRegistryConnec
     } finally {
       setBusy(false)
     }
-  }, [connections, locale, redesign, s, t.common.cancel, updateAll, versionCopy])
+  }, [dialable, locale, redesign, s, t.common.cancel, updateAll, versionCopy])
 
-  return { available: Boolean(updateAll) && connections.length > 1, busy, run }
+  return { available: Boolean(updateAll) && dialable.length > 1, busy, run }
 }
 
 /** A row's waiting update: its badge and, when the app may update that machine, its Update action. */

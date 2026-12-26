@@ -1,8 +1,9 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 
 import { $apiRequestScope } from '@/api/client'
-import type { DesktopConnectionKind } from '@/global'
+import type { DesktopAgentRoster, DesktopConnectionKind, DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
@@ -165,6 +166,34 @@ function useMachineLabel(owner: string | null) {
   )
 }
 
+function isToolOnlyConnection(registry: DesktopConnectionsRegistry | null, connectionId: null | string): boolean {
+  return Boolean(
+    connectionId &&
+      registry?.connections.some(connection => connection.id === connectionId && isAgentToolsOnlyConnection(connection))
+  )
+}
+
+function detectLocalSource(roster: DesktopAgentRoster | null, registry: DesktopConnectionsRegistry | null) {
+  return (
+    roster?.agents.some(agent => agent.connectionId === 'local') ||
+    roster?.sources.some(source => source.connectionId === 'local') ||
+    registry?.connections.some(connection => connection.id === 'local')
+  )
+}
+
+function connectionKindFor(
+  registry: DesktopConnectionsRegistry | null,
+  roster: DesktopAgentRoster | null,
+  profileOwner: null | string,
+  existing: SimplifiedAgent | undefined
+): DesktopConnectionKind | undefined {
+  return (
+    existing?.connectionKind ??
+    roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
+    registry?.connections.find(connection => connection.id === profileOwner)?.kind
+  )
+}
+
 export function useSimplifiedAgents(sessions: SessionInfo[]) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
@@ -198,6 +227,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
         continue
       }
 
+      if (isToolOnlyConnection(registry, agent.connectionId)) {
+        continue
+      }
+
       const id = JSON.stringify([agent.connectionId, agent.profile])
       const gateway = machineLabel(agent.connectionId, agent.connectionLabel)
       agents.set(id, {
@@ -223,13 +256,14 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     // If the roster or registry already identifies the local machine as `'local'`, keep profiles
     // owned by a not-yet-settled `null` owner under `'local'` so `[null, p]` never splits from
     // `['local', p]` into a duplicate "This device" group.
-    const hasLocalSource =
-      roster?.agents.some(agent => agent.connectionId === 'local') ||
-      roster?.sources.some(source => source.connectionId === 'local') ||
-      registry?.connections.some(connection => connection.id === 'local')
+    const hasLocalSource = detectLocalSource(roster, registry)
     const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
 
     for (const profile of profiles) {
+      if (isToolOnlyConnection(registry, profileOwner)) {
+        continue
+      }
+
       const id = JSON.stringify([profileOwner, profile.name])
       const existing = agents.get(id)
       const gateway = machineLabel(profileOwner)
@@ -246,10 +280,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
           },
           machineName(profileOwner)
         ),
-        connectionKind:
-          existing?.connectionKind ??
-          roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
-          registry?.connections.find(connection => connection.id === profileOwner)?.kind,
+        connectionKind: connectionKindFor(registry, roster, profileOwner, existing),
         targetProfile: existing?.targetProfile,
         connectionId: profileOwner,
         gateway
@@ -264,6 +295,10 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       const sessionConnectionId = session.connection_id || profileOwner
 
       if (pinnedConnectionId && sessionConnectionId !== pinnedConnectionId) {
+        continue
+      }
+
+      if (isToolOnlyConnection(registry, sessionConnectionId)) {
         continue
       }
 

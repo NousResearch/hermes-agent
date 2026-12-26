@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isAgentToolsOnlyConnection, LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { computed } from 'nanostores'
 
 import type { DesktopConnectionsRegistry, DesktopRegistryConnection } from '@/global'
@@ -73,7 +73,10 @@ export const terminalGatewayOf = (term: TerminalEntry | undefined): TerminalGate
 
 /** Other machines a terminal can be opened on, beside This device. */
 export const $terminalShellGateways = computed($connectionsRegistry, registry =>
-  (registry?.connections ?? []).filter(connection => connection.kind !== 'local' && opensOnOwnHost(connection))
+  (registry?.connections ?? []).filter(
+    connection =>
+      connection.kind !== 'local' && !isAgentToolsOnlyConnection(connection) && opensOnOwnHost(connection)
+  )
 )
 
 export const $localGateway = computed(

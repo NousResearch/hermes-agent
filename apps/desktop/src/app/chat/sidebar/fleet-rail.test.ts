@@ -139,4 +139,25 @@ describe('buildRestGroups', () => {
     // local: default + omer; vps: default
     expect(countRestAgents(groups)).toBe(3)
   })
+
+  it('skips a tool-only SSH host before or after the roster has loaded', () => {
+    const toolOnly: DesktopRegistryConnection = {
+      id: 'hass',
+      kind: 'ssh',
+      label: 'Home Assistant',
+      host: 'hass.lan',
+      agentExec: true,
+      agentToolsOnly: true
+    } as DesktopRegistryConnection
+    const withToolOnly = [...connections, toolOnly]
+
+    expect(
+      buildRestGroups({ activeConnectionId: 'pandora', connections: withToolOnly, roster }).map(g => g.connectionId)
+    ).toEqual(['local', 'vps'])
+    expect(
+      buildRestGroups({ activeConnectionId: 'pandora', connections: withToolOnly, roster: null }).map(
+        g => g.connectionId
+      )
+    ).toEqual(['local', 'vps'])
+  })
 })

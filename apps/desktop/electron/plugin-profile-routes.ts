@@ -1,5 +1,8 @@
 import crypto from 'node:crypto'
 
+// Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { isAgentToolsOnlyConnection } from '../../shared/src/connection-role'
+
 export interface ProfileRouteConfig {
   cloudOrg: string
   mode: 'cloud' | 'local' | 'remote' | 'ssh'
@@ -33,6 +36,7 @@ interface RegistryProfileRouteAgent {
 
 interface RegistryProfileRouteSource {
   [field: string]: unknown
+  agentToolsOnly?: boolean
   id: string
   kind: 'cloud' | 'local' | 'remote' | 'ssh'
   remoteProfile?: string
@@ -121,7 +125,7 @@ export function undialedSshRouteSeeds(
   const dialed = new Set(agents.map(agent => agent.connectionId))
 
   return sources
-    .filter(source => source.kind === 'ssh' && !dialed.has(source.id))
+    .filter(source => source.kind === 'ssh' && !isAgentToolsOnlyConnection(source) && !dialed.has(source.id))
     .map(source => ({
       connectionId: source.id,
       // remoteProfile is the backend target, not the source-local route. Keep

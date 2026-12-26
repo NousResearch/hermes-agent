@@ -55,6 +55,7 @@ interface ManagedUpdateReceiptSummary {
 interface ManagedUpdateScopeResult {
   profile: string
   restored: boolean
+  obsolete?: boolean
   error?: string
 }
 
@@ -772,9 +773,11 @@ async function executeManagedRemoteUpdate(
   target: RemoteUpdateTarget,
   correlationId: string,
   options: Parameters<typeof waitForManagedRemoteUpdate>[2] = {},
-  onLaunchProved: () => Promise<void> = async () => {}
+  onLaunchProved: () => Promise<void> = async () => {},
+  onBeforeLaunch: () => Promise<void> = async () => {}
 ): Promise<RemoteUpdateProof> {
   await assertManagedUpdatePreflightClear(target, correlationId)
+  await onBeforeLaunch()
   await launchManagedRemoteUpdate(target, correlationId)
   await onLaunchProved()
 
@@ -874,6 +877,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** A source removed, retargeted, or marked tool-only mid-restore is obsolete, not retryable. */
+export function isManagedSshSourceObsoleteError(error: unknown): boolean {
+  const candidate = error as { code?: unknown; kind?: unknown }
+
+  return candidate?.code === 'managed-ssh-source-obsolete' || candidate?.kind === 'tool-only'
+}
+
 function resultOutcome(updateOk: boolean, restoreOk: boolean): ManagedUpdateOutcome {
   if (updateOk && restoreOk) {
     return 'updated'
@@ -884,6 +894,36 @@ function resultOutcome(updateOk: boolean, restoreOk: boolean): ManagedUpdateOutc
   }
 
   return updateOk ? 'restore-failed' : 'update-failed'
+}
+
+async function restoreManagedSshScope<TScope extends ManagedSshScope>(
+  deps: ManagedUpdateDeps<TScope>,
+  scope: TScope,
+  restoreCandidates: Set<TScope>,
+  restorationBlocked: string
+): Promise<ManagedUpdateScopeResult> {
+  if (!restoreCandidates.has(scope)) {
+    // Preflight/journal refusal occurred before this healthy scope was
+    // touched. Report it ready without cycling its primary/pool backend.
+    return { profile: scope.profile, restored: true }
+  }
+
+  if (restorationBlocked) {
+    return { profile: scope.profile, restored: false, error: restorationBlocked }
+  }
+
+  try {
+    await deps.restoreScope(scope)
+    return { profile: scope.profile, restored: true }
+  } catch (error) {
+    if (isManagedSshSourceObsoleteError(error)) {
+      // The row moved or vanished mid-update: the old scope is obsolete,
+      // not a restoration failure to retry against the stale host.
+      return { profile: scope.profile, restored: true, obsolete: true }
+    }
+
+    return { profile: scope.profile, restored: false, error: errorMessage(error) }
+  }
 }
 
 async function runManagedSshUpdate<TScope extends ManagedSshScope>(
@@ -950,20 +990,7 @@ async function runManagedSshUpdate<TScope extends ManagedSshScope>(
     }
 
     for (const scope of scopes) {
-      if (!restoreCandidates.has(scope)) {
-        // Preflight/journal refusal occurred before this healthy scope was
-        // touched. Report it ready without cycling its primary/pool backend.
-        restoreResults.push({ profile: scope.profile, restored: true })
-      } else if (restorationBlocked) {
-        restoreResults.push({ profile: scope.profile, restored: false, error: restorationBlocked })
-      } else {
-        try {
-          await deps.restoreScope(scope)
-          restoreResults.push({ profile: scope.profile, restored: true })
-        } catch (error) {
-          restoreResults.push({ profile: scope.profile, restored: false, error: errorMessage(error) })
-        }
-      }
+      restoreResults.push(await restoreManagedSshScope(deps, scope, restoreCandidates, restorationBlocked))
     }
 
     try {
@@ -1170,7 +1197,9 @@ async function recoverManagedSshScopes<TScope>(deps: {
   const clearance = await deps.awaitClearance()
   await deps.afterClearance?.()
   const results = await Promise.allSettled(deps.scopes.map(scope => deps.restoreScope(scope)))
-  const restoreFailures = results.filter(result => result.status === 'rejected').length
+  const restoreFailures = results.filter(
+    result => result.status === 'rejected' && !isManagedSshSourceObsoleteError(result.reason)
+  ).length
   const attempts = (deps.attempts ?? 0) + (restoreFailures > 0 ? 1 : 0)
 
   const disposition = managedSshRecoveryDisposition({

@@ -48,6 +48,38 @@ def test_the_python_normalizer_matches_the_typescript_one_on_the_shared_fixture(
         assert got == expected, payload
 
 
+def test_public_save_cannot_set_or_clear_the_probe_annotation(home):
+    created, _ = store.save_connection({"kind": "ssh", "label": "Tools", "host": "tools.example",
+                                         "agentToolsOnly": True})
+    assert created.get("agentToolsOnly") is None
+    annotated, matched = store.set_agent_tools_only(created["id"], True, expected=created)
+    assert matched and annotated is not None and annotated["agentToolsOnly"] is True
+
+    renamed, _ = store.save_connection({"id": created["id"], "kind": "ssh", "label": "Renamed",
+                                        "agentToolsOnly": False})
+    assert renamed["label"] == "Renamed"
+    assert renamed.get("agentToolsOnly") is True
+
+    moved, _ = store.save_connection({"id": created["id"], "kind": "ssh", "label": "Moved",
+                                      "host": "moved.example"})
+    assert moved["host"] == "moved.example"
+    assert moved.get("agentToolsOnly") is None
+
+
+def test_tool_only_annotation_drops_on_keypath_change(home):
+    connection, _ = store.save_connection({
+        "kind": "ssh", "label": "Rekey", "host": "rekey.example", "keyPath": "~/.ssh/old",
+    })
+    annotated, matched = store.set_agent_tools_only(connection["id"], True, expected=connection)
+    assert matched and annotated is not None and annotated["agentToolsOnly"] is True
+
+    rekeyed, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Rekey", "keyPath": "~/.ssh/new",
+    })
+    assert rekeyed["keyPath"] == "~/.ssh/new"
+    assert rekeyed.get("agentToolsOnly") is None
+
+
 def test_a_profile_home_names_the_root_store_and_writes_land_owner_only(home):
     assert store.store_path() == home / "gateway-connections.json"
     assert store.tokens_path() == home / "gateway-connection-tokens.json"
@@ -92,6 +124,63 @@ def test_saves_keep_electrons_rules(home):
         store.remove_connection("local")
     with pytest.raises(store.ConnectionStoreError):
         store.set_launch_mode("sometimes")
+
+
+def test_tool_only_annotation_survives_same_host_edits_and_drops_on_a_new_host(home):
+    connection, _ = store.save_connection({
+        "kind": "ssh", "label": "Hass", "host": "alice@box.lan", "port": 2222, "agentExec": True,
+    })
+    annotated, matched = store.set_agent_tools_only(connection["id"], True, expected=connection)
+    assert matched and annotated is not None
+    connection = annotated
+    assert connection["agentToolsOnly"] is True
+
+    # Renaming or spelling the same normalized target differently keeps the annotation.
+    renamed, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "alice@box.lan:2222",
+    })
+    assert renamed["agentToolsOnly"] is True
+    assert store.public_registry(store.read_registry())["connections"][1]["agentToolsOnly"] is True
+
+    # Moving the row to another host requires a fresh probe, even if the payload repeats the marker.
+    moved_explicit, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "carol@third.lan",
+        "agentToolsOnly": True,
+    })
+    assert "agentToolsOnly" not in moved_explicit
+
+    # Moving the row to another host requires a fresh probe.
+    moved, _ = store.save_connection({
+        "id": connection["id"], "kind": "ssh", "label": "Home Assistant", "host": "bob@other.lan",
+    })
+    assert "agentToolsOnly" not in moved
+    assert store.find_connection(connection["id"]).get("agentToolsOnly") is None
+
+    # A tool-only row cannot be promoted to the primary/last-used gateway.
+    tools, _ = store.save_connection({
+        "kind": "ssh", "label": "Tools", "host": "tools.lan", "agentExec": True,
+    })
+    annotated_tools, matched = store.set_agent_tools_only(tools["id"], True, expected=tools)
+    assert matched and annotated_tools is not None
+    tools = annotated_tools
+    with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
+        store.set_primary(tools["id"])
+    with pytest.raises(store.ConnectionStoreError, match="agent tools only"):
+        store.set_last_used(tools["id"])
+
+
+def test_set_agent_tools_only_ignores_a_changed_target_and_falls_back_primary(home):
+    conn, _ = store.save_connection({"kind": "ssh", "label": "Box", "host": "box.lan", "agentExec": True})
+    stale = {**conn, "host": "old.lan"}
+
+    updated, matched = store.set_agent_tools_only(conn["id"], True, expected=stale)
+    assert matched is False and updated is None
+    assert store.find_connection(conn["id"]).get("agentToolsOnly") is None
+
+    store.set_primary(conn["id"])
+    updated, matched = store.set_agent_tools_only(conn["id"], True, expected=conn)
+    assert matched is True and updated["agentToolsOnly"] is True
+    assert store.read_registry()["primary"] == "local"
 
 
 def test_an_undecrypted_desktop_envelope_reads_as_unset_and_survives_python_writes(home):

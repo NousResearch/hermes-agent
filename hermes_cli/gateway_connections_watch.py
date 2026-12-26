@@ -24,7 +24,7 @@ _log = logging.getLogger(__name__)
 POLL_INTERVAL_S = 1.5
 #: What decides where and how an entry dials (``connection_dial_fields_changed``).
 _DIAL_FIELDS = ("kind", "url", "authMode", "org", "host", "user", "port", "keyPath", "remoteHermesPath",
-                "remoteProfile", "token", "headers")
+                "remoteProfile", "agentToolsOnly", "token", "headers")
 
 
 def fingerprints(registry: dict) -> dict[str, str]:

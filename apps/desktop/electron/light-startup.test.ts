@@ -225,6 +225,21 @@ test('Light stays with a saved gateway when full Desktop makes its own agent pri
   expect(gone).toEqual([false, false, true, false, false, true, true, false])
 })
 
+test('Light never falls back to a tool-only machine', async () => {
+  await artifact('light', 'external')
+  const { normalizeRegistry } = await import('./connection-registry')
+  const { availableConnections, keepLightPrimary } = await import('./desktop-remote-route')
+  const tool = { id: 'tool', kind: 'ssh', label: 'Tool', host: 'tool.example', agentToolsOnly: true }
+  const remote = { id: 'east', kind: 'remote', label: 'East', url: 'https://east.example' }
+  const before = normalizeRegistry({ primary: 'east', connections: [tool, remote] })
+  const after = normalizeRegistry({ primary: 'local', connections: [tool] })
+
+  expect(keepLightPrimary(before, after)).toBe(true)
+  const view = availableConnections(after)
+  expect(view.primary).toBe('')
+  expect(view.connections.map(connection => connection.id)).toContain('tool')
+})
+
 test('only Light clears a saved default gateway that left the list while closed', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'light-default-'))
   const file = path.join(dir, 'active-profile.json')

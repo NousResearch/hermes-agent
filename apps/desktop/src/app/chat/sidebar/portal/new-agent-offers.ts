@@ -1,3 +1,4 @@
+import { isAgentToolsOnlyConnection } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import type { AgentSettingsOwner } from '@/app/agent-settings/data'
@@ -77,9 +78,14 @@ function addRosterMachines(
   sources: DesktopAgentRoster['sources'],
   pinnedMachineKey: null | string,
   shownInstallIds: Set<string>,
-  installIds: ReadonlyMap<string, string>
+  installIds: ReadonlyMap<string, string>,
+  toolOnlyIds: ReadonlySet<string>
 ) {
   for (const source of sources) {
+    if (toolOnlyIds.has(source.connectionId)) {
+      continue
+    }
+
     if (pinnedMachineKey && machineOrderKey(source.connectionId) !== pinnedMachineKey) {
       continue
     }
@@ -106,9 +112,14 @@ function addRegistryMachines(
   connections: DesktopConnectionsRegistry['connections'],
   pinnedMachineKey: null | string,
   shownInstallIds: Set<string>,
-  installIds: ReadonlyMap<string, string>
+  installIds: ReadonlyMap<string, string>,
+  toolOnlyIds: ReadonlySet<string>
 ) {
   for (const connection of connections) {
+    if (toolOnlyIds.has(connection.id)) {
+      continue
+    }
+
     if (pinnedMachineKey && machineOrderKey(connection.id) !== pinnedMachineKey) {
       continue
     }
@@ -142,10 +153,17 @@ function collectListedMachines(
   registry: DesktopConnectionsRegistry | null
 ): Map<string, ListedMachine> {
   const installIds = installIdsOf(roster, registry)
+  const toolOnlyIds = new Set(
+    (registry?.connections ?? []).filter(isAgentToolsOnlyConnection).map(connection => connection.id)
+  )
   const machines = new Map<string, ListedMachine>()
   const shownInstallIds = new Set<string>()
 
   for (const agent of agents) {
+    if (agent.connectionId && toolOnlyIds.has(agent.connectionId)) {
+      continue
+    }
+
     const key = machineOrderKey(agent.connectionId)
     const existing = machines.get(key)
     const installId = installIds.get(agent.connectionId ?? key)
@@ -165,8 +183,8 @@ function collectListedMachines(
   const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId
   const pinnedMachineKey = pinnedConnectionId ? machineOrderKey(pinnedConnectionId) : null
 
-  addRosterMachines(machines, roster?.sources ?? [], pinnedMachineKey, shownInstallIds, installIds)
-  addRegistryMachines(machines, registry?.connections ?? [], pinnedMachineKey, shownInstallIds, installIds)
+  addRosterMachines(machines, roster?.sources ?? [], pinnedMachineKey, shownInstallIds, installIds, toolOnlyIds)
+  addRegistryMachines(machines, registry?.connections ?? [], pinnedMachineKey, shownInstallIds, installIds, toolOnlyIds)
 
   return machines
 }

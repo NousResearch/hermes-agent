@@ -1012,6 +1012,248 @@ test('concurrent Electron remove preserves disconnectedCloudMachines alongside a
   assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
 })
 
+test('mutate re-reads the live store and preserves another writer’s target edit', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const sshRow = { id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }
+  store.write(normalizeRegistry({ version: 2, connections: [sshRow] }))
+  const other = storeFor(root, userData)
+  const disk = other.read()
+  other.write(
+    normalizeRegistry({
+      ...disk,
+      connections: disk.connections.map(row => (row.id === sshRow.id ? { ...row, host: 'repointed.test' } : row))
+    })
+  )
+  let observedHost = ''
+
+  const changed = store.mutate(current => {
+    const row = current.connections.find(entry => entry.id === sshRow.id)
+    assert.ok(row)
+    observedHost = row.host ?? ''
+
+    return {
+      ...current,
+      connections: current.connections.map(entry =>
+        entry.id === sshRow.id ? { ...entry, agentToolsOnly: true } : entry
+      )
+    }
+  })
+
+  assert.equal(changed, true)
+  assert.equal(observedHost, 'repointed.test')
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === sshRow.id)
+  assert.equal(saved?.host, 'repointed.test')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase preserves a concurrently set probe annotation on a same-target edit', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const probeStore = storeFor(root, userData)
+  const sshRow = { id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }
+  reader.write(normalizeRegistry({ version: 2, connections: [sshRow] }))
+  const snapshot = reader.read()
+  probeStore.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row => (row.id === sshRow.id ? { ...row, agentToolsOnly: true } : row))
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === sshRow.id ? { ...row, label: 'Renamed' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === sshRow.id)
+  assert.equal(saved?.label, 'Renamed')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase keeps a concurrently cleared probe annotation cleared', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const probeStore = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({
+      version: 2,
+      connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me', agentToolsOnly: true }]
+    })
+  )
+  const snapshot = reader.read()
+  probeStore.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row => {
+      if (row.id !== 'hand') {
+        return row
+      }
+      const cleared = { ...row }
+      delete cleared.agentToolsOnly
+      return cleared
+    })
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, label: 'Renamed' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.label, 'Renamed')
+  assert.equal(saved?.agentToolsOnly, undefined)
+})
+
+test('rebase drops the annotation when a caller changes keyPath', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const probeStore = storeFor(root, userData)
+  reader.write(normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }] }))
+  const snapshot = reader.read()
+  probeStore.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row => (row.id === 'hand' ? { ...row, agentToolsOnly: true } : row))
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, keyPath: '/keys/new' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.keyPath, '/keys/new')
+  assert.equal(saved?.agentToolsOnly, undefined)
+})
+
+test('rebase drops the annotation when the edit moves the discovery target', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const probeStore = storeFor(root, userData)
+  reader.write(normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me' }] }))
+  const snapshot = reader.read()
+  probeStore.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row => (row.id === 'hand' ? { ...row, agentToolsOnly: true } : row))
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, host: 'other.test' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.host, 'other.test')
+  assert.equal(saved?.agentToolsOnly, undefined)
+})
+
+test('rebase keeps live keyPath and remoteProfile when a label edit races a retarget', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand'
+        ? { ...row, host: 'new.test', keyPath: '/keys/new', remoteProfile: 'ops', agentToolsOnly: true }
+        : row
+    )
+  }))
+  reader.write(
+    normalizeRegistry({
+      ...snapshot,
+      connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, label: 'Renamed' } : row))
+    })
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.label, 'Renamed')
+  assert.equal(saved?.host, 'new.test')
+  assert.equal(saved?.keyPath, '/keys/new')
+  assert.equal(saved?.remoteProfile, 'ops')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase rejects conflicting SSH-route edits rather than composing a mixed route', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand' ? { ...row, host: 'other.test', agentToolsOnly: true } : row
+    )
+  }))
+  assert.throws(
+    () =>
+      reader.write(
+        normalizeRegistry({
+          ...snapshot,
+          connections: snapshot.connections.map(row => (row.id === 'hand' ? { ...row, host: 'third.test' } : row))
+        })
+      ),
+    /changed while it was being saved/
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.host, 'other.test')
+  assert.equal(saved?.agentToolsOnly, true)
+})
+
+test('rebase rejects a keyPath edit that conflicts with a concurrent SSH retarget', () => {
+  const { root, userData } = scratch()
+  const reader = storeFor(root, userData)
+  const mover = storeFor(root, userData)
+  reader.write(
+    normalizeRegistry({ version: 2, connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'old.test', user: 'me' }] })
+  )
+  const snapshot = reader.read()
+  mover.mutate(current => ({
+    ...current,
+    connections: current.connections.map(row =>
+      row.id === 'hand' ? { ...row, host: 'new.test', keyPath: '/keys/new' } : row
+    )
+  }))
+  assert.throws(
+    () =>
+      reader.write(
+        normalizeRegistry({
+          ...snapshot,
+          connections: snapshot.connections.map(row =>
+            row.id === 'hand' ? { ...row, keyPath: '/keys/old' } : row
+          )
+        })
+      ),
+    /changed while it was being saved/
+  )
+
+  const saved = storeFor(root, userData).read().connections.find(row => row.id === 'hand')
+  assert.equal(saved?.host, 'new.test')
+  assert.equal(saved?.keyPath, '/keys/new')
+})
+
+test('normalizeRegistry drops primary and last-used ids that point at a tool-only row', () => {
+  const normalized = normalizeRegistry({
+    version: 2,
+    primary: 'hand',
+    launchMode: 'last-used',
+    lastUsed: 'hand',
+    connections: [{ id: 'hand', kind: 'ssh', label: 'Hand', host: 'box.test', user: 'me', agentToolsOnly: true }]
+  })
+
+  assert.equal(normalized.primary, 'local')
+  assert.equal(normalized.lastUsed, 'local')
+})
+
 for (const name of ['connections.json', 'native-oauth-tokens.json']) {
   test(`retries migration after a temporary read failure for ${name}`, () => {
     const { root, userData } = scratch()

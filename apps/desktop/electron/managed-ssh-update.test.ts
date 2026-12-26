@@ -951,6 +951,55 @@ test('managed lifecycle restores every captured profile after update failure bef
   )
 })
 
+test('managed restore treats a removed or retargeted source as obsolete rather than retrying', async () => {
+  let completed = false
+
+  const result = await runManagedSshUpdate({
+    connectionId: 'home',
+    correlationId: CORRELATION,
+    scopes: [{ key: 'conn:home::default', profile: 'default' }],
+    preflightRemote: async () => undefined,
+    prepareRecovery: async () => undefined,
+    drainScope: async () => undefined,
+    updateRemote: async () => {
+      throw Object.assign(new Error('source changed before launch'), { code: 'managed-ssh-source-obsolete' })
+    },
+    awaitRestoreClearance: async () => undefined,
+    closeTransports: async () => undefined,
+    restoreScope: async () => {
+      throw Object.assign(new Error('connection retargeted during update'), { code: 'managed-ssh-source-obsolete' })
+    },
+    completeRecovery: async () => {
+      completed = true
+    },
+    releaseGate: () => undefined
+  })
+
+  assert.equal(result.restoreOk, true)
+  assert.equal(result.outcome, 'update-failed')
+  assert.deepEqual(result.scopes, [{ profile: 'default', restored: true, obsolete: true }])
+  assert.equal(completed, true)
+})
+
+test('recovery considers an obsolete scope complete without another retry', async () => {
+  let completed = false
+
+  const recovered = await recoverManagedSshScopes({
+    scopes: [{ profile: 'default' }],
+    awaitClearance: async () => null,
+    restoreScope: async () => {
+      throw Object.assign(new Error('connection removed during recovery'), { code: 'managed-ssh-source-obsolete' })
+    },
+    completeRecovery: async () => {
+      completed = true
+    }
+  })
+
+  assert.equal(recovered.disposition, 'complete')
+  assert.equal(recovered.attempts, 0)
+  assert.equal(completed, true)
+})
+
 test('inactive managed update journals before launch and clears only after remote clearance', async () => {
   const events: string[] = []
 

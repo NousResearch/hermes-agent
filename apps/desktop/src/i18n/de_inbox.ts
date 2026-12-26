@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const deInbox: InboxCopy = {
   title: 'Posteingang',
+  sortLabel: 'Posteingang sortieren',
+  unreadOldest: 'Ungelesene zuerst · älteste zuerst',
+  oldest: 'Älteste zuerst',
+  newest: 'Neueste zuerst',
   unreadCount: (count: number) => `${count} ungelesen`,
   loading: 'Posteingang wird geladen…',
   loadFailed: 'Posteingang konnte nicht geladen werden',

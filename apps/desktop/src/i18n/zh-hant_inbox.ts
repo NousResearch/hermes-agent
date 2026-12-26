@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const zhHantInbox: InboxCopy = {
   title: '收件匣',
+  sortLabel: '收件匣排序',
+  unreadOldest: '未讀優先 · 從舊到新',
+  oldest: '從舊到新',
+  newest: '從新到舊',
   unreadCount: (count: number) => `${count} 則未讀`,
   loading: '正在載入收件匣…',
   loadFailed: '無法載入收件匣',

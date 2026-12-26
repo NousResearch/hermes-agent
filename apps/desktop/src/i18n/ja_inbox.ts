@@ -2,6 +2,10 @@ import type { InboxCopy } from './types_inbox'
 
 export const jaInbox: InboxCopy = {
   title: '受信トレイ',
+  sortLabel: '受信トレイの並べ替え',
+  unreadOldest: '未読優先・古い順',
+  oldest: '古い順',
+  newest: '新しい順',
   unreadCount: (count: number) => `未読 ${count} 件`,
   loading: '受信トレイを読み込み中…',
   loadFailed: '受信トレイを読み込めませんでした',

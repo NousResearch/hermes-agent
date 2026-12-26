@@ -2,7 +2,9 @@
 
 Budget-source rule: discrete cards may trust the device query (measured honest within rounding);
 unified-memory devices must budget from OS free physical memory minus headroom — their device
-queries have been observed off by 3x in both directions. Every probe here must work under a
+queries have been observed off by 3x in both directions. The Linux exception is the amdgpu
+firmware carve-out: sysfs ``mem_info_vram_total`` is kernel accounting, not a device query,
+so it budgets like a discrete card. Every probe here must work under a
 stripped PATH — gateway and service sessions don't inherit the interactive environment.
 """
 
@@ -78,6 +80,7 @@ def _stdout(*argv: str) -> str:
 
 
 _LINUX_RAM_KEYS = frozenset({"MemTotal", "MemAvailable", "MemFree"})
+_DRM_SYSFS_ROOT = Path("/sys/class/drm")
 
 
 def _linux_meminfo_text() -> str | None:
@@ -121,6 +124,27 @@ def _linux_ram_from_meminfo(text: str) -> tuple[int, int] | None:
         return total, available
     except (AttributeError, TypeError, ValueError):
         return None
+
+
+def _linux_dedicated_vram_bytes(ram_total: int, root: Path = _DRM_SYSFS_ROOT) -> int | None:
+    """Dedicated video memory the kernel registered (amdgpu sysfs ``mem_info_vram_total``),
+    when it dominates the machine, else None.
+
+    On an APU the firmware carves this out of physical RAM before boot — /proc/meminfo never
+    sees it — so it is real, disjoint memory and the honest device budget, with the leftover
+    OS RAM as spill. Dominance (at least the OS-visible RAM) is the gate: a small
+    stolen-memory counter (512 MiB typical) means GTT, dynamic borrow from RAM, is the real
+    pool, and the RAM budget must stand. Largest counter across cards: a discrete AMD card
+    answers the same node, and the model lands on the bigger store anyway.
+    """
+    if ram_total <= 0:
+        return None
+    counters: list[int] = []
+    for path in root.glob("card*/device/mem_info_vram_total"):
+        with suppress(OSError, ValueError):
+            counters.append(int(path.read_text(encoding="utf-8-sig")))
+    dedicated = max(counters, default=0)
+    return dedicated if dedicated >= ram_total else None
 
 
 def _windows_memory_status():
@@ -553,6 +577,21 @@ def probe_budget(*, planning: bool = False) -> HardwareBudget:
         # device comes from a Vulkan/HIP engine, so the engine is asked only when there is none.
         engine = _model_engine_backend() if device is None else None
         on_cpu = engine == "cpu"
+        if not on_cpu:
+            dedicated = _linux_dedicated_vram_bytes(ram_total)
+            if dedicated is not None:
+                # A firmware carve-out (or an AMD card no engine answered for): the same rule
+                # as the discrete branch — margin off the dedicated store, OS RAM as spill —
+                # instead of a 3x undersell from the RAM the carve-out was taken out of.
+                margin = max(_MARGIN_FLOOR, int(dedicated * _MARGIN_FRACTION))
+                logger.info(
+                    "amdgpu dedicated memory %.1f GiB vs OS RAM %.1f GiB: budgeting the "
+                    "dedicated store with OS RAM as spill", dedicated / _GIB, ram_total / _GIB)
+                return HardwareBudget(usable_vram_bytes=max(0, dedicated - margin),
+                                      total_device_bytes=dedicated,
+                                      ram_available_bytes=ram_total if planning else ram_avail,
+                                      uma=False, platform=sys.platform,
+                                      lazy_reads=gpu_class() not in ("amd", "intel"))
         pool = min(ram_total, _windows_igpu_bytes(device, engine) or ram_total)
         return _uma_budget(pool if planning else min(pool, ram_avail), pool,
                            lazy_reads=on_cpu or gpu_class() not in ("amd", "intel"), cpu_engine=on_cpu)

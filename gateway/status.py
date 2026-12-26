@@ -1088,7 +1088,7 @@ def _prepare_runtime_status_update(
         # submit() copies again, so the previous snapshot can be handed out as-is.
         previous_payload = _runtime_status_state
         payload = copy.deepcopy(previous_payload)
-        pid, start_time = os.getpid(), own_start_time()
+        pid, start_time = os.getpid(), own_start_time(_get_process_start_time)
         payload.setdefault("platforms", {})
         if not isinstance(payload["platforms"], dict):
             payload["platforms"] = {}

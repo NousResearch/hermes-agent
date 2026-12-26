@@ -16,7 +16,6 @@ from typing import Any, Callable, Dict
 
 from hermes_constants import display_hermes_home
 from utils import atomic_json_write
-from hermes_cli.config import cfg_get
 
 
 _SUBSCRIPTIONS_FILENAME = "webhook_subscriptions.json"
@@ -28,6 +27,10 @@ _MISSING_SUBSCRIPTION = object()
 
 class SubscriptionMutationConflict(RuntimeError):
     """The route changed after a caller took the snapshot it intended to replace."""
+
+
+class WebhookSubscriptionsError(ValueError):
+    """The subscriptions store exists but cannot be read as a JSON object."""
 
 
 def _subscriptions_path() -> Path:
@@ -50,16 +53,30 @@ def _subscriptions_lock():
 
 
 def _load_subscriptions_unlocked() -> dict[str, dict]:
-    """Read one complete store snapshot; unreadable or malformed files read as empty."""
+    """Read one complete store snapshot; only a MISSING store reads as empty.
+
+    An unreadable or malformed one raises: read as {}, the next create would publish a store
+    holding only its own route — every other route and its HMAC secret gone (the docs send
+    users into this file to hand-edit ``toolsets``)."""
+    path = _subscriptions_path()
     try:
-        raw = _subscriptions_path().read_bytes()
-    except OSError:
+        raw = path.read_bytes()
+    except FileNotFoundError:
         return {}
+    except OSError as exc:
+        raise WebhookSubscriptionsError(
+            f"{display_hermes_home()}/{_SUBSCRIPTIONS_FILENAME} is not readable ({exc}); "
+            "fix it or move it aside — refusing to overwrite it") from exc
     try:
         data = json.loads(raw.decode("utf-8-sig"))
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+    except ValueError as exc:  # JSONDecodeError / UnicodeDecodeError are ValueErrors
+        data = exc
+    if not isinstance(data, dict):
+        reason = data if isinstance(data, Exception) else f"top level is {type(data).__name__}, not an object"
+        raise WebhookSubscriptionsError(
+            f"{display_hermes_home()}/{_SUBSCRIPTIONS_FILENAME} is not a valid subscriptions file "
+            f"({reason}); fix it or move it aside — refusing to overwrite it")
+    return data
 
 
 def _load_subscriptions() -> dict[str, dict]:
@@ -109,13 +126,18 @@ def _replace_subscription(name: str, route: dict, expected: object) -> dict:
 
 
 def _get_webhook_config() -> dict:
-    """Load webhook platform config. Returns {} if not configured."""
+    """The webhook platform as the gateway resolves it (``{"enabled", "extra"}``), else {}.
+
+    Resolved through ``load_gateway_config`` — not config.yaml alone — so WEBHOOK_ENABLED /
+    WEBHOOK_PORT (what ``hermes gateway setup`` and the dashboard write to .env) enable the CLI
+    and set its URLs exactly as they enable and bind the adapter; an explicit yaml ``enabled:
+    false`` still wins, as it does for the gateway."""
     try:
-        from hermes_cli.config import load_config
-        cfg = load_config()
-        return cfg_get(cfg, "platforms", "webhook", default={})
+        from gateway.config import Platform, load_gateway_config
+        pc = load_gateway_config().platforms.get(Platform.WEBHOOK)
     except Exception:
         return {}
+    return {"enabled": bool(pc.enabled), "extra": dict(pc.extra or {})} if pc else {}
 
 
 def _is_webhook_enabled() -> bool:
@@ -131,10 +153,10 @@ def _get_webhook_base_url() -> str:
     return f"http://{display_host}:{wh.get('port', 8644)}"
 
 
-def _route_url(name: str, route: dict) -> str:
+def _route_url(name: str, route: dict, base_url: str | None = None) -> str:
     profile = route.get("profile", "default")
     prefix = f"/p/{profile}" if profile != "default" else ""
-    return f"{_get_webhook_base_url()}{prefix}/webhooks/{name}"
+    return f"{base_url or _get_webhook_base_url()}{prefix}/webhooks/{name}"
 
 
 def _setup_hint() -> str:
@@ -175,7 +197,11 @@ def webhook_command(args):
     handler = _ACTIONS.get(sub)
     if handler is not None:
         # A refusal returns 1 so scripts can tell no route was written (#139332).
-        return handler(args)
+        try:
+            return handler(args)
+        except WebhookSubscriptionsError as exc:
+            print(f"Error: {exc}")
+            return 1
 
 
 def _route_signature(args, existing: dict, is_update: bool) -> dict:
@@ -381,6 +407,7 @@ def _cmd_list(args):
         return
 
     print(f"\n  {len(subs)} webhook subscription(s):\n")
+    base_url = _get_webhook_base_url()  # once: each call resolves the whole gateway config
     for name, route in subs.items():
         events = ", ".join(route.get("events", [])) or "(all)"
         deliver = route.get("deliver", "log")
@@ -396,7 +423,7 @@ def _cmd_list(args):
         if desc:
             print(f"    {desc}")
         profile = route.get("profile", "default")
-        print(f"    URL:     {_route_url(name, route)}")
+        print(f"    URL:     {_route_url(name, route, base_url)}")
         print(f"    Profile: {profile}")
         print(f"    Events:  {events}")
         print(f"    Deliver: {deliver}")

@@ -1,7 +1,11 @@
 import type { ApprovalCopy } from './types_approval'
 
-export const ruApproval: Partial<ApprovalCopy> = {
-  gatewayDisconnected: 'Шлюз Hermes не подключён',
+export const ruApproval: ApprovalCopy = {
+  gatewayDisconnected: 'Hermes сейчас не в сети. Команда ждёт вашего ответа до истечения времени ожидания. Переподключитесь и отправьте ответ снова.',
+  reconnect: 'Переподключиться',
+  timedOutSystemLine: 'Время ожидания подтверждения истекло. Команда не выполнена. Попросите Hermes повторить попытку или увеличьте лимит в разделе «Настройки → Безопасность → Время ожидания подтверждения».',
+  openSafetySettings: 'Открыть настройки безопасности',
+  commandDetails: 'Подробности команды',
   sendFailed: 'Не удалось отправить ответ на подтверждение',
   run: 'Выполнить',
   command: 'Команда',
@@ -35,6 +39,19 @@ export const ruApproval: Partial<ApprovalCopy> = {
     alwaysTitle: 'Всегда разрешать этот сайт?',
     alwaysDescription:
       'Сайт добавляется в разрешённые сайты этого профиля. Hermes больше не спросит о нём ни в одном чате.'
+  },
+  effect: {
+    sendsTo: 'Кому отправить',
+    draftFor: 'Черновик для',
+    draftNotSent: 'Сообщение сохранится в черновиках без отправки.',
+    deletesIn: 'Где удалить',
+    actsAs: 'Аккаунт',
+    accountUnknown: 'Текущий аккаунт (Hermes узнает его при первом обращении к приложению)',
+    undoable: 'Действие можно отменить.',
+    notUndoable: 'Действие нельзя отменить.',
+    recipientsUnread: 'Hermes не прочитал список получателей',
+    undoUnknown: 'Hermes не может определить, можно ли отменить действие.',
+    unread: 'Hermes не прочитал'
   },
   device: {
     badge: 'Ваш компьютер',

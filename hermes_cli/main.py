@@ -1030,6 +1030,7 @@ def _confirm_startup_expensive_model_override(args) -> None:
         from hermes_cli.model_selection_guards import (
             combined_message,
             selection_warnings,
+            startup_override_endpoint,
         )
     except Exception as exc:
         logger.warning("startup model cost guard unavailable: %s", exc)
@@ -1049,14 +1050,15 @@ def _confirm_startup_expensive_model_override(args) -> None:
     if not model:
         return
     provider = (explicit_provider or model_cfg.get("provider") or "").strip()
+    base_url, api_key = startup_override_endpoint(explicit_provider, config, model_cfg)
     try:
         # Unified registry: cost guard + id-keyed guards (e.g. the
         # data-training-tier warning) all fire at startup too.
         warnings = selection_warnings(
             model,
             provider=provider,
-            base_url=(model_cfg.get("base_url") or ""),
-            api_key=(model_cfg.get("api_key") or ""),
+            base_url=base_url,
+            api_key=api_key,
         )
     except Exception as exc:
         logger.warning("startup model cost guard failed for %s/%s: %s", provider, model, exc)

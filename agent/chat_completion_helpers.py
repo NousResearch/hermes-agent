@@ -1981,9 +1981,16 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         _arm_rate_limit_cooldown, _fallback_chain_exhausted, switch_deferred_by_reset,
     )
     from agent.fallback_notice import announce_fallback_switch, fallback_trigger_text
+    from agent.fallback_rung_health import failure_class_for_reason, record_rung_failure, rung_skip_reason
     if switch_deferred_by_reset(agent, reason, reset_at):
         return False
     cooldown_seconds = _arm_rate_limit_cooldown(agent, reason, reset_at=reset_at)
+    # A fallback rung that just failed is the one the walk is leaving: remember why, so the
+    # next turn does not try it first again. The primary keeps its own cooldowns
+    # (_rate_limited_until, credential-pool benching), so only an active rung is recorded.
+    if agent._fallback_chain and getattr(agent, "_fallback_activated", False):
+        record_rung_failure(agent, agent.provider, agent.model, failure_class_for_reason(reason))
+    skipped: list[str] = []
     while True:
         if agent._fallback_index >= len(agent._fallback_chain):
             return _fallback_chain_exhausted(agent, reason)
@@ -1995,6 +2002,13 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
         unavailable = agent._unavailable_fallback_keys
         fb_provider = (fb.get("provider") or "").strip().lower()
         fb_model = (fb.get("model") or "").strip()
+        rung_skip = rung_skip_reason(agent, fb_provider, fb_model)
+        if rung_skip:
+            # Recently dead: skipping it here is what stops the next turn from paying its
+            # failure again. TTL expiry (or a success on this rung) re-admits it.
+            skipped.append(f"{fb_model} via {fb_provider} ({rung_skip})")
+            logger.debug("Fallback skip: %s/%s benched (%s)", fb_provider, fb_model, rung_skip)
+            continue
         if _should_skip_fallback_candidate(agent, fb, fb_key, fb_provider, fb_model, unavailable):
             continue
 
@@ -2015,6 +2029,8 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
             if cooldown_seconds is not None:
                 remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
                 notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
+            if skipped:
+                notice += " Skipped: " + "; ".join(skipped) + "."
             announce_fallback_switch(agent, notice)
             # ``_fallback_activated`` is also reused by `/model --once` restoration; separate
             # provenance so the restore path only emits a recovery notice after a real fallback.

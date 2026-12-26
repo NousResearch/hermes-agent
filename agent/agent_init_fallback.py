@@ -59,11 +59,19 @@ def walk_init_fallback_chain(agent, fallback_model, *, primary: Optional[tuple[A
     not build its client). ``primary`` is the ``(provider, model)`` the user chose, for the notice; default
     the agent's current route."""
     from agent.auxiliary_client import resolve_provider_client
+    from agent.fallback_rung_health import rung_skip_reason
     from hermes_cli.fallback_config import pre_agent_fallback_notice
     primary_provider, primary_model = primary or (agent.provider, agent.model)
     refused = []
     for index, fb in enumerate(_fallback_entries(fallback_model)):
         fb_provider = str(fb["provider"])
+        rung_skip = rung_skip_reason(agent, fb_provider, fb["model"])
+        if rung_skip:
+            # Benched by a recent hard failure on this agent (an earlier turn's 429, an auth
+            # rejection): trying it would pay the same failure. TTL expiry re-admits it.
+            logger.debug("Init-time fallback entry %s skipped: %s", fb_provider, rung_skip)
+            refused.append((fb_provider, rung_skip))
+            continue
         try:
             from hermes_cli.fallback_config import resolve_entry_api_key
             fb_client, fb_model = resolve_provider_client(

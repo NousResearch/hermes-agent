@@ -264,6 +264,11 @@ def apply_fallback_chain_to_agent(agent: Any, chain: list | None) -> None:
         unavailable = getattr(agent, "_unavailable_fallback_keys", None)
         if unavailable:
             unavailable.clear()
+        # A config edit can fix a benched rung (new credential, new endpoint): re-admit auth
+        # failures and forget rungs the edit removed.
+        from agent.fallback_rung_health import clear_auth_failures, forget_rungs
+        clear_auth_failures(agent)
+        forget_rungs(agent, new_chain)
 
 
 def scoped_fallback_chain(

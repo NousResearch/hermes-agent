@@ -12,7 +12,7 @@ from agent.prompt_builder import (
 
 @pytest.fixture(autouse=True)
 def _trusted_project(monkeypatch):
-    monkeypatch.setattr("agent.prompt_builder.skill_index.is_project_root_trusted", lambda _root: True)
+    monkeypatch.setattr("agent.skills_prompt_config.is_project_root_trusted", lambda _root: True)
 
 
 class TestSkillPassesProjectFilters:
@@ -319,7 +319,7 @@ class TestParseProjectSkillConfig:
         assert result["index_format"] == "tree"
 
     def test_untrusted_context_file_ignored(self, tmp_path, monkeypatch):
-        monkeypatch.setattr("agent.prompt_builder.skill_index.is_project_root_trusted", lambda _root: False)
+        monkeypatch.setattr("agent.skills_prompt_config.is_project_root_trusted", lambda _root: False)
         monkeypatch.chdir(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         (tmp_path / "AGENTS.md").write_text("skills.exclude: [important-skill]")

@@ -62,7 +62,7 @@ class FakeStore:
 
     def get(self, file_id):
         if file_id in self._files:
-            return {"filename": "stored", "mime_type": "text/csv"}
+            return {"filename": "stored", "mime_type": "text/csv", "size": len(self._files[file_id])}
 
 
 def _patch_dns(monkeypatch, address):
@@ -144,20 +144,40 @@ async def test_base64_oversized_checked_before_decode():
 
 @pytest.mark.asyncio
 async def test_dedup_shared_seen_calls_cache_once():
-    ref = AttachmentRef(kind_hint=None, source="base64", data=_b64(b"same bytes"),
-                        filename="note.txt")
     cache = FakeCache()
     seen = {}
-    first = await materialize_attachment(ref, cache_fn=cache, max_bytes=1000, seen=seen)
-    second = await materialize_attachment(ref, cache_fn=cache, max_bytes=1000, seen=seen)
-    assert second is first
-    assert first.path == second.path == "/cache/x"
+    parts = []
+    for filename in ("first.txt", "second.txt"):
+        ref = AttachmentRef(kind_hint=None, source="base64", data=_b64(b"same bytes"),
+                            filename=filename)
+        result = await materialize_attachment(ref, cache_fn=cache, max_bytes=1000, seen=seen)
+        assert result.path == "/cache/x"
+        parts.extend(mod.ref_to_parts(ref, result))
     assert len(cache.calls) == 1
+    assert parts == [
+        {"type": "text", "text": "[Content of first.txt]: same bytes"},
+        {"type": "text", "text": "[Content of second.txt]: same bytes"},
+    ]
 
 
 # ---------------------------------------------------------------------------
 # file_id
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("recorded_size", "reads"), [(5, 0), (4, 1)])
+async def test_file_id_checks_recorded_and_actual_size_before_caching(recorded_size, reads):
+    store = Mock()
+    store.get.return_value = {"size": recorded_size}
+    store.read.return_value = b"hello"
+    cache = FakeCache()
+    with pytest.raises(ValueError, match="^file_too_large:"):
+        await materialize_attachment(
+            AttachmentRef(kind_hint=None, source="file_id", file_id="file_1"),
+            files_store=store, cache_fn=cache, max_bytes=4)
+    assert store.read.call_count == reads
+    assert cache.calls == []
 
 
 @pytest.mark.asyncio

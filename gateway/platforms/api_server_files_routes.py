@@ -38,6 +38,7 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
     from gateway.platforms.api_server import _error_response
     from gateway.platforms.api_server_attachments import request_body_max_bytes
     from gateway.platforms.api_server_files_store import FilesStore
+    from gateway.platforms.base import validate_inbound_media_size
     limit = request_body_max_bytes()
     chunks: list[bytes] = []
     total = 0
@@ -47,10 +48,14 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
             return _error_response("Request body too large.", 413, code="body_too_large")
         chunks.append(chunk)
     try:
+        validate_inbound_media_size(total)
+    except ValueError:
+        return _error_response("File too large.", 400, code="file_too_large")
+    try:
         record = FilesStore().upload(b"".join(chunks), request.query.get("filename") or "file",
                                      _normalize_mime_type(request.headers.get("Content-Type")))
     except ValueError:
-        return _error_response("File too large.", 400, code="file_too_large")
+        return _error_response("Could not store file.", 500, code="storage_error")
     return web.json_response(record)
 
 

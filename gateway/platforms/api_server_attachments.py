@@ -281,12 +281,16 @@ def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
     raise ValueError(f"invalid_content_part:Unsupported attachment part type: {ptype!r}.")
 
 
-def validate_base64_size(data: str, media_type: str, max_bytes: int | None = None) -> None:
-    padding = 2 if data.endswith("==") else int(data.endswith("="))
+def _validate_attachment_size(size: int, media_type: str, max_bytes: int | None) -> None:
     try:
-        validate_inbound_media_size((len(data) // 4) * 3 - padding, media_type=media_type, max_bytes=max_bytes)
+        validate_inbound_media_size(size, media_type=media_type, max_bytes=max_bytes)
     except ValueError as exc:
         raise ValueError(f"file_too_large:{exc}") from None
+
+
+def validate_base64_size(data: str, media_type: str, max_bytes: int | None = None) -> None:
+    padding = 2 if data.endswith("==") else int(data.endswith("="))
+    _validate_attachment_size((len(data) // 4) * 3 - padding, media_type, max_bytes)
 
 
 def _validate_base64(data: Any) -> str:
@@ -405,9 +409,13 @@ async def _resolve_attachment(ref, files_store, fetch_url, max_bytes) -> tuple[A
         if files_store is None:
             raise ValueError(f"file_id_not_supported_yet:{ref.file_id}")
         record = await _awaitable(files_store.get(ref.file_id))
-        raw = await _awaitable(files_store.read(ref.file_id)) if record else None
+        if record is None:
+            raise ValueError(f"file_not_found:{ref.file_id}")
+        _validate_attachment_size(record["size"], "media", max_bytes)
+        raw = await _awaitable(files_store.read(ref.file_id))
         if raw is None:
             raise ValueError(f"file_not_found:{ref.file_id}")
+        _validate_attachment_size(len(raw), "media", max_bytes)
         ref = replace(ref, filename=ref.filename or record.get("filename"),
                       mime=ref.mime or record.get("mime_type"))
     else:
@@ -424,7 +432,8 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     ref, raw = await _resolve_attachment(ref, files_store, fetch_url, max_bytes)
     digest = hashlib.sha256(raw).hexdigest()
     if seen is not None and digest in seen:
-        return seen[digest]
+        stored = seen[digest]
+        return replace(stored, filename=ref.filename or stored.filename)
     ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
     kind, mime = classify_attachment(ext, ref.mime or "", raw[:512])
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"

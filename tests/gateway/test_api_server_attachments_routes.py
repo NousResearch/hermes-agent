@@ -219,6 +219,16 @@ async def test_files_upload_list_content_delete_then_404():
 
 
 @pytest.mark.asyncio
+async def test_files_upload_corrupt_index_is_storage_error():
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    async with TestClient(TestServer(_files_app(adapter))) as cli:
+        with patch.object(FilesStore, "upload", side_effect=ValueError("corrupt index")):
+            resp = await cli.post("/v1/files", data=b"hello")
+        assert resp.status == 500
+        assert (await resp.json())["error"]["code"] == "storage_error"
+
+
+@pytest.mark.asyncio
 async def test_files_oversized_upload_is_400(monkeypatch):
     _cap(monkeypatch, limit=10)
     adapter = APIServerAdapter(PlatformConfig(enabled=True))

@@ -15,7 +15,7 @@ import logging
 import re
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from typing import Any, Callable, Dict, List, Optional
 
@@ -776,28 +776,34 @@ class MemoryManager:
                 self._worker_cond.notify_all()
 
     def _wait_futures_bounded(self, futures: tuple[Future, ...]) -> set[Future]:
-        """Wait for local redaction (up to ``_REDACT_DRAIN_TIMEOUT_S``), then provider delivery (``_SYNC_DRAIN_TIMEOUT_S``)."""
+        """Wait for *futures* with two total budgets: ``_REDACT_DRAIN_TIMEOUT_S`` for local
+        redaction and ``_SYNC_DRAIN_TIMEOUT_S`` across all provider I/O."""
         if not futures:
             return set()
-        redact_deadline = time.monotonic() + _REDACT_DRAIN_TIMEOUT_S
+        redact_budget = _REDACT_DRAIN_TIMEOUT_S
+        provider_budget = _SYNC_DRAIN_TIMEOUT_S
         with self._worker_cond:
             while True:
-                if all(f.done() for f in futures):
+                pending = {f for f in futures if not f.done()}
+                if not pending:
                     return set()
-                if self._in_provider_depth > 0:
-                    break
                 has_unredacted = any(
                     (ev := self._pending_write_redactions.get(f)) is not None and not ev.is_set()
-                    for f in futures if not f.done()
+                    for f in pending
                 )
-                if not has_unredacted and self._redacting_depth == 0:
-                    break
-                remaining = redact_deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                self._worker_cond.wait(timeout=remaining)
-        _, pending = wait(futures, timeout=_SYNC_DRAIN_TIMEOUT_S)
-        return pending
+                redact_phase = self._in_provider_depth == 0 and (self._redacting_depth > 0 or has_unredacted)
+                if redact_phase:
+                    if redact_budget <= 0:
+                        return pending
+                    t0 = time.monotonic()
+                    self._worker_cond.wait(timeout=redact_budget)
+                    redact_budget -= time.monotonic() - t0
+                else:
+                    if provider_budget <= 0:
+                        return pending
+                    t0 = time.monotonic()
+                    self._worker_cond.wait(timeout=provider_budget)
+                    provider_budget -= time.monotonic() - t0
 
     def _flush_pending_write_redactions(self) -> None:
         """Wait only for queued local redaction (never provider I/O) before inline session hooks."""

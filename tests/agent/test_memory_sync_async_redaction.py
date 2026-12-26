@@ -423,6 +423,66 @@ def test_cold_redaction_finishes_before_shutdown_drain_without_breaking_wedged_p
     assert mgr.shutdown_drain_state["abandoned_writes"] == 0
 
 
+def test_two_queued_cold_turns_both_deliver_before_shutdown_while_provider_budget_stays_total(monkeypatch):
+    """Two distinct cold turns queued behind a non-trivial provider both drain cleanly on
+    shutdown_all(), drawing redaction time from _REDACT_DRAIN_TIMEOUT_S and sharing one total
+    _SYNC_DRAIN_TIMEOUT_S budget across provider calls."""
+    real_scrub = mm._scrub
+    scrub1_entered = threading.Event()
+    scrub1_release = threading.Event()
+    scrub2_entered = threading.Event()
+    scrub2_release = threading.Event()
+    prov1_entered = threading.Event()
+    prov1_release = threading.Event()
+
+    def gated_scrub(text: str, *, urls: bool = True) -> str:
+        if text == "cold-turn-1" and not scrub1_entered.is_set():
+            scrub1_entered.set()
+            scrub1_release.wait(timeout=2.0)
+        elif text == "cold-turn-2" and not scrub2_entered.is_set():
+            scrub2_entered.set()
+            scrub2_release.wait(timeout=2.0)
+        return real_scrub(text, urls=urls)
+
+    class _SlowTurn1Provider(_Recorder):
+        def sync_turn(self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None, **kw):
+            if user_content == "cold-turn-1":
+                prov1_entered.set()
+                prov1_release.wait(timeout=2.0)
+            super().sync_turn(user_content, assistant_content, session_id=session_id, messages=messages, turn_author=turn_author, **kw)
+
+    monkeypatch.setattr(mm, "_SYNC_DRAIN_TIMEOUT_S", 0.12)
+    monkeypatch.setattr(mm, "_REDACT_DRAIN_TIMEOUT_S", 2.0)
+    monkeypatch.setattr(mm, "_scrub", gated_scrub)
+
+    mgr, rec = MemoryManager(), _SlowTurn1Provider()
+    mgr.add_provider(rec)
+    mgr.sync_all("cold-turn-1", "r1", session_id="s1", messages=[{"role": "user", "content": "alpha-1"}])
+    mgr.sync_all("cold-turn-2", "r2", session_id="s2", messages=[{"role": "user", "content": "beta-2"}])
+    assert scrub1_entered.wait(timeout=1.0)
+
+    def _drive() -> None:
+        # Turn 1 redaction > _SYNC_DRAIN_TIMEOUT_S, then short provider I/O, then Turn 2 cold redaction > _SYNC_DRAIN_TIMEOUT_S
+        threading.Timer(0.18, scrub1_release.set).start()
+        assert prov1_entered.wait(timeout=1.5)
+        threading.Timer(0.04, prov1_release.set).start()
+        assert scrub2_entered.wait(timeout=1.5)
+        threading.Timer(0.18, scrub2_release.set).start()
+
+    driver = threading.Thread(target=_drive, daemon=True)
+    driver.start()
+    try:
+        mgr.shutdown_all()
+        driver.join(timeout=3.0)
+    finally:
+        scrub1_release.set()
+        prov1_release.set()
+        scrub2_release.set()
+    assert rec.events == [("sync", "s1"), ("sync", "s2")]
+    assert mgr.shutdown_drain_state["status"] == "drained"
+    assert mgr.shutdown_drain_state["abandoned_writes"] == 0
+
+
 def test_inline_session_switch_and_session_end_wait_for_local_redaction_only(monkeypatch):
     """Inline on_session_switch / on_session_end wait for queued local redaction (not provider
     I/O), while commit_session_boundary_async serializes sync -> end -> switch with no deadlock."""

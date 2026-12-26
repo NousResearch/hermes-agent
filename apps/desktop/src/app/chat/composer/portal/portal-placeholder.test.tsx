@@ -197,13 +197,7 @@ describe('PortalPlaceholder', () => {
   })
 })
 
-function ComposerFixture({
-  messagesEmpty,
-  scopeKey
-}: {
-  messagesEmpty: ReadableAtom<boolean>
-  scopeKey: string
-}) {
+function ComposerFixture({ messagesEmpty, scopeKey }: { messagesEmpty: ReadableAtom<boolean>; scopeKey: string }) {
   const runtime = useExternalStoreRuntime({
     convertMessage: (message: ThreadMessageLike) => message,
     isRunning: false,
@@ -312,7 +306,9 @@ describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
   it('stops rotation once a fresh chat receives messages and resumes on a new fresh chat', () => {
     vi.useFakeTimers()
     const $messagesEmpty = atom(true)
-    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
+    const view = render(
+      <ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />
+    )
 
     act(() => void vi.advanceTimersByTime(9_600))
     expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')

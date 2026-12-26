@@ -82,9 +82,7 @@ export function registerNativeNotifications({
     // event that names the same coalesce key (one full disk, N failing chats).
     const key = payload?.coalesceKey || `${payload?.kind ?? ''}:${payload?.sessionId ?? payload?.tag ?? ''}`
     const dedupeTtlMs =
-      typeof payload?.coalesceTtlMs === 'number' && payload.coalesceTtlMs > 0
-        ? payload.coalesceTtlMs
-        : dedupeIntervalMs
+      typeof payload?.coalesceTtlMs === 'number' && payload.coalesceTtlMs > 0 ? payload.coalesceTtlMs : dedupeIntervalMs
 
     if (isDuplicateNotification(key, Date.now(), dedupeTtlMs)) {
       return deliveries.get(key) ?? false
@@ -183,7 +181,9 @@ export function registerNativeNotifications({
   })
   // Read-only, so the renderer can tell ahead of time whether `hermes:notify` could show anything.
   // Linux asks the session bus for a notification service each time it is asked.
-  ipcMain.handle('hermes:notify:supported', () => (isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()))
+  ipcMain.handle('hermes:notify:supported', () =>
+    isLinux ? getLinuxNotifications().then(linux => linux.available()) : supported()
+  )
 
   return {
     dispose: () => {

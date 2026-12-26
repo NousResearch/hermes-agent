@@ -52,7 +52,6 @@ _TOO_LARGE = "That read is too large; use a shorter range, a lower fps or a smal
 _FFMPEG_TIMEOUT = 120.0
 _UNAVAILABLE = "The video is no longer available to read."
 
-_IMAGE_PART_TYPES = ("image_url", "input_image")
 _FRAMES_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("video_read_frames_only", default=False)
 
 
@@ -94,12 +93,12 @@ def _part_text(part: Any) -> Optional[str]:
 
 def _real_group_path(content: list, index: int) -> Optional[str]:
     """Path of the video group whose label is ``content[index]``: the label must be followed by the
-    sampled frames (``agent.media_input.prepare_video``); a lone label is just text."""
+    frames ``agent.media_input.prepare_video`` sampled from that file. A label someone wrote is just text,
+    also beside an image of their own: it must never open a file they did not attach."""
+    from agent.media_input import frames_came_from
+
     path = _group_path(_part_text(content[index]) or "")
-    nxt = content[index + 1] if index + 1 < len(content) else None
-    if not path or not (isinstance(nxt, dict) and nxt.get("type") in _IMAGE_PART_TYPES):
-        return None
-    return path
+    return path if path and frames_came_from(path, content[index + 1:]) else None
 
 
 def replace_video_groups(content: Any) -> tuple[Any, int]:

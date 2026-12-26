@@ -32,6 +32,7 @@ from hermes_cli.bundle_migration.service_handoff import (
     _stop_source_gateway_pids,
 )
 from hermes_cli.bundle_migration.shim_repair import desktop_launcher_blocker, switch_desktop_launcher
+from hermes_cli.bundle_migration.state_compat import state_compat_migration_refusal
 
 
 def _remove_path_safe(path: Path) -> bool:
@@ -736,6 +737,62 @@ def _stop_source_dashboards(
                                   platform=platform)
 
 
+def _check_migration_preflight(
+    inspection: SourceInstallInspection,
+    home: Path,
+    *,
+    source_root: Path | None,
+    require_compatible: bool,
+    desktop_switch: bool,
+    bundle_version: str | None,
+    bundle_commit: str | None,
+    warnings: tuple[str, ...],
+) -> MigrationResult | None:
+    risk = inspection.downgrade_risk
+    if (
+        desktop_switch
+        and inspection.found
+        and (source_root is None or not inspection.git or not inspection.git.safe_to_switch)
+    ):
+        return MigrationResult(
+            ok=False,
+            status="deferred",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error="Could not verify an unmodified managed checkout and compatible data.",
+        )
+    if inspection.found or inspection.dangling_shims or inspection.services:
+        target_label = bundle_version or (bundle_commit[:12] if bundle_commit else "this bundle")
+        effective_root = inspection.source_root if inspection.found else (str(source_root) if source_root else None)
+        if (
+            compat_refusal := state_compat_migration_refusal(
+                home,
+                source_root=effective_root,
+                target_label=target_label,
+                warnings=warnings,
+            )
+        ) is not None:
+            return compat_refusal
+    if desktop_switch and "state_db_schema_unavailable" in risk.reasons:
+        return MigrationResult(
+            ok=False,
+            status="deferred",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error="Could not verify an unmodified managed checkout and compatible data.",
+        )
+    if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
+        return MigrationResult(
+            ok=False,
+            status="refused",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
+            warnings=warnings,
+        )
+    return None
+
+
 def _migrate_from_source_locked(
     *,
     source_root: Path | None,
@@ -776,25 +833,20 @@ def _migrate_from_source_locked(
         return refusal
 
     # Desktop inspected outside the lock. Recheck before stopping anything, even after a warning.
-    risk = inspection.downgrade_risk
     desktop_switch = require_compatible or confirmed_downgrade
-    if desktop_switch and (
-        (inspection.found and (source_root is None or not inspection.git or not inspection.git.safe_to_switch))
-        or "state_db_schema_unavailable" in risk.reasons
-    ):
-        return MigrationResult(
-            ok=False, status="deferred", source_root=inspection.source_root, deleted_checkout=False,
-            error="Could not verify an unmodified managed checkout and compatible data.",
-        )
-    if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
-        return MigrationResult(
-            ok=False,
-            status="refused",
-            source_root=inspection.source_root,
-            deleted_checkout=False,
-            error=risk.warning or "The existing installation or data is newer than this version of Hermes.",
+    if (
+        preflight := _check_migration_preflight(
+            inspection,
+            home,
+            source_root=source_root,
+            require_compatible=require_compatible,
+            desktop_switch=desktop_switch,
+            bundle_version=bundle_version,
+            bundle_commit=bundle_commit,
             warnings=tuple(warnings),
         )
+    ) is not None:
+        return preflight
 
     all_shims = tuple(dict.fromkeys((*inspection.cli_shims, *inspection.dangling_shims)))
     if desktop_switch and (reason := _desktop_handoff_blocker(inspection, all_shims, home, plat)):

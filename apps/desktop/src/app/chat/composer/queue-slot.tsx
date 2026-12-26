@@ -4,36 +4,15 @@ import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
 import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
-import { type NotificationKind, notify, notifyError } from '@/store/notifications'
+import { notifyError } from '@/store/notifications'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
 import { DetachedWorkerPause } from './detached-worker-pause'
 import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue } from './discard-lost-prompt'
-import { type LostSteerOutcome, steerQueuedPromptReconciled } from './lost-steer-receipt'
 import { QueuePanel } from './queue-panel'
-
-/** The notice for a Steer whose acknowledgement was lost and whose turn then ended. It reports
- *  delivery only: whether the correction changed anything is for the user to check. A message the
- *  queue ran as its own turn was delivered, so its notice never invites sending it again. */
-function lostSteerNotice(t: Translations, outcome: Exclude<LostSteerOutcome, 'steered'>) {
-  const c = t.composer
-
-  const notices: Record<typeof outcome, { kind: NotificationKind; message: string; title: string }> = {
-    consumed: { kind: 'warning', title: c.steerAnsweredTitle, message: c.steerAnsweredBody },
-    needs_confirmation: { kind: 'warning', title: c.steerUnansweredTitle, message: c.steerUnansweredBody },
-    ran_separately: { kind: 'info', title: c.steerRanSeparatelyTitle, message: c.steerRanSeparatelyBody },
-    ran_separately_failed: {
-      kind: 'warning',
-      title: c.steerRanSeparatelyFailedTitle,
-      message: c.steerRanSeparatelyFailedBody
-    },
-    unknown: { kind: 'warning', title: c.steerUnknownTitle, message: c.steerUnknownBody }
-  }
-
-  return notices[outcome]
-}
+import { steerServerQueued } from './steer-server-queued'
 
 export interface ComposerQueueSlotInputs {
   activeQueueSessionKey: null | string
@@ -199,19 +178,9 @@ export function renderComposerQueueSlot({
           return
         }
 
-        // A server row is steered by its owner, which consumes the admission so it never also runs;
-        // the pending fanout retires the card. A lost acknowledgement is reconciled from the
-        // owner's receipt and reported, never resent.
         if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
           if (gateway) {
-            steerQueuedPromptReconciled(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).then(
-              outcome => {
-                if (outcome !== 'steered') {
-                  notify({ id: `lost-steer:${id}`, ...lostSteerNotice(t, outcome) })
-                }
-              },
-              (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
-            )
+            void steerServerQueued(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway), t)
           }
 
           return

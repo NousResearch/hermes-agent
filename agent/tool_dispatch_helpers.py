@@ -23,11 +23,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
@@ -125,7 +125,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:
@@ -176,7 +177,8 @@ def _worker_abandoned() -> bool:
 def _bound_post_claim(claim: _TerminalPostClaim):
     token = _worker_post_claim.set(claim)
     try:
-        yield
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
     finally:
         _worker_post_claim.reset(token)
 

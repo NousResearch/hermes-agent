@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.waiting import async_wait_until
 from tui_gateway import server
 from tui_gateway import ws as ws_mod
 
@@ -332,3 +333,67 @@ async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, 
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+def _frame(req_id: str, method: str, session_id: str, **params) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id, "method": method, "params": {"session_id": session_id, **params}}
+
+
+async def _answered(sock: Socket, *req_ids: str) -> None:
+    await async_wait_until(lambda: set(req_ids) <= {frame.get("id") for frame in sock.sent}, timeout=10,
+                           what=f"replies to {req_ids}")
+
+
+@pytest.mark.asyncio
+async def test_a_running_compress_holds_only_its_own_chat(rig):
+    """#175807: a manual compress waits minutes for its summary. More reads than the admission bound
+    behind it, a heartbeat and another chat's send are all answered meanwhile."""
+    sock, gates, started, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    started["session.mutate"] = summary_started = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(_frame("compress", "session.mutate", "A", operation="compress"))
+        await asyncio.wait_for(summary_started.wait(), timeout=10)
+        reads = [f"read-{n}" for n in range(2 * (ws_mod._WS_CONCURRENT_READ_LIMIT + ws_mod._WS_WAITING_READ_LIMIT))]
+        for n, read in enumerate(reads):
+            sock.inbound.put_nowait(_frame(read, "session.transcript", "AB"[n % 2]))
+        sock.inbound.put_nowait(_frame("send-B", "prompt.submit", "B"))
+        sock.inbound.put_nowait(rpc("beat", "gateway.ping"))
+        await _answered(sock, *reads, "send-B", "beat")
+        assert "done:compress" not in log
+        release.set()
+        await _answered(sock, "compress")
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.asyncio
+async def test_frames_of_the_compressing_chat_keep_their_order(rig):
+    """Changes to that chat wait for the summary and run in the order they were sent. Reopening it
+    overtakes the running summary, never a change that is already queued."""
+    sock, gates, started, log = rig
+    gates["session.mutate"] = release = asyncio.Event()
+    started["session.mutate"] = summary_started = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(_frame("compress", "session.mutate", "A", operation="compress"))
+        await asyncio.wait_for(summary_started.wait(), timeout=10)
+        sock.inbound.put_nowait(_frame("reopen-A", "session.resume", "A"))
+        await _answered(sock, "reopen-A")
+        sock.inbound.put_nowait(_frame("send-A", "prompt.submit", "A"))
+        sock.inbound.put_nowait(_frame("rename-A", "session.mutate", "A", operation="rename"))
+        sock.inbound.put_nowait(_frame("resume-A", "session.resume", "A"))
+        sock.inbound.put_nowait(_frame("send-B", "prompt.submit", "B"))
+        await _answered(sock, "send-B")
+        assert not {"start:send-A", "start:rename-A", "start:resume-A"} & set(log), log
+        release.set()
+        await _answered(sock, "resume-A")
+        order = [frame["id"] for frame in sock.sent if str(frame.get("id")).endswith("-A") or frame.get("id") == "compress"]
+        assert order == ["reopen-A", "compress", "send-A", "rename-A", "resume-A"]
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 10)

@@ -110,7 +110,7 @@ def test_internal_continuation_row_keeps_the_turns_timing_items(nudge):
 
 
 def test_incomplete_dedup_merge_keeps_prior_timing_items_with_ids():
-    from agent.native_compaction import merge_interim_reasoning_items
+    from agent.compaction.native_compaction import merge_interim_reasoning_items
     prior = [{"type": "reasoning_deadline", "id": "rd_1", "deadline": DEADLINE, "reason": "activated"},
              {"type": "reasoning", "id": "rs_1", "encrypted_content": "a"},
              {"type": "clock_call", "id": "cc_1", "call_id": "k", "status": "completed"}]

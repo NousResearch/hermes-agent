@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from gateway.config import (
     _BUILTIN_PLATFORM_VALUES,
@@ -31,6 +31,9 @@ from gateway.config import (
 )
 from gateway.platform_env import INT, csv_extras, env_extras
 from utils import is_truthy_value
+
+if TYPE_CHECKING:
+    from gateway.platform_adapter import PlatformSettings
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
@@ -475,14 +478,35 @@ _OWN_CONFIG: ContextVar[Mapping[tuple[str, str], PlatformConfig]] = ContextVar(
     "gateway_own_platform_config", default=MappingProxyType({}))
 
 
-def saved_platform_config(home: Path, name: str) -> PlatformConfig:
-    """The saved block of platform *name* in the profile at *home*, without any environment value."""
+def _saved_block(home: Path, name: str) -> tuple[PlatformConfig, dict | None]:
+    """The saved block of platform *name*, and apart from it its home channel when that names a chat."""
     from gateway.config_loader import platform_blocks
 
     block = dict(platform_blocks(home, also=frozenset({name})).get(name) or {})
-    if isinstance(home_channel := block.pop("home_channel", None), dict) and home_channel.get("chat_id"):
-        block["home_channel"] = {**home_channel, "platform": Platform(name).value}
-    return PlatformConfig.from_dict(block)
+    chat = block.pop("home_channel", None)
+    return PlatformConfig.from_dict(block), chat if isinstance(chat, dict) and chat.get("chat_id") else None
+
+
+def saved_platform_config(home: Path, name: str) -> PlatformConfig:
+    """The saved block of platform *name* in the profile at *home*, without any environment value."""
+    config, chat = _saved_block(home, name)
+    if chat is not None:
+        config.home_channel = HomeChannel.from_dict({**chat, "platform": Platform(name).value})
+    return config
+
+
+def saved_platform_settings(home: Path, name: str) -> "PlatformSettings":
+    """:func:`saved_platform_config` as its plugin reads it, for a platform nothing registered in this process:
+    ``Platform`` refuses that name, so there is no ``HomeChannel`` to build."""
+    from gateway.platform_adapter import HomeChat, platform_settings
+
+    config, chat = _saved_block(home, name)
+    settings = platform_settings(config)
+    if chat is None:
+        return settings
+    thread = chat.get("thread_id")
+    return replace(settings, home_channel=HomeChat(
+        str(chat["chat_id"]), chat.get("name", "Home"), str(thread) if thread else None))
 
 
 def own_platform_config(home: Path, entry) -> PlatformConfig:

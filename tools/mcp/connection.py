@@ -1339,15 +1339,15 @@ class MCPServerTask:
                 ) from sse_exc
 
     async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> list:
-        """``tools/list`` under ``connect_timeout``. Callers hold ``_rpc_lock``, and a refresh or a reconnect
-        has nobody waiting on it, so an unanswered list would block every later call to this server for good."""
+        """``tools/list`` with ``connect_timeout`` on each page. Callers hold ``_rpc_lock``, and a refresh or a
+        reconnect has nobody waiting on it, so an unanswered page would block every later call to this server
+        for good. The limit is per page, so a server that keeps answering can finish a long list."""
         timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
         try:
-            return await asyncio.wait_for(
-                _paginate_full_list(session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out),
-                timeout=timeout)
+            return await _paginate_full_list(
+                session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out, page_timeout=timeout)
         except TimeoutError:
-            raise TimeoutError(f"tools/list did not answer within {timeout:g}s") from None
+            raise TimeoutError(f"a tools/list page did not answer within {timeout:g}s") from None
 
     async def _discover_tools(self):
         self._ping_unsupported = False
@@ -1552,14 +1552,15 @@ def sdk_httpx():
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
-                              cache_meta_out: Optional[dict] = None):
+                              cache_meta_out: Optional[dict] = None, page_timeout: Optional[float] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
-    first page's SEP-2549 hints. Callers must hold the server's ``_rpc_lock``."""
+    first page's SEP-2549 hints; ``page_timeout`` bounds each page request. Callers must hold the
+    server's ``_rpc_lock``."""
     items: list = []
     cursor = None
     for _ in range(_MCP_LIST_MAX_PAGES):
         if not cursor:
-            result = await list_method()
+            request = list_method()
         else:
             # mcp 2.0 takes params=PaginatedRequestParams, 1.x takes cursor=.
             import inspect
@@ -1578,11 +1579,12 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                 import mcp.types as _types
                 _params_cls = getattr(_types, "PaginatedRequestParams", None)
                 if _params_cls is not None:
-                    result = await list_method(params=_params_cls(cursor=cursor))
+                    request = list_method(params=_params_cls(cursor=cursor))
                 else:
-                    result = await list_method(cursor=cursor)
+                    request = list_method(cursor=cursor)
             else:
-                result = await list_method(cursor=cursor)
+                request = list_method(cursor=cursor)
+        result = await (request if page_timeout is None else asyncio.wait_for(request, timeout=page_timeout))
         if cache_meta_out is not None and not items:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
                 hint = mcp_field(result, snake, camel)

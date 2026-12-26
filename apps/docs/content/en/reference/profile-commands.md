@@ -158,10 +158,16 @@ Deletes an agent and removes its shell alias.
 |-------------------|-------------|
 | `<name>` | Agent to delete. |
 | `--yes`, `-y` | Skip confirmation prompt. |
+| `--dry-run` | Show what would be deleted and delete nothing. |
+
+Before asking for confirmation (and with `--dry-run`, instead of deleting), the command lists the agent's contents by category: sessions, memory, skills, credentials, cron jobs, logs and everything else. Each row shows the number of items and files, the size on disk, and the paths, relative to the agent's home. A size it cannot measure, such as an unreadable folder, is shown as `size unknown`, never as a smaller number. A symlink is removed, but the file or folder it points to is not. The preview also names what a local delete cannot remove, such as a provider's copy of your conversations or an external memory provider's data.
+
+`hermes profile delete default --dry-run` previews the default agent's own data and lists the install and other agents as kept. It never deletes anything.
 
 **Example:**
 
 ```bash
+hermes profile delete mybot --dry-run
 hermes profile delete mybot
 hermes profile delete mybot --yes
 ```

@@ -31,6 +31,12 @@ export const esLocalModels: TranslationOverride<Translations['settings']['localM
     'speed-gated-quality':
       'Cabe un modelo de mayor calidad en este equipo, pero respondería demasiado lento por el ancho de banda de su memoria; este es el mejor modelo que se mantiene rápido.'
   },
+  missingDefaultTitle: 'Falta tu modelo predeterminado',
+  missingDefaultDetail: (model: string) =>
+    `Los chats nuevos están configurados para usar ${model}, pero su archivo ya no está en el disco. Elige otro modelo o descárgalo de nuevo.`,
+  detectedServerTitle: 'Los chats nuevos usan otro servidor local',
+  detectedServerDetail: (model: string, server: string) =>
+    `${model} no está guardado en Hermes. Los chats nuevos van al llama-server en ${server}, que puede estar ejecutando otro modelo. Si no es lo que quieres, elige otro modelo.`,
   noRecommendationTitle: 'No hay recomendación automática para este equipo',
   noRecommendationDetail:
     'La configuración automática requiere un modelo seleccionado que se ejecute por completo en la memoria de la GPU o unificada a máxima velocidad. Aun así, puedes elegir un modelo abajo o explorar más modelos.',

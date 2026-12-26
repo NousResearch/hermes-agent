@@ -1618,6 +1618,11 @@ export interface LocalModelsStatus {
   server_running: boolean
   server_base_url: string | null
   active_model_id: string | null
+  /** `active_model_id` is the default for new chats but its file is gone. Absent on older backends. */
+  active_model_missing?: boolean
+  /** The llama-server Hermes detected and sends new chats to, when `active_model_id` has no file here.
+   *  It may be running another model. Absent on older backends. */
+  active_model_detected_url?: string | null
   loaded_models: Record<string, string>
   /** Models loading into memory right now: real per-tensor load percent. */
   loading?: Record<string, LocalModelLoadProgress>

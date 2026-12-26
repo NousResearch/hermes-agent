@@ -220,6 +220,53 @@ describe('LocalModelsSettings', () => {
     expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['another model is left', [{ id: 'Other', size_bytes: 1024, size_label: '1 KB' }]],
+    ['no model is left', []]
+  ])('says the default model is gone when %s', async (_case, models) => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      runtime_installed: true,
+      active_model_id: 'Deleted-Q4',
+      active_model_missing: true,
+      models
+    })
+    renderPane()
+
+    expect((await screen.findByRole('status')).textContent).toContain('Deleted-Q4')
+  })
+
+  it('names the detected server that answers new chats instead of calling the default missing', async () => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      runtime_installed: true,
+      active_model_id: 'Deleted-Q4',
+      active_model_missing: false,
+      active_model_detected_url: 'http://127.0.0.1:8080/v1',
+      models: []
+    })
+    renderPane()
+
+    const note = (await screen.findByRole('status')).textContent
+    expect(note).toContain('Deleted-Q4')
+    expect(note).toContain('http://127.0.0.1:8080/v1')
+    expect(note).not.toContain('no longer on disk')
+  })
+
+  // A backend from before the field existed sends no answer, which is not a missing model.
+  it.each([false, undefined])('shows no missing-model notice when the backend answers %s', async missing => {
+    mocked.getLocalModelsStatus.mockResolvedValue({
+      ...BASE_STATUS,
+      active_model_id: 'Mine',
+      active_model_missing: missing,
+      models: [{ id: 'Mine', size_bytes: 1024, size_label: '1 KB' }]
+    })
+    renderPane()
+
+    await screen.findByText('Mine')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it.each(['starting', 'running'])(
     'keeps the runtime update view visible with no staged models while %s',
     async phase => {

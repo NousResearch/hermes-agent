@@ -1373,6 +1373,12 @@ export const zhHantSettings = {
         'speed-gated-quality':
           '有更高品質的模型可以裝入這台機器，但受記憶體頻寬限制回應會太慢——這是保持流暢的最佳模型。'
       } as Record<string, string>,
+      missingDefaultTitle: '預設模型遺失',
+      missingDefaultDetail: model =>
+        `新聊天設定為使用 ${model}，但它的檔案已不在磁碟上。請選擇其他模型，或重新下載此模型。`,
+      detectedServerTitle: '新聊天使用另一個本機伺服器',
+      detectedServerDetail: (model, server) =>
+        `${model} 未儲存在 Hermes 中。新聊天會傳送到 ${server} 上的 llama-server，它執行的可能是其他模型。如果這不是您想要的，請選擇其他模型。`,
       noRecommendationTitle: '此裝置暫無自動推薦模型',
       noRecommendationDetail:
         '自動設定需要一個可完全駐留 GPU 記憶體或統一記憶體並保持全速的精選模型。你仍可在下方自行選擇，或瀏覽更多模型。',

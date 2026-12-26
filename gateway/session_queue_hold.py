@@ -40,10 +40,11 @@ admission write. A refused replacement was never held: its id stays out of the v
 
 New input is reserved there too, from its arrival (``in_flight``): a Stop outranks every message sent
 before it, also one still waiting for the session's lock or copying its attachments, with no row yet.
+Overlapping retries of one request id share the reservation, which lasts until all of them have left.
 """
 import logging
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from functools import partial
 
 from gateway.session_persistence import authority_persistence
@@ -57,11 +58,12 @@ class Reservation:
     """An admission whose row does not exist yet (``LiveSession.hold_successors``, by request id)."""
     principal_id: str
     replaces: str | None = None  # the request id of the queued row it replaces; None for new input
-    stopped: bool = False  # new input a Stop overtook
-    writing: bool = False  # its write is enqueued: that write's own task ends the reservation (``retire``)
+    stopped: int = 0  # new input a Stop overtook: that Stop's ``hold_stops``
+    callers: list[int] = field(default_factory=list)  # ``hold_stops`` as each caller sharing it arrived
+    writes: int = 0  # enqueued writes of it: each one's own task ends its share (``retire``)
 
     def held(self, live):
-        return self.stopped or self.replaces in live.held_requests
+        return bool(self.stopped) or self.replaces in live.held_requests
 
 
 def next_queued(pending):
@@ -117,10 +119,10 @@ def hold(authority, ref, generation):
     arriving = [reserved for reserved in live.hold_successors.values() if reserved.replaces is None]
     if not queued and not arriving:
         return None
-    for reserved in arriving:
-        reserved.stopped = True
-    live.held_requests.update(queued.values())
     live.hold_stops += 1
+    for reserved in arriving:
+        reserved.stopped = live.hold_stops
+    live.held_requests.update(queued.values())
     authority._publish_pending(ref)
     return queued
 
@@ -221,35 +223,53 @@ def reserve(authority, ref, old_admission_id, new_request_id, principal_id, old_
 
 @contextmanager
 def in_flight(live, request_id, principal_id):
-    """Reserve new input from its arrival, before it waits for anything. An edit already reserved keeps
-    its own reservation. Once the write is enqueued its own task ends the reservation (``retire``), also
-    for a cancelled caller; input that never got there ends it here."""
-    mine = None
-    if request_id not in live.hold_successors:
-        mine = live.hold_successors[request_id] = Reservation(principal_id)
+    """Reserve new input from its arrival, before it waits for anything. A retry overlapping it, or the
+    submission of an edit already reserved, shares that reservation: a caller that leaves takes no Stop
+    from the others. An enqueued write keeps it too (``retire``), also for a cancelled caller."""
+    reserved, arrived = live.hold_successors.setdefault(request_id, Reservation(principal_id)), live.hold_stops
+    reserved.callers.append(arrived)
     try:
         yield
     finally:
-        if mine is not None and not mine.writing and live.hold_successors.get(request_id) is mine:
-            del live.hold_successors[request_id]
+        reserved.callers.remove(arrived)
+        _left(live, request_id, reserved)
+
+
+def _left(live, request_id, reserved):
+    """A caller or a write of *reserved* ended without a new row: the last one ends the reservation, and
+    a Stop no longer holds it once only retries that arrived after that Stop are left."""
+    if reserved.writes:
+        return
+    if reserved.callers:
+        if min(reserved.callers) >= reserved.stopped:
+            reserved.stopped = 0
+    elif live.hold_successors.get(request_id) is reserved:
+        del live.hold_successors[request_id]
 
 
 def start_write(live, request_id):
-    """The reserved admission's write is enqueued in this same step: its own task ends the reservation."""
+    """The reserved admission's write is enqueued in this same step: its own task ends its share."""
     if (reserved := live.hold_successors.get(request_id)) is not None:
-        reserved.writing = True
+        reserved.writes += 1
 
 
 def retire(authority, ref, new_request_id, *, committed=False):
-    """End a reservation once its write committed or was refused: committed new input a Stop overtook, or
-    a committed replacement of a row still held, stays held under its own id (a later Stop holds it as a
-    queued row), and a refused one is never held for it (the same id admitted alone later, a fold's
+    """End a reservation once its write committed, or only that write's share of it when it was refused or
+    found its row already there. Committed new input a Stop overtook, or a committed replacement of a row
+    still held, stays held under its own id (a later Stop holds it as a queued row), and a refused one is
+    never held for it (the same id admitted alone later, a fold's
     fallback, is new input). A held id is never dropped here: a committed row can already own a real hold."""
     live = authority.sessions.get(ref.session_id)
-    if live is not None:
-        reserved = live.hold_successors.pop(new_request_id, None)
-        if committed and reserved is not None and reserved.held(live):
+    reserved = live.hold_successors.get(new_request_id) if live is not None else None
+    if reserved is None:
+        return
+    if committed:
+        del live.hold_successors[new_request_id]
+        if reserved.held(live):
             live.held_requests.add(new_request_id)
+        return
+    reserved.writes = max(reserved.writes - 1, 0)  # an edit refused before its write has none
+    _left(live, new_request_id, reserved)
 
 
 def inherit_stored(authority, ref, request_id, held):
@@ -269,7 +289,7 @@ def lift(live):
     claim refuses ``queue_held`` and the drain reads the hold back."""
     live.held_requests.clear()
     for reserved in live.hold_successors.values():
-        reserved.stopped = False
+        reserved.stopped = 0
     live.hold_version += 1
 
 

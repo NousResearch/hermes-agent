@@ -29,6 +29,10 @@ def test_message_react_writes_the_owned_transcript_row(tmp_path):
     assert probe(tmp_path, 'react')['reacted']
 
 
+def test_a_listed_reaction_on_the_agents_message_is_a_turn(tmp_path):
+    assert probe(tmp_path, 'react_triggers')['triggered']
+
+
 def test_session_control_buttons_run_the_typed_command_handlers(tmp_path):
     assert probe(tmp_path, 'control')['controlled']
 

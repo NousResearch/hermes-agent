@@ -15,8 +15,10 @@ import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
 import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
+import { zhHantWebhooks } from './zh-hant_webhooks'
 
 export const zhHantOverrides = {
+  webhooks: zhHantWebhooks,
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

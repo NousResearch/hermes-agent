@@ -13,16 +13,14 @@ import logging
 import mimetypes
 import os
 import re
-import secrets
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import urllib.parse
-from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, BinaryIO, Callable, Dict, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -38,13 +36,14 @@ from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
-    ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
+    is_staged_upload, publish_chat_media, resolve_upload_home,
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
-from hermes_cli.web_upload_limit import CHAT_MEDIA_MAX_BYTES
+from hermes_cli.web_upload_limit import CHAT_MEDIA_MAX_BYTES, multipart_upload_route, streamed_upload
 from hermes_cli.web_routers.chat_image_decode import (
-    _decode_chat_image_upload, _decode_data_url, _sanitize_chat_image_filename,
+    _CHAT_IMAGE_UPLOAD_MAX_BYTES, _check_chat_image, _decode_chat_image_upload, _decode_data_url, _over_cap,
+    _sanitize_chat_image_filename,
 )
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
@@ -705,7 +704,40 @@ async def proxy_remote_media(url: str, request: Request):
     return {"data_url": f"data:{content_type};base64,{encoded}"}
 
 
-@router.post("/api/chat/image-upload")
+def _store_chat_upload(
+    source: bytes | BinaryIO, size: int, name: str, ext: str, profile: str | None, **wording: str,
+) -> dict[str, Any]:
+    """Publish a validated image or clip in the profile's image cache; the route's answer, less its
+    ``mime_type``. The profile home is resolved without entering _profile_scope, so an upload never
+    queues behind its process-wide skills lock."""
+    home = resolve_upload_home(profile)
+    target = publish_chat_media(source, home, _chat_image_dir(home), Path(name).stem, ext, **wording)
+    return {"ok": True, "path": str(target), "name": target.name, "bytes": size}
+
+
+def _store_chat_image(source: bytes | BinaryIO, size: int, mime_type: str, ext: str,
+                      filename: str | None, profile: str | None) -> dict[str, Any]:
+    stored = _store_chat_upload(source, size, _sanitize_chat_image_filename(filename), ext, profile,
+                                fallback="pasted-image", failed="Could not write image")
+    return {**stored, "mime_type": mime_type}
+
+
+async def _upload_chat_image_file(request: Request) -> dict[str, Any]:
+    """``image-upload`` with a multipart ``file``: streamed (only a HEIC/AVIF or BMP is read whole, to re-encode)."""
+    cap = _CHAT_IMAGE_UPLOAD_MAX_BYTES
+    async with streamed_upload(request, cap, _over_cap("Image", cap)) as upload:
+        def _run():
+            head = upload.file.read(64)
+            declared = (upload.content_type or "").split(";", 1)[0].strip() or "application/octet-stream"
+            png, mime_type, ext = _check_chat_image(
+                head, upload.size or 0, declared, lambda: head + upload.file.read())
+            source, size = (upload.file, upload.size or 0) if png is None else (png, len(png))
+            return _store_chat_image(
+                source, size, mime_type, ext, upload.filename, request.query_params.get("profile"))
+
+        return await asyncio.to_thread(_run)
+
+
 async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser clipboard image where the embedded TUI can read it.
 
@@ -716,41 +748,14 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
     """
     def _run():
         data, mime_type, ext = _decode_chat_image_upload(payload)
-        home = resolve_upload_home(profile)
-        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
+        return _store_chat_image(data, len(data), mime_type, ext, payload.filename, profile)
 
-        img_dir = ensure_profile_subdir(
-            home,
-            str(_chat_image_dir(home).relative_to(home)),
-            denied="Image directory is not writable",
-            failed="Could not create image directory",
-        )
-        apply_secure_dir_policy(img_dir, home=home)
-        stem = Path(_sanitize_chat_image_filename(payload.filename)).stem or "pasted-image"
-        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", stem).strip("._-") or "pasted-image"
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = img_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
-
-        with removed_on_failure(target):
-            with _io_errors("Image directory is not writable", "Could not write image"):
-                target.write_bytes(data)
-            try:
-                # A deletion recorded while the bytes were written wins: never report a path in it.
-                assert_named_profile_home_live(home)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
-
-        return {
-            "ok": True,
-            "path": str(target),
-            "name": target.name,
-            "bytes": len(data),
-            "mime_type": mime_type,
-        }
-
-    # The body does file I/O: keep it off the loop. It resolves the profile home without
-    # entering _profile_scope, so a paste never queues behind its process-wide skills lock.
+    # The body does file I/O: keep it off the loop.
     return await asyncio.to_thread(_run)
+
+
+router.add_api_route("/api/chat/image-upload", upload_chat_image, methods=["POST"],
+                     route_class_override=multipart_upload_route(_upload_chat_image_file))
 
 
 # MIME a staged clip is admitted under (a server-owned queue's ``attachments``); others fall back to
@@ -763,7 +768,30 @@ _CHAT_MEDIA_MIMES = {
 }
 
 
-@router.post("/api/chat/media-upload")
+def _store_chat_clip(source: bytes | BinaryIO, size: int, filename: str | None, profile: str | None) -> dict[str, Any]:
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+
+    if size > CHAT_MEDIA_MAX_BYTES:
+        raise HTTPException(status_code=413, detail=_over_cap("Clip", CHAT_MEDIA_MAX_BYTES))
+    name = _sanitize_chat_image_filename(filename)
+    ext = Path(name).suffix.lower()
+    if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="Unsupported audio or video type")
+    stored = _store_chat_upload(source, size, name, ext, profile, fallback="clip", failed="Could not write clip")
+    # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
+    kind = media_kind(Path(stored["path"])) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
+    subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
+    return {**stored, "mime_type": f"{kind}/{subtype}"}
+
+
+async def _upload_chat_media_file(request: Request) -> dict[str, Any]:
+    """``media-upload`` with the clip as a multipart ``file``: streamed, never held whole in memory."""
+    cap = CHAT_MEDIA_MAX_BYTES
+    async with streamed_upload(request, cap, _over_cap("Clip", cap)) as upload:
+        return await asyncio.to_thread(
+            _store_chat_clip, upload.file, upload.size or 0, upload.filename, request.query_params.get("profile"))
+
+
 async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser-picked audio file or video where the gateway can read it.
 
@@ -771,46 +799,12 @@ async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = N
     gateway-visible path with ``media.attach``, which decides per model whether it goes in
     natively. Stored beside pasted images under ``HERMES_HOME/images/``.
     """
-    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+    data, _mime = await asyncio.to_thread(_decode_data_url, payload.data_url)
+    return await asyncio.to_thread(_store_chat_clip, data, len(data), payload.filename, profile)
 
-    def _run():
-        data, _mime = _decode_data_url(payload.data_url)
-        if len(data) > CHAT_MEDIA_MAX_BYTES:
-            mb = CHAT_MEDIA_MAX_BYTES // (1024 * 1024)
-            raise HTTPException(status_code=413, detail=f"Clip is too large; cap is {mb} MB")
-        name = _sanitize_chat_image_filename(payload.filename)
-        ext = Path(name).suffix.lower()
-        if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
-            raise HTTPException(status_code=400, detail="Unsupported audio or video type")
-        home = resolve_upload_home(profile)
-        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
 
-        media_dir = ensure_profile_subdir(
-            home,
-            str(_chat_image_dir(home).relative_to(home)),
-            denied="Image directory is not writable",
-            failed="Could not create image directory",
-        )
-        apply_secure_dir_policy(media_dir, home=home)
-        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(name).stem).strip("._-") or "clip"
-        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-        target = media_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
-
-        with removed_on_failure(target):
-            with _io_errors("Image directory is not writable", "Could not write clip"):
-                target.write_bytes(data)
-            try:
-                assert_named_profile_home_live(home)
-            except FileNotFoundError as exc:
-                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
-
-        # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
-        kind = media_kind(target) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
-        subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
-        mime_type = f"{kind}/{subtype}"
-        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
-
-    return await asyncio.to_thread(_run)
+router.add_api_route("/api/chat/media-upload", upload_chat_media, methods=["POST"],
+                     route_class_override=multipart_upload_route(_upload_chat_media_file))
 
 
 @router.get("/api/files")

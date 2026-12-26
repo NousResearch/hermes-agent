@@ -96,7 +96,8 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 # The model is the one openai/codex sends (codex-rs/core/src/realtime_conversation.rs
 # DEFAULT_FRAMELESS_REALTIME_MODEL); Codex sends the same id on every plan.
 CHATGPT_LIVE_MODEL = "gpt-live-1.1-codex"
-CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale")
+CHATGPT_LIVE_VOICES = ("sol", "arbor", "breeze", "cove", "ember", "juniper", "maple", "spruce", "vale",
+                       "haetsal", "hanul")
 _CHATGPT_CALL_QUERY = "intent=quicksilver&architecture=avas"
 # The data-channel dialect this call speaks: openai/codex's frameless bidi protocol
 # (``input_transcript.added``, ``delegation.created``, ``session.context.append``…), not the Live

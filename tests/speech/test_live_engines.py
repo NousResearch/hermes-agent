@@ -473,6 +473,29 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
     assert "audio" not in body["session"]
 
 
+def test_a_korean_chatgpt_voice_reaches_the_subscription_call(openai_creds, monkeypatch):
+    """ChatGPT Voice's Korean voices are in the subscription catalog: a configured ``haetsal`` is
+    sent as the call's voice instead of being dropped for the endpoint's default."""
+    openai_creds.signed_in = True
+    _use_config(monkeypatch, {"voice_chat_mode": "gpt-live", "gpt_live": {"voice": "haetsal"}})
+    seen = {}
+
+    class _Answer(_Resp):
+        headers = {"Location": "/v1/live/rtc_ko"}
+
+        def __init__(self):
+            self._raw = b"v=0\r\nanswer"
+
+    def chatgpt(req, timeout=0):
+        seen.update(body=json.loads(req.data))
+        return _Answer()
+
+    monkeypatch.setattr(live, "open_credentialed_url", chatgpt)
+    create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer"))
+
+    assert seen["body"]["session"]["audio"]["output"]["voice"] == "haetsal"
+
+
 def _gpt_live_vendor(monkeypatch, chatgpt_status):
     """ChatGPT's call endpoint answers ``chatgpt_status`` with its voice-limit notice; the API
     answers with an SDP answer. Returns the URLs dialled, in order."""

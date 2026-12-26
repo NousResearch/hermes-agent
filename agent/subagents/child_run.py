@@ -660,9 +660,6 @@ def _validate_child_output_schema(
     # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
     # BLOCKED: report when the last tool effect is unknown.
     _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
-    if _schema_valid and not _answered:
-        # A refusal or provider error can quote JSON the model had started; that text is not the child's answer.
-        _schema_valid, _schema_errors = False, ["The run failed before giving an answer; its text was not validated."]
     if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 

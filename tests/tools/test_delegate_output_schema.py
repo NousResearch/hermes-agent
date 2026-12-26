@@ -231,18 +231,27 @@ class TestRunSingleChildSchemaValidation:
         assert len(child.calls) == 1
         assert entry.get("schema_valid") is False
 
-    def test_json_quoted_in_a_refusal_is_not_a_validated_answer(self):
-        """The content filter stopped the reply; the notice quotes the JSON written so far."""
-        child = _StubChild(['The safety filter refused this request.\n\nProvider said: {"city": "Berlin"}'])
-        child._delegate_output_schema = ADDRESS_SCHEMA
-        run = child.run_conversation
-        child.run_conversation = lambda *a, **kw: {
-            **run(*a, **kw), "completed": False, "failed": True, "failure_reason": "content_policy_blocked",
-            "error": "content_policy_blocked: model declined"}
-        entry = _run(child)
-        assert entry["status"] == "failed"
-        assert entry["schema_valid"] is False and entry["schema_errors"]
-        assert len(child.calls) == 1
+    def test_only_a_failed_run_loses_a_passing_verdict(self):
+        """A refusal notice quotes the JSON written so far, and redacting a secret in it validates the text
+        again: neither makes it an answer. An answer recovered on the last allowed call is one."""
+        def entry_for(quoted, **outcome):
+            child = _StubChild([quoted])
+            child._delegate_output_schema = ADDRESS_SCHEMA
+            run = child.run_conversation
+            child.run_conversation = lambda *a, **kw: {**run(*a, **kw), "completed": False, **outcome}
+            entry = _run(child)
+            assert len(child.calls) == 1
+            return entry
+
+        secret = "sk-ant-" + "syntheticdelegationcredential" * 3
+        for city in ("Berlin", secret):
+            entry = entry_for("The safety filter refused this request.\n\nProvider said: " + json.dumps({"city": city}),
+                              failed=True, error="content_policy_blocked: model declined")
+            assert entry["status"] == "failed" and secret not in entry["summary"]
+            assert entry["schema_valid"] is False and entry["schema_errors"] and "schema_note" not in entry
+
+        entry = entry_for('{"city": "Berlin"}')
+        assert entry["status"] == "completed" and entry["schema_valid"] is True and "schema_errors" not in entry
 
     def test_schema_failure_returns_raw_text_with_schema_valid_false(self):
         """A final answer that still violates the contract after the bounded retry is NOT discarded: the

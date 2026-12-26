@@ -411,6 +411,138 @@ def test_retry_after_wait_ends_when_config_points_the_server_elsewhere(monkeypat
     assert asyncio.run(unchanged()) >= 2.4
 
 
+@pytest.mark.parametrize("background", ["GET", "DELETE"])
+def test_background_get_or_delete_refusal_keeps_the_throttled_request_429(background) -> None:
+    """The SDK's standalone GET stream (servers without one answer 405) and the teardown DELETE can be
+    answered after a throttled ``tools/list``: the connect still fails as rate limited, with its
+    Retry-After, instead of falling back to SSE. A GET refusal with no 429 before it is still recorded
+    (the SSE transport needs it), and an SSE GET's own 429 still counts."""
+    import asyncio
+
+    import httpx
+
+    from tools.mcp.connection import MCPServerTask
+    from tools.mcp.errors import McpRateLimitedError, _make_http_rejection_recorder
+
+    async def run(*responses: httpx.Response) -> MCPServerTask:
+        server = MCPServerTask("throttled")
+        server._in_connect_attempt = True
+        record = _make_http_rejection_recorder(server._http_rejection)
+        for response in responses:
+            await record(response)
+        return server
+
+    url = "http://127.0.0.1/mcp"
+    throttled = httpx.Response(429, headers={"retry-after": "60"}, request=httpx.Request(
+        "POST", url, content=b'{"jsonrpc":"2.0","id":2,"method":"tools/list"}'))
+    refused = httpx.Response(405, request=httpx.Request(background, url))
+    server = asyncio.run(run(throttled, refused))
+    failure = server._rate_limit_failure()
+    assert isinstance(failure, McpRateLimitedError) and 55 < failure.retry_after <= 60
+    assert server._http_rejection["method"] == "POST"
+
+    get_only = asyncio.run(run(httpx.Response(405, request=httpx.Request("GET", url))))
+    assert get_only._http_rejection["status"] == 405 and get_only._rate_limit_failure() is None
+    sse_throttled = asyncio.run(run(httpx.Response(429, headers={"retry-after": "5"},
+                                                   request=httpx.Request("GET", url))))
+    assert isinstance(sse_throttled._rate_limit_failure(), McpRateLimitedError)
+
+
+def test_a_retry_whose_handshake_succeeded_drops_the_previous_429() -> None:
+    """Once a retry's handshake succeeds the earlier 429 has cleared: a ``tools/list`` that then hangs
+    until the connect timeout reports the timeout, not the old rate limit. While the retry's handshake is
+    still running, the timeout keeps naming the 429."""
+    import asyncio
+
+    from tools.mcp.connection import MCPServerTask
+
+    async def run() -> tuple[object, object]:
+        server = MCPServerTask("throttled")
+        server._in_connect_attempt = True
+        server._rate_limit = {"status": 429, "method": "POST", "url": "http://h/mcp", "body": "",
+                              "retry_at": time.monotonic() + 60}
+        handshake_gate, listing = asyncio.Event(), asyncio.Event()
+
+        async def handshake(_session, _timeout):
+            await handshake_gate.wait()
+            return object()
+
+        async def discover():
+            listing.set()
+            await asyncio.Event().wait()  # tools/list never answers
+
+        server._negotiate_session, server._discover_tools = handshake, discover
+        serving = asyncio.ensure_future(server._serve_session(object(), 5.0))
+        await asyncio.sleep(0)
+        during_handshake = server._rate_limit_error()
+        handshake_gate.set()
+        await listing.wait()
+        during_listing = server._rate_limit_error()
+        serving.cancel()
+        await asyncio.gather(serving, return_exceptions=True)
+        return during_handshake, during_listing
+
+    during_handshake, during_listing = asyncio.run(run())
+    assert "rate limited (HTTP 429" in str(during_handshake)
+    assert during_listing is None
+
+
+@pytest.mark.parametrize("reason", ["after a rate-limited initial connection", "after initial connection failures"])
+def test_rate_limited_park_wakes_at_its_retry_after_without_counting_a_probe(monkeypatch, reason) -> None:
+    """A server parked because its Retry-After outlasted the connect timeout wakes when that Retry-After
+    ends, not at the 5-minute self-probe, and that scheduled wake does not grow the self-probe backoff.
+    Every other park keeps the normal interval, so a short Retry-After cannot drive a tight loop."""
+    import asyncio
+
+    from tools.mcp import models as mcp_models
+    from tools.mcp import transport as mcp_config
+    from tools.mcp.connection import MCPServerTask
+
+    monkeypatch.setattr(mcp_config, "_load_mcp_config", lambda: {"throttled": {"url": "https://h/mcp"}})
+
+    async def run() -> tuple[list, int]:
+        server = MCPServerTask("throttled")
+        server._config = {"url": "https://h/mcp"}
+        server._rate_limit = {"status": 429, "retry_at": time.monotonic() + 90.0}
+        timeouts: list = []
+
+        async def wait(timeout=None):  # the clock jumps by the timeout: no wall-clock wait
+            timeouts.append(timeout)
+            server._rate_limit["retry_at"] -= timeout or 0.0
+            return "self-probe"
+
+        server._wait_for_reconnect_or_shutdown = wait
+        assert not await server._park(reason)
+        return timeouts, server._parked_probe_failures
+
+    timeouts, failures = asyncio.run(run())
+    if reason.startswith("after a rate-limited"):
+        assert 85.0 < timeouts[0] <= 90.0 and failures == 0
+    else:
+        assert timeouts[0] == mcp_models._PARKED_RETRY_INTERVAL and failures == 1
+
+
+def test_retry_after_cooldown_does_not_hold_a_changed_endpoint() -> None:
+    """The extended connect cooldown a 429 set belongs to the endpoint that sent it: once config.yaml
+    names another endpoint, discovery and the startup wait pick the server up again. The same endpoint
+    stays held, and an ordinary failure's cooldown is unchanged."""
+    from tools.mcp import manager
+    from tools.mcp.errors import McpRateLimitedError
+
+    old, new = {"url": "https://old.example/mcp"}, {"url": "https://new.example/mcp"}
+    manager._note_connect_failure("throttled", McpRateLimitedError("rate limited", retry_after=300.0), old)
+    assert manager._connect_cooldown_active("throttled", old)
+    assert not manager._connect_cooldown_active("throttled", new)
+    assert manager._awaiting_connect({"throttled"}, None, {"throttled": new}) == ["throttled"]
+    assert manager._awaiting_connect({"throttled"}, None, {"throttled": old}) == []
+    assert "throttled" in manager._select_new_servers({"throttled": new})
+
+    # The next failure is an ordinary one: its cooldown holds whatever endpoint config names now.
+    manager._note_connect_failure("throttled", OSError("connection refused"), old)
+    assert manager._connect_cooldown_active("throttled", new)
+    assert manager._awaiting_connect({"throttled"}, None, {"throttled": new}) == []
+
+
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:
     with RunningFakeHttpMcpServer() as srv:
         srv.faults.require_bearer = "valid-secret"

@@ -67,15 +67,21 @@ def _discovery_connect_concurrency() -> int:
     return raw
 
 
-def _record_connect_failure(server_name: str, retry_after: Optional[float] = None) -> None:
+def _record_connect_failure(server_name: str, retry_after: Optional[float] = None,
+                            config: Optional[Mapping[str, Any]] = None) -> None:
     """Stamp a geometric, capped retry cooldown after a failed connect (under ``_lock``); a rate-limited
-    server's ``retry_after`` extends it so no discovery pass or lazy connect asks again before then."""
+    server's ``retry_after`` extends it so no discovery pass or lazy connect asks again before then. That
+    extension remembers the endpoint (*config*) that asked for it: it does not hold a different one."""
     key = _server_key(server_name)
     n = _store.connect_failures.get(key, 0) + 1
     _store.connect_failures[key] = n
     backoff = min(_models._CONNECT_RETRY_BASE_BACKOFF_SEC * (2 ** (n - 1)), _models._CONNECT_RETRY_MAX_BACKOFF_SEC)
     retry_after = min(retry_after or 0.0, _models._PARKED_RETRY_INTERVAL)  # the recorder's one Retry-After cap
     _store.connect_retry_after[key] = time.monotonic() + max(backoff, retry_after)
+    if retry_after > 0 and config is not None:
+        _store.connect_retry_identity[key] = _models.ServerSpec.from_config(server_name, config).transport_identity
+    else:
+        _store.connect_retry_identity.pop(key, None)
 
 
 def _clear_connect_failure(server_name: str) -> None:
@@ -83,13 +89,20 @@ def _clear_connect_failure(server_name: str) -> None:
     key = _server_key(server_name)
     _store.connect_failures.pop(key, None)
     _store.connect_retry_after.pop(key, None)
+    _store.connect_retry_identity.pop(key, None)
 
 
-def _connect_cooldown_active(server_name: str) -> bool:
+def _connect_cooldown_active(server_name: str, config: Optional[Mapping[str, Any]] = None) -> bool:
     """True if ``server_name`` is still within its retry cooldown (this scope's connection: one
-    profile's failing ``x`` must not shadow another profile's healthy ``x``)."""
-    deadline = _store.connect_retry_after.get(_server_key(server_name))
-    return deadline is not None and time.monotonic() < deadline
+    profile's failing ``x`` must not shadow another profile's healthy ``x``). A Retry-After cooldown
+    does not hold *config* when it names a different endpoint than the one that was rate limited."""
+    key = _server_key(server_name)
+    deadline = _store.connect_retry_after.get(key)
+    if deadline is None or time.monotonic() >= deadline:
+        return False
+    identity = _store.connect_retry_identity.get(key)
+    return (identity is None or config is None
+            or _models.ServerSpec.from_config(server_name, config).transport_identity == identity)
 
 
 def _owner_scope_home() -> Optional[Path]:
@@ -238,15 +251,15 @@ def _resolve_server_lazy(name: str, config: dict) -> bool:
     return _parse_boolish(config.get("lazy", False), default=False)
 
 
-def _note_connect_failure(name: str, exc: BaseException) -> str:
-    """Record a failed connect (under ``_lock``): error text for status, cooldown stamp."""
+def _note_connect_failure(name: str, exc: BaseException, config: Optional[Mapping[str, Any]] = None) -> str:
+    """Record a failed connect of *config* (under ``_lock``): error text for status, cooldown stamp."""
     message = _errors._format_connect_error(exc)
     with _store.lock:
         key = _server_key(name)
         _store.connecting.discard(key)
         _store.connect_errors[key] = message
         _record_connect_failure(name, next((node.retry_after for node in _errors._iter_exception_nodes(exc)
-                                            if isinstance(node, _errors.McpRateLimitedError)), None))
+                                            if isinstance(node, _errors.McpRateLimitedError)), None), config)
     return message
 
 
@@ -307,7 +320,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
         if server is not None and server.session is not None:
             return True
         config = _store.lazy_configs.get(key)
-        if (not config or _connect_cooldown_active(server_name)
+        if (not config or _connect_cooldown_active(server_name, config)
                 or key in _store.connecting):
             return False
         _store.connecting.add(key)
@@ -320,7 +333,7 @@ def _ensure_lazy_server_connected(server_name: str) -> bool:
                                timeout=float(connect_timeout) + 30.0)
     except BaseException as exc:
         logger.warning("Lazy MCP connect failed for '%s': %s%s",
-                       server_name, _note_connect_failure(server_name, exc), _stderr_tail_note(server_name))
+                       server_name, _note_connect_failure(server_name, exc, config), _stderr_tail_note(server_name))
         return False
     _note_connect_success(server_name)
     with _store.lock:
@@ -414,7 +427,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             k: v for k, v in servers.items()
             if keys[k] not in _store.servers and keys[k] not in _store.connecting
             and keys[k] not in _store.lazy_configs
-            and mcp_server_enabled(v) and not _connect_cooldown_active(k)}
+            and mcp_server_enabled(v) and not _connect_cooldown_active(k, v)}
         stale_cached = [_store.servers[keys[k]] for k, v in servers.items()
                         if keys[k] in _store.servers and mcp_server_enabled(v)
                         and getattr(_store.servers[keys[k]], "session", None) is None]
@@ -510,7 +523,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     for name, result in zip(new_servers, results):
         if isinstance(result, BaseException):
             command = new_servers.get(name, {}).get("command")
-            message = _note_connect_failure(name, result)
+            message = _note_connect_failure(name, result, new_servers.get(name))
             logger.warning("Failed to connect to MCP server '%s'%s: %s%s",
                            name, f" (command={command})" if command else "", message,
                            _stderr_tail_note(name))
@@ -717,8 +730,9 @@ def _unregistered(wanted: set[str], scope) -> set[str]:
     return wanted - known
 
 
-def _awaiting_connect(wanted: set[str], scope) -> list[str]:
-    return sorted(name for name in _unregistered(wanted, scope) if not _connect_cooldown_active(name))
+def _awaiting_connect(wanted: set[str], scope, configs: Optional[Mapping[str, Mapping[str, Any]]] = None) -> list[str]:
+    return sorted(name for name in _unregistered(wanted, scope)
+                  if not _connect_cooldown_active(name, (configs or {}).get(name)))
 
 
 def retry_mcp_connections_now(names=None) -> None:
@@ -730,10 +744,14 @@ def retry_mcp_connections_now(names=None) -> None:
             _clear_connect_failure(name)
 
 
-def _enabled_config_names() -> set[str]:
+def _enabled_configs() -> dict[str, dict]:
     with _owner_secret_scope():
         servers = _config._load_mcp_config()
-    return {name for name, cfg in servers.items() if mcp_server_enabled(cfg)}
+    return {name: cfg for name, cfg in servers.items() if mcp_server_enabled(cfg)}
+
+
+def _enabled_config_names() -> set[str]:
+    return set(_enabled_configs())
 
 
 def _not_connected(wanted: set[str], scope) -> set[str]:
@@ -792,7 +810,8 @@ def mcp_servers_awaiting_connect() -> list[str]:
     run, or one whose earlier connect failed. Read-only — what the next :func:`discover_mcp_tools`
     would connect."""
     with _models.profile_registration_scope():
-        return _awaiting_connect(_enabled_config_names(), _models._mcp_registry_scope())
+        enabled = _enabled_configs()
+        return _awaiting_connect(set(enabled), _models._mcp_registry_scope(), enabled)
 
 
 _RESTART_LOCK = threading.Lock()

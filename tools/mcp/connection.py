@@ -102,6 +102,9 @@ def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> b
             or _errors._is_session_expired_error(exc))
 
 
+_RATE_LIMITED_PARK = "after a rate-limited initial connection"  # _park wakes this one at its Retry-After
+
+
 @dataclass
 class _RetryBudget:
     initial_retries: int = 0
@@ -594,8 +597,12 @@ class MCPServerTask:
         self._reconnect_event.clear()
         paused = False
         while True:
+            # A park for a Retry-After past the connect timeout wakes when that wait ends, not at the
+            # self-probe interval; the wake is the server's schedule, so it is not a failed probe.
+            # Only this park: a short Retry-After on any other park cannot drive a tight retry loop.
+            scheduled = (self._rate_limit_wait() or 0.0) if revival_reason == _RATE_LIMITED_PARK else 0.0
             outcome = await self._wait_for_reconnect_or_shutdown(
-                timeout=None if quiet else self._next_park_probe_timeout()
+                timeout=None if quiet else (scheduled or self._next_park_probe_timeout())
             )
             if outcome == "shutdown":
                 return True
@@ -616,7 +623,8 @@ class MCPServerTask:
             if not await self._wait_out_rate_limit():
                 return True
             self._oauth_suppressed_for_revival = outcome == "self-probe"
-            self._parked_probe_failures += 1
+            if not (scheduled and outcome == "self-probe"):
+                self._parked_probe_failures += 1
             self._park_quiet = False
             logger.debug(
                 "MCP server '%s': attempting revival %s (%s); rebuilding transport.",
@@ -950,7 +958,7 @@ class MCPServerTask:
                 "(state: connecting → parked): %s",
                 self.name, wait, connect_timeout, root,
             )
-            return await self._park_initial_failure(exc, "after a rate-limited initial connection", budget)
+            return await self._park_initial_failure(exc, _RATE_LIMITED_PARK, budget)
         budget.initial_retries += 1
         if budget.initial_retries > _models._MAX_INITIAL_CONNECT_RETRIES:
             if self._single_instance and not self._is_http():
@@ -1169,8 +1177,10 @@ class MCPServerTask:
         install_lenient_output_validation(session, self.name)
         install_tool_list_repair(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
-        # The handshake phase succeeded: what a request before it was refused with caused nothing after it.
+        # The handshake phase succeeded: what a request before it was refused with caused nothing after it,
+        # and an earlier attempt's 429 has cleared (a new tools/list 429 is recorded and latched again).
         self._http_rejection.clear()
+        self._rate_limit = None
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:
@@ -1181,7 +1191,6 @@ class MCPServerTask:
         self._reconnect_event.clear()
         self._ready.set()
         self._ever_connected = True
-        self._rate_limit = None
         _models._reset_server_error(self.name)
         self._session_proven = False
         events_task = _events.start_refresh_task(self)

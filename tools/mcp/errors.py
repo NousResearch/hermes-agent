@@ -243,8 +243,11 @@ def _make_http_rejection_recorder(sink: dict):
         if statuses is not None and rid is not None:
             statuses[rid] = response.status_code
         # A session-termination DELETE is best effort and runs during teardown, after the request that
-        # failed: its answer (often 405) must not replace that request's rejection.
-        if response.status_code < 400 or response.request.method == "DELETE":
+        # failed: its answer (often 405) must not replace that request's rejection. Nor may the SDK's
+        # optional background GET stream (servers without one answer 405) replace a throttled request's
+        # 429; GET rejections are still recorded otherwise, since the SSE transport needs them.
+        method = response.request.method
+        if response.status_code < 400 or method == "DELETE" or (method == "GET" and sink.get("status") == 429):
             if response.status_code < 400 and rejections is not None and rid is not None:
                 rejections.pop(rid, None)  # last leg wins, as with the status above
             return

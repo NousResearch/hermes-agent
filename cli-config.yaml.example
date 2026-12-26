@@ -431,6 +431,12 @@ model:
 kanban:
   review_dispatch: true
 
+# Only enable this on a trusted dashboard. Anyone who can view card details
+# can then see filenames from worker results, including other profiles.
+# dashboard:
+#   kanban:
+#     show_progress_files: false
+
 # =============================================================================
 # Terminal Tool Configuration
 # =============================================================================

@@ -26,7 +26,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from fastapi import (
     APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from hermes_cli import kanban_db
@@ -38,6 +38,8 @@ from hermes_cli import kanban_db_dispatch as kbd
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
+
+from plugins.kanban.dashboard.minutes import worker_minutes
 
 log = logging.getLogger(__name__)
 
@@ -232,6 +234,7 @@ def _task_dict(task: kanban_db.Task, *, latest_summary: Optional[str] = None,
     # Start of the current task_runs row (``tasks.started_at`` is the FIRST-EVER
     # start; after a retry the run clock must tick from the fresh run).
     d["current_run_started_at"] = current_run_started_at
+    d["minutes_run_id"] = task.current_run_id
     return d
 
 
@@ -437,6 +440,10 @@ def get_task(
         task_d = _task_dict(
             task, latest_summary=kanban_db.latest_summary(conn, task_id),
             current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id))
+        runs = kanban_db.list_runs(conn, task_id, state_type=run_state_type, state_name=run_state_name)
+        if task.status != "running" and runs:
+            latest = runs[-1] if run_state_type is None else kanban_db.latest_run(conn, task_id)
+            task_d["minutes_run_id"] = latest.id if latest else None
         links = _links_for(conn, task_id)
         child_summaries = kanban_db.latest_summaries(conn, links["children"])
         children = filter(None, (kanban_db.get_task(conn, cid) for cid in links["children"]))
@@ -451,7 +458,7 @@ def get_task(
             "child_results": [
                 {"id": c.id, "title": c.title, "status": c.status, "latest_summary": child_summaries.get(c.id), "result": c.result}
                 for c in children],
-            "runs": [asdict(r) for r in kanban_db.list_runs(conn, task_id, state_type=run_state_type, state_name=run_state_name)]}
+            "runs": [asdict(r) for r in runs]}
 
 
 # --- POST /tasks ------------------------------------------------------------
@@ -1200,10 +1207,16 @@ def _load_config_or_empty() -> dict:
         return {}
 
 
+def _dashboard_preferences() -> dict:
+    dashboard = _load_config_or_empty().get("dashboard")
+    kanban = dashboard.get("kanban") if isinstance(dashboard, dict) else None
+    return kanban if isinstance(kanban, dict) else {}
+
+
 @router.get("/config")
 def get_config():
     """Kanban dashboard preferences from the ``dashboard.kanban`` config section."""
-    k_cfg = (_load_config_or_empty().get("dashboard") or {}).get("kanban") or {}
+    k_cfg = _dashboard_preferences()
     return {
         "default_tenant": k_cfg.get("default_tenant") or "",
         "lane_by_profile": bool(k_cfg.get("lane_by_profile", True)),
@@ -1304,6 +1317,28 @@ def get_assignees(board: Optional[str] = Query(None)):
     profile appears in the picker before it has any task."""
     with _board_conn(board) as (board, conn):
         return {"assignees": kanban_db.known_assignees(conn)}
+
+
+@coalesced_read
+def _read_worker_minutes(board: str, runs: list[int], detail: bool):
+    with _board_conn(board) as (slug, conn):
+        show_files = detail and _dashboard_preferences().get("show_progress_files") is True
+        return worker_minutes(conn, slug or board, runs, detail=detail, show_files=show_files)
+
+
+@router.get("/worker-minutes")
+async def get_worker_minutes(
+    response: Response,
+    runs: str = Query(..., pattern=r"^[1-9][0-9]{0,17}(,[1-9][0-9]{0,17}){0,63}$"),
+    board: Optional[str] = _BOARD_Q,
+    detail: bool = False,
+):
+    """One result per running card, or recent progress for a single card."""
+    if detail and "," in runs:
+        raise HTTPException(status_code=400, detail="Progress details require a single run")
+    response.headers["Cache-Control"] = "no-store"
+    return await _read_worker_minutes(
+        board=board or kanban_db.get_current_board(), runs=sorted(set(map(int, runs.split(",")))), detail=detail)
 
 
 @router.get("/tasks/{task_id}/log")

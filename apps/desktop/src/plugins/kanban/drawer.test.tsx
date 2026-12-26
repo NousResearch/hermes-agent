@@ -1,6 +1,6 @@
 import type { PluginRestOptions } from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Test harness drives the host's request scope, as a connection switch does.
@@ -10,9 +10,10 @@ import { registerPluginLocales } from '@/i18n/plugin-i18n'
 // Test harness reads the host's toast stack.
 import { $notifications, clearNotifications } from '@/store/notifications'
 
-import { bindApi, taskKey } from './api'
+import { bindApi, minutesKey, taskKey } from './api'
 import { TaskDrawer } from './drawer'
 import { en, KANBAN_LOCALES } from './i18n'
+import { useWorkerMinutes } from './minutes'
 import type { KanbanTaskDetail } from './types'
 
 vi.mock('@/hermes', () => ({ setApiRequestProfile: vi.fn() }))
@@ -47,6 +48,28 @@ const rest = vi.fn(async (path: string, options?: PluginRestOptions): Promise<un
 
   if (path.startsWith('/tasks/t_example/log?')) {
     return { exists: false, content: '', size_bytes: 0, truncated: false }
+  }
+
+  if (path === '/worker-minutes?runs=7') {
+    return { 7: [{ at: 180, facts: { passed: 5, read: 1, failed: 1 } }] }
+  }
+
+  if (path === '/worker-minutes?runs=7&detail=true') {
+    return {
+      7: [
+        { at: 180, facts: { passed: 5, read: 1, failed: 1 } },
+        {
+          at: 120,
+          facts: { completed: 0, total: 3, changed: 1 },
+          files: { changed: ['pricing.ts'], created: ['pricing.test.ts'] }
+        },
+        { at: 60, facts: { matches: 3 }, files: { matches: ['catalog.ts'] } }
+      ]
+    }
+  }
+
+  if (path === '/worker-minutes?runs=8&detail=true') {
+    return { 8: [] }
   }
 
   if (path === '/profiles') {
@@ -89,6 +112,114 @@ function openDrawer() {
     </QueryClientProvider>
   )
 }
+
+describe('worker progress', () => {
+  it('pauses the board behind a drawer and keeps its one-card cache separate from details', async () => {
+    const { result, rerender } = renderHook((paused: boolean) => useWorkerMinutes([7], 'board', paused), {
+      initialProps: false,
+      wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    })
+    await waitFor(() => expect(result.current?.[7]).toHaveLength(1))
+    rerender(true)
+    detail = { ...legacyDetail, task: { ...legacyDetail.task, status: 'running', minutes_run_id: 7 } }
+    openDrawer()
+    await screen.findByText('pricing.test.ts')
+    await act(() => client.invalidateQueries({ queryKey: minutesKey('local', '', [7], 'board') }))
+    const boardRequests = () => rest.mock.calls.filter(([path]) => path === '/worker-minutes?runs=7')
+    expect(boardRequests()).toHaveLength(1)
+    expect(result.current?.[7]).toHaveLength(1)
+    rerender(false)
+    await waitFor(() => expect(boardRequests()).toHaveLength(2))
+  })
+
+  it('puts two recent results under the description and keeps comments selected', async () => {
+    detail = { ...legacyDetail, task: { ...legacyDetail.task, status: 'running', minutes_run_id: 7 } }
+    openDrawer()
+    expect(await screen.findByText('1 test failed · 5 tests passed · 1 file read')).toBeTruthy()
+    expect(screen.getByText('0 of 3 steps done')).toBeTruthy()
+    expect(screen.getByText('pricing.ts').parentElement?.textContent).toBe('Edited pricing.ts')
+    expect(screen.getByText('pricing.test.ts').parentElement?.textContent).toBe('Created pricing.test.ts')
+    const description = screen.getByText('Keep this description readable.')
+    const preview = screen.getByText(en.recentResults)
+    expect(description.compareDocumentPosition(preview) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(preview.closest('section')?.querySelectorAll('time')).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Progress · 3' })).toBeTruthy()
+    expect(screen.queryByText('catalog.ts')).toBeNull()
+    expect(screen.getByRole('button', { name: en.comments(1) }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByText('Keep this comment readable.')).toBeTruthy()
+  })
+
+  it('uses the same results for the preview and the full progress tab', async () => {
+    detail = { ...legacyDetail, task: { ...legacyDetail.task, status: 'done', minutes_run_id: 7 } }
+    openDrawer()
+    const progress = await screen.findByRole('button', { name: en.progress(3) })
+    fireEvent.change(screen.getByPlaceholderText(en.addComment), { target: { value: 'Check the failing case' } })
+    fireEvent.click(progress)
+    expect(progress.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.queryByText(en.recentResults)).toBeNull()
+    expect(screen.getByText('catalog.ts')).toBeTruthy()
+    expect(screen.getAllByText('pricing.ts')).toHaveLength(1)
+    expect(progress.closest('section')?.querySelectorAll('time')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('button', { name: en.comments(1) }))
+    expect(screen.queryByText('catalog.ts')).toBeNull()
+    expect(screen.getByText('Keep this comment readable.')).toBeTruthy()
+    expect(screen.getByDisplayValue('Check the failing case')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: en.showAllResults }))
+    expect(screen.getByText('catalog.ts')).toBeTruthy()
+    expect(progress.getAttribute('aria-pressed')).toBe('true')
+    expect(rest.mock.calls.filter(([path]) => path.startsWith('/worker-minutes'))).toHaveLength(1)
+  })
+
+  it('keeps comments available when a retry has no results yet', async () => {
+    const task = { ...legacyDetail.task, status: 'running', minutes_run_id: 7 }
+    detail = { ...legacyDetail, task }
+    openDrawer()
+    fireEvent.click(await screen.findByRole('button', { name: en.progress(3) }))
+    detail = { ...legacyDetail, task: { ...task, minutes_run_id: 8 } }
+    await act(() => client.invalidateQueries({ queryKey: taskKey('local', '', task.id) }))
+    await screen.findByText('Keep this comment readable.')
+    expect(screen.queryByRole('button', { name: /^Progress/ })).toBeNull()
+    expect(screen.queryByText('catalog.ts')).toBeNull()
+  })
+
+  it('omits empty progress and keeps the original comment section', async () => {
+    detail = { ...legacyDetail, task: { ...legacyDetail.task, minutes_run_id: 8 } }
+    openDrawer()
+    await screen.findByText('Keep this comment readable.')
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(screen.queryByText(en.recentResults)).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Progress/ })).toBeNull()
+  })
+
+  it('keeps comments available if the progress request fails', async () => {
+    detail = { ...legacyDetail, task: { ...legacyDetail.task, minutes_run_id: 9 } }
+    openDrawer()
+    await screen.findByText('Keep this comment readable.')
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(rest.mock.calls.filter(([path]) => path.startsWith('/worker-minutes'))).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: /^Progress/ })).toBeNull()
+  })
+
+  it('refreshes the last results when a run ends in an open drawer', async () => {
+    const task = { ...legacyDetail.task, status: 'running', minutes_run_id: 7 }
+    detail = { ...legacyDetail, task }
+    openDrawer()
+    fireEvent.click(await screen.findByRole('button', { name: en.progress(3) }))
+    detail = { ...legacyDetail, task: { ...task, status: 'done' } }
+    await act(() => client.invalidateQueries({ queryKey: taskKey('local', '', task.id) }))
+    await waitFor(() => expect(rest.mock.calls.filter(([path]) => path.startsWith('/worker-minutes'))).toHaveLength(2))
+    expect(await screen.findByText('catalog.ts')).toBeTruthy()
+  })
+
+  it('does not request minutes from gateways without the run hint', async () => {
+    detail = legacyDetail
+    openDrawer()
+    await screen.findByText('Keep this comment readable.')
+    expect(screen.queryByText(en.recentResults)).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Progress/ })).toBeNull()
+    expect(rest.mock.calls.some(([path]) => path.startsWith('/worker-minutes'))).toBe(false)
+  })
+})
 
 describe('task attachment compatibility', () => {
   it('downloads the persisted attachment through its original remote owner', async () => {

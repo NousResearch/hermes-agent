@@ -259,6 +259,24 @@ Like the dashboard, the desktop keeps its own
 selection (persisted locally) and does not move the CLI's `current`
 pointer.
 
+### Checking progress in Desktop and the web app
+
+Running cards show the latest minute with recognized tool results. Open a card for the
+two most recent entries below its description. Choose **Show all** or
+**Progress** beside **Activity** to see the rest. The number on the tab
+counts entries grouped by minute, newest first in local time.
+
+Progress covers the last 100 messages of the current or most recent run.
+It can show test counts, build errors, edits and browser checks. Minutes
+with no recognized results are skipped. The first and last minute may be incomplete.
+The tab appears only when Hermes can match the run to its worker session
+and find results. **Worker log** still shows the worker's console output.
+
+Filenames are off by default. On a trusted dashboard you can enable
+[`show_progress_files`](#dashboard-config) for card details. Everyone with
+access to those details can then see file basenames, including names from
+other worker profiles on the board. Even a filename can reveal sensitive
+project information. Running cards always show counts and outcomes only.
 
 ### Move or check a board
 
@@ -896,6 +914,7 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 |---|---|---|
 | `GET` | `/board?tenant=<name>&include_archived=…` | Full board grouped by status column, plus tenants + assignees for filter dropdowns |
 | `GET` | `/tasks/:id` | Task + comments + events + links |
+| `GET` | `/worker-minutes?runs=1,2` | Latest results for up to 64 current running attempts. Add `&detail=true` with a single run ID for the current or last attempt's progress. |
 | `POST` | `/tasks` | Create (wraps `kanban_db.create_task`, accepts `triage: bool` and `parents: [id, …]`) |
 | `PATCH` | `/tasks/:id` | Status / assignee / priority / title / body / result |
 | `POST` | `/tasks/bulk` | Apply the same patch (status / archive / assignee / priority) to every id in `ids`. Per-id failures reported without aborting siblings |
@@ -917,7 +936,9 @@ Every handler is a thin wrapper — the plugin is ~700 lines of Python (router +
 
 ### Dashboard config
 
-Any of these keys under `dashboard.kanban` in `~/.hermes/config.yaml` changes the tab's defaults — the plugin reads them at load time via `GET /config`:
+Set these preferences under `dashboard.kanban` in `~/.hermes/config.yaml`.
+The plugin reads display preferences via `GET /config`. The server checks
+`show_progress_files` when serving an individual card's progress.
 
 ```yaml
 dashboard:
@@ -926,6 +947,7 @@ dashboard:
     lane_by_profile: true             # default for the "lanes by profile" toggle
     include_archived_by_default: false
     render_markdown: true             # set false for plain <pre> rendering
+    show_progress_files: false        # enable filenames in card details on trusted dashboards only
 ```
 
 Each key is optional and falls back to the shown default.

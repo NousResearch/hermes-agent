@@ -950,3 +950,27 @@ def test_a_deliberate_unblock_releases_the_hold(kanban_home, monkeypatch, reason
         _seed_rate_limited_run(
             conn, tid, claimer=f"{host}:w2", pid=71051, last_output=_reset_message(hours_ahead=6))
         assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+
+
+@pytest.mark.parametrize("changed", [
+    "model: {provider: openai-codex, default: gpt-5.5}\n",
+    "model: {provider: nous, default: m1, api_key: sk-secret}\nfallback: {on_usage_window: true}\n",
+])
+def test_changing_the_agents_own_model_settings_lifts_the_hold(kanban_home, monkeypatch, changed):
+    """A card with no model of its own follows its agent, so the agent's switch frees it."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    config = kanban_home / "config.yaml"
+    config.write_text("model: {provider: nous, default: m1, api_key: sk-secret}\n", encoding="utf-8")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="unpinned", assignee="default")
+        run_id = _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71060, last_output=_reset_message(hours_ahead=6))
+        assert "sk-secret" not in json.dumps(_run_metadata(conn, run_id))
+
+        config.write_text("display: {compact: true}\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"  # unrelated setting
+        config.write_text(changed, encoding="utf-8")
+        assert kbd.check_respawn_guard(conn, tid) is None

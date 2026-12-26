@@ -17,6 +17,9 @@ the old fixed cooldown:
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import math
 import re
 import sqlite3
@@ -24,6 +27,8 @@ import time
 from typing import Any
 from typing import Iterator
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # Failure reasons eligible for reset-instant holds and exponential backoff (exit 75 also covers
 # transient timeouts, 5xx server errors, and overload, which must stay on the flat cooldown).
@@ -207,6 +212,24 @@ def _resolve_run_id(conn: sqlite3.Connection, task_id: str, run_id: Optional[int
     return int(closed["id"]) if closed is not None else None
 
 
+def _agent_route_fingerprint(agent: Any) -> Optional[str]:
+    """Digest of the agent's configured model and fallback settings, or None when unreadable.
+
+    A card with no model of its own runs on these, so changing them moves the card off the provider
+    that refused it. Only a digest is stored: these settings may hold an API key.
+    """
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_cli.profiles import get_profile_dir
+
+    try:
+        cfg = load_user_config_effective(get_profile_dir(str(agent)) / "config.yaml")
+    except (OSError, ValueError) as exc:
+        logger.debug("kanban: model settings of agent %s unreadable: %s", agent, exc)
+        return None
+    route = {key: cfg.get(key) for key in ("model", "fallback_providers", "fallback")}
+    return hashlib.sha256(json.dumps(route, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 def _run_route_snapshot(
     conn: sqlite3.Connection, task_id: str, run_id: int, wr_payload: dict[str, Any],
 ) -> dict[str, Any]:
@@ -222,6 +245,8 @@ def _run_route_snapshot(
     out: dict[str, Any] = {}
     if agent is not None:
         out["rate_limit_agent"] = agent
+        if (fingerprint := _agent_route_fingerprint(agent)) is not None:
+            out["rate_limit_agent_route"] = fingerprint
     if has_ov:
         out["rate_limit_provider_override"] = cl_po
         out["rate_limit_model_override"] = cl_mo
@@ -342,6 +367,10 @@ def _rate_limit_route_changed(
     run_agent = meta.get("rate_limit_agent") or cl_agent or latest_run["profile"]
     if run_agent is not None and trow["assignee"] != run_agent:
         return True
+    if (old_route := meta.get("rate_limit_agent_route")) is not None:
+        new_route = _agent_route_fingerprint(run_agent)
+        if new_route is not None and new_route != old_route:
+            return True
     cur_po, cur_mo = trow["provider_override"], trow["model_override"]
     rt_p, rt_m = meta.get("rate_limit_provider"), meta.get("rate_limit_model")
     if "rate_limit_provider_override" in meta or "rate_limit_model_override" in meta:

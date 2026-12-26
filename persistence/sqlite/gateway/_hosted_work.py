@@ -10,7 +10,7 @@ import logging
 import sqlite3
 from typing import Any
 
-from persistence.gateway.hosted_rooms import AuthorityHistoryError, DriverStateError
+from persistence.gateway.hosted_rooms import AuthorityHistoryError, DriverStateError, HostedRoomError
 from session_rules.hosted_rooms import (
     INVALID_TABLE, LIMITATIONS, MAX_AUTHORITY_SPANS, MAX_BYTES, MAX_RECEIPTS, MAX_STORE_BYTES, MAX_STORE_ROWS,
     MAX_TASKS, SOURCE_TABLE, _RECEIPT_FIELDS, _TASK_FIELDS, AuthoritySpan,
@@ -26,6 +26,15 @@ __all__ = ["capture_transition_locked"]
 
 # Main's logger name for work-record warnings.
 logger = logging.getLogger("gateway.hosted_room_work_records")
+
+
+# Decodes a stored JSON column, or raises ``error``: the class says whether the capture swallows the failure or
+# the caller's write rolls back (module docstring).
+def _stored_json(text, error, label):
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise error(f"stored {label} is not valid JSON") from exc
 
 
 # ── storage ───────────────────────────────────────────────────────────────────
@@ -237,14 +246,15 @@ def read_history_locked(conn, room_id: str, *, gateway_id: str, epoch: int) -> l
         if epoch == 1:
             return None
         raise AuthorityHistoryError("current authority has no committed lineage")
-    first = json.loads(rows[0]["payload_json"])
+    first = _stored_json(rows[0]["payload_json"], AuthorityHistoryError, "authority transfer payload")
     if isinstance(first, dict) and first.get("previous_gateway_id") == "legacy":
         return None
     if not isinstance(first, dict) or "previous_gateway_id" not in first:
         raise AuthorityHistoryError("authority history has no previous owner")
     history = [AuthoritySpan(_gateway(first["previous_gateway_id"]), 1, 0)]
     for row in rows:
-        actor, payload = json.loads(row["actor_json"]), json.loads(row["payload_json"])
+        actor = _stored_json(row["actor_json"], AuthorityHistoryError, "authority transfer actor")
+        payload = _stored_json(row["payload_json"], AuthorityHistoryError, "authority transfer payload")
         if actor != {"kind": "system", "id": "authority-control"} or not isinstance(payload, dict):
             raise AuthorityHistoryError("authority claim provenance is invalid")
         expected = history[-1].epoch + 1
@@ -271,9 +281,9 @@ def source_prefix_locked(conn, room_id, authority, seq):
     for event in conn.execute("SELECT seq,authority_epoch,actor_json,kind FROM hosted_room_events WHERE room_id=? AND seq<=? ORDER BY seq", (room_id, seq)):
         count += 1
         span = at_sequence(spans, count)
-        actor = json.loads(event["actor_json"])
+        actor = _stored_json(event["actor_json"], WorkRecordPrefixError, "event actor")
         boundary = span.epoch > 1 and count == span.from_seq
-        if (event["seq"] != count or event["authority_epoch"] != span.epoch
+        if (not isinstance(actor, dict) or event["seq"] != count or event["authority_epoch"] != span.epoch
                 or (actor.get("kind") == "gateway" and actor.get("id") != span.gateway_id)
                 or (event["kind"] in TRANSFER_KINDS) != boundary):
             raise WorkRecordPrefixError("work record history prefix is not verified")
@@ -307,8 +317,22 @@ def history_anchor(conn, table: str, room_id: str, seq: int) -> str:
         FROM {table} WHERE room_id=? AND seq=?""", (room_id, seq)).fetchone()
     if row is None:
         raise WorkRecordPrefixError("work record history prefix is unavailable")
-    return digest([row["seq"], row["event_id"], row["kind"], json.loads(row["actor_json"]),
-                   row["authority_epoch"], json.loads(row["payload_json"]), float(row["created_at"])])
+    # An unreadable transfer is a broken authority history, which must roll the caller back even as the newest event.
+    error = AuthorityHistoryError if row["kind"] in TRANSFER_KINDS else WorkRecordPrefixError
+    actor = _stored_json(row["actor_json"], error, "event actor")
+    payload = _stored_json(row["payload_json"], error, "event payload")
+    return digest([row["seq"], row["event_id"], row["kind"], actor, row["authority_epoch"], payload,
+                   float(row["created_at"])])
+
+
+# The cancel id of the room's newest stop request, or None when it never had one.
+def _stop_cancel_id(stop):
+    if stop is None:
+        return None
+    payload = _stored_json(stop["payload_json"], WorkRecordError, "stop request payload")
+    if not isinstance(payload, dict):
+        raise WorkRecordError("stored stop request payload is not an object")
+    return payload.get("cancel_id")
 
 
 # The room's outstanding tasks and receipts within their bounds, or empty lists and why they are unavailable.
@@ -383,15 +407,16 @@ def capture_locked(conn, *, room_id, local_gateway_id, through_seq=None):
     fence = None  # This runtime has no durable peer revocation completion proof.
     stop = conn.execute("""SELECT seq,payload_json FROM hosted_room_events
         WHERE room_id=? AND kind='room.stop_requested' ORDER BY seq DESC LIMIT 1""", (room_id,)).fetchone()
+    members = _stored_json(room["members_json"], HostedRoomError, "room roster")
     content = {
         "version": 1 if room["authority_epoch"] == 1 else 2, "room_id": room_id, "home_install_id": local_gateway_id,
         "authority": {"gateway_id": local_gateway_id, "epoch": room["authority_epoch"]},
-        "roster_sha256": roster_digest(json.loads(room["members_json"])),
+        "roster_sha256": roster_digest(members),
         "history": {"seq": seq, "event_sha256": history_anchor(conn, "hosted_room_events", room_id, seq)},
         "availability": "unavailable" if reason else "available", "reason": reason,
         "tasks": tasks, "receipts": receipts, "limitations": LIMITATIONS,
         "stop": {"closing": fence is not None, "revocation_complete": fence is not None and fence[0] is not None,
-                 "seq": stop["seq"] if stop else 0, "cancel_id": json.loads(stop["payload_json"]).get("cancel_id") if stop else None},
+                 "seq": stop["seq"] if stop else 0, "cancel_id": _stop_cancel_id(stop)},
     }
     spans = None
     if content["version"] == 2:
@@ -407,7 +432,7 @@ def capture_locked(conn, *, room_id, local_gateway_id, through_seq=None):
         record = {**content, "revision": revision, "digest": digest(content)}
     try:
         validate(record)
-        _validate_roster(record, json.loads(room["members_json"]))
+        _validate_roster(record, members)
         if spans is not None:
             validate_provenance(record, spans)
     except WorkRecordError:

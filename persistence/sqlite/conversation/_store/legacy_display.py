@@ -11,6 +11,55 @@ from persistence.sqlite.conversation._store.uid_projection import is_occurrence,
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
 
 
+def _latest_slots(holder, conn, sql: str, session_id: str, limit: int) -> Optional[list[tuple[int, int]]]:
+    """Read one extra visible slot for has_more, stopping before older payloads.
+
+    After UID admission an occurrence (or a row with no UID) is keyed by its
+    own row ID. Older rows cannot move it. A summary or restatement can share
+    an earlier slot, so leave the entire page to the original projection.
+    """
+    from persistence.sqlite.conversation._store.messages import _is_model_only_row
+
+    slots = []
+    rows = conn.execute(sql + " ORDER BY id DESC", (session_id,))
+    try:
+        for row in rows:
+            if _is_model_only_row(holder, row):
+                continue
+            if row["message_uid"] and not is_occurrence(row):
+                return None
+            slots.append((row["id"], row["id"]))
+            if len(slots) > limit:
+                break
+    finally:
+        rows.close()
+    slots.reverse()
+    return slots
+
+
+def _all_slots(holder, conn, sql: str, session_id: str, uid_slots: bool) -> list[tuple[int, int]]:
+    from persistence.sqlite.conversation._store.messages import (
+        _display_dedupe_key, _display_identity, _is_model_only_row,
+    )
+
+    representatives: dict[bytes, tuple[int, int]] = {}
+    first_seen: dict[bytes, int] = {}
+    rows = conn.execute(sql + " ORDER BY id ASC", (session_id,))
+    for row in rows:
+        if _is_model_only_row(holder, row):
+            continue
+        identity = _display_identity(("slot", row["id"]) if uid_slots and (not row["message_uid"] or is_occurrence(row))
+                                     else _display_dedupe_key(holder, row))
+        first_seen.setdefault(identity, int(row["id"]))
+        current = representatives.get(identity)
+        candidate = (row["active"], int(row["id"]))
+        if current is None or candidate > current:
+            representatives[identity] = candidate
+    rows.close()
+
+    return [(first_seen[ident], representatives[ident][1]) for ident in representatives]
+
+
 def legacy_display_page_with_cursor(
     holder,
     session_id: str,
@@ -24,15 +73,9 @@ def legacy_display_page_with_cursor(
     extra_whole_tool_names: frozenset[str] = frozenset(),
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
     """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
-    from persistence.sqlite.conversation._store.messages import (
-        _display_dedupe_key, _display_identity, _is_model_only_row,
-    )
-
     if limit == 0:
         return [], False, None
 
-    representatives: dict[bytes, tuple[int, int]] = {}
-    first_seen: dict[bytes, int] = {}
     with holder._read_ctx() as conn:
         conn.execute("BEGIN")
         try:
@@ -48,24 +91,16 @@ def legacy_display_page_with_cursor(
             if copies:
                 extra = "message_uid, compacted, _compressed_summary, "
                 copies += uid_admit_sql(conn, "messages", indexed=False)
-            rows = conn.execute(
+            sql = (
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
                 f"{extra}display_kind, display_metadata FROM messages {index_hint} "
-                f"WHERE session_id = ?{active_clause}{copies} ORDER BY id ASC",
-                (session_id,))
-            for row in rows:
-                if _is_model_only_row(holder, row):
-                    continue
-                identity = _display_identity(("slot", row["id"]) if extra and (not row["message_uid"] or is_occurrence(row))
-                                             else _display_dedupe_key(holder, row))
-                first_seen.setdefault(identity, int(row["id"]))
-                current = representatives.get(identity)
-                candidate = (row["active"], int(row["id"]))
-                if current is None or candidate > current:
-                    representatives[identity] = candidate
-            rows.close()
-
-            ordered = [(first_seen[ident], representatives[ident][1]) for ident in representatives]
+                f"WHERE session_id = ?{active_clause}{copies}"
+            )
+            ordered = None
+            if extra and latest and not offset and before_cursor is None and limit is not None and limit > 0:
+                ordered = _latest_slots(holder, conn, sql, session_id, limit)
+            if ordered is None:
+                ordered = _all_slots(holder, conn, sql, session_id, bool(extra))
             if before_cursor is not None:
                 pos, durable = before_cursor
                 exact = next((i for i, (fid, rep) in enumerate(ordered) if fid == durable or rep == durable), None)

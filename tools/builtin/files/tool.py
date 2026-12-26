@@ -27,6 +27,7 @@ from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.sqlite_snapshot import SqliteSnapshot, read_sqlite_snapshot
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
@@ -498,7 +499,11 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     # gets the path as the model gave it, like the ordinary read in read_file_tool.
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
-        binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        if is_sqlite_database(str(_resolved)):
+            snapshot = read_sqlite_snapshot(file_ops, byte_path, MAX_DOCUMENT_BYTES)
+        else:
+            snapshot = SqliteSnapshot(file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES))
+        binary = snapshot.database
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -509,7 +514,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
             extracted_text, wrapped = pageable_archive_text(
                 document_bytes.decode("utf-8", errors="replace"), str(_resolved), wrap_width)
         else:
-            extracted_text = extract_document_bytes(document_bytes, str(_resolved))
+            extracted_text = extract_document_bytes(document_bytes, str(_resolved), wal=snapshot.wal)
+            if snapshot.missing:
+                extracted_text = (
+                    f"NOTE: this may be out of date or incomplete. Recent commits in {_resolved.name}-wal are not "
+                    f"included: {snapshot.missing}. Query the database from the terminal for current data.\n\n"
+                    + extracted_text)
     except (ExtractionError, ValueError, binascii.Error) as exc:
         logger.debug("document extraction failed for %s", path, exc_info=True)
         # Binary formats surface the specific failure (fallthrough would only

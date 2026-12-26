@@ -366,6 +366,31 @@ def _looks_like_matrix_media_filename(text: str) -> bool:
     return _looks_like_transport_filename(text, ("audio/", "video/"), _MATRIX_MEDIA_FILENAME_EXTS, True)
 
 
+# Bound both the work per sync callback and the number of images in one turn.
+_GALLERY_MAX_ITEMS = 10
+_GALLERY_TIMEOUT_SECONDS = 60
+
+
+def _gallery_original(item: Any) -> Optional[tuple[str, Optional[dict], str, str]]:
+    """Filament uses itemtype, and only the top-level original belongs in the turn."""
+    if not isinstance(item, dict) or item.get("itemtype") != "m.image":
+        return None
+    # An invalid encrypted descriptor must never fall through to a plaintext URL.
+    original = item.get("file", item)
+    url = original.get("url") if isinstance(original, dict) else None
+    if not isinstance(url, str) or not url.startswith("mxc://"):
+        return None
+    info = item.get("info")
+    mime = info.get("mimetype") if isinstance(info, dict) else None
+    if mime and (not isinstance(mime, str) or not mime.startswith("image/")):
+        return None
+    body = item.get("body")
+    caption = body.strip() if isinstance(body, str) else ""
+    if caption == item.get("filename") or _looks_like_matrix_image_filename(caption):
+        caption = ""
+    return url, original if "file" in item else None, mime or "image/jpeg", caption
+
+
 def _is_bare_media_filename(msgtype: str, body: str) -> bool:
     """True when a media event body is only the uploaded filename for its msgtype."""
     if msgtype == "m.image":
@@ -1904,6 +1929,8 @@ class MatrixAdapter(BasePlatformAdapter):
             return
         if msgtype in ("m.image", "m.audio", "m.video", "m.file"):
             await self._handle_media_message(room_id, sender, event_id, event_ts, source_content, relates_to, msgtype)
+        elif msgtype == "dm.filament.gallery":
+            await self._handle_gallery(room_id, sender, event_id, source_content, relates_to)
         elif msgtype in ("m.text", "m.notice"):
             await self._handle_text_message(room_id, sender, event_id, event_ts, source_content, relates_to)
 
@@ -2136,11 +2163,81 @@ class MatrixAdapter(BasePlatformAdapter):
             return MessageType.VIDEO, event_mimetype or "video/mp4", False
         return MessageType.DOCUMENT, event_mimetype or "application/octet-stream", False
 
+    async def _handle_gallery(
+        self, room_id: str, sender: str, event_id: str, content: dict, relates_to: dict,
+    ) -> None:
+        body = content.get("body")
+        event = await self._build_inbound_event(
+            room_id, sender, event_id, body if isinstance(body, str) else "", content, relates_to,
+            message_type=MessageType.PHOTO, media_msgtype="m.image")
+        if event is None:
+            return
+        source = event.source
+        identity = self._canonicalize(source)
+        if source.profile_route_rejected or (self.gateway_runner is not None and identity is None):
+            return
+        if identity is not None and identity.adapter() is not self:
+            return
+        await authorization_ready(self)
+        if self._is_sender_authorized(
+            sender, source.chat_type, room_id, thread_id=source.thread_id, is_bot=source.is_bot,
+        ) is not True:
+            return
+        items = content.get("itemtypes")
+        if not isinstance(items, list):
+            items = []
+        try:
+            async with asyncio.timeout(_GALLERY_TIMEOUT_SECONDS):
+                await self._collect_gallery_images(event, items)
+        except TimeoutError:
+            logger.warning("[Matrix] Gallery download timed out")
+        count = len(event.media_urls)
+        if not count or count < len(items):
+            notice = (f"Received {count}/{len(items)} gallery items as images. "
+                      "Please resend missing attachments individually.")
+            await self.send(room_id, notice, reply_to=event_id, metadata={"thread_id": source.thread_id})
+            if not count:
+                return
+            event.text = f"{event.text}\n{notice}".strip()
+        await self.handle_message(event)
+
+    async def _collect_gallery_images(self, event: MessageEvent, items: list) -> None:
+        remaining = self._max_media_bytes
+        for item in items[:_GALLERY_MAX_ITEMS]:
+            if remaining <= 0:
+                break
+            original = _gallery_original(item)
+            if original is None:
+                continue
+            url, encrypted, mime, caption = original
+            try:
+                data = await download_mxc_capped(self._client, url, remaining)
+            except Exception:  # health: allow BLE001 -- unknown partial byte count, stop fetching
+                break
+            remaining -= len(data)  # Charge ciphertext even when verification fails.
+            try:
+                path = await self._cache_media_bytes(
+                    data, event.message_id or "", encrypted, MessageType.PHOTO, mime, False, "")
+            except Exception:  # health: allow BLE001 -- isolate a bad hash or uncacheable image
+                continue
+            if path:
+                event.media_urls.append(path)
+                event.media_types.append(mime)
+                if caption:
+                    event.text = f"{event.text}\nImage {len(event.media_urls)}: {caption}".strip()
+
     async def _download_and_cache_media(
         self, url: str, event_id: str, encrypted_file: Optional[dict], msg_type: MessageType, media_type: str,
         is_voice_message: bool, body: str) -> Optional[str]:
         """Download (and decrypt, when *encrypted_file* is given) media into the local cache."""
         file_bytes = await download_mxc_capped(self._client, url, self._max_media_bytes)
+        return await self._cache_media_bytes(
+            file_bytes, event_id, encrypted_file, msg_type, media_type, is_voice_message, body)
+
+    async def _cache_media_bytes(
+        self, file_bytes: bytes, event_id: str, encrypted_file: Optional[dict], msg_type: MessageType,
+        media_type: str, is_voice_message: bool, body: str,
+    ) -> Optional[str]:
         if encrypted_file is not None:
             from mautrix.crypto.attachments import decrypt_attachment
             hashes_value, key_value = encrypted_file.get("hashes"), encrypted_file.get("key")

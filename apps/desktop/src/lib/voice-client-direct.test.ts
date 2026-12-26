@@ -204,6 +204,14 @@ describe('transcribeAudioClientDirect', () => {
     expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe('Thank you.')
   })
 
+  it('drops an arbitrary repeated phrase only when the backend sends a filter', () => {
+    const filter = { phrases: ['thank you'], repeat_regex: '^(?:thank you|[.,!\\s])+$' }
+    const loop = "I'll be right back. ".repeat(12)
+
+    expect(isSttSilenceHallucination(loop, filter)).toBe(true)
+    expect(isSttSilenceHallucination(loop, null)).toBe(false)
+  })
+
   it('strips only trailing .! like the relay rstrip — internal punctuation is a real turn', () => {
     const filter = {
       phrases: ['thank you', 'bye', 'you', 'the end'],

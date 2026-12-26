@@ -41,6 +41,25 @@ vi.mock('@hermes/shared', async importOriginal => {
   }
 })
 
+const directVoice = vi.hoisted(() => ({
+  config: null as null | {
+    api_key: string
+    base_url: string
+    min_len: number
+    mode: 'direct'
+    model: string
+    provider: string
+    voice: string
+    wire: 'openai-tts'
+  },
+  synthesize: vi.fn<(tts: unknown, text: string) => Promise<ArrayBuffer>>(async () => new ArrayBuffer(16))
+}))
+
+vi.mock('@/lib/voice-client-direct', () => ({
+  directTtsConfig: async () => directVoice.config,
+  synthesizeSpeechClientDirect: (tts: unknown, text: string) => directVoice.synthesize(tts, text)
+}))
+
 vi.mock('@/hermes', () => ({
   getApiRequestProfile: () => null,
   getApiRequestConnection: () => null,
@@ -170,6 +189,8 @@ describe('voice-playback teardown (#91991)', () => {
     FakeSocket.instances = []
     FakeAudioContext.instances = []
     FakeAudio.instances = []
+    directVoice.config = null
+    directVoice.synthesize.mockReset().mockImplementation(async () => new ArrayBuffer(16))
     gateway.setNextUrl('ws://gateway.test/api/ws')
     vi.stubGlobal('WebSocket', FakeSocket)
     vi.stubGlobal('AudioContext', FakeAudioContext)
@@ -408,6 +429,23 @@ describe('voice-playback teardown (#91991)', () => {
 
     await expect(session.done).resolves.toBe('done')
     expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(completes)
+  })
+
+  it('ignores late WebSocket start and PCM frames delivered after stopVoicePlayback()', async () => {
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+    const savedOnMessage = ws.onmessage
+
+    stopVoicePlayback()
+    await expect(session.done).resolves.toBe('done')
+
+    // Even if a queued message callback fires after close, it must not open a
+    // new AudioContext or flip playback state back to speaking.
+    savedOnMessage?.({ data: JSON.stringify({ sample_rate: 24_000, type: 'start' }) })
+    savedOnMessage?.({ data: new ArrayBuffer(64) })
+
+    expect(FakeAudioContext.instances).toHaveLength(0)
+    expect($voicePlayback.get().status).toBe('idle')
   })
 
   // Speakers: the reply's echo reaches the uncancelled mic copy only while audio comes out. A tool

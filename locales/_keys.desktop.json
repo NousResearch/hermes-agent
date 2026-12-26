@@ -2760,6 +2760,7 @@
     "notifications.voice.authFallbackRefused",
     "notifications.voice.authFallbackToNous",
     "notifications.voice.autoFallback",
+    "notifications.voice.bargeInUnavailable",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",
     "notifications.voice.fullAnswerInChat",

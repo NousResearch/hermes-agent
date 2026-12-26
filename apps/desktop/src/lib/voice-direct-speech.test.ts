@@ -192,4 +192,36 @@ describe('client-direct speech pipelining', () => {
     await expect(session.done).resolves.toBe('fallback')
     expect(callbacks.onFailure).toHaveBeenCalledWith(rejection)
   })
+
+  it('settles as done (not fallback) when stopped before the first audio arrives and drops queued chunks', async () => {
+    const stops: Array<() => void> = []
+    const callbacks = {
+      ...host(),
+      track: (stop: () => void) => {
+        stops.push(stop)
+
+        return () => undefined
+      }
+    }
+    const session = openClientDirectSpeechSession(mp3Tts, callbacks)
+
+    session.append(
+      'First sentence ready for synthesis. Second sentence queued. Third sentence queued. Fourth sentence queued.'
+    )
+    session.finish()
+    await flush()
+
+    const countBeforeStop = synth.mp3.length
+    expect(stops).toHaveLength(1)
+    stops[0]()
+
+    await expect(session.done).resolves.toBe('done')
+    expect(callbacks.onFirstAudio).not.toHaveBeenCalled()
+
+    // Late synthesis completion must not schedule audio or synthesize remaining queued chunks.
+    synth.mp3[0].resolve()
+    await flush()
+    expect(FakeAudioContext.instances).toHaveLength(0)
+    expect(synth.mp3).toHaveLength(countBeforeStop)
+  })
 })

@@ -130,7 +130,10 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     timers.add(timer)
   }
 
-  const stop = () => settle(started ? 'done' : 'fallback')
+  // stopVoicePlayback() → immediate barge-in: settle as 'done' (matching
+  // openSpeechStream) so an interruption before the first audio arrives never
+  // triggers a fallback replay of the old reply.
+  const stop = () => settle('done')
   const untrack = host.track(stop)
 
   const done = new Promise<'done' | 'fallback'>(resolve => {
@@ -141,6 +144,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
 
       settled = true
       untrack()
+      pendingTexts.length = 0
       abort.abort()
       timers.forEach(timer => window.clearTimeout(timer))
       timers.clear()

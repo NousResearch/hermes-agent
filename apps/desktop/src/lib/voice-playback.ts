@@ -403,6 +403,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let settled = false
   let finished = false
   let sentText = ''
+  let drainTimer: number | null = null
   const pendingSends: string[] = []
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
@@ -421,6 +422,17 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       settled = true
       liveStops.delete(stop)
+      pendingSends.length = 0
+
+      if (drainTimer !== null) {
+        window.clearTimeout(drainTimer)
+        drainTimer = null
+      }
+
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onerror = null
+      ws.onclose = null
 
       try {
         ws.close()
@@ -454,9 +466,14 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   // unknown. Only a reply the server ended (`end`) and that drained played all
   // of it: then, and only then, its text was audible (the voice echo guard).
   const finishWhenDrained = (complete = false) => {
+    if (settled || drainTimer !== null) {
+      return
+    }
+
     const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
 
-    window.setTimeout(() => {
+    drainTimer = window.setTimeout(() => {
+      drainTimer = null
       if (complete && started && !settled) {
         markSpeechAudible(sanitizeTextForSpeech(sentText))()
       }
@@ -466,7 +483,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   }
 
   const schedule = (data: ArrayBuffer) => {
-    if (!context) {
+    if (settled || !context) {
       return
     }
 
@@ -516,10 +533,18 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   }
 
   ws.onopen = () => {
+    if (settled) {
+      return
+    }
+
     pendingSends.splice(0).forEach(data => ws.send(data))
   }
 
   ws.onmessage = event => {
+    if (settled) {
+      return
+    }
+
     if (typeof event.data !== 'string') {
       schedule(event.data as ArrayBuffer)
 
@@ -563,8 +588,20 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   // A drop before any audio means the endpoint is unavailable (old backend,
   // auth, network) → fall back. After audio started, replaying the whole
   // message via POST would stutter — treat what played as the playback.
-  ws.onerror = () => settle(started ? 'done' : 'fallback')
-  ws.onclose = () => (started ? finishWhenDrained() : settle('fallback'))
+  ws.onerror = () => {
+    if (!settled) {
+      settle(started ? 'done' : 'fallback')
+    }
+  }
+  ws.onclose = () => {
+    if (!settled) {
+      if (started) {
+        finishWhenDrained()
+      } else {
+        settle('fallback')
+      }
+    }
+  }
 
   return {
     // Raw deltas — the server strips markdown/emoji per *sentence*, which is
@@ -747,12 +784,23 @@ async function playSpeechDataUrl(
     }
 
     void audio.play().then(onPlaying, async () => {
+      if (!liveStops.has(stop) || !isCurrent()) {
+        return
+      }
+
       try {
         await unlockAutoplay()
+
+        if (!isCurrent()) {
+          return
+        }
+
         await audio.play()
         onPlaying()
       } catch {
-        onError()
+        if (isCurrent()) {
+          onError()
+        }
       }
     })
   })

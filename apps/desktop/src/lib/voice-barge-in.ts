@@ -77,6 +77,12 @@ export interface BargeMonitorCallbacks {
    */
   onUtterance?: (audio: Blob | null) => void
   /**
+   * The monitor failed before detecting speech (missing mediaDevices,
+   * capture/AudioContext setup error, track end, or level-meter failure).
+   * Not called on explicit cleanup() or after speech was detected.
+   */
+  onFailure?: () => void
+  /**
    * Is TTS audio flowing RIGHT NOW? Drives the phase-aware trigger. Omitted
    * (legacy playback-only callers) means "always playing", which preserves
    * the old behavior of a monitor opened at playback start.
@@ -123,6 +129,7 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
   let context: AudioContext | null = null
   let stopShared: (() => void) | null = null
   let stopMeter: (() => void) | null = null
+  let onTrackEnded: (() => void) | null = null
   let recorder: MediaRecorder | null = null
   let chunks: Blob[] = []
   let mimeType = ''
@@ -139,6 +146,12 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
 
     stopMeter?.()
     stopMeter = null
+
+    if (onTrackEnded) {
+      const handler = onTrackEnded
+      onTrackEnded = null
+      stream?.getTracks().forEach(track => track.removeEventListener?.('ended', handler))
+    }
 
     if (recorder) {
       recorder.ondataavailable = null
@@ -240,9 +253,17 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
     active.stop()
   }
 
-  // No mediaDevices (an insecure origin): there is no mic to monitor. The conversation's own
-  // listening start already reports that, through the recorder's "microphone unsupported" copy.
+  // No mediaDevices (an insecure origin): there is no mic to monitor. Notify
+  // the caller so it knows interruptions are unavailable instead of holding a
+  // dead handle forever.
   if (!shared && !navigator.mediaDevices?.getUserMedia) {
+    queueMicrotask(() => {
+      if (!disposed) {
+        cleanup()
+        callbacks.onFailure?.()
+      }
+    })
+
     return cleanup
   }
 
@@ -314,8 +335,19 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
           // Release the conversation's pending capture without transcribing a
           // potentially truncated command. Explicit cancellation stays silent.
           callbacks.onUtterance?.(null)
+        } else {
+          callbacks.onFailure?.()
         }
       }
+
+      if (stream.getTracks().some(track => track.readyState === 'ended')) {
+        failMeter()
+
+        return
+      }
+
+      onTrackEnded = failMeter
+      stream.getTracks().forEach(track => track.addEventListener?.('ended', failMeter, { once: true }))
 
       const pushFloorSample = (level: number) => {
         floorSamples.push(level)
@@ -506,7 +538,10 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         stopMeter = startVoiceLevelMeter(audioContext, source, onLevel, failMeter).stop
       }
     } catch {
-      cleanup()
+      if (!disposed) {
+        cleanup()
+        callbacks.onFailure?.()
+      }
     }
   })()
 

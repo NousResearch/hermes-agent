@@ -74,6 +74,21 @@ class TestHooksList:
 
 # ── test ──────────────────────────────────────────────────────────────────
 
+@pytest.mark.parametrize("action", ["list", "doctor"])
+def test_diagnostic_flag_does_not_grant_runtime_hook_consent(
+    action, tmp_path, monkeypatch,
+):
+    monkeypatch.delenv("HERMES_ACCEPT_HOOKS", raising=False)
+    script = _hook_script(tmp_path, "#!/usr/bin/env bash\nprintf '{}\\n'\n")
+    cfg = {"hooks": {"on_session_start": [{"command": str(script)}]}}
+
+    with patch("hermes_cli.config.load_config", return_value=cfg):
+        out = _run(SimpleNamespace(hooks_action=action, accept_hooks=True))
+
+    assert "✗ not allowlisted" in out
+    assert "auto-approved" not in out
+    assert shell_hooks.allowlist_entry_for("on_session_start", str(script)) is None
+
 
 @pytest.mark.platforms("linux")
 class TestHooksTest:

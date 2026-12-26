@@ -13,6 +13,9 @@
  *   `message_count`; only chats whose pair changed since they were read have their transcript read.
  *   Chats that left the list window (deleted, archived, aged out) leave the index, remembered as
  *   removed so the stored copy a write merges with cannot bring them back.
+ * - Local files: a file can leave without its chat changing, so every refresh also asks the
+ *   gateway about the local records the listed chats still hold and drops what it reports gone
+ *   (`dropGoneLocalFiles`); a transcript read filters the records it finds the same way.
  * - Live: while a chat streams in this window, its new items enter the index from the gateway
  *   events (`recordChatMessages`), with no transcript read. The chat's marker is left as it was, so
  *   the next refresh still reads that one chat once and the transcript stays the authority.
@@ -29,6 +32,9 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
+  dropMissingLocalFiles,
+  isLocalFileArtifact,
+  type LocalFileAnswers,
   readSessionArtifacts
 } from '@/app/artifacts/artifact-utils'
 import {
@@ -579,6 +585,40 @@ function failedProfiles(errors: undefined | Array<{ profile: string }>): Set<str
   return new Set((errors ?? []).map(error => error.profile || 'default'))
 }
 
+/** A chat is read again only when it changed, but its files can leave without that (a pruned cache,
+ *  a swept temp dir, a moved workspace): ask the gateway about every local record the listed chats
+ *  still hold and drop what it reports gone. A file several chats name is asked about once. */
+async function dropGoneLocalFiles(owner: string, rows: SessionInfo[]): Promise<void> {
+  const answers: LocalFileAnswers = new Map()
+
+  for (const row of rows) {
+    // Same rule as the reads above: a switch of machine mid-refresh stops dialing.
+    if (activeItemIndexOwner() !== owner) {
+      return
+    }
+
+    const key = chatFromRow(owner, row).key
+    const held = ownerIndex(owner).snapshot.chats[key]
+
+    if (!held?.items.some(isLocalFileArtifact)) {
+      continue
+    }
+
+    const items = await dropMissingLocalFiles(row, held.items, answers)
+
+    // Replaced meanwhile (a stream, another read): that copy is checked by the next refresh.
+    if (items.length !== held.items.length) {
+      setSnapshot(owner, current => {
+        const chat = current.chats[key]
+
+        return chat?.items === held.items
+          ? { ...current, chats: { ...current.chats, [key]: { ...chat, items, updatedAt: Date.now() } } }
+          : current
+      })
+    }
+  }
+}
+
 async function runRefresh(owner: string): Promise<void> {
   const stillOwner = () => activeItemIndexOwner() === owner
 
@@ -651,6 +691,7 @@ async function runRefresh(owner: string): Promise<void> {
 
       failures.push(...outcome.failures)
     }
+    await dropGoneLocalFiles(owner, rows)
     setOwner(owner, { error: null, failures })
   } catch (error) {
     setOwner(owner, { error })

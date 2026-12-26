@@ -908,7 +908,10 @@ def _windows_listeners(homes: dict[int, Path]) -> dict[int, Path]:
     return listeners
 
 
-def _windows_gateway_busy(pid: int, home: Path) -> bool:
+def _windows_gateway_work(pid: int, home: Path) -> tuple[int, list]:
+    """The gateway's reported ``(active_agents, active_work)``; raises ``_PauseRefused`` when the
+    reply cannot be verified. ``active_work`` names what a stop would interrupt (see
+    ``GatewayShutdownMixin._describe_active_work``); POSIX prints it, Windows used to drop it."""
     from gateway.control_socket import query_gateway_control_checked
 
     reply, _ = query_gateway_control_checked(home, "active-work")
@@ -917,9 +920,47 @@ def _windows_gateway_busy(pid: int, home: Path) -> bool:
     if (not reply or reply.get("pid") != pid or type(count) is not int or count < 0
             or not isinstance(units, list) or not all(isinstance(u, dict) for u in units)):
         raise _PauseRefused(f"Could not verify active work on gateway {pid}; nothing was stopped")
+    return count, units
+
+
+def _windows_gateway_busy_units(units: list) -> list:
+    """Units that hold the wait: external restart-safe cron runs survive the stop, so they are excluded."""
+    return [u for u in units if not (u.get("kind") == "cron" and u.get("restart_safe") is True)]
+
+
+def _windows_gateway_busy(pid: int, home: Path) -> bool:
+    count, units = _windows_gateway_work(pid, home)
     # Delegations can be absent from the count; external restart-safe cron runs survive the stop.
-    safe = sum(1 for u in units if u.get("kind") == "cron" and u.get("restart_safe") is True)
+    safe = len(units) - len(_windows_gateway_busy_units(units))
     return max(count, len(units)) > safe
+
+
+def _windows_wait_details(listeners: dict[int, Path]) -> tuple[list[str], list[tuple[int, Path, int, list]]]:
+    """``(busy_pids, details)`` where each detail is ``(pid, home, active_agents, holding_units)``."""
+    busy = []
+    details = []
+    for pid, home in listeners.items():
+        count, units = _windows_gateway_work(pid, home)
+        safe = len(units) - len(_windows_gateway_busy_units(units))
+        if max(count, len(units)) > safe:
+            busy.append(str(pid))
+            details.append((pid, home, count, _windows_gateway_busy_units(units)))
+    return busy, details
+
+
+def _print_windows_drain_units(details: list[tuple[int, Path, int, list]], remaining_s: float) -> None:
+    """Name every holding work unit in the wait, like the POSIX drain report does.
+
+    Windows previously printed only gateway PIDs, so a 30-minute wait could not say which
+    session/cron/delegation held it, or that a chat turn may be parked on an answerable question.
+    """
+    from hermes_cli.update_cmd_drain_report import format_drain_report
+
+    for pid, home, count, units in details:
+        if units:
+            print(format_drain_report(units, remaining_s=remaining_s, home=home), flush=True)
+        elif count:
+            print(f"     gateway {pid} reports {count} active agent(s) but no active_work details", flush=True)
 
 
 def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
@@ -934,12 +975,10 @@ def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
 
     def ready() -> bool:
         nonlocal next_report
-        busy = []
-        for pid, home in listeners.items():
+        for _pid, _home in listeners.items():
             if gate.read_gate_state() in ("cancel", "forced"):
                 return True
-            if _windows_gateway_busy(pid, home):
-                busy.append(str(pid))
+        busy, details = _windows_wait_details(listeners)
         if not busy:
             return True
         now = _time.monotonic()
@@ -952,9 +991,11 @@ def _wait_before_windows_stop(listeners: dict[int, Path]) -> bool:
             duration = f"up to {budget:.0f}s" if math.isfinite(budget) else "without a time limit"
             print(f"  ⏳ Waiting {duration} for in-flight turns on gateway(s) {', '.join(busy)} "
                   "to finish before the update...", flush=True)
+            _print_windows_drain_units(details, max(0, deadline - now))
         elif now >= next_report:
             remaining = f"{max(0, deadline - now):.0f}s left" if math.isfinite(budget) else "no time limit"
             print(f"  ⏳ still waiting for idle — {remaining} (gateway PID(s): {', '.join(busy)})", flush=True)
+            _print_windows_drain_units(details, max(0, deadline - now))
             next_report = now + DRAIN_REPORT_INTERVAL_S
         return False
 

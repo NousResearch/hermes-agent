@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
 import { openRealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
@@ -822,7 +824,15 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
       const speakers = await legs(0.1)
       expect(Math.max(...speakers.peaks)).toBe(0)
       expect(speakers.audible).toBe(true)
+
+      // Opting out of local interruption must not suppress speech sent to Grok.
+      $bargeInEnabled.set(false)
+      const uninterrupted = await legs(0)
+      expect(uninterrupted.audible).toBe(true)
+      expect(uninterrupted.peaks.length).toBeGreaterThan(0)
+      expect(Math.min(...uninterrupted.peaks)).toBeGreaterThan(6_000)
     } finally {
+      $bargeInEnabled.set(true)
       vi.useRealTimers()
     }
   })

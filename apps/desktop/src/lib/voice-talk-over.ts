@@ -1,3 +1,5 @@
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { resampleLinear } from './live-pcm'
 
 /**
@@ -159,7 +161,8 @@ export function cutMicFrames(
       const uncancelledRms = uncancelledFrame === undefined ? 0 : rms(uncancelledFrame)
       const uncancelled = uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), uncancelledRms, playing)
       const talking = uncancelled && uncancelledRms >= SPEECH_RMS
-      loudRun = talking && playing ? loudRun + 1 : 0
+      // The preference gates local playback interruption, not mic delivery or echo learning.
+      loudRun = talking && playing && $bargeInEnabled.get() ? loudRun + 1 : 0
 
       io.onFrame(uncancelled ? uncancelledFrame : cancelledFrame, {
         talkOver: loudRun === SPEECH_FRAMES,
@@ -270,6 +273,7 @@ export class TalkOverHold {
   private readonly setSilenced: (silenced: boolean) => void
   private timer: ReturnType<typeof setTimeout> | undefined = undefined
   private held = false
+  private stopListening: (() => void) | undefined = undefined
 
   constructor(setSilenced: (silenced: boolean) => void) {
     this.setSilenced = setSilenced
@@ -281,13 +285,19 @@ export class TalkOverHold {
 
   /** The mic heard the user talking over the voice. */
   heard(): void {
-    if (this.held) {
+    if (this.held || !$bargeInEnabled.get()) {
       return
     }
 
     this.held = true
-    this.setSilenced(true)
+    // Listen only while this is a local guess, not after the engine confirms speech.
+    this.stopListening = $bargeInEnabled.listen(enabled => {
+      if (!enabled) {
+        this.release()
+      }
+    })
     this.timer = setTimeout(() => this.release(), TALK_OVER_CONFIRM_MS)
+    this.setSilenced(true)
   }
 
   /** The engine heard words: stay quiet until `release`, but never past TALK_OVER_CONFIRMED_MAX_MS
@@ -297,12 +307,18 @@ export class TalkOverHold {
       return
     }
 
-    clearTimeout(this.timer)
+    this.cancelPending()
     this.timer = setTimeout(() => this.release(), TALK_OVER_CONFIRMED_MAX_MS)
   }
 
-  release(): void {
+  private cancelPending(): void {
+    this.stopListening?.()
+    this.stopListening = undefined
     clearTimeout(this.timer)
+  }
+
+  release(): void {
+    this.cancelPending()
     this.timer = undefined
 
     if (this.held) {

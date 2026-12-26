@@ -112,6 +112,8 @@ def with_service_choice(cmd_gateway):
                 backend = None if gw._service_mgmt_blocked() else gw._service_backend()
                 if backend == "systemd":
                     target_system = gw._select_systemd_scope(getattr(args, "system", False))
+                elif backend == "runit":
+                    target_system = gw._gw_runit().select_runit_scope(getattr(args, "system", False))
             cmd_gateway(args)
         if decline and not is_managed():
             # Never record an opt-out the host does not honour (e.g. a task Windows kept).
@@ -146,6 +148,11 @@ def disable_login_service(args) -> None:
             if not gw._systemd_unit_belongs_to_current_home(system):
                 raise SystemExit(1)
             gw._run_systemctl(["disable", gw.get_service_name()], system=system, check=False, timeout=30)
+        still_on = _probe_login_enabled(gw, backend, system=system, warning=probe_warning)
+    elif backend == "runit":
+        runit = gw._gw_runit()
+        system = runit.select_runit_scope(getattr(args, "system", False))
+        runit.uninstall(system=system, stop=False)
         still_on = _probe_login_enabled(gw, backend, system=system, warning=probe_warning)
     elif backend == "launchd":
         gw.gateway_service_owner.refuse_foreign_launchd_plist("uninstall")
@@ -208,6 +215,10 @@ def service_enabled(backend: str | None, *, system: bool | None = None) -> bool:
     if backend == "systemd":
         scopes = (False, True) if system is None else (bool(system),)
         return any(_systemd_unit_enabled(gw, scope) for scope in scopes)
+    if backend == "runit":
+        runit = gw._gw_runit()
+        scopes = (False, True) if system is None else (bool(system),)
+        return any(runit.is_start_on_boot_enabled(system=scope) for scope in scopes)
     if backend == "launchd":
         return _launchd_login_enabled(gw)
     if backend == "windows":
@@ -229,7 +240,8 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
         gw.print_info("Run hermes gateway run as the container main process; use a Docker restart policy for persistence.")
         return False
     supports_systemd = gw.supports_systemd_services()
-    if not (supports_systemd or gw.is_macos() or gw.is_windows()):
+    supports_runit = gw.supports_runit_services()
+    if not (supports_systemd or supports_runit or gw.is_macos() or gw.is_windows()):
         gw.print_info("No supported service manager found. Run: hermes gateway run")
         return False
     try:
@@ -249,6 +261,8 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
                 return False
             if supports_systemd:
                 gw.systemd_install(force=False, non_interactive=True)
+            elif supports_runit:
+                gw._gw_runit().install(force=False, system=False, enable_on_startup=True)
             elif gw.is_macos():
                 gw.launchd_install(force=False)
             else:
@@ -261,6 +275,8 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
             record_service_choice("install", config)
         if supports_systemd:
             gw.systemd_start()
+        elif supports_runit:
+            gw._gw_runit().start()
         elif gw.is_macos():
             gw.launchd_start()
         else:
@@ -292,7 +308,7 @@ def record_installed_choice(backend: str | None, args) -> None:
     if backend is None or not gw._is_service_installed():
         return
     if getattr(args, "start_on_login", None) is True:
-        system = bool(getattr(args, "system", False)) if backend == "systemd" else None
+        system = bool(getattr(args, "system", False)) if backend in {"systemd", "runit"} else None
         enabled = _probe_login_enabled(
             gw, backend, system=system,
             warning="Could not confirm start-at-login state; gateway service choice was not recorded",
@@ -477,6 +493,8 @@ def _wizard_install_service(backend: str) -> None:
         scope, did_install = None, True
         if backend == "systemd":
             scope, did_install = gw.install_linux_gateway_from_setup(force=False, enable_on_startup=True)
+        elif backend == "runit":
+            gw._gw_runit().install(force=False, system=False, enable_on_startup=True)
         elif backend == "launchd":
             gw.launchd_install(force=False)
         else:

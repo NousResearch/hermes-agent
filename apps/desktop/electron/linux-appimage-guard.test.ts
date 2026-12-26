@@ -13,6 +13,7 @@ import {
   isVersionedAppImageFilename,
   type LinuxAppImageGuardDeps
 } from './linux-appimage-guard'
+import { stateCompatBlocked, unverifiedStateCompat } from './state-compat-guard'
 
 const tempDirs: string[] = []
 
@@ -917,6 +918,9 @@ describe('guardLinuxAppImageLaunch', () => {
             }
       })
     })
+    postStage.dialog.showMessageBox
+      .mockResolvedValueOnce({ response: 0, checkboxChecked: false })
+      .mockResolvedValue({ response: 1, checkboxChecked: false })
     await expect(guardLinuxAppImageLaunch(postStage.deps)).resolves.toMatchObject({
       action: 'exit',
       reason: 'state-compat-blocked',
@@ -928,6 +932,7 @@ describe('guardLinuxAppImageLaunch', () => {
 
     // Omitted checkStateCompat fails closed on upgrade.
     const omitted = makeDeps({ detectInstalledBundle: async () => existingOlder, checkStateCompat: undefined })
+    omitted.dialog.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
     await expect(guardLinuxAppImageLaunch(omitted.deps)).resolves.toMatchObject({
       action: 'exit',
       reason: 'state-compat-blocked',
@@ -945,6 +950,122 @@ describe('guardLinuxAppImageLaunch', () => {
       reason: 'state-compat-blocked',
       stopClass: 'incompatible_saved_state'
     })
+  })
+
+  it('offers another try when the saved-state check could not finish, and opens once it passes', async () => {
+    const checkStateCompat = vi
+      .fn<NonNullable<LinuxAppImageGuardDeps['checkStateCompat']>>(compatOk)
+      .mockResolvedValueOnce(unverifiedStateCompat('saved-state compatibility check timed out'))
+      .mockResolvedValueOnce(unverifiedStateCompat('saved-state compatibility check timed out'))
+    const { deps, dialog, appImagePath } = makeDeps({ runningBuildKey: '0.25.0-rebuild', checkStateCompat })
+    deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-original',
+      payloadDir: null,
+      appImagePath,
+      source: 'bundle-store'
+    })
+
+    await expect(guardLinuxAppImageLaunch(deps)).resolves.toEqual({ action: 'continue', reason: 'already-active' })
+    expect(checkStateCompat).toHaveBeenCalledTimes(3)
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(2)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        buttons: ['Try again', 'Quit'],
+        defaultId: 0,
+        cancelId: 1,
+        detail: expect.stringContaining('This version replaced the previous AppImage.')
+      })
+    )
+  })
+
+  it('stays closed when the user quits instead of trying the check again', async () => {
+    const checkStateCompat = vi.fn(async () => unverifiedStateCompat('saved-state compatibility check timed out'))
+    const { deps, dialog, appImagePath } = makeDeps({ runningBuildKey: '0.25.0-rebuild', checkStateCompat })
+    dialog.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
+    deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-original',
+      payloadDir: null,
+      appImagePath,
+      source: 'bundle-store'
+    })
+
+    await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(checkStateCompat).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['Try again', 0, false],
+    ['Quit', 1, true]
+  ] as const)('after a supervised update, %s leaves the rollback request in place: %s, %s', async (_label, response, kept) => {
+    const checkStateCompat = vi
+      .fn<NonNullable<LinuxAppImageGuardDeps['checkStateCompat']>>(compatOk)
+      .mockResolvedValueOnce(unverifiedStateCompat('saved-state compatibility check timed out'))
+    const { deps, dialog, appImagePath } = makeDeps({ runningBuildKey: '0.25.0-rebuild', checkStateCompat })
+    const name = `.${path.basename(appImagePath)}.hermes-rollback-12345678-1234-1234-1234-123456789abc`
+    const backup = path.join(path.dirname(appImagePath), name)
+    const request = `${backup}.rollback-requested`
+    fs.mkdirSync(path.dirname(backup), { recursive: true })
+    fs.writeFileSync(backup, 'old')
+    deps.env = { ...deps.env, HERMES_APPIMAGE_ROLLBACK_BACKUP: name }
+    deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-original',
+      payloadDir: null,
+      appImagePath,
+      source: 'bundle-store'
+    })
+    let requestedDuringDialog = false
+    dialog.showMessageBox.mockImplementation(async () => {
+      requestedDuringDialog = fs.existsSync(request)
+
+      return { response, checkboxChecked: false }
+    })
+
+    await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ action: kept ? 'exit' : 'continue' })
+    expect(requestedDuringDialog).toBe(true)
+    expect(fs.existsSync(request)).toBe(kept)
+    expect(fs.existsSync(backup)).toBe(true)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({ detail: expect.stringContaining('Quit to go back to the version you had.') })
+    )
+  })
+
+  it.each([
+    ['state_compat_unverified', true],
+    ['state_compat_unverified', false],
+    ['incompatible_saved_state', true],
+    ['incompatible_saved_state', false]
+  ] as const)('says the previous AppImage is still there only when it is (%s, there: %s)', async (stopClass, there) => {
+    const { deps, dialog, homeDir } = makeDeps({
+      checkStateCompat: async () => stateCompatBlocked(stopClass, 'the reason')
+    })
+    const previous = path.join(homeDir, 'HermesBundled-0.24.0-linux-x86_64.AppImage')
+    dialog.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
+    deps.detectInstalledBundle = async () => ({
+      version: '0.24.0',
+      buildKey: '0.24.0-old',
+      payloadDir: null,
+      appImagePath: previous,
+      source: 'bundle-store'
+    })
+
+    if (there) {
+      fs.writeFileSync(previous, 'old')
+    }
+
+    await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ action: 'exit', stopClass })
+
+    const [shown] = dialog.showMessageBox.mock.calls[0] as unknown as [{ message: string; detail: string }]
+    const text = `${shown.message}\n${shown.detail}`
+    expect(text).toContain('the reason')
+    expect(text).toContain(there ? `0.24.0 is still installed at ${previous}.` : `no longer at ${previous}.`)
+    expect(text).not.toMatch(/left active|kept your install|still on the version you had/i)
   })
 
   it('checks state-compat before already-active repair for same-version same-path when buildKey differs or is unset', async () => {

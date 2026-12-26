@@ -4142,6 +4142,7 @@ export const deOverrides = {
     markAllRead: 'Alle als gelesen markieren'
   },
   composer: {
+    imageAttachmentLimit: limit => `Eine Nachricht kann bis zu ${limit} Bilder enthalten. Entferne überzählige Bilder und sende sie erneut.`,
     ...portalComposerCopy.de,
     message: 'Nachricht',
     switchingProfile: profile => `Wechsel zu ${profile}…`,
@@ -5289,6 +5290,7 @@ export const deOverrides = {
     largeBody: (label, size) => `${label} ist ${size}. Große Dateien brauchen beim Laden eventuell einen Moment.`,
     previewAnyway: 'Trotzdem anzeigen',
     truncated: 'Vorschau am Größenlimit gekürzt.',
+    notUtf8: 'Diese Datei ist nicht UTF-8-kodiert: Einige Zeichen lassen sich nicht anzeigen, daher ist sie hier schreibgeschützt.',
     noInlineTitle: 'Keine Inline-Vorschau',
     noInlineBody: mimeType => `${mimeType || 'Dieser Dateityp'} kann trotzdem als Kontext angehängt werden.`,
     edit: 'Bearbeiten',

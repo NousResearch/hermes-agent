@@ -983,7 +983,7 @@ class GatewayInboundMixin(
         alternation; works on any backend). A failing builder replies with a retry hint."""
         await self._send_command_ack(source, ack, name)
         try:
-            event.text = await asyncio.to_thread(build)
+            event.replace_command(await asyncio.to_thread(build))
         except Exception:
             return True, t("gateway.prompt_command.start_failed", command=name)
         return False, None
@@ -1024,7 +1024,7 @@ class GatewayInboundMixin(
             else t("gateway.init.ack_generate")
         )
         await self._send_command_ack(source, _ack, "init")
-        event.text = _init_prompt
+        event.replace_command(_init_prompt)
         return False, None
 
     async def _hm_cmd_blueprint(self, event, source, _quick_key):
@@ -1038,7 +1038,7 @@ class GatewayInboundMixin(
         if _text:
             await self._send_command_ack(source, _text, "blueprint")
         try:
-            event.text = _blueprint_seed
+            event.replace_command(_blueprint_seed)
         except Exception:
             return True, _text or None
         return False, None
@@ -1451,7 +1451,7 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        from agent.compression_lock_attestation import deferred_session
+        from agent.compaction.compression_lock_attestation import deferred_session
         deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa

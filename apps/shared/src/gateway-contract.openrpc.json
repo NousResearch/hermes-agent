@@ -2168,7 +2168,7 @@
     },
     {
       "name": "model.options",
-      "summary": "Provider/model inventory for the picker, layered over the session's live provider when given.",
+      "summary": "Provider/model inventory with the session's selection and, during provider fallback, the serving route.",
       "params": [
         {
           "name": "params",
@@ -14904,7 +14904,7 @@
       },
       "CompressionSummary": {
         "additionalProperties": true,
-        "description": "``agent.manual_compression_feedback.summarize_manual_compression``.",
+        "description": "``agent.compaction.manual_compression_feedback.summarize_manual_compression``.",
         "properties": {
           "noop": {
             "default": false,
@@ -28975,6 +28975,17 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "serving_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PickerFallbackRoute"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -31892,6 +31903,25 @@
           "slug"
         ],
         "title": "PetThumbResult",
+        "type": "object"
+      },
+      "PickerFallbackRoute": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "provider"
+        ],
+        "title": "PickerFallbackRoute",
         "type": "object"
       },
       "PingParams": {

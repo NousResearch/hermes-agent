@@ -110,6 +110,47 @@ describe('a settled turn folds its steps and notes, never its final message', ()
   })
 })
 
+describe('a settled turn that closes with less than its full answer', () => {
+  const FIRST = `Earlier findings. ${'Every shard was opened and counted. '.repeat(25)}`.trim()
+  const ANSWER = `Full answer. ${'The dataset is complete and ready to train on. '.repeat(20)}`.trim()
+  const LINKED = `Reading [the log](https://example.com/${'signed'.repeat(150)}) next.`
+  const step = (id: string) => ({ ...call, toolCallId: id })
+
+  // Live, a turn spans several bubbles; a reload reads it back as one.
+  const shapes = (...parts: { type: string }[]) => [
+    [settled('a-1', parts)],
+    parts.map((part, index) => settled(`a-${index}`, [part]))
+  ]
+
+  const inView = async (messages: ThreadMessage[], texts: string[]) => {
+    const { container, unmount } = render(
+      <ThreadRuntime messages={[userMessage(), ...messages]}>
+        <Thread />
+      </ThreadRuntime>
+    )
+
+    await waitFor(() => expect(summary(container)).not.toBeNull())
+    const page = container.textContent ?? ''
+    unmount()
+
+    return texts.map(value => page.includes(value.replace(/\]\(.*?\)|\[/g, '')))
+  }
+
+  it('keeps that answer in view, and only the last one', async () => {
+    const parts = [text(FIRST), step('one'), text(ANSWER), step('two'), text(LINKED), step('three'), text(CLOSER)]
+
+    for (const messages of shapes(...parts)) {
+      expect(await inView(messages, [FIRST, ANSWER, LINKED, CLOSER])).toEqual([false, true, false, true])
+    }
+  })
+
+  it('folds a long note when the final message says more', async () => {
+    for (const messages of shapes(text(FIRST), step('one'), text(`${ANSWER} ${ANSWER}`))) {
+      expect(await inView(messages, [FIRST, ANSWER])).toEqual([false, true])
+    }
+  })
+})
+
 describe('a settled delegation', () => {
   it('keeps the matching child tool preview when the summary takes over', async () => {
     const goal = 'Check files'

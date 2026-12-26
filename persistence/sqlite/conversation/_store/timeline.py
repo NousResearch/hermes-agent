@@ -7,8 +7,8 @@ from contextlib import contextmanager
 from functools import partial
 from itertools import takewhile
 from session_rules.turns import (
-    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
-    user_originated_turn_view,
+    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, describe_skill_invocation, flatten_message_text, project_compaction_message_for_display,
+    steer_display_text, steer_marker_text, user_originated_turn_view,
 )
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, legacy_copy_filter, not_a_later_copy_sql,
@@ -22,7 +22,9 @@ from persistence.sqlite.conversation._store.messages_sql import (
 )
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, USER, rare_ids_query, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
-from persistence.sqlite.conversation._store.uid_projection import shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp
+from persistence.sqlite.conversation._store.uid_projection import (
+    UID_INDEX, has_uid_index, shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
+)
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
 )
@@ -43,7 +45,9 @@ def _steer_without_marker(content, display_kind) -> bool:
         flatten_message_text(_decode_content(content))) is None
 
 
-def _prompt_preview(db, content, display_kind, summary, display_metadata):
+def _prompt_text(content, display_kind, summary, display_metadata, api_content=None):
+    """What the user wrote in a stored user row, ``""`` when it is no human prompt. ``api_content``: also read the
+    words of a steer row that holds them only there."""
     message = project_compaction_message_for_display({
         "role": "user", "content": _decode_content(content),
         "display_kind": display_kind, "_compressed_summary": bool(summary),
@@ -53,18 +57,18 @@ def _prompt_preview(db, content, display_kind, summary, display_metadata):
         return ""
     content = message.get("content")
     if display_kind == STEER_DISPLAY_KIND:  # the user's words, not the marker wrapping them
-        content = steer_marker_text(flatten_message_text(content))
-        if content is None:
-            return ""
+        content = steer_display_text({"content": content, "api_content": api_content})
     if isinstance(content, list):
         content = " ".join(
             part if isinstance(part, str) else part.get("text", "")
             for part in content if isinstance(part, (str, dict)))
-    if not isinstance(content, str):
+    if not isinstance(content, str) or not content.strip() or _SYNTHETIC_PROMPT.match(" ".join(content.split())):
         return ""
-    text = " ".join(content.split())
-    if not text or _SYNTHETIC_PROMPT.match(text):
-        return ""
+    return content
+
+
+def _prompt_preview(db, content, display_kind, summary, display_metadata):
+    text = " ".join(_prompt_text(content, display_kind, summary, display_metadata).split())
     return text if len(text) <= 120 else text[:119].rstrip() + "…"
 
 
@@ -309,6 +313,33 @@ def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
                        "total": total, "has_more": has_more,
                        "next_cursor": page[-1]["sort_id"] if has_more else None},
     }
+
+
+def get_later_prompts(db, session_id, message_id, *, limit):
+    """The next *limit* prompts sent after *message_id*'s message, as row dicts holding the user's words. Order and
+    position come from each message's first stored row, which a compaction that stores it again does not move."""
+    copies = (f"FROM messages AS c INDEXED BY {UID_INDEX} WHERE c.session_id = o.session_id "
+              "AND c.message_uid IS NOT NULL AND c.message_uid = o.message_uid AND o.message_uid != ''")
+    found = []
+    with _snapshot(db) as conn:
+        # Without the index every copy lookup would scan the session.
+        after = has_uid_index(conn) and conn.execute(
+            f"SELECT COALESCE((SELECT MIN(c.id) {copies}), o.id) FROM messages AS o WHERE o.id = ? AND o.session_id = ?",
+            (message_id, session_id)).fetchone()
+        if not after:
+            return found
+        rows = conn.execute(
+            f"SELECT m.* FROM ({rare_ids_query(conn, ':sid', USER)[0]}) AS prompt JOIN messages AS o ON o.id = prompt.id "
+            f"JOIN messages AS m ON m.id = COALESCE((SELECT MAX(c.id) {copies}), o.id) "
+            "WHERE prompt.id > :after AND o.session_id = :sid AND o.role = 'user' AND (m.active = 1 OR m.compacted = 1) "
+            f"AND NOT EXISTS (SELECT 1 {copies} AND c.id < o.id) ORDER BY prompt.id", {"sid": session_id, "after": after[0]})
+        for row in rows:  # read one at a time: a long chat stops at the limit
+            if text := _prompt_text(row["content"], row["display_kind"], row["_compressed_summary"], row["display_metadata"], row["api_content"]):
+                found.append(_row_to_message_dict(db, row, warn_context="later prompts", summary_flag=True)
+                             | {"content": describe_skill_invocation(text, separator=" ") or text})
+                if len(found) == limit:
+                    break
+    return found
 
 
 def _lineage_resume_at(prompts, after_row_id):

@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
-from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
+from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
     _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
     link_legacy_display_copies, snapshot_display_links)
@@ -1422,24 +1422,24 @@ def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[di
             chunk)]
 
 
-def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5) -> dict[str, Any]:
-    """Up to *window* messages either side of an anchor id (ascending). ``messages_before``/``_after`` count
-    strictly around the anchor (fewer than *window* = session boundary). Empty for a foreign anchor."""
+def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, *, exclude_rewound: bool = False) -> dict[str, Any]:
+    """Count up to *window* neighbours per side, excluding the anchor. Foreign or excluded anchor: empty."""
     window = max(window, 0)
     with holder._read_ctx() as conn:
-        if not conn.execute("SELECT 1 FROM messages WHERE id = ? AND session_id = ? LIMIT 1",
-                            (around_message_id, session_id)).fetchone():
+        visible = f" AND {recall_visible_sql(conn)}" if exclude_rewound else ""
+        anchor = conn.execute(f"SELECT m.* FROM messages m WHERE session_id = ? AND id = ?{visible}",
+                              (session_id, around_message_id)).fetchone()
+        if anchor is None:
             return {"window": [], "messages_before": 0, "messages_after": 0}
         before_rows = conn.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND id <= ? ORDER BY id DESC LIMIT ?",
-            (session_id, around_message_id, window + 1)).fetchall()
+            f"SELECT m.* FROM messages m WHERE session_id = ? AND id < ?{visible} ORDER BY id DESC LIMIT ?",
+            (session_id, around_message_id, window)).fetchall()
         after_rows = conn.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+            f"SELECT m.* FROM messages m WHERE session_id = ? AND id > ?{visible} ORDER BY id ASC LIMIT ?",
             (session_id, around_message_id, window)).fetchall()
     window_msgs = [_row_to_message_dict(holder, r, warn_context="get_messages_around", summary_flag=False)
-                   for r in (*reversed(before_rows), *after_rows)]
-    # before_rows includes the anchor itself.
-    return {"window": window_msgs, "messages_before": max(0, len(before_rows) - 1), "messages_after": len(after_rows)}
+                   for r in (*reversed(before_rows), anchor, *after_rows)]
+    return {"window": window_msgs, "messages_before": len(before_rows), "messages_after": len(after_rows)}
 
 
 # The resume walk's next step: the newest child that is not a branch, delegate, reset or tool row, nor a row a
@@ -1725,33 +1725,33 @@ def resume_projections(holder: StoreHolder, session_id: str, *, with_ancestor_pr
     return model_history, display_history, (_ancestor_prefix_from_rows(holder, session_id, display_rows) if with_ancestor_prefix else None)
 
 
+def _lineage_row(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]:
+    """The columns a lineage hop reads. ``get_session`` also loads the stored system prompt, tens of KB per
+    segment that a transcript open would read off disk only to drop."""
+    row = holder._read_one(
+        "SELECT id, parent_session_id, source, end_reason, model_config FROM sessions WHERE id = ?", (session_id,))
+    return dict(row) if row else None
+
+
 def _resume_lineage_ids(holder: ReadHolder, session_id: str) -> list[str]:
-    """Session ids a display resume materializes: the VERIFIED compression lineage (root → tip; each
-    hop's parent ended ``compression`` and the child is a genuine continuation), or the session alone
-    for anything else — an explicit ``/branch`` copy, an API fork, a reset child, or a plain session.
-    The raw parent walker ``_session_lineage_root_to_tip`` is intentionally NOT used here: it crosses
-    fork/reset boundaries and misclassifies API forks (parent ended ``branched``, no marker) as
-    compression lineages. Shared with the resume guard so it counts exactly what a resume loads."""
-    from persistence.sqlite.conversation._store.compression import _is_compression_child_row
-    from persistence.sqlite.conversation._store.sessions import get_session
+    """Verified compression lineage (root to tip) shared by display resume and its size guard.
+    Unlike the raw parent walker, stop at branch, delegate, tool, reset and API fork boundaries."""
     if not session_id:
         return [session_id]
-    session = get_session(holder, session_id)
-    if not session or _is_explicit_fork_child_row(holder, session):
+    holder.flush_for_read()
+    current = _lineage_row(holder, session_id)
+    if not current or _is_explicit_fork_child_row(holder, current):
         return [session_id]
-    # _is_compression_child_row is the per-hop gate: the child must not be an explicit
-    # branch/delegate/tool child AND its parent must have ended 'compression'.
     chain = [session_id]
-    current = session
-    seen = {session_id}
+    # Mirror _is_compression_child_row using the parent row we already need for the next hop.
     while len(chain) < 100:  # defensive bound, same as _session_lineage_root_to_tip
-        if not _is_compression_child_row(holder, current):
+        parent_id = current["parent_session_id"]
+        if not parent_id or parent_id in chain or _is_explicit_fork_child_row(holder, current, include_reset=True):
             break
-        parent = get_session(holder, current["parent_session_id"])
-        if not parent or parent["id"] in seen:
+        parent = _lineage_row(holder, parent_id)
+        if not parent or parent["end_reason"] != "compression":
             break
-        seen.add(parent["id"])
-        chain.append(parent["id"])
+        chain.append(parent_id)
         current = parent
     return list(reversed(chain))
 

@@ -811,7 +811,11 @@ class PluginLoaderMixin:
             # Declared language packs register before any plugin code runs, inside the same ledger slice
             # so a failing register() unwinds them too.
             self._register_declared_locales(manifest, ctx)
-            if in_host and not self._is_manifest_only_language_pack(manifest):
+            manifest_only = (
+                self._is_manifest_only_language_pack(manifest)
+                or self._is_manifest_only_frontend_plugin(manifest)
+            )
+            if in_host and not manifest_only:
                 self._plugin_host().load(manifest, ctx, module_name=module_name,
                                          entrypoint=manifest.source not in {"user", "project"})
                 return True
@@ -819,8 +823,8 @@ class PluginLoaderMixin:
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
             if module is None and manifest.source in {"user", "project", "bundled"}:
-                if self._is_manifest_only_language_pack(manifest):
-                    return True  # pure pack: locales/ is the whole plugin, no register() to run
+                if manifest_only:
+                    return True  # pure pack or desktop/dashboard plugin: no register() to run
                 module = self._load_directory_module(manifest, module_name=module_name)
             elif module is None:
                 module = self._load_entrypoint_module(manifest)
@@ -885,6 +889,22 @@ class PluginLoaderMixin:
         manifest-only desktop plugin, it loads from its declared files alone."""
         return bool(manifest.provides_locales and manifest.path
                     and not (Path(manifest.path) / "__init__.py").is_file())
+
+    @staticmethod
+    def _is_manifest_only_frontend_plugin(manifest: PluginManifest) -> bool:
+        """A desktop/dashboard-only plugin (``plugin.js``, ``desktop/plugin.js``, or
+        ``dashboard/manifest.json``) with no ``__init__.py`` and no declared Python
+        capabilities (``provides_tools`` / ``provides_hooks``) is complete without Python."""
+        if not manifest.path or manifest.provides_tools or manifest.provides_hooks:
+            return False
+        plugin_dir = Path(manifest.path)
+        if (plugin_dir / "__init__.py").is_file():
+            return False
+        return (
+            (plugin_dir / "plugin.js").is_file()
+            or (plugin_dir / "desktop" / "plugin.js").is_file()
+            or (plugin_dir / "dashboard" / "manifest.json").is_file()
+        )
 
     def _register_declared_locales(self, manifest: PluginManifest, ctx) -> None:
         """``provides_locales`` -> ``ctx.register_locale_dir(<plugin>/locales)``; a declared id with no file

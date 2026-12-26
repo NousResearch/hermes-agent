@@ -296,6 +296,12 @@ async def test_standalone_send_defaults_to_local_daemon(monkeypatch):
         async def send(self, payload):
             sent_payloads.append(json.loads(payload))
 
+        async def recv(self):
+            return json.dumps({
+                "corrId": sent_payloads[-1]["corrId"],
+                "resp": {"type": "newChatItems", "chatItems": [{"chatItem": {"meta": {"itemId": 42}}}]},
+            })
+
     def fake_connect(url, **kwargs):
         assert url == "ws://127.0.0.1:5225"
         assert kwargs["open_timeout"] == 10
@@ -306,12 +312,68 @@ async def test_standalone_send_defaults_to_local_daemon(monkeypatch):
     monkeypatch.setattr(websockets, "connect", fake_connect)
 
     result = await _standalone_send(pconfig, "contact-42", "hi")
-    assert result == {"success": True, "platform": "simplex", "chat_id": "contact-42"}
+    assert result == {"success": True, "platform": "simplex", "chat_id": "contact-42", "message_id": "42"}
     assert sent_payloads[0]["cmd"].startswith("/_send @contact-42 json ")
     msg_content = json.loads(
         sent_payloads[0]["cmd"].split(" json ", 1)[1]
     )[0]["msgContent"]
     assert msg_content == {"type": "text", "text": "hi"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["rejected", "connect_error", "timeout", "closed_after_write"])
+async def test_standalone_send_reports_delivery_outcome(monkeypatch, case):
+    import websockets
+    from gateway.platforms._shared import delivery_state
+
+    monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
+    monkeypatch.setattr(_simplex, "_SEND_REPLY_TIMEOUT", 0.05)
+    pconfig = MagicMock()
+    pconfig.extra = {}
+
+    class DummyWs:
+        def __init__(self):
+            self.corr_id = ""
+
+        async def __aenter__(self):
+            if case == "connect_error":
+                raise ConnectionRefusedError("refused")
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+        async def send(self, payload):
+            self.corr_id = json.loads(payload)["corrId"]
+
+        async def recv(self):
+            if case == "timeout":
+                await asyncio.sleep(0.5)
+            if case == "closed_after_write":
+                raise RuntimeError("socket closed")
+            return json.dumps({
+                "corrId": self.corr_id,
+                "resp": {
+                    "type": "chatCmdError",
+                    "chatError": {"type": "contactNotReady", "contact": {"localDisplayName": "Alice Secret"}},
+                },
+            })
+
+    monkeypatch.setattr(websockets, "connect", lambda url, **kwargs: DummyWs())
+    result = await _standalone_send(pconfig, "42", "hello")
+    assert result.get("error")
+    if case == "rejected":
+        assert result["delivery"] == "none"
+        assert result["permanent"] is True
+        assert delivery_state(result) == "none"
+        assert "contactNotReady" in result["error"]
+        assert "Alice Secret" not in result["error"]
+    elif case == "connect_error":
+        assert result.get("retryable") is True
+        assert delivery_state(result) == "none"
+    else:
+        assert result["delivery"] == "uncertain"
+        assert delivery_state(result) == "uncertain"
 
 
 @pytest.mark.asyncio

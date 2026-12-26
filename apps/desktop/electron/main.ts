@@ -505,7 +505,7 @@ import { rehomePrimaryConnection } from './primary-connection-rehome'
 import { PrimaryProfilePin, resolveLaunchProfile } from './primary-profile-pin'
 import { connectPrimaryRemote } from './primary-remote-startup'
 import { applyDesktopIdentity, PRODUCT_IDENTITY } from './product-identity'
-import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, sendProfileApiRequest } from './profile-api-redial'
+import { backupSource, checkTransferBackend, invalidateLocalGatewayRoute, profileRequestSource, sendProfileApiRequest } from './profile-api-redial'
 import { registerProfileBackendIpc } from './profile-backend-ipc'
 import {
   assertLocalProfileCanStart,
@@ -15153,13 +15153,13 @@ ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
 })
 
 ipcMain.handle('hermes:uploadLocalFile', withCloudSignInSentinel(createLocalFileUploader({
+  destination: (profile, path) => profileRequestSource(profile, path, profileRouteOptions, remoteRouteFor),
   imageMaxBytes: () => dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
   log: line => {
     rememberLog(line)
     scheduleDesktopLogFlush()
   },
-  mimeTypeForPath,
-  send: handleHermesApiRequest
+  mimeTypeForPath, send: handleHermesApiRequest
 })))
 
 // Remote attachment transfer is independent of the preview / Settings path.

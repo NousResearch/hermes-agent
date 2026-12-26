@@ -78,6 +78,8 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
   ): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
     const file = opts.upload instanceof LocalFileUpload ? opts.upload : null
+    // The dial that produced this descriptor may have followed a switch of the primary.
+    file?.assertDestination()
 
     // A local file's encoding depends on the gateway it reaches; any other upload goes out as given.
     const withUpload = (send: (upload: unknown) => Promise<unknown>) =>

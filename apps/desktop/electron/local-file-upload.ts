@@ -23,7 +23,9 @@ export class LocalFileUpload {
     readonly handle: FileHandle,
     readonly size: number,
     readonly mimeType: string,
-    readonly filename: string
+    readonly filename: string,
+    /** Throws once the backend this upload was meant for is no longer the one it would reach. */
+    readonly assertDestination: () => void = () => {}
   ) {}
 }
 
@@ -214,6 +216,8 @@ const UPLOAD_ROUTES = new Map([
 ])
 
 interface LocalFileUploaderDeps {
+  /** The backend a request without a `connectionId` goes to right now. */
+  destination: (profile: null | string, path: string) => string | undefined
   /** Settings → Chat's cap on local images read for a chat. */
   imageMaxBytes: () => number
   log: (line: string) => void
@@ -225,9 +229,11 @@ interface LocalFileUploaderDeps {
 /**
  * The `hermes:uploadLocalFile` handler. The renderer could already read this file with
  * `hermes:readFileDataUrl(ForAttach)` and post it: the same path checks, sensitive-file blocks and
- * size caps apply here, and it may only go to the two chat staging routes.
+ * size caps apply here, and it may only go to the two chat staging routes. Without a `connectionId`
+ * the primary decides the backend, so a switch while the file opens or the backend is dialed refuses
+ * the upload instead of sending the file to the new one.
  */
-export function createLocalFileUploader({ imageMaxBytes, log, mimeTypeForPath, send }: LocalFileUploaderDeps) {
+export function createLocalFileUploader({ destination, imageMaxBytes, log, mimeTypeForPath, send }: LocalFileUploaderDeps) {
   return async (_event: unknown, request: Record<string, unknown>): Promise<unknown> => {
     const route = String(request?.path)
     const purpose = UPLOAD_ROUTES.get(route)
@@ -236,15 +242,26 @@ export function createLocalFileUploader({ imageMaxBytes, log, mimeTypeForPath, s
       throw new Error('Local files can only be uploaded to a chat.')
     }
 
+    const { connectionId, passive, profile } = request
+    const current = () => (connectionId ? undefined : destination((profile as string) || null, route))
+    const intended = current()
+
+    const assertDestination = () => {
+      if (current() !== intended) {
+        throw new Error('Submission destination changed; retry from the original session')
+      }
+    }
+
     const filePath = resolveIpcFileReadPath(request.filePath)
     const maxBytes = route === '/api/chat/image-upload' ? imageMaxBytes() : ATTACHMENT_UPLOAD_DEFAULT_MAX_BYTES
     const mimeType = mimeTypeForPath(resolveRequestedPathForIpc(filePath, { purpose }))
     const { handle, size } = await openFileForIpc(filePath, { maxBytes, purpose })
-    const { connectionId, passive, profile } = request
     const api = { connectionId, method: 'POST', passive, path: route, profile }
 
     try {
-      return await send({ ...api, upload: new LocalFileUpload(handle, size, mimeType, String(request.filename || 'file')) })
+      const upload = new LocalFileUpload(handle, size, mimeType, String(request.filename || 'file'), assertDestination)
+
+      return await send({ ...api, upload })
     } catch (error) {
       log(formatApiRequestFailure(api, error))
       throw error

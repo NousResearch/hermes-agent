@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { httpStatusError } from './api-transport'
 import { createBackendJsonFetcher } from './backend-json-fetch'
+import type { DesktopRemoteRoute } from './desktop-remote-route'
 import {
   createLocalFileUploader,
   localFileJson,
@@ -19,6 +20,7 @@ import {
   StreamedBody,
   writePayload
 } from './local-file-upload'
+import { profileRequestSource } from './profile-api-redial'
 
 const IMAGE = '/api/chat/image-upload'
 const CLIP = '/api/chat/media-upload'
@@ -135,6 +137,7 @@ function uploader(baseUrl: string, overrides: { cookie?: ReturnType<typeof vi.fn
   const log = vi.fn()
 
   const upload = createLocalFileUploader({
+    destination: () => baseUrl,
     imageMaxBytes: () => overrides.imageMaxBytes ?? 16 * 1024 * 1024,
     log,
     mimeTypeForPath: file => (file.endsWith('.png') ? 'image/png' : file.endsWith('.mp4') ? 'video/mp4' : 'application/octet-stream'),
@@ -319,7 +322,7 @@ test('an answer before the end of the file is read, and the rest is not sent', a
 
 test('the renderer can only send files it could already read, and only to the chat routes', async () => {
   const send = vi.fn()
-  const upload = createLocalFileUploader({ imageMaxBytes: () => 1000, log: vi.fn(), mimeTypeForPath: () => 'image/png', send })
+  const upload = createLocalFileUploader({ destination: () => 'local', imageMaxBytes: () => 1000, log: vi.fn(), mimeTypeForPath: () => 'image/png', send })
   const { file } = write('shot.png', 500)
   const big = write('big.png', 1001).file
   const secret = path.join(dir, '.ssh', 'id_rsa')
@@ -356,6 +359,76 @@ test('the renderer can only send files it could already read, and only to the ch
   expect(send).toHaveBeenCalledExactlyOnceWith({
     connectionId: 'c', method: 'POST', passive: undefined, path: IMAGE, profile: 'p', upload: expect.any(LocalFileUpload)
   })
+})
+
+/** An upload with no connection id, dialed the way main does: the primary is read when the request is sent. */
+async function uploadWhileSwitching(when: 'dialing' | 'never' | 'opening', connectionId?: string) {
+  const { data, file } = write('shot.png', BIG)
+
+  return gateway(streams, (first, firstSeen) => gateway(streams, async (second, secondSeen) => {
+    let primary = first
+    const switchPrimary = () => { primary = second }
+
+    const fetchJsonForBackend = createBackendJsonFetcher({
+      ensureNativeAccessToken: async () => null, fetchJson: fetchJson as never, fetchJsonViaOauthSession: vi.fn() as never
+    })
+
+    const upload = createLocalFileUploader({
+      destination: (profile, route) => profileRequestSource(
+        profile, route, () => ({ primaryProfile: 'default', primaryRemoteActive: true }),
+        () => ({ authMode: 'token', kind: 'remote', source: 'settings', url: primary }) as DesktopRemoteRoute
+      ),
+      imageMaxBytes: () => 16 * 1024 * 1024,
+      log: vi.fn(),
+      mimeTypeForPath: () => 'image/png',
+      send: async request => {
+        if (when === 'dialing') {
+          switchPrimary()
+        }
+
+        await Promise.resolve()
+
+        return fetchJsonForBackend({ baseUrl: connectionId ? first : primary, token: 't' }, request.path as string, {
+          method: 'POST', upload: request.upload
+        })
+      }
+    })
+
+    const open = fs.promises.open.bind(fs.promises)
+
+    const opening = vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+      if (when === 'opening') {
+        switchPrimary()
+      }
+
+      return open(...args)
+    })
+
+    try {
+      const request = { connectionId, filePath: file, filename: 'shot.png', path: IMAGE, profile: 'work' }
+      const result = await upload(null, request).catch((error: Error) => error.message)
+
+      return { data, first: firstSeen, result, second: secondSeen }
+    } finally {
+      opening.mockRestore()
+    }
+  }))
+}
+
+test.each(['opening', 'dialing'] as const)('a primary switched while %s refuses an unpinned upload before any byte leaves', async when => {
+  const { first, result, second } = await uploadWhileSwitching(when)
+
+  expect([...first, ...second]).toEqual([])
+  expect(result).toBe('Submission destination changed; retry from the original session')
+})
+
+test('an unpinned upload still streams to an unchanged primary, and a pinned one ignores the switch', async () => {
+  for (const { data, first, result, second } of [await uploadWhileSwitching('never'), await uploadWhileSwitching('opening', 'c1')]) {
+    expect(result).toEqual(ok.body)
+    expect(first.map(entry => entry.kind)).toEqual(['empty form', 'multipart'])
+    expect(sha(multipartFile(first[1]).data)).toBe(sha(data))
+    expect(second).toEqual([])
+  }
 })
 
 test('a renderer in-memory upload keeps its multipart framing', () => {

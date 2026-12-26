@@ -100,6 +100,11 @@ class LineageRepository(Protocol):
         """The compression lineage holding the session, root first through its oldest continuations; ``()`` for an unknown id, ``(session_id,)`` for a fork child or when the session is off the walked chain."""
         ...
 
+    def compression_ancestors(self, session_id: SessionId) -> frozenset[SessionId]:
+        """Fresh list membership in one snapshot. Include self even if missing, then follow only
+        verified compression parents up to 200 distinct ids. An empty id has no members."""
+        ...
+
     def chain(self, session_id: SessionId) -> tuple[SessionId, ...]:
         """The compression chain walked forward from the session to its tip (``tip`` is the last element), without ancestors."""
         ...

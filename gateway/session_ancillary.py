@@ -339,8 +339,8 @@ async def read(connection, ref, params, *, kind):
                 path = locked_projection(
                     authority, live, ref, partial(_project_tail_path, authority, ref, params['subagent_id'], target))
                 return _read_tail_file(params['subagent_id'], path)
-            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
-            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            lineage = _list_lineage(authority.persistence, target) if kind == 'processes' else frozenset()
+            stored = _list_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
             finished = _finished_delegations(target, stored) if kind == 'subagents' else None
             return locked_projection(authority, live, ref,
                                      partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
@@ -746,6 +746,16 @@ def _owned_by_lineage(record, target_sids, expected_db):
 
     expected = store_home_key(expected_db)
     return expected is not None and store_home_key(getattr(record.get('agent'), '_session_db', None)) == expected
+
+
+def _list_lineage(db, session_id):
+    """Only owner list polls use the snapshot projection. Control and transcript reads keep their walk."""
+    from persistence_assembly import Persistence
+    if session_id and isinstance(db, Persistence):
+        project = getattr(db.lineage, 'compression_ancestors', None)
+        if callable(project):
+            return project(session_id)
+    return _compression_lineage(db, session_id)
 
 
 def _compression_lineage(db, session_id):

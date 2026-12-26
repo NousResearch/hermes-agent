@@ -21,10 +21,10 @@ from ._store.compression import (
     stamp_legacy_compression_chains, _is_compression_child_row,
 )
 from ._store.messages import (
-    _resume_lineage_ids, get_ancestor_display_prefix, get_conversation_root, is_explicit_fork_child,
-    resolve_resume_session_id,
+    _is_explicit_fork_child_row, _resume_lineage_ids, get_ancestor_display_prefix, get_conversation_root,
+    is_explicit_fork_child, resolve_resume_session_id,
 )
-from ._store.sessions import delegate_descendant_ids
+from ._store.sessions import _parse_model_config, delegate_descendant_ids
 from ._store.stored_reads import session_current_segments, transcript_lineage_ids
 from ._errors import refusals
 from .messages import _message_dict, _stamp
@@ -126,6 +126,38 @@ class SQLiteLineageRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             return tuple(SessionId(sid) for sid in get_compression_lineage(holder, session_id))
+
+    def compression_ancestors(self, session_id: SessionId) -> frozenset[SessionId]:
+        if not session_id:
+            return frozenset()
+        holder = self._store.holder()
+        # UNION stops cycles. These are candidates only: a fork cuts off every row above it.
+        with refusals(holder, session_id):
+            rows = holder._read_all("""
+                WITH RECURSIVE ancestors AS (
+                    SELECT id, parent_session_id, end_reason, source, model_config FROM sessions WHERE id = ?
+                    UNION
+                    SELECT p.id, p.parent_session_id, p.end_reason, p.source, p.model_config
+                    FROM ancestors c JOIN sessions p ON p.id = c.parent_session_id
+                    WHERE p.end_reason = 'compression'
+                    LIMIT 200
+                )
+                SELECT * FROM ancestors
+            """, (session_id,))
+        by_id = {row["id"]: row for row in rows}
+        ids = {session_id}
+        child = by_id.get(session_id)
+        while child is not None:
+            parent_id = child["parent_session_id"]
+            if not parent_id or parent_id in ids or parent_id not in by_id:
+                break
+            edge = dict(child)
+            edge["model_config"] = _parse_model_config(edge["model_config"])
+            if _is_explicit_fork_child_row(holder, edge, include_reset=True):
+                break
+            ids.add(parent_id)
+            child = by_id[parent_id]
+        return frozenset(ids)
 
     def chain(self, session_id: SessionId) -> tuple[SessionId, ...]:
         holder = self._store.holder()

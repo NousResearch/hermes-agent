@@ -65,9 +65,11 @@ def check_respawn_guard(
     a re-queue event arrived after it — a deliberate re-run) and ``"active_pr"``
     (PR URL in a recent comment; re-spawning risks a duplicate PR — unless a
     handoff event followed the comment: the named profile must work on that
-    PR). The review lane skips the last two: they are the *inputs* to a review
-    handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
-    passes own those.
+    PR). The review lane skips those two — they are the *inputs* to a review
+    handoff — and applies ``"verdict_parked"`` instead: the newest review
+    handoff is a terminal self-park awaiting a human gate (see
+    :func:`_review_verdict_park`). Stale / dead claim locks are NOT a guard
+    reason — the reclaim passes own those.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -127,10 +129,14 @@ def check_respawn_guard(
     if err and latest_outcome != "crashed" and not infrastructure and _RESPAWN_BLOCKER_RE.search(err):
         return "blocker_auth"
 
-    # Review-lane spawns stop here: a recent completed run and a fresh PR URL
-    # are the canonical *inputs* to a review handoff, not duplicate-work signals.
+    # The review lane skips the two ready-lane guards below: a recent completed
+    # run and a fresh PR URL are the canonical *inputs* to a review handoff,
+    # not duplicate-work signals. Its own guard is the verdict park — a card
+    # whose newest review handoff is a terminal self-park has no review work
+    # left for the dispatcher (re-claiming it re-spawns the profile that just
+    # finished, every tick, forever).
     if lane == "review":
-        return None
+        return _review_verdict_park(conn, task_id)
 
     # 3. Completed run within guard window. Exception: an explicit re-queue
     #    AFTER that success (done→ready drag, re-promotion, unblock, reclaim) is
@@ -160,6 +166,103 @@ def check_respawn_guard(
         return "active_pr"
 
     return None
+
+
+# Event kinds that mean a human or the board deliberately moved the card on
+# AFTER a park handoff: the verdict is stale and dispatch resumes. Dispatcher
+# bookkeeping (``respawn_guarded``, ``worker_result``, ``commented``, ...) is
+# deliberately absent — it is not a state change, and the guard's own (deduped)
+# event must not lift the park it wrote.
+_VERDICT_PARK_INVALIDATORS = (
+    "changes_requested",
+    "assigned",
+    "unblocked",
+    "reclaimed",
+    "promoted",
+    "status",
+    "review_reopened",
+    "dependency_wait",
+)
+
+
+def _review_verdict_park(conn: sqlite3.Connection, task_id: str) -> Optional[str]:
+    """``"verdict_parked"`` when ``task_id``'s newest review handoff is a
+    terminal self-park; ``None`` otherwise (fail open — dispatch as before).
+
+    ``review_dispatch`` re-claims every unclaimed ``review`` row each tick, so
+    a card parked for a human gate (JD sign-off after QA PASS) was
+    indistinguishable from one awaiting its first review and got re-spawned —
+    and re-parked — forever (board card t_3ebc7a00; production t_f4800267
+    needed four manual orchestrator reclaims in one day, and QA worked around
+    the loop by blocking the card). The structural signal is a SELF-handoff:
+    the run that wrote the newest ``review_requested`` event carries the named
+    reviewer's own profile (qa parks -> ``reviewer == "qa"``) and was claimed
+    from ``review``. Re-dispatching that card would re-spawn the profile that
+    just finished — churn by definition. Cross-profile handoffs (dev->reviewer,
+    reviewer->qa) are real review work and stay dispatchable; a
+    ``reviewer=None`` handoff (first review, no provenance) and an implementer
+    ready-lane handoff that resolved to the actor's own profile (a provenance
+    defect, not a verdict) keep the pre-existing behavior. Any deliberate
+    invalidator event after the park lifts it; events are append-only, so once
+    lifted the park stays lifted for that handoff — a crash-retry after a
+    deliberate resume keeps working.
+    """
+    event = conn.execute(
+        "SELECT id, run_id, payload FROM task_events "
+        "WHERE task_id = ? AND kind = 'review_requested' "
+        "ORDER BY id DESC LIMIT 1",
+        (task_id,),
+    ).fetchone()
+    if event is None or event["run_id"] is None:
+        return None
+    reviewer = _kb._json_dict(event["payload"]).get("reviewer")
+    if not isinstance(reviewer, str) or not reviewer.strip():
+        return None
+    run = conn.execute(
+        "SELECT profile FROM task_runs WHERE id = ?", (event["run_id"],),
+    ).fetchone()
+    if run is None:
+        return None
+    reviewer = _kb._canonical_assignee(reviewer)
+    if _kb._canonical_assignee(run["profile"]) != reviewer:
+        # Cross-profile handoff: real review work — dispatch the named reviewer.
+        return None
+    # The park must be the review lane's own output: the handing-off run was
+    # claimed from ``review``. A never-claimed (synthesized) handoff has no
+    # claimed event for its run and fails open here.
+    claimed = _kb._latest_event(conn, task_id, "claimed", event["run_id"])
+    if claimed is None or _kb._json_dict(claimed["payload"]).get("source_status") != "review":
+        return None
+    placeholders = ",".join("?" * len(_VERDICT_PARK_INVALIDATORS))
+    lifted = conn.execute(
+        "SELECT 1 FROM task_events WHERE task_id = ? AND id > ? "
+        f"AND kind IN ({placeholders}) LIMIT 1",
+        (task_id, event["id"], *_VERDICT_PARK_INVALIDATORS),
+    ).fetchone()
+    return None if lifted is not None else "verdict_parked"
+
+
+def _append_guard_event(conn: sqlite3.Connection, task_id: str, reason: str) -> None:
+    """Write the dispatcher's ``respawn_guarded`` row for *reason*, at the
+    cadence the reason earns. The time-boxed reasons (``blocker_auth``,
+    ``recent_success``, ``active_pr``) restate every tick, so ``hermes kanban
+    tail`` keeps showing why the card looks stuck; the verdict park never
+    expires on its own — only an invalidator event lifts it — so it follows
+    the ``skipped_nonspawnable`` write-once cadence (#122422): one row per
+    parking episode, repeated only when something else happened on the card
+    since. Owns its write transaction: the dedup read and the append commit
+    together."""
+    with _kb.write_txn(conn):
+        if reason != "verdict_parked":
+            _kb._append_event(conn, task_id, "respawn_guarded", {"reason": reason})
+            return
+        last = conn.execute(
+            "SELECT kind, payload FROM task_events WHERE task_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,),
+        ).fetchone()
+        if (last is None or last["kind"] != "respawn_guarded"
+                or last["payload"] != _kb._json_or_null({"reason": reason})):
+            _kb._append_event(conn, task_id, "respawn_guarded", {"reason": reason})
 
 
 _GUARD_TIME_COLS = {"task_runs": "ended_at", "task_events": "created_at", "task_comments": "created_at"}

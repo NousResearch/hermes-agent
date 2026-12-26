@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import logging
 
+from .agent_factory import _tool_progress_enabled
 from .method_ctx import bind_module
 from .store_handles import _persistence_for
 
@@ -15,12 +16,13 @@ logger = logging.getLogger(__name__)
 # Verbose tool text is capped to the Ink render budget (a hair more, so the "[omitted …]" label
 # stays informative): unbounded output fed a render-tree blowup that OOM-killed the TUI parent.
 # Full output stays in the agent context and the SQLite session, untouched.
-# Tool Args/Result text shipped to the TUI for the verbose trail line. The TUI renders only a small
-# persisted preview (ui-tui VERBOSE_TRAIL_MAX_CHARS), kept all session and expanded by default — so shipping
-# more than that is pure pipe waste AND feeds the Ink render-tree blowup that silently OOM-killed the TUI
-# parent (#34095).
-_TUI_VERBOSE_TEXT_MAX_CHARS = 1_000
-_TUI_VERBOSE_TEXT_MAX_LINES = 16
+# Tool Args/Result text shipped to the TUI for the trail row. The TUI keeps a one-line preview on
+# the row and carries the untruncated block alongside it, rendered ONLY for the row the user
+# expands — so the Ink render-tree blowup that silently OOM-killed the TUI parent (#34095) stays
+# bounded to that single row. The cap therefore matches the TUI's live-render budget
+# (ui-tui LIVE_RENDER_MAX_CHARS / _LINES): the same size the streaming tail already renders.
+_TUI_VERBOSE_TEXT_MAX_CHARS = 16_000
+_TUI_VERBOSE_TEXT_MAX_LINES = 240
 
 
 def _cap_tui_verbose_text(text: str) -> str:
@@ -307,7 +309,7 @@ def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
         # while the tool runs. args.todos may be a partial merge — tool.complete is the truth.
         if args:
             payload["args"] = args
-        if _session_verbose(sid) and (args_text := _tool_args_text(args)):
+        if _tool_progress_enabled(sid) and (args_text := _tool_args_text(args)):
             payload["args_text"] = args_text
         _emit_tool_lifecycle("tool.start", sid, name, args, payload)
 
@@ -361,7 +363,7 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
     from agent.terminal_image import tool_image_path
     if image_path := tool_image_path(name, args, payload["result"], is_error=_detect_tool_failure(name, result)[0]):
         payload["image_path"] = image_path
-    if _session_verbose(sid) and (result_text := _tool_result_text(result)):
+    if _tool_progress_enabled(sid) and (result_text := _tool_result_text(result)):
         payload["result_text"] = result_text
     from tools.todo_tool import is_todo_tool_name
 

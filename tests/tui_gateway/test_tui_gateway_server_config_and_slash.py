@@ -6,6 +6,7 @@ import os
 from unittest.mock import patch
 import pytest
 from tui_gateway import server
+import sys
 import threading
 import types
 from tests.tui_gateway import test_tui_gateway_server as _base
@@ -1633,8 +1634,38 @@ def test_session_compress_normalizes_messages_for_desktop_transcript(monkeypatch
         server._sessions.pop("sid", None)
 
     assert response["result"]["messages"] == server._history_to_messages(history)
-    assert "very sensitive tool output" not in str(response["result"]["messages"])
+    # A transcript tool row now carries the result text (redacted + capped) so the
+    # TUI/desktop can expand that row on demand instead of collapsing to a 72-char
+    # note. Unredacted output is still never shipped — see the failure-path test.
+    tool_row = next(m for m in response["result"]["messages"] if m["role"] == "tool")
+    assert tool_row["text"] == "very sensitive tool output"
 
+
+
+def test_history_to_messages_drops_tool_result_text_when_redaction_fails(monkeypatch):
+    redact_module = types.ModuleType("agent.redact")
+
+    def fail_redaction(*_args, **_kwargs):
+        raise RuntimeError("redaction unavailable")
+
+    redact_module.redact_sensitive_text = fail_redaction
+    monkeypatch.setitem(sys.modules, "agent.redact", redact_module)
+
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "call-1", "function": {"name": "read_file", "arguments": '{"path":"secret.txt"}'}}
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call-1", "content": "very sensitive tool output"},
+    ]
+
+    rows = server._history_to_messages(history)
+
+    assert rows[0]["role"] == "tool"
+    assert "text" not in rows[0]
 
 def test_session_compress_returns_compute_host_history(monkeypatch):
     session = _session(agent=None, _compute_host_active=True)

@@ -23,7 +23,7 @@ from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
-from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, NOT_A_WAIT_ON_USER, WORKSPACE_RE, waits_on_user
+from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
@@ -2796,7 +2796,7 @@ def tool_results_this_turn(messages: list[dict[str, Any]]) -> int:
 # message TAIL announcing a next action, so mid-sentence "I will" never trips it.
 _TRAILING_CONTINUE_INTENT_RE = re.compile(
     r"(?:\blet me now\b|\bi(?:['\u2019])?ll now\b|\bi will now\b"
-    r"|\bnow i(?:['\u2019]ll| will)\b|\bnext[,:] i\b)" + NOT_A_WAIT_ON_USER +
+    r"|\bnow i(?:['\u2019]ll| will)\b|\bnext[,:] i\b)"
     r"[^.!?\n]{0,100}[.:\u2026]?\s*$", re.IGNORECASE,
 )
 
@@ -2809,7 +2809,7 @@ def trailing_continue_intent(text: str) -> bool:
     t = (text or "").strip()
     if not t or len(t) > _TRAILING_CONTINUE_INTENT_MAX_CHARS:
         return False
-    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:]))
+    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:])) and not waits_on_user(t)
 
 
 # Broader tail detector for PROMOTED REASONING only (reasoning-only clean stop with tools offered

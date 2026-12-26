@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -336,8 +337,13 @@ def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
             return names
         connecting, server = get_live_mcp_server_if_idle(name)
         if not connecting:
-            finished = server is not None and getattr(server, "session", None) is not None \
+            finished = (
+                server is not None
+                and getattr(server, "session", None) is not None
                 and hasattr(server, "_registered_tool_names")
+                and not getattr(server, "_was_parked", False)
+                and not getattr(server, "_tools", None)
+            )
             if finished:
                 return names
             if woken or server is None or not reconnect_mcp_server(name):
@@ -492,6 +498,9 @@ def _do_enable(runner: _Runner, operation: ConnectionOperation, target: Target) 
         logger.debug("MCP enable failed for %s", target.name, exc_info=True)
         _fail(operation, target, _detail(exc, runner, target))
         return
+    with contextlib.suppress(Exception):
+        from tools.mcp.runtime import recover_enabled_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
+        recover_enabled_mcp_server(target.name)
     tools, discovery_error = _register_connected(runner, target, target.name)
     _connect(operation, target, tools, discovery_error)
 

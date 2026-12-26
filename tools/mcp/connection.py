@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from uuid import uuid4
 
+import anyio
 import psutil
 
 from agent.secret_scope import reset_secret_scope
@@ -151,6 +152,7 @@ class MCPServerTask:
         self._was_parked: bool = False
         self._park_reason: Optional[str] = None
         self._last_park_line: Optional[str] = None
+        self._last_park_wake: Optional[str] = None
         self._auth_park: Optional[tuple] = None
         self._header_auth_park: Optional[str] = None
         self._sends_header_credentials = False
@@ -592,6 +594,7 @@ class MCPServerTask:
                 revival_reason,
                 outcome,
             )
+            self._last_park_wake = outcome
             return False
 
     def _still_configured_enabled(self) -> bool:
@@ -777,7 +780,10 @@ class MCPServerTask:
     async def _park_and_rearm(self, revival_reason: str, budget: _RetryBudget) -> bool:
         if await self._park(revival_reason):
             return False
-        self._reconnect_retries, budget.backoff = _models._MAX_RECONNECT_RETRIES, 1.0
+        if self._last_park_wake == "reconnect":
+            self._reconnect_retries, budget.backoff = 0, 1.0
+        else:
+            self._reconnect_retries, budget.backoff = _models._MAX_RECONNECT_RETRIES, 1.0
         return True
 
     async def _park_initial_failure(
@@ -1108,12 +1114,36 @@ class MCPServerTask:
         return reason
 
     async def _serve_transport(self, transport_cm, label: str, connect_timeout: float) -> str:
+        result: Optional[str] = None
+        serve_exc: Optional[BaseException] = None
+        teardown = anyio.CancelScope()
         try:
-            async with transport_cm as streams:
-                async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
-                    return await self._serve_session(session, connect_timeout, label)
+            with teardown:
+                async with transport_cm as streams:
+                    async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
+                        try:
+                            result = await self._serve_session(session, connect_timeout, label)
+                        except BaseException as exc:
+                            serve_exc = exc
+                            raise
+                        finally:
+                            teardown.deadline = anyio.current_time() + _models._TRANSPORT_TEARDOWN_TIMEOUT
         except BaseExceptionGroup as eg:
             return self._reconnect_or_reraise_group(eg)
+        if teardown.cancelled_caught:
+            logger.warning(
+                "MCP server '%s': %s transport teardown exceeded %.0fs, abandoning the dead "
+                "transport and continuing (%s)",
+                self.name,
+                label,
+                _models._TRANSPORT_TEARDOWN_TIMEOUT,
+                result if serve_exc is None else type(serve_exc).__name__,
+            )
+            if serve_exc is not None:
+                if isinstance(serve_exc, BaseExceptionGroup):
+                    return self._reconnect_or_reraise_group(serve_exc)
+                raise serve_exc
+        return result or "reconnect"
 
     def _reconnect_or_reraise_group(self, eg: BaseExceptionGroup) -> str:
         if (
@@ -1364,6 +1394,12 @@ class MCPServerTask:
             return
         self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
         self._parked_tool_names.clear()
+        if self._registered_tool_names:
+            try:
+                from agent.tool_snapshot import reprobe_tool_availability  # health: allow PLC0415 -- avoid mcp<->agent startup import
+                reprobe_tool_availability()
+            except Exception:
+                logger.debug("MCP server '%s': tool availability reprobe skipped", self.name, exc_info=True)
         with _store.lock:
             for key in owned:
                 if _store.servers.get(key) is self:

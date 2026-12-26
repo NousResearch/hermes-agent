@@ -61,7 +61,7 @@ _ASK_RE = re.compile(
     r"|^(?:can|could) you\b[^?]*\?|\bok(?:ay)? to (?:proceed|start|continue|go)\b[^?]*\?"
     r"|^(?:(?:for now|next|now|so|then),?\s+)?(?:i['’]ll |i will |i['’]m |i am |let me )?(?:now )?"
     rf"(?:(?:pause|stop|hold)(?: here)? and )?(?:(?:wait|hold|holding|pause|pausing|waiting)(?: here)? (?:for|on|until) (?:you\b|your {_REPLY})|await(?:ing)? your {_REPLY})"
-    rf"|^(?:(?:next|now|so),? )?i (?:now )?need (?:you to\b|your {_REPLY})"
+    rf"|^(?:(?:next|now|so),? )?i(?: will|['’]ll)?(?: now)? need (?:you to\b|your {_REPLY})"
     r"|\bi (?:won['’]t|will not) .*\b(?:until|unless|before) you\b"
 )
 # An optional extra ("let me know if you want a write-up") leaves announced work standing.

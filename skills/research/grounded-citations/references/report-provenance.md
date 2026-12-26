@@ -138,3 +138,37 @@ python "$S" --report "$R" publish draft.md --out report.md --limitations --recei
   `file:` URI becomes `[local path]`, also right after a delimiter such as
   `Path:`, `(` or a backtick. A citation marker glued to a URL (`?token=x[2]`)
   stays a citation. The ledger and manifest stay in `.citations/`.
+
+## 5. Amend the brief mid-run
+
+When the user narrows the research while it runs ("drop that site", "only
+official sources"), amend the report's brief instead of starting over:
+
+```bash
+python "$S" --report "$R" brief --exclude vendor.example --reason "user removed this site" --draft draft.md
+# brief revision 2: new retrieval paused
+# retired [2] https://vendor.example/pricing (excluded: vendor.example)
+# sections to recompute (no other section changes):
+#   draft.md § Pricing: cites [2]
+```
+
+- Each amendment is a new revision in the report manifest, with the previous
+  scope kept in its history. A report starts under an unrestricted revision 1.
+  `--exclude SITE` (a host, which covers its subdomains, or `host/path`) adds
+  to the exclusions; `--only SITE` replaces the allow-list. A reason of at
+  least two words is required. `brief` with no flags shows the current
+  revision, scope and queue.
+- The amendment retires every source the new scope excludes, in the report
+  ledger and in every worker fragment. Sources stay in the ledger with their
+  ids, so nothing is renumbered.
+- `add`, `ingest` and `input` refuse while the amendment is paused, for the
+  parent and every worker. A worker's result from an excluded site that
+  arrives later (a fragment merged after the change, or an `add` after
+  `resume`) is quarantined on arrival and printed as such.
+- Only the sections (markdown headings) of the given drafts that cite a
+  retired source are queued. Leave every other section as it is.
+- `verify` and `publish` fail on any citation of a retired source, and an
+  open claim whose accounts include one is dropped from the appendix.
+- After rewriting the queued sections, `resume` lifts the pause. It refuses,
+  naming the sections, while any of them still cites a retired source.
+

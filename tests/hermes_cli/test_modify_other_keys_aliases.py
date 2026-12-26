@@ -281,6 +281,14 @@ def test_ctrl_backspace_produces_backward_kill_word():
     assert _parse("\x1b[27;5;127~") == expected
 
 
+@pytest.mark.parametrize("modifier", [5, 6, 7, 8])  # Ctrl alone, +Shift, +Alt, +Alt+Shift
+@pytest.mark.parametrize("codepoint", [8, 127])  # WezTerm sends BS while Ctrl is held, others DEL
+def test_ctrl_bearing_backspace_never_leaks_as_text(modifier, codepoint):
+    expected = [Keys.Escape, Keys.ControlH]
+    assert _parse(f"\x1b[27;{modifier};{codepoint}~") == expected
+    assert _parse(f"\x1b[{codepoint};{modifier}u") == expected
+
+
 def test_alt_backspace_produces_backward_kill_word():
     """Alt+Backspace = ESC+DEL = backward-kill-word."""
     assert _parse("\x1b[127;3u") == [Keys.Escape, Keys.ControlH]

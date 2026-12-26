@@ -599,6 +599,26 @@ class GatewayTurnPersistenceMixin:
             _user_entry["message_id"] = str(event.message_id)
         return _user_entry
 
+    async def _hmwa_persist_refused_follow_up(self, turn_ctx, result):
+        """Store a queued follow-up that ended before its agent was built (signed out meanwhile).
+
+        Its result travels back to the handler of the message that opened the chain, which would write
+        THAT message again. A refused turn drains nothing, so it is always the last one of its chain."""
+        if not (turn_ctx._interrupt_depth and isinstance(result, dict) and result.get("failed")
+                and result.get("agent_persisted") is False):
+            return
+        store = self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        sid, message_id = turn_ctx.session_id, turn_ctx.inbound_message_id
+        text = turn_ctx.persist_user_message if turn_ctx.persist_user_message is not None else turn_ctx.message
+        result["agent_persisted"] = True  # nothing is left for the opening message's handler
+        if not text or (message_id and await store.has_platform_message_id(sid, message_id)):
+            return
+        row = {"role": "user", "content": text, "timestamp": turn_ctx.persist_user_timestamp or time.time(),
+               "display_kind": turn_ctx.persist_user_display_kind, "message_id": message_id,
+               "display_metadata": turn_ctx.persist_user_display_metadata}
+        await store.append_to_transcript(sid, {key: value for key, value in row.items() if value})
+        await self._hmwa_close_failed_turn(sid, self._hmwa_failed_turn_notice(result))
+
     async def _hmwa_persist_turn_transcript(
         self, *, event, source, session_entry, session_key, agent_result, agent_messages,
         prepared, response, agent_failed_early, hidden_reasoning_incomplete, is_context_overflow_failure,
@@ -626,6 +646,8 @@ class GatewayTurnPersistenceMixin:
 
         if is_context_overflow_failure:
             pass  # Skip all transcript writes — don't grow a broken session
+        elif agent_failed_early and not agent_persisted and not _user_row["content"]:
+            pass  # Restart recovery sends a blank event; refused before an agent, it said nothing.
         elif agent_result.get("failure_reason") == "content_policy_blocked":
             # A safety refusal is deterministic for the unchanged conversation (the filter judges the
             # whole thread), so a persisted refused turn re-trips the filter on every later message and

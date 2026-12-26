@@ -183,9 +183,8 @@ def hygiene_compaction_recovered(
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
     * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
-    compacted in place, or moved to a live continuation an older build had published (``rotated``). The
-    degenerate path that did neither (#21301) reuses the pre-compression counts, so relying on the numbers
-    alone would read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    compacted in place, or moved to a continuation an older build published (``rotated``). The path that
+    did neither (#21301) reuses the pre-compression counts, so the numbers alone read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """

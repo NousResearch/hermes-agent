@@ -36,50 +36,89 @@ _DOWNSAMPLE_BLOCK_GROUPS = 160
 _DOWNSAMPLE_BLOCK_BYTES = _DOWNSAMPLE_BLOCK_GROUPS * _DOWNSAMPLE_GROUP_BYTES
 _DOWNSAMPLE_BLOCK_OUT_BYTES = _DOWNSAMPLE_BLOCK_GROUPS * 2
 
-_NYTRO_PCM_FN: Optional[Any] = None
-_NYTRO_PCM_LOADED = False
+# 20 ms at 48 kHz stereo = 1920 int16 samples (3840 bytes).
+_MIX_BLOCK_SAMPLES = 1920
+_MIX_BLOCK_BYTES = _MIX_BLOCK_SAMPLES * 2
+
+# 20 ms at 24 kHz mono = 480 int16 samples (960 bytes + 2-byte lookahead).
+_UPSAMPLE_BLOCK_SAMPLES = 480
+_UPSAMPLE_BLOCK_IN_BYTES = _UPSAMPLE_BLOCK_SAMPLES * 2
+_UPSAMPLE_BLOCK_LOOKAHEAD_BYTES = _UPSAMPLE_BLOCK_IN_BYTES + 2
+_UPSAMPLE_BLOCK_OUT_BYTES = _UPSAMPLE_BLOCK_SAMPLES * 8
+
+_NYTRO_KERNEL_CACHE: dict[tuple[str, str], Optional[Any]] = {}
+
+_NYTRO_PCM_ARGTYPES = [
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int64,
+    ctypes.POINTER(ctypes.c_int64),
+]
+
+_NYTRO_MIX_ARGTYPES = [
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+    ctypes.c_size_t,
+    ctypes.c_int64,
+    ctypes.POINTER(ctypes.c_int64),
+]
 
 
-def _load_nytro_pcm() -> Optional[Any]:
-    """Optionally load a verified Nytro native PCM downsampler library.
+def _load_nytro_kernel(module_name: str, symbol: str, argtypes: list[Any]) -> Optional[Any]:
+    """Optionally load a verified Nytro native PCM kernel library.
 
     Enabled only when ``HERMES_NYTRO_PCM_DIR`` points to a directory containing
-    ``pcm.native-manifest.json``, ``pcm.pyvir``, ``pcm.pyrcert``, and the
-    manifest-declared shared library whose SHA-256 digests match.
+    ``<module>.native-manifest.json``, ``<module>.pyvir``, ``<module>.pyrcert``,
+    and the manifest-declared shared library whose SHA-256 digests match.
     """
-    global _NYTRO_PCM_FN, _NYTRO_PCM_LOADED
-    if _NYTRO_PCM_LOADED:
-        return _NYTRO_PCM_FN
-    _NYTRO_PCM_LOADED = True
     raw_dir = os.environ.get("HERMES_NYTRO_PCM_DIR", "").strip()
     if not raw_dir:
         return None
+    cache_key = (raw_dir, module_name)
+    if cache_key in _NYTRO_KERNEL_CACHE:
+        return _NYTRO_KERNEL_CACHE[cache_key]
+    fn: Optional[Any] = None
     try:
         d = Path(raw_dir)
-        manifest = json.loads((d / "pcm.native-manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((d / f"{module_name}.native-manifest.json").read_text(encoding="utf-8"))
         for field, filename in (
-            ("pyvir", "pcm.pyvir"),
-            ("pyrcert", "pcm.pyrcert"),
+            ("pyvir", f"{module_name}.pyvir"),
+            ("pyrcert", f"{module_name}.pyrcert"),
             ("shared_lib", manifest["shared_lib"]),
         ):
             digest = hashlib.sha256((d / filename).read_bytes()).hexdigest()
             if digest != manifest[f"{field}_sha256"]:
+                _NYTRO_KERNEL_CACHE[cache_key] = None
                 return None
         lib = ctypes.CDLL(str(d / manifest["shared_lib"]))
-        fn = lib.pcm_pcm_rt
-        fn.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_void_p,
-            ctypes.c_size_t,
-            ctypes.c_int64,
-            ctypes.POINTER(ctypes.c_int64),
-        ]
-        fn.restype = ctypes.c_int
-        _NYTRO_PCM_FN = fn
+        candidate = getattr(lib, symbol)
+        candidate.argtypes = argtypes
+        candidate.restype = ctypes.c_int
+        fn = candidate
     except Exception:
-        _NYTRO_PCM_FN = None
-    return _NYTRO_PCM_FN
+        fn = None
+    _NYTRO_KERNEL_CACHE[cache_key] = fn
+    return fn
+
+
+def _load_nytro_pcm() -> Optional[Any]:
+    """Optionally load the verified Nytro native PCM downsampler kernel."""
+    return _load_nytro_kernel("pcm", "pcm_pcm_rt", _NYTRO_PCM_ARGTYPES)
+
+
+def _load_nytro_mix() -> Optional[Any]:
+    """Optionally load the verified Nytro native PCM16 saturating mix kernel."""
+    return _load_nytro_kernel("mix_pcm16_kernel", "mix_pcm16_kernel_mix_pcm16_kernel_rt", _NYTRO_MIX_ARGTYPES)
+
+
+def _load_nytro_upsample() -> Optional[Any]:
+    """Optionally load the verified Nytro native 24k mono -> 48k stereo upsample kernel."""
+    return _load_nytro_kernel("upsample_kernel", "upsample_kernel_upsample_kernel_rt", _NYTRO_PCM_ARGTYPES)
 
 
 def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
@@ -97,6 +136,49 @@ def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
         return b""
     if len(usable) == 1:
         return bytes(usable[0])
+    if len(usable) == 2:
+        a, b = usable[0], usable[1]
+        if len(a) < len(b):
+            a, b = b, a
+        prefix_len = len(a) - len(b)
+        overlap_bytes = len(b)
+        nytro_mix = _load_nytro_mix()
+        if nytro_mix is not None and overlap_bytes >= _MIX_BLOCK_BYTES:
+            blocks = overlap_bytes // _MIX_BLOCK_BYTES
+            out_buf = ctypes.create_string_buffer(blocks * _MIX_BLOCK_BYTES)
+            a_ptr = ctypes.cast(ctypes.c_char_p(a), ctypes.c_void_p).value + prefix_len
+            b_ptr = ctypes.cast(ctypes.c_char_p(b), ctypes.c_void_p).value
+            dst_ptr = ctypes.addressof(out_buf)
+            ret = ctypes.c_int64()
+            ok = True
+            for i in range(blocks):
+                off = i * _MIX_BLOCK_BYTES
+                rc = nytro_mix(
+                    a_ptr + off,
+                    _MIX_BLOCK_BYTES,
+                    b_ptr + off,
+                    _MIX_BLOCK_BYTES,
+                    dst_ptr + off,
+                    _MIX_BLOCK_BYTES,
+                    _MIX_BLOCK_SAMPLES,
+                    ctypes.byref(ret),
+                )
+                if rc != 0 or ret.value != _MIX_BLOCK_SAMPLES:
+                    ok = False
+                    break
+            if ok:
+                prefix = bytes(a[:prefix_len]) if prefix_len else b""
+                tail_off = blocks * _MIX_BLOCK_BYTES
+                tail_bytes = overlap_bytes - tail_off
+                if tail_bytes == 0:
+                    return prefix + out_buf.raw
+                np = _require_numpy()
+                tail_samples = tail_bytes // 2
+                ta = np.frombuffer(a, dtype=np.int16, count=tail_samples, offset=prefix_len + tail_off)
+                tb = np.frombuffer(b, dtype=np.int16, count=tail_samples, offset=tail_off)
+                tail_acc = ta.astype(np.int32) + tb
+                tail_out = np.clip(tail_acc, -32768, 32767).astype(np.int16).tobytes()
+                return prefix + out_buf.raw + tail_out
     np = _require_numpy()
     longest = max(len(c) for c in usable) // 2
     acc = np.zeros(longest, dtype=np.int32)
@@ -166,6 +248,39 @@ def upsample_24k_mono_to_48k_stereo(pcm: bytes) -> bytes:
     usable = len(pcm) - (len(pcm) % 2)
     if usable <= 0:
         return b""
+    nytro_upsample = _load_nytro_upsample()
+    if nytro_upsample is not None and usable >= _UPSAMPLE_BLOCK_LOOKAHEAD_BYTES:
+        blocks = (usable - 2) // _UPSAMPLE_BLOCK_IN_BYTES
+        out_buf = ctypes.create_string_buffer(blocks * _UPSAMPLE_BLOCK_OUT_BYTES)
+        src_ptr = ctypes.cast(ctypes.c_char_p(pcm), ctypes.c_void_p).value
+        dst_ptr = ctypes.addressof(out_buf)
+        ret = ctypes.c_int64()
+        ok = True
+        for i in range(blocks):
+            rc = nytro_upsample(
+                src_ptr + i * _UPSAMPLE_BLOCK_IN_BYTES,
+                _UPSAMPLE_BLOCK_LOOKAHEAD_BYTES,
+                dst_ptr + i * _UPSAMPLE_BLOCK_OUT_BYTES,
+                _UPSAMPLE_BLOCK_OUT_BYTES,
+                _UPSAMPLE_BLOCK_SAMPLES,
+                ctypes.byref(ret),
+            )
+            if rc != 0 or ret.value != _UPSAMPLE_BLOCK_SAMPLES:
+                ok = False
+                break
+        if ok:
+            tail_off = blocks * _UPSAMPLE_BLOCK_IN_BYTES
+            tail_samples = (usable - tail_off) // 2
+            np = _require_numpy()
+            tail_24k = np.frombuffer(pcm, dtype=np.int16, count=tail_samples, offset=tail_off).astype(np.float32)
+            tail_48k = np.empty(tail_samples * 2, dtype=np.float32)
+            tail_48k[0::2] = tail_24k
+            if tail_samples == 1:
+                tail_48k[1] = tail_24k[0]
+            else:
+                tail_48k[1:-1:2] = (tail_24k[:-1] + tail_24k[1:]) * 0.5
+                tail_48k[-1] = tail_24k[-1]
+            return out_buf.raw + np.repeat(tail_48k, 2).astype(np.int16).tobytes()
     np = _require_numpy()
     mono_24k = np.frombuffer(pcm[:usable], dtype=np.int16).astype(np.float32)
     n = int(mono_24k.size)

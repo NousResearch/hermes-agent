@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
@@ -16,16 +16,49 @@ import { useI18n } from '@/i18n'
 import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
+import { useShortViewport } from '@/lib/short-viewport'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useComposerModelPillLabel } from './contrib'
-import { onComposerModelMenuRequest } from './focus'
+import { type ComposerTarget, onComposerModelMenuRequest } from './focus'
 import { RICH_INPUT_SLOT } from './rich-editor'
 import { useComposerScope } from './scope'
+import { pillIsIconOnly } from './short-height'
 import type { ChatBarState } from './types'
 import { usePaneGatedMenu } from './use-pane-gated-menu'
+
+/** Which composers currently have their model menu open, by composer scope target.
+ *  A single shared boolean let one pane speak for every pane: opening a menu there kept a *different* pane's
+ *  short-height collapse from minimizing, and unmounting any pill cleared the state for a menu that was still open.
+ *  The owner is the composer target the hotkey and the focus bus already route by. */
+export const $composerModelMenuOpen = atom<ReadonlySet<ComposerTarget>>(new Set())
+
+/** Claim or release ``owner``'s menu. Rewrites the set so subscribers re-render on a real change only. */
+export function setComposerModelMenuOpen(owner: ComposerTarget, open: boolean): void {
+  const owners = $composerModelMenuOpen.get()
+
+  if (owners.has(owner) === open) {
+    return
+  }
+
+  const next = new Set(owners)
+
+  if (open) {
+    next.add(owner)
+  } else {
+    next.delete(owner)
+  }
+
+  $composerModelMenuOpen.set(next)
+}
+
+/** Whether THIS composer's model menu is open. */
+export function useComposerModelMenuOpen(owner: ComposerTarget): boolean {
+  return useStore($composerModelMenuOpen).has(owner)
+}
 
 // `shrink` (not `shrink-0`) with a truncating label: the pill is the one
 // control in the row that can give width back continuously, so it absorbs the
@@ -58,7 +91,13 @@ export function ModelPill({
   model: ChatBarState['model']
 }) {
   const copy = useI18n().t.shell.statusbar
+  const touchPointer = useStore($touchPointer)
+  const short = useShortViewport()
   const portal = usePortalShell()
+  // The phone footer may yield its model label to quota values. Keep the
+  // current choice readable at normal height; if a short viewport keeps an
+  // already-open compact pill mounted, drop back to the chevron.
+  const iconOnly = pillIsIconOnly(compact, touchPointer, short)
   // Two return branches below, one handle: only ever one of them mounts.
   const tourMarker = useTourMarker('model-pill')
   const view = useSessionView()
@@ -73,16 +112,47 @@ export function ModelPill({
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
   const runtimeId = useStore(view.$runtimeId)
+  const scope = useComposerScope()
   const menu = usePaneGatedMenu()
   const { paneVisible, setOpen } = menu
 
+  // Every transition goes through here — Radix's onOpenChange and the hotkey alike — so this composer's claim can
+  // never disagree with the mounted menu. A hotkey that only set the open state left the claim unset, and the
+  // short-height row then unmounted the menu it had just opened.
+  const setMenuOpen = useCallback(
+    (next: boolean) => {
+      setOpen(next)
+      setComposerModelMenuOpen(scope.target, next)
+
+      // Closing the menu ends its claim on the keyboard: Radix restores focus to this pill (a toolbar button), so
+      // without the release the Enter that committed a model also swallows whatever you type next. A close forced
+      // by the pane hiding must not touch focus: the new tab already owns it, and the old composer is inert behind it.
+      if (!next && paneVisible) {
+        releaseTypingFocus()
+      }
+    },
+    [paneVisible, scope.target, setOpen]
+  )
+
+  // Keep the claim aligned with the pane-gated open state: hiding the pane closes the menu inside
+  // `usePaneGatedMenu` without going through `setMenuOpen`, and a stray claim would hold this row open.
+  useEffect(() => {
+    setComposerModelMenuOpen(scope.target, menu.open)
+  }, [menu.open, scope.target])
+
+  // A pill that becomes disabled closes its menu through the same path: dropping
+  // only the local state would leave this composer's short-height claim set under
+  // a menu that is no longer mounted.
   useEffect(() => {
     if (disabled) {
-      setOpen(false)
+      setMenuOpen(false)
     }
-  }, [disabled, setOpen])
+  }, [disabled, setMenuOpen])
+
+  // An unmount releases its OWN claim and no other: clearing the whole registry here closed a state that a
+  // neighbouring composer's still-open menu depended on.
+  useEffect(() => () => setComposerModelMenuOpen(scope.target, false), [scope.target])
   const restoreSelection = useRef<(() => void) | null>(null)
-  const scope = useComposerScope()
   const hasLiveMenu = Boolean(model.modelMenuContent)
 
   // The `composer.modelPicker` hotkey, routed to exactly one surface (the pane
@@ -125,12 +195,12 @@ export function ModelPill({
             }
           }
 
-          setOpen(prev => !prev)
+          setMenuOpen(!menu.open)
         } else {
           setModelPickerOpen(true)
         }
       }),
-    [scope.target, disabled, hasLiveMenu, paneVisible, setOpen]
+    [disabled, hasLiveMenu, menu.open, paneVisible, scope.target, setMenuOpen]
   )
 
   // The composer pick is sticky: a manual selection is pinned and every NEW
@@ -153,11 +223,11 @@ export function ModelPill({
 
   // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
   // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
-  // `…` can show it again.
-  const hideCaret = portal && !compact && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
+  // `…` can show it again. The caret follows the same answer as the pill's own width decision.
+  const hideCaret = portal && !iconOnly && Boolean(model.reasoningMenuContent) && model.supportsReasoning !== false
   const label = (
     <ModelPillLabel
-      compact={compact}
+      compact={iconOnly}
       currentModel={currentModel}
       fastMode={fastMode}
       model={model}
@@ -169,9 +239,9 @@ export function ModelPill({
     />
   )
 
-  // Compact (floating composer): a snug square holding just the chevron — no pill
-  // padding, sized to match the other composer icon buttons.
-  const pillClass = compact
+  // Non-touch compact mode keeps its snug icon button. Touch uses the normal
+  // truncating/shrinking pill, so Send and the other controls keep their room.
+  const pillClass = iconOnly
     ? cn(
         'size-(--composer-control-size) shrink-0 justify-center gap-0 rounded-md p-0',
         'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
@@ -186,7 +256,12 @@ export function ModelPill({
 
   if (!model.modelMenuContent) {
     return (
-      <Tip delayDuration={HOVERABLE_TIP_DELAY_MS} hoverable label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker} side="top">
+      <Tip
+        delayDuration={HOVERABLE_TIP_DELAY_MS}
+        hoverable
+        label={pinnedOverride ? `${copy.openModelPicker} — ${copy.modelPinned}` : copy.openModelPicker}
+        side="top"
+      >
         <Button
           aria-label={copy.openModelPicker}
           className={pillClass}
@@ -202,20 +277,6 @@ export function ModelPill({
         </Button>
       </Tip>
     )
-  }
-
-  // Closing the menu ends its claim on the keyboard: Radix restores focus to
-  // this pill (a toolbar button), so without the release the Enter that
-  // committed a model also swallows whatever you type next.
-  const setMenuOpen = (next: boolean) => {
-    setOpen(next)
-
-    // Handing the keyboard back to a visible composer is right for a user
-    // dismissal. A close forced by the pane hiding must not touch focus: the
-    // new tab already owns it, and the old composer is inert behind it.
-    if (!next && paneVisible) {
-      releaseTypingFocus()
-    }
   }
 
   return (

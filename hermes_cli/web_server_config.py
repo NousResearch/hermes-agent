@@ -1009,7 +1009,9 @@ def _infer_provider_on_model_change(model_val: str, prev_provider: str) -> tuple
     return "", name
 
 
-def _denormalize_config_from_web(config: dict[str, Any]) -> dict[str, Any]:
+def _denormalize_config_from_web(
+    config: dict[str, Any], *, authored: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Reverse ``_normalize_config_for_web`` before saving.
 
     Reconstructs ``model`` as a dict from the on-disk config to recover subkeys (provider,
@@ -1038,15 +1040,25 @@ def _denormalize_config_from_web(config: dict[str, Any]) -> dict[str, Any]:
     has_model = isinstance(model_val, str) and bool(model_val)
     if not (has_model or ctx_sent):
         return config
-    try:
-        disk_cfg = load_config()
-    except Exception:
-        return config  # can't read disk config — just use the string form
+    if authored is not None:
+        # Snapshot the same raw layer the form edits. A fresh expanded read
+        # could copy inherited values into the root if a child changes on save.
+        disk_cfg = authored
+    else:
+        try:
+            disk_cfg = load_config()
+        except Exception:
+            return config  # can't read disk config — just use the string form
+        from hermes_cli.config_includes import IncludedConfig
+        from hermes_cli.config_read_errors import FailedConfigRead
+        if isinstance(disk_cfg, (IncludedConfig, FailedConfigRead)):
+            raise HTTPException(status_code=409, detail="Configuration changed; reload before saving")
     # Only the disk READ has a fallback. A validation rejection below must propagate as its
     # HTTPException(400): swallowing it here left ``model`` a flat string, and the caller's
     # deep-merge then overwrote the whole on-disk ``model:`` dict (provider, base_url, slots).
-    disk_model = disk_cfg.get("model")
+    disk_model = disk_cfg.get("model", {} if authored is not None else None)
     if isinstance(disk_model, dict):
+        disk_model = dict(disk_model)
         if has_model:
             prev_default = str(disk_model.get("default") or "").strip()
             prev_provider = str(disk_model.get("provider") or "").strip()

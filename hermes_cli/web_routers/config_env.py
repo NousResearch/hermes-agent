@@ -17,6 +17,8 @@ from hermes_cli.web_routers._common import (
     redacted_credential_preview, scoped_to_thread,
 )
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
+from hermes_cli.config_includes import CONFIG_INCLUDE_KEYS, IncludedConfig, without_include_keys
+from hermes_cli.config_read_errors import FailedConfigRead
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -87,9 +89,19 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     # the whole gateway for >1s. asyncio.to_thread copies the contextvar
     # context, so the profile override stays scoped to the worker thread.
     # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
-        profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
-    )
+    def _editable_config():
+        # The form PUTs the entire JSON record. JSON cannot carry the include
+        # snapshot that protects expanded values if a child changes before PUT.
+        raw = read_raw_config()
+        if not include_defaults:
+            return _normalize_config_for_web(raw)
+        if any(key in raw for key in CONFIG_INCLUDE_KEYS):
+            return _normalize_config_for_web(without_include_keys(raw))
+        loaded = load_config()
+        # A concurrent include or a recovery snapshot isn't safe to echo either.
+        return _normalize_config_for_web(raw if isinstance(loaded, (IncludedConfig, FailedConfigRead)) else loaded)
+
+    config = await scoped_to_thread(profile, _editable_config)
     # Strip internal keys that the frontend shouldn't see or send back
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
@@ -207,7 +219,16 @@ async def update_config(
                 # Strict read: the merge below builds a new dict, so a swallowed read error here
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
-                incoming = _denormalize_config_from_web(body.config)
+                form = body.config
+                if any(key in existing for key in CONFIG_INCLUDE_KEYS):
+                    # Even an untouched synthetic context length would cause
+                    # denormalization to copy the runtime's expanded model block.
+                    original = _normalize_config_for_web(existing)
+                    form = {k: v for k, v in form.items()
+                            if k not in ("model", "model_context_length") or v != original.get(k)}
+                    incoming = _denormalize_config_from_web(form, authored=existing)
+                else:
+                    incoming = _denormalize_config_from_web(form)
                 merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory

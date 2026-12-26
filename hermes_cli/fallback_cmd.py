@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 from typing import Any, Dict, List, Optional
 
+from hermes_cli.config_includes import IncludedConfig
 from hermes_cli.fallback_check import cmd_fallback_check, print_dropped_entries
 from hermes_cli.fallback_config import describe_dropped_fallback_entries, get_fallback_chain
 
@@ -25,9 +26,12 @@ def _identity(entry: dict[str, Any]):
 
 
 def _write_chain(config: dict[str, Any], chain: list[dict[str, Any]]) -> None:
-    """Persist the chain to ``fallback_providers``; drop the legacy key so there is one source of truth."""
+    """Persist one chain; omission would re-enable an included legacy route."""
     config["fallback_providers"] = chain
-    config.pop("fallback_model", None)
+    if isinstance(config, IncludedConfig) and "fallback_model" in config:
+        config["fallback_model"] = []
+    else:
+        config.pop("fallback_model", None)
 
 
 def _format_entry(entry: dict[str, Any]) -> str:

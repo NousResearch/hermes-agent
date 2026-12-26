@@ -25,9 +25,13 @@ import {
 } from './profile'
 import {
   $connection,
+  $cronSessions,
+  $messagingSessions,
   $sessionOwnerHintsVersion,
   $sessions,
-  getSessionOwnerHints,
+  $unlistedSessionOwnerRows,
+  getSessionOwnerHintsForLineage,
+  ownerLookupSessionRows,
   rememberedSessionProfile,
   sessionMatchesStoredId
 } from './session'
@@ -48,6 +52,9 @@ export const $focusedAgentOwner = computed(
   [
     $focusedStoredSessionId,
     $sessions,
+    $cronSessions,
+    $messagingSessions,
+    $unlistedSessionOwnerRows,
     $sessionOwnerHintsVersion,
     $newChatRoute,
     $newChatProfile,
@@ -57,7 +64,10 @@ export const $focusedAgentOwner = computed(
   ],
   (
     focused,
-    sessions,
+    _sessions,
+    _cronSessions,
+    _messagingSessions,
+    _unlistedRows,
     _hintsVersion,
     _route,
     pinned,
@@ -69,7 +79,8 @@ export const $focusedAgentOwner = computed(
       return draftOwner(pinned, activeProfile, connection)
     }
 
-    const hints = getSessionOwnerHints(focused)
+    const rows = ownerLookupSessionRows()
+    const hints = getSessionOwnerHintsForLineage(focused, rows)
 
     if (hints.length === 1) {
       return { connectionId: hints[0].connectionId, profile: normalizeProfileKey(hints[0].profile) }
@@ -81,7 +92,7 @@ export const $focusedAgentOwner = computed(
 
     const owners = new Map<string, FocusedAgentOwner>()
 
-    for (const row of sessions.filter(session => sessionMatchesStoredId(session, focused))) {
+    for (const row of rows.filter(session => sessionMatchesStoredId(session, focused))) {
       const connectionId = String(row.connection_id || '').trim()
       const profile = normalizeProfileKey(row.profile)
 

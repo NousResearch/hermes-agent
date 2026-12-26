@@ -26,7 +26,7 @@ import {
   $messagingSessions,
   $sessions,
   commitWorkspaceCwdForSelectedSession,
-  getSessionOwnerHint,
+  getSessionOwnerHintForLineage,
   knownSessionOwner,
   ownerLookupSessionRows,
   releaseWorkspaceCwdOwner,
@@ -2021,7 +2021,7 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
   const owner = resolveSessionRpcOwner({
     routingSessionId: storedSessionId,
     tileOwnerRoute: sessionTileOwnerRoute,
-    sessionOwnerHint: getSessionOwnerHint,
+    sessionOwnerHint: id => getSessionOwnerHintForLineage(id, ownerLookupSessionRows()),
     sessionRowOwner: id => knownSessionOwner(ownerLookupSessionRows(), id),
     eventOwner: runtimeSessionOwner
   })

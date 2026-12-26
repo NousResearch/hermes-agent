@@ -42,6 +42,7 @@ import {
 } from '@/components/pane-shell/workspace-scope'
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
+import type { HermesConnection } from '@/global'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
@@ -498,6 +499,34 @@ async function awaitProfileActivation(
   // by mutation: removing it changed no test outcome.
 }
 
+/** `openSession`'s owner-route synthesis, verbatim: the explicit
+ *  cross-connection route wins; a bots-workspace open with a profile gets the
+ *  ambient connection as its owner, or a synthesized `local` route when the
+ *  live connection is local (never when a remote owns the wire) — a local
+ *  bot's RPCs must reach that profile's own gateway while chrome stays on the
+ *  launch profile, and hidden bots have no row to consult instead. */
+function openSessionOwnerRoute(
+  explicitRoute: PluginProfileRoute | null,
+  workspaceMode: WorkspaceMode | undefined,
+  profile: string,
+  targetProfile: string,
+  liveConnection: HermesConnection | null,
+  liveRemote: boolean,
+  ambientConnectionId: string | null,
+  ambientMode: 'local' | 'remote'
+): PluginProfileRoute | { connectionId: string; mode: 'local' | 'remote'; profile: string } | null {
+  return (
+    explicitRoute ??
+    (workspaceMode === 'bots' && profile
+      ? ambientConnectionId
+        ? { connectionId: ambientConnectionId, mode: ambientMode, profile: targetProfile }
+        : !liveRemote && (!liveConnection || liveConnection.mode === 'local')
+          ? { connectionId: 'local', mode: 'local', profile: targetProfile }
+          : null
+      : null)
+  )
+}
+
 export const host = {
   state: {
     /** Runtime id of the active chat session (null on a fresh draft). */
@@ -784,15 +813,6 @@ export const host = {
     const profile = (explicitRoute?.profile ?? options.profile ?? '').trim()
     const targetProfile = normalizeProfileKey(profile || $activeGatewayProfile.get())
 
-    // A local bot open passes only `profile` (no cross-connection route), but
-    // its RPCs STILL have to reach that profile's own local gateway while chrome
-    // stays on the launch profile. Synthesize a local owner route from the
-    // profile so the persisted tile carries it — the session-request router
-    // reads the tile route to dispatch on the owning backend, and the canonical
-    // Bot Chat is hidden (never in $sessions), so this is the only owner record
-    // it can consult. Without it, submit falls back to the active profile and
-    // 4001s / hangs against a backend that never owned the session.
-    //
     // This is ROUTING metadata only (tile ownerRoute + owner hint); the dial
     // path below still keys off the explicit cross-connection route, so a plain
     // local open dials exactly as before (openGatewayForProfile), never the
@@ -802,12 +822,16 @@ export const host = {
     const liveConnectionId = String(liveConnection?.connectionId ?? '').trim()
     const ambientConnectionId = (liveRemote && liveConnectionId) || activeGatewayConnectionId()
     const ambientMode = liveRemote ? ('remote' as const) : ('local' as const)
-
-    const ownerRoute =
-      explicitRoute ??
-      (options.workspaceMode === 'bots' && profile && ambientConnectionId
-        ? { connectionId: ambientConnectionId, mode: ambientMode, profile: targetProfile }
-        : null)
+    const ownerRoute = openSessionOwnerRoute(
+      explicitRoute,
+      options.workspaceMode,
+      profile,
+      targetProfile,
+      liveConnection,
+      liveRemote,
+      ambientConnectionId,
+      ambientMode
+    )
 
     const expectHistory = options.expectHistory ?? false
 

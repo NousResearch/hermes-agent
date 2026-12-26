@@ -630,6 +630,55 @@ describe('profile-aware plugin session opens', () => {
     )
   })
 
+  it('stamps a local owner route for a bot open on a legacy local connection with no registry id', async () => {
+    $connection.set({
+      baseUrl: 'http://127.0.0.1:9',
+      connectionId: null,
+      isFullscreen: false,
+      logs: [],
+      mode: 'local',
+      nativeOverlayWidth: 0,
+      token: 'token',
+      windowButtonPosition: null,
+      wsUrl: 'ws://127.0.0.1:9'
+    } as never)
+    vi.mocked(activeGatewayConnectionId).mockReturnValue(null)
+
+    await host.openSession('synthetic-bot-chat', {
+      profile: 'ops',
+      workspaceMode: 'bots',
+      workspaceOwnerKey: 'bot:ops'
+    })
+
+    expect(setSessionOwnerHint).toHaveBeenCalledWith(
+      'synthetic-bot-chat',
+      expect.objectContaining({ connectionId: 'local', mode: 'local', profile: 'ops' })
+    )
+  })
+
+  it('does not stamp a local owner route for a bot open on a remote connection with no registry id', async () => {
+    $connection.set({
+      baseUrl: 'http://127.0.0.1:9',
+      connectionId: null,
+      isFullscreen: false,
+      logs: [],
+      mode: 'remote',
+      nativeOverlayWidth: 0,
+      token: 'token',
+      windowButtonPosition: null,
+      wsUrl: 'ws://127.0.0.1:9'
+    } as never)
+    vi.mocked(activeGatewayConnectionId).mockReturnValue(null)
+
+    await host.openSession('synthetic-remote-bot', {
+      profile: 'ops',
+      workspaceMode: 'bots',
+      workspaceOwnerKey: 'bot:ops'
+    })
+
+    expect(vi.mocked(setSessionOwnerHint).mock.calls.some(call => call[1]?.mode === 'local')).toBe(false)
+  })
+
   it('captures the full owner route before opening a remote session', async () => {
     const route = {
       connectionId: 'source-a',

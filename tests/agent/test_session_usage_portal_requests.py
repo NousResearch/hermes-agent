@@ -1,0 +1,546 @@
+"""``session.usage`` must not cost one Nous portal request per call.
+
+Each reply carries the account's credits lines, and the read behind them was always fresh
+(``force_fresh=True``). A client that polls the RPC for N live sessions made N portal requests a round,
+for every signed-in user. The read is now shared for a short time per account, and by callers that
+arrive while it is in flight. The ``/usage`` and ``/billing`` reads still read fresh, and leave their
+result for the next poll.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextvars
+import json
+import threading
+import time
+
+import pytest
+
+from agent import account_usage_nous, billing_usage
+from hermes_cli import nous_account
+from hermes_cli.nous_account import (
+    NousPaidServiceAccessInfo,
+    NousPortalAccountInfo,
+    NousPortalSubscriptionInfo,
+)
+from hermes_constants import get_hermes_home
+from tests.waiting import wait_until
+from tui_gateway import launch_profile_policy as lpp
+from tui_gateway import server
+
+_fetch = account_usage_nous._fetch_portal_account
+
+# What ``_usage_route`` reports: a session on another provider reads with the stored token, a session on a
+# Nous route reads the account.
+ROUTES = {"stored": {}, "account": {"provider": "nous", "base_url": ""}}
+
+
+def _sign_in(access: str) -> None:
+    """The Nous login of the (sandboxed) home; a different value is a different account."""
+    (get_hermes_home() / "auth.json").write_text(
+        json.dumps({"version": 1, "providers": {"nous": {"access_token": access}}}), encoding="utf-8")
+
+
+def _account(source: str = "account_api", total: float = 30.34, logged_in: bool = True) -> NousPortalAccountInfo:
+    return NousPortalAccountInfo(
+        logged_in=logged_in, source=source, fresh=True, paid_service_access=True,
+        paid_service_access_info=NousPaidServiceAccessInfo(
+            subscription_credits_remaining=18.0, purchased_credits_remaining=total - 18.0, total_usable_credits=total),
+        subscription=NousPortalSubscriptionInfo(plan="Pro", current_period_end="2026-07-01"))
+
+
+class _Portal:
+    """Stand-in for the two portal reads. ``reads`` lists the mode of every read that reached it. A read
+    waits on ``gate`` (when set) so a test decides when it ends; ``hang_first`` holds the first read only."""
+
+    def __init__(self) -> None:
+        self.reads: list[str] = []
+        self.gate: threading.Event | None = None
+        self.hang_first: threading.Event | None = None
+        self.hold_later: threading.Event | None = None  # every read after the first waits on this
+        self.fail_first = False  # the first read raises, after it has been held
+        self.total = 30.34
+        self.outcome = "account"  # account | error | none | signed_out | raise
+
+    def reader(self, mode: str):
+        def read(**_kwargs):
+            self.reads.append(mode)
+            position = len(self.reads)
+            if self.gate is not None:
+                self.gate.wait(10)
+            if self.hang_first is not None and position == 1:
+                self.hang_first.wait(10)
+            if self.hold_later is not None and position > 1:
+                self.hold_later.wait(10)
+            if self.outcome == "raise" or (self.fail_first and position == 1):
+                raise RuntimeError("portal down")
+            if self.outcome == "none":
+                return None
+            if self.outcome == "signed_out":
+                return NousPortalAccountInfo(logged_in=False, source="none", fresh=False)
+            return _account("error" if self.outcome == "error" else "account_api", self.total)
+        return read
+
+
+class _Clock:
+    """Replaces the module's ``time``: a monotonic clock the test moves by hand, the real wall clock."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    @staticmethod
+    def time() -> float:
+        return time.time()
+
+
+@pytest.fixture
+def portal(monkeypatch):
+    _sign_in("access-a")
+    stand_in = _Portal()
+    monkeypatch.setattr("hermes_cli.nous_account.get_nous_portal_account_info", stand_in.reader("account"))
+    monkeypatch.setattr("hermes_cli.nous_account.stored_token_account_info", stand_in.reader("stored"))
+    # No read from another test survives into this one, whatever the module calls its state.
+    monkeypatch.setattr(account_usage_nous, "_portal_account_memo", {}, raising=False)
+    monkeypatch.setattr(account_usage_nous, "_portal_account_inflight", {}, raising=False)
+    return stand_in
+
+
+def _live_sessions(count: int, monkeypatch, mode: str) -> list[str]:
+    monkeypatch.setattr(server, "_usage_route", lambda _session: ROUTES[mode])  # handlers run on server's globals
+    sessions = {
+        f"s{i}": {"agent": None, "session_key": f"k{i}", "profile_home": None, "history": [],
+                  "history_lock": threading.Lock()}
+        for i in range(count)
+    }
+    monkeypatch.setattr(server, "_sessions", sessions)
+    return list(sessions)
+
+
+def _usage_rpc(sid: str) -> dict:
+    reply = server._methods["session.usage"]("rid", {"session_id": sid})
+    assert "result" in reply, reply
+    return reply["result"]
+
+
+def _record_waiters(monkeypatch) -> list[str]:
+    """Names of the threads that began to wait on a read, in order. A caller that joined a read in flight
+    shows here the moment it blocks on it, so a test needs no guess about who has arrived."""
+    waiting: list[str] = []
+    real_result = concurrent.futures.Future.result
+
+    def noting_result(self, timeout=None):
+        waiting.append(threading.current_thread().name)
+        return real_result(self, timeout)
+
+    monkeypatch.setattr(concurrent.futures.Future, "result", noting_result)
+    return waiting
+
+
+# ── the RPC, end to end ──────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", ["stored", "account"])
+def test_polling_session_usage_for_many_sessions_reads_the_portal_once(portal, monkeypatch, mode):
+    sids = _live_sessions(20, monkeypatch, mode)
+    for _round in range(6):  # a minute of a client that polls every 10 s
+        for sid in sids:
+            _usage_rpc(sid)
+    assert portal.reads == [mode]
+
+
+def test_a_remembered_account_gives_every_session_the_same_credits_lines(portal, monkeypatch):
+    first_sid, second_sid = _live_sessions(2, monkeypatch, "account")
+    first, second = _usage_rpc(first_sid), _usage_rpc(second_sid)
+    assert portal.reads == ["account"]
+    assert "$30.34" in "\n".join(first["credits_lines"])
+    assert second["credits_lines"] == first["credits_lines"]
+
+
+def test_the_usage_command_and_the_billing_reads_are_still_fresh(portal, monkeypatch):
+    (sid,) = _live_sessions(1, monkeypatch, "account")
+    _usage_rpc(sid)  # leaves a remembered account behind
+    account_usage_nous.nous_credits_lines()
+    account_usage_nous.nous_usage_lines(nous_route=True)  # the Nous section of /usage
+    account_usage_nous.nous_usage_view(nous_route=True)  # what the CLI and the messaging /usage render
+    account_usage_nous.build_credits_view()  # /billing topup
+    billing_usage.fetch_nous_account(5)  # the billing and usage-bar views
+    assert portal.reads == ["account"] * 6
+
+
+def test_a_fresh_read_updates_what_pollers_are_served(portal, monkeypatch):
+    (sid,) = _live_sessions(1, monkeypatch, "account")
+    assert "$30.34" in "\n".join(_usage_rpc(sid)["credits_lines"])
+    portal.total = 80.34  # a top-up lands, and the user runs /usage
+    assert "$80.34" in "\n".join(account_usage_nous.nous_usage_lines(nous_route=True))
+    assert "$80.34" in "\n".join(_usage_rpc(sid)["credits_lines"])  # the next poll does not undo it
+    assert portal.reads == ["account", "account"]
+
+
+def test_session_usage_serves_an_account_for_no_longer_than_its_window(portal, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(account_usage_nous, "time", clock)
+    window = account_usage_nous.SESSION_USAGE_ACCOUNT_MAX_AGE
+    # The window is what makes a polling client cheap, and it must not outlast the account cache's own TTL.
+    assert 60 / window <= 2
+    assert window <= nous_account._ACCOUNT_INFO_CACHE_TTL
+    (sid,) = _live_sessions(1, monkeypatch, "account")
+    _usage_rpc(sid)
+    clock.now += window - 1
+    _usage_rpc(sid)
+    assert portal.reads == ["account"]
+    clock.now += 2  # now older than the window
+    _usage_rpc(sid)
+    assert portal.reads == ["account", "account"]
+
+
+# ── the shared read ──────────────────────────────────────────────────────────────────────────────
+
+def test_without_max_age_every_read_is_fresh(portal):
+    _fetch(5)
+    _fetch(5)
+    assert portal.reads == ["account", "account"]
+
+
+def test_a_read_within_max_age_is_served_again(portal):
+    first = _fetch(5, max_age=60)
+    assert _fetch(5, max_age=60) is first
+    assert _fetch(5, max_age=60) is first
+    assert portal.reads == ["account"]
+
+
+def test_a_remembered_read_expires_by_the_age_each_caller_accepts(portal, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(account_usage_nous, "time", clock)
+    first = _fetch(5, max_age=30)
+    clock.now += 29
+    assert _fetch(5, max_age=30) is first
+    assert portal.reads == ["account"]
+    clock.now += 2  # the read is 31 s old
+    second = _fetch(5, max_age=30)
+    assert second is not first
+    assert portal.reads == ["account", "account"]
+    clock.now += 20  # 20 s old: young enough for a caller that accepts 60 s, too old for one that accepts 10 s
+    assert _fetch(5, max_age=60) is second
+    assert portal.reads == ["account", "account"]
+    assert _fetch(5, max_age=10) is not second
+    assert portal.reads == ["account", "account", "account"]
+
+
+def test_the_two_read_modes_do_not_share(portal):
+    on_route = _fetch(5, max_age=60)
+    stored = _fetch(5, stored_token_only=True, max_age=60)
+    assert portal.reads == ["account", "stored"]
+    assert _fetch(5, max_age=60) is on_route
+    assert _fetch(5, stored_token_only=True, max_age=60) is stored
+    assert portal.reads == ["account", "stored"]
+
+
+def test_an_account_never_reads_another_accounts_remembered_read(portal):
+    first = _fetch(5, max_age=60)
+    _sign_in("access-b")
+    second = _fetch(5, max_age=60)
+    assert second is not first
+    assert portal.reads == ["account", "account"]
+    _sign_in("access-a")
+    assert _fetch(5, max_age=60) is first  # account A is still remembered
+    assert portal.reads == ["account", "account"]
+
+
+def test_a_login_that_does_not_say_who_it_is_is_never_remembered(portal):
+    _sign_in("")
+    _fetch(5, max_age=60)
+    _fetch(5, max_age=60)
+    assert portal.reads == ["account", "account"]
+
+
+def test_the_remembered_reads_stay_bounded_and_the_oldest_goes_first(portal):
+    limit = account_usage_nous._PORTAL_ACCOUNT_MEMO_MAX
+    for number in range(limit + 1):
+        _sign_in(f"access-{number}")
+        _fetch(5, max_age=60)
+    assert len(portal.reads) == limit + 1
+    _sign_in(f"access-{limit}")  # the newest account is still remembered
+    _fetch(5, max_age=60)
+    assert len(portal.reads) == limit + 1
+    _sign_in("access-0")  # the oldest was dropped to make room
+    _fetch(5, max_age=60)
+    assert len(portal.reads) == limit + 2
+    assert len(account_usage_nous._portal_account_memo) == limit
+
+
+@pytest.mark.parametrize(("outcome", "stored"), [("raise", False), ("error", False), ("signed_out", False), ("none", True)])
+def test_a_failed_or_empty_read_is_not_remembered(portal, outcome, stored):
+    mode = "stored" if stored else "account"
+    portal.outcome = outcome
+    for _attempt in range(2):
+        try:
+            _fetch(5, stored_token_only=stored, max_age=60)
+        except RuntimeError:
+            pass
+    assert portal.reads == [mode, mode]
+    portal.outcome = "account"  # the portal is back: one read, then remembered
+    good = _fetch(5, stored_token_only=stored, max_age=60)
+    assert _fetch(5, stored_token_only=stored, max_age=60) is good
+    assert portal.reads == [mode, mode, mode]
+
+
+def test_callers_that_arrive_while_a_read_is_in_flight_share_it(portal, monkeypatch):
+    callers = 8
+    portal.gate = threading.Event()
+    waiting = _record_waiters(monkeypatch)
+    results: list = []
+    threads = [threading.Thread(target=lambda: results.append(_fetch(10, max_age=60))) for _ in range(callers)]
+    for thread in threads:
+        thread.start()
+    wait_until(lambda: len(waiting) >= callers, what="every caller waits on a read")
+    portal.gate.set()  # the one read ends only after every caller has asked for it
+    for thread in threads:
+        thread.join(10)
+    assert portal.reads == ["account"]
+    assert len(results) == callers
+    assert len({id(account) for account in results}) == 1
+
+
+def test_a_caller_that_gives_up_leaves_the_read_running_for_the_next_one(portal, monkeypatch):
+    monkeypatch.setattr(account_usage_nous, "time", _Clock())  # the read never ages past what a caller waits
+    portal.gate = threading.Event()
+    for _caller in range(2):
+        with pytest.raises(concurrent.futures.TimeoutError):
+            _fetch(0.05, max_age=60)
+    wait_until(lambda: portal.reads, what="the read has started")
+    assert portal.reads == ["account"]  # the second caller joined the read that was still running
+    portal.gate.set()  # the read ends after both callers gave up on it
+    late = _fetch(10, max_age=60)  # joins it, or takes what it left behind
+    assert _fetch(10, max_age=60) is late
+    assert portal.reads == ["account"]
+
+
+def test_a_shared_read_runs_in_the_first_callers_context(monkeypatch, portal):
+    marker = contextvars.ContextVar("portal_memo_test_marker", default="unset")
+    seen: list[str] = []
+
+    def probing_read(**_kwargs):
+        seen.append(marker.get())
+        return _account()
+
+    monkeypatch.setattr("hermes_cli.nous_account.get_nous_portal_account_info", probing_read)
+    reset = marker.set("profile-scope")
+    try:
+        _fetch(5, max_age=60)
+    finally:
+        marker.reset(reset)
+    assert seen == ["profile-scope"]
+
+
+# ── whose account a read is ──────────────────────────────────────────────────────────────────────
+
+BALANCE = {"tok-a": 30.34, "tok-b": 77.77}
+
+
+def _write_login(home, access: str) -> None:
+    (home / "auth.json").write_text(
+        json.dumps({"version": 1, "providers": {"nous": {"access_token": access}}}), encoding="utf-8")
+
+
+@pytest.fixture
+def real_reader(monkeypatch):
+    """The real ``get_nous_portal_account_info``. Only the portal HTTP call and the token resolve are stood in
+    for. The resolve waits on ``gate`` (a refresh that waits on the auth lock), then returns the token the
+    store holds NOW, as the real one does once it has the lock."""
+    state: dict = {"gate": None, "entered": 0, "http": [], "during_http": None}
+
+    def resolve(*_args, **_kwargs):
+        state["entered"] += 1
+        if state["gate"] is not None:
+            state["gate"].wait(10)
+        from hermes_cli.auth import get_provider_auth_state
+        return (get_provider_auth_state("nous") or {})["access_token"]
+
+    def http(access_token, portal_base_url=None):
+        state["http"].append(access_token)
+        if state["during_http"] is not None:
+            state["during_http"]()  # something happens while the request is on the wire
+        total = BALANCE[access_token]
+        return {"user": {"email": "probe@example.invalid"},
+                "paid_service_access": {"allowed": True, "subscription_credits_remaining": 0.0,
+                                        "purchased_credits_remaining": total, "total_usable_credits": total},
+                "subscription": {"plan": "Pro", "current_period_end": "2026-07-01"}}
+
+    from hermes_cli import auth
+    monkeypatch.setattr(auth, "resolve_nous_access_token", resolve)
+    monkeypatch.setattr(nous_account, "_fetch_nous_account_info", http)
+    monkeypatch.setattr(account_usage_nous, "_portal_account_memo", {}, raising=False)
+    monkeypatch.setattr(account_usage_nous, "_portal_account_inflight", {}, raising=False)
+    nous_account.reset_nous_portal_account_info_cache()
+    return state
+
+
+@pytest.fixture
+def two_profiles_same_account(tmp_path, monkeypatch):
+    """A launch profile and ``profiles/b``, both signed in to account A, multiplexed in one gateway."""
+    root = tmp_path / "hermes_home"
+    profile_b = root / "profiles" / "b"
+    profile_b.mkdir(parents=True)
+    for home in (root, profile_b):
+        (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+        _write_login(home, "tok-a")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.delenv("HERMES_PORTAL_BASE_URL", raising=False)
+    monkeypatch.setattr(server, "_hermes_home", root)
+    monkeypatch.setattr(server, "_served_profile_homes", set())
+    monkeypatch.setattr(lpp, "_snapshot", None)
+    from agent import secret_scope
+    monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", False)
+    server._cfg_cache = server._cfg_mtime = server._cfg_path = None
+    lpp.activate_multi_profile_hosting()
+    monkeypatch.setattr(server, "_usage_route", lambda _session: ROUTES["account"])
+
+    def session(home):
+        return {"agent": None, "session_key": "k", "profile_home": home, "history": [],
+                "history_lock": threading.Lock()}
+
+    monkeypatch.setattr(server, "_sessions", {"sa": session(None), "sb": session(str(profile_b))})
+    return root, profile_b
+
+
+def _credits_text(sid: str) -> str:
+    return "\n".join(_usage_rpc(sid).get("credits_lines") or [])
+
+
+def test_a_login_that_changes_during_a_read_leaves_nothing_for_a_profile_on_the_old_account(
+        two_profiles_same_account, real_reader):
+    root, _profile_b = two_profiles_same_account
+    real_reader["gate"] = threading.Event()
+    owner = threading.Thread(target=lambda: _credits_text("sa"))
+    owner.start()  # the launch profile, signed in to account A
+    wait_until(lambda: real_reader["entered"] == 1, what="the read is waiting on the auth lock")
+    _write_login(root, "tok-b")  # a login to account B on the launch profile, while the read waits
+    real_reader["gate"].set()
+    owner.join(10)
+    assert real_reader["http"] == ["tok-b"]  # the read used account B's token
+    shown = _credits_text("sb")  # profile b is still signed in to account A
+    assert "$77.77" not in shown, shown
+    assert "$30.34" in shown, shown
+
+
+def test_a_login_that_changes_after_the_token_was_used_is_not_filed_under_the_new_account(
+        two_profiles_same_account, real_reader):
+    root, profile_b = two_profiles_same_account
+    _write_login(profile_b, "tok-b")  # profile b is signed in to account B
+
+    def move_login():
+        real_reader["during_http"] = None
+        _write_login(root, "tok-b")  # the launch profile's login moves to B while its read of account A is on the wire
+
+    real_reader["during_http"] = move_login
+    _credits_text("sa")  # the read used account A's token, and ends with the login on account B
+    assert real_reader["http"] == ["tok-a"]
+    shown = _credits_text("sb")  # profile b is on account B
+    assert "$30.34" not in shown, shown
+    assert "$77.77" in shown, shown
+
+
+def test_a_caller_that_joined_a_read_that_ended_on_another_account_reads_for_itself(portal, monkeypatch):
+    portal.gate = threading.Event()
+    waiting = _record_waiters(monkeypatch)
+    results: dict[str, object] = {}
+    owner = threading.Thread(name="owner", target=lambda: results.update(owner=_fetch(10, max_age=60)))
+    owner.start()
+    wait_until(lambda: "owner" in waiting and portal.reads, what="the owner's read is in flight")
+    joiner = threading.Thread(name="joiner", target=lambda: results.update(joiner=_fetch(10, max_age=60)))
+    joiner.start()
+    wait_until(lambda: "joiner" in waiting, what="the joiner waits on the owner's read")
+    _sign_in("access-b")  # the login changes while the read is in flight
+    portal.gate.set()
+    owner.join(10)
+    joiner.join(10)
+    assert results["joiner"] is not results["owner"]
+    assert portal.reads == ["account", "account"]
+
+
+def test_a_read_that_began_longer_ago_than_the_caller_will_wait_is_not_joined(portal, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(account_usage_nous, "time", clock)
+    portal.hang_first = threading.Event()
+    with pytest.raises(concurrent.futures.TimeoutError):
+        _fetch(0.05, max_age=60)  # the first read hangs
+    wait_until(lambda: portal.reads, what="the first read has started")
+    clock.now += 2  # it began 2 s ago, and the next caller waits 1 s at most
+    assert _fetch(1, max_age=60) is not None  # the portal answers now: no wait for the stuck read
+    assert portal.reads == ["account", "account"]
+    portal.hang_first.set()
+    wait_until(lambda: not account_usage_nous._portal_account_inflight, what="both reads have ended")
+
+
+def test_a_stuck_read_that_ends_late_leaves_a_newer_read_in_flight(portal, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(account_usage_nous, "time", clock)
+    waiting = _record_waiters(monkeypatch)
+    ended: list[object] = []
+    real_remember = account_usage_nous._remember_portal_account
+
+    def noting_remember(*args):
+        real_remember(*args)
+        ended.append(args[-1])
+
+    monkeypatch.setattr(account_usage_nous, "_remember_portal_account", noting_remember)
+    portal.hang_first = threading.Event()
+    portal.hold_later = threading.Event()
+    portal.fail_first = True
+    with pytest.raises(concurrent.futures.TimeoutError):
+        _fetch(0.05, max_age=60)  # the first read hangs
+    wait_until(lambda: portal.reads, what="the first read has started")
+    clock.now += 2  # it began 2 s ago, and the next caller waits less than that
+    with pytest.raises(concurrent.futures.TimeoutError):
+        _fetch(0.5, max_age=60)  # a second read starts, and is held
+    wait_until(lambda: len(portal.reads) == 2, what="the second read has started")
+    portal.hang_first.set()  # the stuck first read fails now, with the second still in flight
+    wait_until(lambda: ended, what="the first read's callback has run")
+    fourth = threading.Thread(name="fourth", target=lambda: _fetch(10, max_age=60))
+    fourth.start()
+    wait_until(lambda: "fourth" in waiting, what="the fourth caller waits on a read")
+    portal.hold_later.set()
+    fourth.join(10)
+    assert portal.reads == ["account", "account"]  # the fourth caller joined the second read
+
+
+def test_a_joiner_that_reads_again_does_so_within_what_is_left_of_its_wait(portal, monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(account_usage_nous, "time", clock)
+    waiting = _record_waiters(monkeypatch)
+    budgets: list[float] = []
+    real_fetch = account_usage_nous._fetch_portal_account
+
+    def recording_fetch(timeout, **kwargs):
+        budgets.append(timeout)
+        return real_fetch(timeout, **kwargs)
+
+    monkeypatch.setattr(account_usage_nous, "_fetch_portal_account", recording_fetch)  # the re-read calls it by name
+    portal.gate = threading.Event()
+    owner = threading.Thread(name="owner", target=lambda: _fetch(10, max_age=60))
+    owner.start()
+    wait_until(lambda: "owner" in waiting and portal.reads, what="the owner's read is in flight")
+    joiner = threading.Thread(name="joiner", target=lambda: _fetch(1.0, max_age=60))
+    joiner.start()
+    wait_until(lambda: "joiner" in waiting, what="the joiner waits on the owner's read")
+    _sign_in("access-b")  # the read ends on another account
+    clock.now += 0.9  # the joiner has used 0.9 of its 1.0 s
+    portal.gate.set()
+    owner.join(10)
+    joiner.join(10)
+    assert len(budgets) == 1  # the joiner read again
+    assert budgets[0] < 0.5, budgets  # in what was left of its wait, not a new full wait
+
+
+def test_a_fresh_read_never_joins_a_polling_read_in_flight(portal):
+    portal.hang_first = threading.Event()
+    poller = threading.Thread(name="poller", target=lambda: _fetch(10, max_age=60))
+    poller.start()
+    wait_until(lambda: portal.reads, what="the polling read is in flight")
+    _fetch(1)  # a /usage read: its own request, not the one already running
+    assert portal.reads == ["account", "account"]
+    portal.hang_first.set()
+    poller.join(10)

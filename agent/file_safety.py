@@ -410,12 +410,32 @@ def _approval_paths_by_key(home: str) -> dict[str, str]:
     return paths
 
 
-def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
+def _device_home_gate(path: str, device_home: str) -> Optional[str]:
+    """How a write to ``path`` on the user's own computer, whose home is ``device_home``, is gated:
+    ``"credential"`` (denied), an approval key, or None. Purely lexical, this host's disk says nothing
+    about that computer; always casefolded, since macOS and Windows open ``~/.ssh`` for ``~/.SSH``."""
+    target, home = (posixpath.normpath(p).casefold() for p in (path, device_home))
+    if not target.startswith(home + "/"):
+        return None
+    name = target[len(home) + 1:]
+    if name == ".ssh/config":
+        return "ssh_config_write"
+    if name in SHELL_RC_FILES:
+        return "shell_rc_write"
+    denied = name in HOME_CREDENTIAL_FILES or any((name + "/").startswith(d + "/") for d in HOME_CREDENTIAL_DIRS)
+    return "credential" if denied else None
+
+
+def _classify_write_denial(path: str, *, entry: bool = False, device_home: Optional[str] = None) -> Optional[str]:
     """Return a credential, safe-root, device, or NT-namespace denial, else None.
 
     ``entry=True`` is for ops that unlink/rename the directory entry itself (a
     symlink, not its target): the entry — parent realpath'd, final component
-    kept — is vetted as well as the target it resolves to."""
+    kept — is vetted as well as the target it resolves to.
+
+    ``device_home`` marks an absolute ``path`` as one on the user's own computer (``device="user"``)
+    and names the home there: that home's credentials are denied too, and HERMES_WRITE_SAFE_ROOT,
+    which confines writes on this host, does not apply."""
     # NT/device-namespace check runs on the RAW string, before realpath():
     # resolving such a path is itself the NTLM-leak trigger, and namespace
     # prefixes defeat string-prefix denylist comparison after normalization.
@@ -424,6 +444,9 @@ def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
     path = local_drive_spelling(path)
     if is_pseudo_filesystem_write_path(os.path.expanduser(path)):
         return "device"
+    on_device = bool(device_home) and posixpath.isabs(path)
+    if on_device and _device_home_gate(path, device_home) == "credential":
+        return "credential"
     homes, resolved = _homes_and_resolved(path)
 
     # The runtime's own interpreter/venv is never agent-writable (an overwrite
@@ -433,17 +456,17 @@ def _classify_write_denial(path: str, *, entry: bool = False) -> Optional[str]:
 
     if is_protected_path(path) or (entry and is_protected_path(path, follow=False)):
         return "credential"
-    denial = _classify_resolved_write_denial(homes, resolved)
+    denial = _classify_resolved_write_denial(homes, resolved, safe_root=not on_device)
     if denial or not entry:
         return denial
     parent, leaf = split_entry(os.path.expanduser(str(path)))
     from terminal_backends.hosted_scope import sandbox_lexical_path
     lexical_parent = sandbox_lexical_path(parent or ".")
     entry_path = os.path.join(lexical_parent if lexical_parent is not None else os.path.realpath(parent or "."), leaf)
-    return _classify_resolved_write_denial(homes, entry_path)
+    return _classify_resolved_write_denial(homes, entry_path, safe_root=not on_device)
 
 
-def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[str]:
+def _classify_resolved_write_denial(homes: set[str], resolved: str, *, safe_root: bool = True) -> Optional[str]:
     """Credential / protected-subpath / safe-root verdict for an already-resolved path."""
     if is_pseudo_filesystem_write_path(resolved):
         return "device"
@@ -466,7 +489,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
                 if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
                     return "credential"
 
-    safe_roots = get_safe_write_roots()
+    safe_roots = get_safe_write_roots() if safe_root else set()
     if safe_roots and not any(_is_under(resolved, root) for root in safe_roots):
         return "safe_root"
 
@@ -478,10 +501,11 @@ def is_write_denied(path: str) -> bool:
     return _classify_write_denial(path) is not None
 
 
-def get_write_denied_error(path: str, *, verb: str = "Write", entry: bool = False) -> Optional[str]:
+def get_write_denied_error(path: str, *, verb: str = "Write", entry: bool = False,
+                           device_home: Optional[str] = None) -> Optional[str]:
     """Return a user/model-facing error when writes to ``path`` are blocked
-    (``entry``: see :func:`_classify_write_denial`)."""
-    denial = _classify_write_denial(path, entry=entry)
+    (``entry``, ``device_home``: see :func:`_classify_write_denial`)."""
+    denial = _classify_write_denial(path, entry=entry, device_home=device_home)
     if denial == "safe_root":
         roots_display = os.pathsep.join(sorted(get_safe_write_roots()))
         return (
@@ -508,8 +532,11 @@ def is_write_approval_required(path: str) -> bool:
     return write_approval_key(path) is not None
 
 
-def write_approval_key(path: str) -> Optional[str]:
-    """Approval key gating a write to ``path`` (``ssh_config_write`` / ``shell_rc_write``), or None."""
+def write_approval_key(path: str, *, device_home: Optional[str] = None) -> Optional[str]:
+    """Approval key gating a write to ``path`` (``ssh_config_write`` / ``shell_rc_write``), or None
+    (``device_home``: see :func:`_classify_write_denial`)."""
+    if device_home and (gate := _device_home_gate(path, device_home)) and gate != "credential":
+        return gate
     homes, resolved = _homes_and_resolved(local_drive_spelling(path))
     key = deny_key(resolved)
     return next((k for home in homes for p, k in _approval_paths_by_key(home).items() if deny_key(p) == key), None)

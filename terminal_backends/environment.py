@@ -236,6 +236,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # it False, so the file tools see exactly what its commands see. Read via env_uses_host_filesystem().
     uses_host_filesystem: bool = False
 
+    # The user's home when this backend is the user's own computer (only DeviceEnvironment): the write
+    # guards then judge a path by that computer, not by this host's HERMES_WRITE_SAFE_ROOT.
+    device_home: str | None = None
+
     # Raw bytes one exec can return intact (``None``: no output cap). A backend that sets it
     # implements :meth:`fetch_file_chunks`, and the file tools' byte-exact read continues there past
     # its first chunk instead of reading the whole file in one exec.

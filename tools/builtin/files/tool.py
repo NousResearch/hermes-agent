@@ -36,7 +36,7 @@ from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
+    _device_route, _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
     _resolve_path_for_task)
 from tools.builtin.files.guards import (
     _READ_DEDUP_STATUS_MESSAGE, _check_approval_required_write, _check_binary_document_write,
@@ -173,19 +173,21 @@ _V4A_MOVE_HEADER_RE = re.compile(r'^(\*\*\*\s*Move\s+File:\s*)(.+?)\s*->\s*(.+)$
 
 def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_to_entry: dict,
                                       file_ops, task_id: str = "default") -> str:
-    """Rewrite V4A file headers to the resolved host paths (host backends only).
+    """Rewrite V4A file headers to the resolved paths (host backends and the user's own computer).
 
     The shell layer must patch the SAME files ``patch_tool`` resolved for
     locking/staleness, not re-resolve a relative header against its own cwd
-    (which can differ — the git-worktree cwd bug). Delete and Move headers take
+    (which can differ — the git-worktree cwd bug), and the write guards can only place an
+    absolute path in the home of the user's computer. Delete and Move headers take
     ``path_to_entry``: they act on a symlink itself, never on its target.
 
     In a hosted scope only a ``~`` header changes, to the sandbox's home; every other header is the
     sandbox's to anchor and is sent as written.
     """
     from terminal_backends.hosted_scope import hosted_scope
-    hosted = hosted_scope() is not None
-    if not _file_ops_uses_host_paths(file_ops) and not hosted:
+    on_device = _device_route(task_id) is not None
+    hosted = hosted_scope() is not None and not on_device
+    if not _file_ops_uses_host_paths(file_ops) and not hosted and not on_device:
         return patch
 
     def _res(raw: str, entry: bool = False) -> str:

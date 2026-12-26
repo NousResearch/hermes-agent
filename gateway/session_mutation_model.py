@@ -156,6 +156,10 @@ async def prepare_model(authority, live, payload, prepared):
     # key is a private config secret at the alias entry's own path (what a restarted owner re-reads)
     # and the receipt keeps only a pointer to it, which config() projects into ``model.api_key``.
     key_env, source, alias_key = alias_credential
+    if key_env:
+        # ``apply_model_selection`` wrote an ``api_key: ${NAME}`` as that text. Left there, the private key of the
+        # route the session leaves would be put back into the field and sent to the alias's endpoint.
+        frozen['model'].pop('api_key', None)
     key_env = key_env or _selected_provider_key_env(resolution, result.target_provider)
     if key_env:
         frozen['model']['key_env'] = key_env

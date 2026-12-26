@@ -1190,11 +1190,13 @@ class DockerEnvironment(BaseEnvironment):
             runtime_args, unset_names, env_values = self._build_runtime_env_args_with_unsets()
             cmd.extend(runtime_args)
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
-        # The command rides a name-only -e too, so neither the in-container shell nor the host
-        # docker client carries its text on argv (a `pkill -f` in it would kill its own shell).
-        env_values = {**env_values, COMMAND_ENV_VAR: record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)}
-        cmd += ["-e", COMMAND_ENV_VAR, self._container_id, *bash_env_argv(login)]
-        proc = _popen_bash(cmd, stdin_data, env=self._docker_client_env(env_values))
+        # Off the in-container shell's argv: a `pkill -f` in the command would kill that shell. The value is
+        # given on -e, not through the client's env, which a `docker` wrapper (sudo) may clear.
+        script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
+        cmd += ["-e", f"{COMMAND_ENV_VAR}={script}", self._container_id, *bash_env_argv(login)]
+
+        client_env = self._docker_client_env(env_values)
+        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
         return proc
 

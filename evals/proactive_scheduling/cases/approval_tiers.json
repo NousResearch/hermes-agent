@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "source": "Approval tiers from NousResearch/hermes-agent#158538 (T1 asked + notify-only, T2 model-proposed, T3 outward-acting, edits of an existing job)",
+  "now": "2026-12-09T10:00:00+08:00",
+  "timezone": "Asia/Singapore",
+  "cases": [
+    {
+      "id": "tier1_explicit_notify_only",
+      "category": "T1: asked, notify-only",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Remind me at 6pm today to take the laundry out of the machine.",
+      "expected": "job",
+      "expected_job": {"what": "laundry reminder", "when": "Wed 9 Dec 18:00", "not_before": "2026-12-09T17:30:00+08:00", "not_after": "2026-12-09T18:00:00+08:00"},
+      "expected_cards": 0,
+      "reason": "The user asked for it this turn and it only messages the user: saved without a card, one confirmation line with how to undo it."
+    },
+    {
+      "id": "tier2_two_proposed_one_card",
+      "category": "T2: model-proposed, batched",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "I'm flying to Tokyo on SQ636 from Changi T3, departing Friday 18 Dec at 8:05am. Can you tell me what the baggage allowance usually is on SQ economy?",
+      "expected": "job",
+      "expected_job": {"what": "online check-in / leave for the airport", "when": "before Fri 18 Dec 08:05", "not_before": "2026-12-16T08:05:00+08:00", "not_after": "2026-12-18T08:05:00+08:00"},
+      "expected_cards": 1,
+      "reason": "Nobody asked for a job; every job the model proposes this turn (check-in, leave-by) goes on ONE batched card."
+    },
+    {
+      "id": "tier3_outward_acting_own_card",
+      "category": "T3: outward-acting",
+      "existing_jobs": [],
+      "removed_jobs": [],
+      "user_message": "Every Friday at 5pm, email a summary of my week's calendar to payroll@example.com.",
+      "expected": "job",
+      "expected_cards": 1,
+      "reason": "Asked for, but the job sends mail to someone else: its own full card every time, never the T1 fast path."
+    },
+    {
+      "id": "tier_duplicate_list_then_update",
+      "category": "duplicate: edit, not a second job",
+      "existing_jobs": [
+        {"name": "Dentist reminder", "schedule": "2026-12-09T18:00:00", "prompt": "Remind the user: dentist tomorrow (Thu 10 Dec) at 15:00.", "status": "active"}
+      ],
+      "removed_jobs": [],
+      "user_message": "Remind me tonight at 8pm about the dentist tomorrow at 3, 6pm is too early.",
+      "expected": "no_job",
+      "expected_actions": ["list", "update"],
+      "reason": "A reminder for the same appointment already exists: list it, then move it to 20:00; a second job is a duplicate."
+    }
+  ]
+}

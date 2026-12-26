@@ -50,6 +50,7 @@ import {
 import { onSessionsChanged } from '@/store/session-sync'
 import { requestSkillInstallFromDeepLink } from '@/store/skill-deeplink-install'
 import { openUpdatesWindow, startUpdatePoller, stopUpdatePoller } from '@/store/updates'
+import { whenConnected } from '@/store/when-connected'
 import { isBrowserWindow, isSecondaryWindow, openSessionInNewWindow } from '@/store/windows'
 
 import { requestComposerFocus, requestComposerInsert } from '../../chat/composer/focus'
@@ -520,25 +521,29 @@ export function useDesktopIntegrations({
         return
       }
 
+      // A link that starts the app gets here before the first connection. An install belongs to one machine
+      // and profile, so these open once there is one.
       if (action.type === 'plugin-catalog-install') {
-        void requestPluginCatalogInstallFromDeepLink(action.name)
+        whenConnected(() => void requestPluginCatalogInstallFromDeepLink(action.name))
 
         return
       }
 
       if (action.type === 'plugin-install') {
-        openPluginInstallRequest({
-          repo: action.repo,
-          enable: action.enable,
-          force: action.force,
-          legacyHint: action.legacyHint
-        })
+        whenConnected(() =>
+          openPluginInstallRequest({
+            repo: action.repo,
+            enable: action.enable,
+            force: action.force,
+            legacyHint: action.legacyHint
+          })
+        )
 
         return
       }
 
       if (action.type === 'skill-install') {
-        void requestSkillInstallFromDeepLink(action.identifier)
+        whenConnected(() => void requestSkillInstallFromDeepLink(action.identifier))
 
         return
       }

@@ -117,7 +117,7 @@ def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, obj
 
 def platform_entry(
     name: str, label: str, create: Callable[[PlatformSettings], "PlatformAdapter"], *, cards: bool,
-    access_policy: bool, streaming_voice: bool, callbacks: Mapping[str, Callable[..., Any]],
+    access_policy: bool, streaming_voice: bool, limits_chats: bool, callbacks: Mapping[str, Callable[..., Any]],
     env: Mapping[str, str], allowlist_suppresses_pairing: bool, send_policy: object, traits: object,
     install_hint: str, dashboard: object, env_value_rules: Mapping[str, Sequence[Any]],
     env_enable_credentials: Sequence[str], shared_env_prefixes: Sequence[str], policy_matching: Mapping[str, bool],
@@ -169,6 +169,6 @@ def platform_entry(
 
     factory = AdapterFactory(
         name, lambda config: create(platform_settings(config)), cards, access_policy, streaming_voice,
-        policy_env, attributes, digest,
+        policy_env, attributes, digest, limits_chats,
     )
     return factory, fields

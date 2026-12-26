@@ -389,9 +389,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
     def _resolve_enabled_toolsets_for_source(
         self, user_config: dict, source: SessionSource, platform_key: str,
     ) -> list:
-        """Enabled toolsets for an agent run, honoring an adapter ``toolsets_for_source()`` override
-        validated through the SAME ``_get_platform_tools`` path (unknown / platform-restricted
-        toolsets dropped, not trusted)."""
+        """Enabled toolsets for an agent run: an adapter ``toolsets_for_source()`` override replaces
+        the platform's selection (validated through the SAME ``_get_platform_tools`` path, unknown /
+        platform-restricted toolsets dropped); a chat's ``ToolsetTransport`` answer narrows what remains."""
+        from gateway.platforms.plugin import limit_to_chat
         from tools.toolsets import _get_platform_tools
         try:
             adapter = self._delivery_adapter_for(source)
@@ -399,10 +400,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         except Exception:
             override = None
         if isinstance(override, list):
-            pts = dict(user_config.get("platform_toolsets") or {})
-            pts[platform_key] = [str(x) for x in override]
-            user_config = {**user_config, "platform_toolsets": pts}
-        return sorted(_get_platform_tools(user_config, platform_key))
+            user_config = {**user_config, "platform_toolsets":
+                           {**(user_config.get("platform_toolsets") or {}), platform_key: [str(x) for x in override]}}
+        return sorted(limit_to_chat(_get_platform_tools(user_config, platform_key), self._delivery_adapter_for, source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _resolve_turn_toolsets(self, user_config: dict, source: SessionSource, platform_key: str):
         """``(enabled_toolsets, disabled_toolsets)`` for an agent run on ``source``."""

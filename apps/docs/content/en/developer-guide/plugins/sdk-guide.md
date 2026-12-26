@@ -222,6 +222,53 @@ The host checks access before calling either handler. Use `services.media.save_i
 to store incoming files. Set `access_policy=True` for direct and group message policy,
 and `streaming_voice=True` only for a transport implementing `VoiceTransport`.
 
+A transport can give some chats fewer tools than the rest of the platform: declare
+`limits_chats=True` on the `Platform` and implement `ToolsetTransport`, and Hermes asks
+`toolsets_for_chat(chat_id, chat_type)` before every turn.
+
+```python
+plugin.platform(Platform(name="rooms", label="Rooms", available=..., create=Rooms, limits_chats=True))
+
+def toolsets_for_chat(self, chat_id, chat_type):
+    if chat_id in self.trusted:
+        return None  # everything this platform resolved to
+    return ["web"] if chat_type == "group" else []  # only web, or no tools
+```
+
+The contract:
+
+- The answer only removes toolsets: Hermes resolves what the user configured for the platform,
+  then keeps the ones you name — plugin toolsets, MCP servers and other configured toolsets are
+  dropped too unless you name them. Name individual toolsets; a preset such as `hermes-cli`
+  matches nothing.
+- `None` keeps the platform's toolsets. An answer that raises, returns something else, or cannot
+  be reached gives that turn no tools — as does a turn whose adapter is gone (a retryable fatal
+  error pops it) on a platform that declared the limit: the declaration lives on the
+  registration, so it survives a failed build, a re-registration, and a profile that never built
+  one. If the plugin is removed or fails to reload while the gateway runs, the declaration goes
+  with it, so restart the gateway.
+- The declaration and the transport must agree: `toolsets_for_chat` without `limits_chats=True`,
+  or the reverse, is refused when the adapter builds. Declare the methods on the class — a
+  hosted transport exposes declared methods only, so an `__init__` assignment works in-process
+  but is refused under host isolation.
+- Hermes asks off the event loop and takes the answer synchronously, with no timeout: answer from
+  memory, guard shared state, return promptly — a method that never returns blocks its turn, and
+  enough of them block other chats on the shared executor — and keep the answer stable, because a
+  change rebuilds the conversation's prompt. Declare the method with a plain `def`: an `async def`
+  method gives the turn no tools.
+
+The limit covers the chat's own turns, `/background`, its subagents (a child recorded with no
+tools resumes with none) and the cold reviewers `/review` and `/refine` dispatch. What it does
+not cover:
+
+- A cron job uses its own toolsets — leave `cronjob` out of a limited chat.
+- `gateway.proxy_url` — the remote server chooses the tools.
+- The Codex app-server runtime, which builds its tool list from `disabled_toolsets` only; Codex
+  brings its own shell.
+- Kanban workers, which run with the CLI toolsets.
+- A chat allowed the `connections` toolset can add configured MCP servers mid-turn, widening what
+  the limit resolved.
+
 For a provider that needs profile services, pass a factory to `plugin.provider`.
 Hermes calls it with `Services` at activation and when a dedicated loader requests a fresh
 provider. Read profile values in the provider method, not during validation. Select a declared `ComputerUseProvider`

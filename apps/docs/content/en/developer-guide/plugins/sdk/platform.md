@@ -493,7 +493,9 @@ policy needs `GATEWAY_ALLOW_ALL_USERS` or `allow_all_env`, which defaults to
 ignores case when it looks up an ID in those lists, and `access_policy_wildcard` lets the entry
 `*` match every ID.
 `streaming_voice` plays spoken replies while they are generated; `create` must then
-return a `VoiceTransport`.
+return a `VoiceTransport`. `limits_chats` lets the transport name each chat's toolsets;
+`create` must then return a `ToolsetTransport`, and the platform gives a chat whose answer
+cannot be reached no tools rather than the platform's own.
 
 `standalone_send` delivers one message without a connected transport, for example from a
 scheduled job in another process; `send_policy` widens when it is used. `parse_target` turns
@@ -531,6 +533,7 @@ class Platform:
     access_policy_case_insensitive: bool = False
     access_policy_wildcard: bool = False
     streaming_voice: bool = False
+    limits_chats: bool = False
     configured: Callable[[], bool] | Callable[[Services], bool] | Callable[[Services, PlatformSettings], bool] | None = None
     seed: Callable[[Services], Mapping[str, object]] | None = None
     home_channel_env: str = ''
@@ -1029,6 +1032,64 @@ SendPolicy(
     max_length: int = 0,
     text_direct: bool = False,
 )
+```
+
+## ToolsetTransport [#toolset-transport]
+
+Limits the toolsets of each chat. The platform declares `limits_chats=True`; Hermes checks this method on the transport when it builds the adapter.
+
+`from hermes_sdk.platform import ToolsetTransport`
+
+```python
+class ToolsetTransport(PlatformAdapter, Protocol): ...
+```
+
+See [`PlatformAdapter`](./platform.md#platform-adapter).
+
+### ToolsetTransport.connect [#toolset-transport-connect]
+
+Open the connection and start listening. Return whether it succeeded.
+
+```python
+ToolsetTransport.connect(dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool
+```
+
+See [`Dispatch`](./platform.md#dispatch), [`ReportFailure`](./platform.md#report-failure).
+
+### ToolsetTransport.disconnect [#toolset-transport-disconnect]
+
+Stop listening and close the connection.
+
+```python
+ToolsetTransport.disconnect() -> None
+```
+
+### ToolsetTransport.send [#toolset-transport-send]
+
+Deliver one message and return its receipt.
+
+```python
+ToolsetTransport.send(message: Outbound) -> Receipt
+```
+
+See [`Outbound`](./platform.md#outbound), [`Receipt`](./platform.md#receipt).
+
+### ToolsetTransport.get_chat_info [#toolset-transport-get-chat-info]
+
+Look up a chat's name and kind.
+
+```python
+ToolsetTransport.get_chat_info(chat_id: str) -> ChatInfo
+```
+
+See [`ChatInfo`](./platform.md#chat-info).
+
+### ToolsetTransport.toolsets_for_chat [#toolset-transport-toolsets-for-chat]
+
+Name the toolsets this chat may use. `None` keeps the platform's own toolsets, an empty answer allows no tools, and `chat_type` is the type its messages arrived with, such as `dm` or `group`.
+
+```python
+ToolsetTransport.toolsets_for_chat(chat_id: str, chat_type: str) -> list[str] | tuple[str, ...] | set[str] | frozenset[str] | None
 ```
 
 ## TypingTransport [#typing-transport]

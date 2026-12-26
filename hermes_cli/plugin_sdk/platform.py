@@ -182,6 +182,7 @@ def bind_platform(ctx: "Registrar", platform: Platform, services: "Services") ->
         cards=platform.cards,
         access_policy=platform.access_policy,
         streaming_voice=platform.streaming_voice,
+        limits_chats=platform.limits_chats,
         callbacks=_callbacks(ctx, platform, services),
         env={
             field: getattr(platform, field)

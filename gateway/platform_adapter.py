@@ -355,6 +355,25 @@ class ProcessingTransport(PlatformAdapter, Protocol):
         ...
 
 
+@runtime_checkable
+class ToolsetTransport(PlatformAdapter, Protocol):
+    """Limits the toolsets of each chat. The platform declares ``limits_chats=True``; Hermes checks
+    this method on the transport when it builds the adapter."""
+
+    def toolsets_for_chat(self, chat_id: str, chat_type: str
+                          ) -> list[str] | tuple[str, ...] | set[str] | frozenset[str] | None:
+        """Name the toolsets this chat may use. `None` keeps the platform's own toolsets, an empty
+        answer allows no tools, and `chat_type` is the type its messages arrived with, such as
+        `dm` or `group`.
+
+        A limit only narrows the toolsets the platform resolved to; name plugin toolsets and MCP
+        servers too, or the chat goes without them. A call that raises or answers anything else
+        gives the turn no tools. Hermes asks before each turn, off the event loop, and takes the
+        answer synchronously, with no timeout: answer from memory, return promptly, and keep the
+        answer stable, because a change rebuilds the conversation's prompt."""
+        ...
+
+
 @dataclass(frozen=True, slots=True)
 class ButtonPress:
     """A tap the gateway authorized on a button whose data starts with the declared prefix."""
@@ -417,6 +436,9 @@ class AdapterFactory:
     policy_env: PolicyEnv = PolicyEnv()
     traits: Mapping[str, object] = field(default_factory=_empty, hash=False)
     credential_digest: Callable[["PlatformConfig"], str | None] | None = None
+    # A platform that declares it gives a turn whose adapter is gone or cannot answer NO tools,
+    # never the platform's full selection: the declaration outlives any one adapter build.
+    limits_chats: bool = False
 
     def __call__(self, config: "PlatformConfig") -> "BasePlatformAdapter":
         from gateway.platforms.plugin import build_adapter

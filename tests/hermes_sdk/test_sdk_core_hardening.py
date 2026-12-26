@@ -606,9 +606,11 @@ def test_hermes_sdk_import_loads_no_host_modules_and_platform_exports_lazily(tmp
         "assert p.name == 'demo'\n"
         "assert not [m for m in sys.modules if m.startswith('gateway.')]\n"
         "from hermes_sdk.platform import Inbound, PlatformAdapter\n"
+        "from hermes_sdk.platform import ToolsetTransport\n"
         "from gateway import platform_adapter\n"
         "assert Inbound is platform_adapter.Inbound\n"
         "assert PlatformAdapter is platform_adapter.PlatformAdapter\n"
+        "assert ToolsetTransport is platform_adapter.ToolsetTransport\n"
         "assert not hasattr(hermes_sdk.platform, 'NotARealExport')\n"
     )
     proc = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)

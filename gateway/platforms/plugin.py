@@ -20,8 +20,9 @@ from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
     AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
     Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
-    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport,
+    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, ToolsetTransport, TypingTransport, VoiceTransport,
 )
+from gateway.platform_registry import platform_registry
 from gateway.platforms._shared import get_scoped_secret
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
 from gateway.platforms.base import (
@@ -30,6 +31,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
 from gateway.platforms.plugin_send import send_opus, sender_facts
+from gateway.session_detached import lane_source
 from hermes_cli.plugin_host_wire import restore
 from hermes_scope import current_scope, current_state
 from hermes_sdk.tools import declaration
@@ -37,6 +39,8 @@ from hermes_sdk.tools import declaration
 if TYPE_CHECKING:
     from aiohttp import web
     from aiohttp.typedefs import Handler, Middleware
+
+    from gateway.session import SessionSource
 
 logger = logging.getLogger(__name__)
 
@@ -461,6 +465,57 @@ class ProcessingAdapter(PluginAdapter):
         await self.observer.processing_finished(event.source.chat_id, event.message_id, outcome.value)
 
 
+class ToolsetAdapter(PluginAdapter):
+    """Limits each chat to the toolsets its ``ToolsetTransport`` names."""
+
+    def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
+                 policy_env: PolicyEnv = PolicyEnv()) -> None:
+        if not isinstance(transport, ToolsetTransport):
+            raise TypeError("Expected a transport with toolsets_for_chat")
+        super().__init__(config, platform, transport, policy_env)
+        self.limiter = transport
+
+    def allowed_toolsets(self, source: "SessionSource") -> frozenset[str] | None:
+        """The transport's answer for ``source``'s chat; one that fails or is not a list, tuple or
+        set of names allows none."""
+        try:
+            names = self.limiter.toolsets_for_chat(source.chat_id, source.chat_type)
+        except Exception as exc:  # health: allow BLE001 -- plugin code: any failure closes the chat's tools
+            logger.warning("Platform %s failed to name a chat's toolsets (%s); the turn gets no tools",
+                           self.platform.value, type(exc).__name__)
+            return frozenset()
+        if names is None:
+            return None
+        if not isinstance(names, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in names):
+            logger.warning("Platform %s must name a chat's toolsets in a list, tuple or set of "
+                           "strings; the turn gets no tools", self.platform.value)
+            return frozenset()
+        return frozenset(names)
+
+
+def limit_to_chat(enabled: set[str], adapter_for: "Callable[[SessionSource], BasePlatformAdapter | None]",
+                  source: "SessionSource") -> set[str]:
+    """``enabled``, the toolsets ``source``'s platform resolved to, without those its chat may not
+    use. The chat's own transport answers, also for a conversation its chat moved past. A platform
+    known to limit chats gives a turn whose adapter cannot answer NO tools, not the platform's."""
+    adapter = adapter_for(lane_source(source))
+    if isinstance(adapter, ToolsetAdapter):
+        allowed = adapter.allowed_toolsets(source)
+        return enabled if allowed is None else enabled & allowed
+    if _limits_chats(source):
+        return set()
+    return enabled
+
+
+def _limits_chats(source: "SessionSource") -> bool:
+    """Whether this source's platform declared that its transports limit each chat: the declaration
+    lives on the registration, so it answers even when no adapter was ever built."""
+    name = str(getattr(source.platform, "value", source.platform) or "").strip().lower()
+    entry = platform_registry.loaded_entry_any_scope(name) if name else None
+    factory = getattr(entry, "adapter_factory", None) if entry is not None else None
+    return bool(getattr(factory, "limits_chats", False))
+
+
 def allow_all_env(platform: str) -> str:
     """The operator's opt-in that lets an ``open`` policy admit every sender of ``platform``."""
     return f"{platform.upper().replace('-', '_')}_ALLOW_ALL_USERS"
@@ -568,10 +623,11 @@ class VoiceAdapter(PluginAdapter):
 
 @functools.cache
 def adapter_class(cards: bool, access_policy: bool, streaming_voice: bool, edits: bool = False, typing: bool = False,
-                  processing: bool = False, deletes: bool = False, resumes: bool = False) -> type[PluginAdapter]:
+                  processing: bool = False, deletes: bool = False, resumes: bool = False,
+                  toolsets: bool = False) -> type[PluginAdapter]:
     chosen = ((AccessPolicyAdapter, access_policy), (VoiceAdapter, streaming_voice), (CardAdapter, cards),
               (ResumeAdapter, resumes), (EditAdapter, edits), (DeleteAdapter, deletes), (TypingAdapter, typing),
-              (ProcessingAdapter, processing))
+              (ProcessingAdapter, processing), (ToolsetAdapter, toolsets))
     bases = tuple(cls for cls, enabled in chosen if enabled) or (PluginAdapter,)
     if len(bases) == 1:
         return bases[0]
@@ -592,10 +648,16 @@ def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdap
     """One adapter over a new transport. An optional protocol the transport implements selects its class: core
     asks whether an adapter overrides ``delete_message``, so a transport without it must not get the override."""
     transport = factory.create(config)
+    limits = isinstance(transport, ToolsetTransport)
+    if limits and not factory.limits_chats:
+        raise TypeError(f"Platform {factory.name!r}: the transport has toolsets_for_chat; set limits_chats=True")
+    if factory.limits_chats and not limits:
+        raise TypeError(f"Platform {factory.name!r}: limits_chats=True needs a ToolsetTransport: define "
+                        "toolsets_for_chat and every PlatformAdapter method on the transport's class")
     cls = adapter_class(factory.cards, factory.access_policy, factory.streaming_voice,
                         isinstance(transport, EditTransport), isinstance(transport, TypingTransport),
                         isinstance(transport, ProcessingTransport), isinstance(transport, DeleteTransport),
-                        isinstance(transport, ResumeTransport))
+                        isinstance(transport, ResumeTransport), limits)
     adapter = cls(config, Platform(factory.name), transport, factory.policy_env)
     for name, value in factory.traits.items():
         setattr(adapter, name, value)

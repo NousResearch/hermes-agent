@@ -24,7 +24,7 @@ from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.platform_adapter import Receipt
 from gateway.platforms.plugin import PluginAdapter, credential_digest, send_result
-from gateway.run import _own_policy_open_startup_violation
+from gateway.run import GatewayRunner, _own_policy_open_startup_violation
 from gateway.run_turn import GatewayTurnMixin
 from gateway.run_turn_progress import GatewayTurnProgressMixin
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
@@ -35,6 +35,7 @@ from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.web_routers.messaging import _platform_enablement
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.waiting import async_wait_until
+from tools.schemas import get_tool_definitions
 
 _BEACON = '''
 import asyncio, json, os
@@ -247,6 +248,172 @@ def pair_settings(ctx: ToolCall, name: str) -> str:
 
 _PAIR_OWN = {"left": {"token": "l"}, "right": {"token": "r"}}
 _OWN = {"beacon": {"enabled": True, "token": "s3cret", "tags": ["a", "b"]}}
+
+# A transport that answers each chat's toolsets itself; ``_PLAIN``'s has no such method.
+_ROOMS = '''
+from hermes_sdk import Plugin, ToolCall
+from hermes_sdk.platform import ChatInfo, Platform, Receipt
+
+plugin = Plugin()
+ANSWERS = {"plain": None, "quiet": [], "scoped": ["web"], "own": ("room-tools", "desk"),
+           "wide": ["web", "terminal", "no_mcp"], "text": "web", "mixed": ["web", 7],
+           "mapping": {"web": True}}
+
+
+@plugin.tool(toolset="room-tools", default_platforms=("rooms",))
+def room_members(call: ToolCall) -> str:
+    "List the members of this room."
+    return "ann"
+
+
+class Rooms:
+    def __init__(self, services):
+        pass
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def send(self, message):
+        return Receipt(True)
+
+    async def get_chat_info(self, chat_id):
+        return ChatInfo("Room", "group")
+
+    def toolsets_for_chat(self, chat_id, chat_type):
+        return ["file"] if chat_type == "dm" else ANSWERS[chat_id]
+
+
+plugin.platform(Platform(name="rooms", label="Rooms", available=lambda: True, create=Rooms,
+                         limits_chats=True))
+'''
+
+# Transport shapes around the declaration: complete, delegated, __init__-assigned, undeclared,
+# and two non-using shapes that fail the base protocol check (they must keep building).
+_ROOMS_SHAPES = '''
+from hermes_sdk import Plugin
+from hermes_sdk.platform import ChatInfo, Platform, Receipt
+
+plugin = Plugin()
+
+
+class _Base:
+    def __init__(self, services):
+        pass
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def send(self, message):
+        return Receipt(True)
+
+    async def get_chat_info(self, chat_id):
+        return ChatInfo("Room", "group")
+
+
+class NoInfo(_Base):
+    def toolsets_for_chat(self, chat_id, chat_type):
+        return []
+
+
+class _Inner(_Base):
+    def toolsets_for_chat(self, chat_id, chat_type):
+        return []
+
+
+class Wrap(_Base):
+    def __init__(self, services):
+        self._inner = _Inner(services)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+class Init(_Base):
+    def __init__(self, services):
+        self.toolsets_for_chat = lambda chat_id, chat_type: []
+
+
+class Undeclared(_Base):
+    def toolsets_for_chat(self, chat_id, chat_type):
+        return ["web"]
+
+
+class PlainNoInfo:
+    def __init__(self, services):
+        pass
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def send(self, message):
+        return Receipt(True)
+
+
+class _PlainInner(_Base):
+    pass
+
+
+class PlainProxy:
+    def __init__(self, services):
+        self._inner = _PlainInner(services)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+class _DelegatedInner(_Base):
+    def toolsets_for_chat(self, chat_id, chat_type):
+        return []
+
+
+class Permissive:
+    """Answers every public name through __getattr__: the method is reachable only through the
+    delegation and the platform never declared, and the base builds it."""
+
+    def __init__(self, services):
+        self._inner = _DelegatedInner(services)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._inner, name)
+
+
+class AsyncAnswer(_Base):
+    async def toolsets_for_chat(self, chat_id, chat_type):
+        return ["web"]
+
+
+plugin.platform(Platform(name="noinfo", label="NoInfo", available=lambda: True, create=NoInfo,
+                         limits_chats=True))
+plugin.platform(Platform(name="wrap", label="Wrap", available=lambda: True, create=Wrap,
+                         limits_chats=True))
+plugin.platform(Platform(name="init", label="Init", available=lambda: True, create=Init,
+                         limits_chats=True))
+plugin.platform(Platform(name="undeclared", label="Undeclared", available=lambda: True,
+                         create=Undeclared))
+plugin.platform(Platform(name="plain-noinfo", label="PlainNoInfo", available=lambda: True,
+                         create=PlainNoInfo))
+plugin.platform(Platform(name="plain-proxy", label="PlainProxy", available=lambda: True,
+                         create=PlainProxy))
+plugin.platform(Platform(name="permissive", label="Permissive", available=lambda: True,
+                         create=Permissive))
+plugin.platform(Platform(name="async-answer", label="AsyncAnswer", available=lambda: True,
+                         create=AsyncAnswer, limits_chats=True))
+'''
 
 
 @pytest.fixture(params=["in_process", "host"])
@@ -1003,3 +1170,95 @@ def test_a_real_partial_progress_split_is_still_settled(load, monkeypatch):
 
     asyncio.run(exercise())
     assert state.progress_msg_id is None and not state.progress_lines and not state.flood_pending
+
+
+def test_chat_toolsets_only_narrow_what_the_platform_resolved(load):
+    load(rooms=_ROOMS)
+    config = {"platform_toolsets": {"rooms": ["web", "file"], "plain": ["web", "file"]},
+              "mcp_servers": {"desk": {"url": "http://127.0.0.1:9"}}}
+
+    def resolve(platform: str, chat_id: str, chat_type: str = "group") -> list[str]:
+        adapter = platform_registry.create_adapter(platform, PlatformConfig(enabled=True))
+        assert adapter is not None
+        runner = object.__new__(GatewayRunner)
+        runner._delivery_adapter_for = lambda source: adapter
+        source = adapter.build_source(chat_id=chat_id, chat_type=chat_type, user_id="ann")
+        return runner._resolve_enabled_toolsets_for_source(config, source, platform)
+
+    # The platform's own selection already carries default-on plugin toolsets and an MCP server.
+    everything = sorted({"web", "file", "room-tools", "beacon", "desk"})
+    assert resolve("rooms", "plain") == everything
+    assert resolve("rooms", "scoped") == ["web"]
+    assert resolve("rooms", "own") == ["desk", "room-tools"]
+    assert resolve("rooms", "wide") == ["web"]  # names the platform does not resolve to do not widen it
+    assert resolve("rooms", "plain", "dm") == ["file"]
+    for closed in ("quiet", "text", "mixed", "mapping", "unknown chat, so the transport raises"):
+        assert resolve("rooms", closed) == [], closed
+    assert get_tool_definitions(enabled_toolsets=[], quiet_mode=True) == []
+    # A transport without the method is never asked, whatever its sibling answers.
+    assert resolve("plain", "quiet") == sorted({"web", "file", "desk", "beacon"})
+
+    if host := plugins.get_plugin_manager()._running_plugin_host():
+        # A hosted transport answers over a pipe; once the host is gone the answer fails, and the
+        # turn gets no tools rather than the platform's.
+        adapter = platform_registry.create_adapter("rooms", PlatformConfig(enabled=True))
+        host.shutdown()
+        runner = object.__new__(GatewayRunner)
+        runner._delivery_adapter_for = lambda source: adapter
+        source = adapter.build_source(chat_id="plain", chat_type="group", user_id="ann")
+        assert runner._resolve_enabled_toolsets_for_source(config, source, "rooms") == []
+
+
+def test_a_transport_that_defines_the_method_but_misses_the_protocol_is_refused(load):
+    load(rooms=_ROOMS_SHAPES)
+    hosted = plugins.get_plugin_manager()._running_plugin_host() is not None
+
+    # Declared but incomplete: Wrap's method is reachable only through __getattr__ (invisible to
+    # the protocol check), and a hosted transport missing a base member arrives as a placeholder.
+    assert platform_registry.create_adapter("wrap", PlatformConfig(enabled=True)) is None
+    # The method without the declaration would run the platform's chats unlimited: refused too.
+    assert platform_registry.create_adapter("undeclared", PlatformConfig(enabled=True)) is None
+
+    # A method assigned in __init__ satisfies the protocol in-process; the hosted proxy carries
+    # declared methods only, so the same plugin is refused there instead of silently unlimited.
+    adapter = platform_registry.create_adapter("init", PlatformConfig(enabled=True))
+    if hosted:
+        assert adapter is None
+    else:
+        assert adapter is not None
+        runner = object.__new__(GatewayRunner)
+        runner._delivery_adapter_for = lambda source: adapter
+        source = adapter.build_source(chat_id="any", chat_type="group", user_id="ann")
+        assert runner._resolve_enabled_toolsets_for_source(
+            {"platform_toolsets": {"init": ["web", "file"]}}, source, "init") == []
+
+
+def test_a_declared_complete_transport_limits_and_non_using_ones_build(load):
+    load(rooms=_ROOMS_SHAPES)
+
+    # NoInfo derives from the base shape: declared and complete, it limits every chat to no tools.
+    adapter = platform_registry.create_adapter("noinfo", PlatformConfig(enabled=True))
+    assert adapter is not None
+    runner = object.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda source: adapter
+    source = adapter.build_source(chat_id="any", chat_type="group", user_id="ann")
+    assert runner._resolve_enabled_toolsets_for_source(
+        {"platform_toolsets": {"noinfo": ["web", "file"]}}, source, "noinfo") == []
+
+    # A real ``async def`` answer is never awaited, so it is an answer that "returns something
+    # else" and the turn gets no tools in both modes. The method names web on purpose: an awaited
+    # answer would resolve to ["web"], so this assertion pins that nothing awaits it.
+    adapter = platform_registry.create_adapter("async-answer", PlatformConfig(enabled=True))
+    assert adapter is not None
+    runner = object.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda source: adapter
+    source = adapter.build_source(chat_id="any", chat_type="group", user_id="ann")
+    assert runner._resolve_enabled_toolsets_for_source(
+        {"platform_toolsets": {"async-answer": ["web", "file"]}}, source, "async-answer") == []
+
+    # A transport that uses no chat limit builds whatever its base shape: one missing a base
+    # member, one delegating through __getattr__, and one whose delegated method is reachable
+    # only through the delegation — they built before the feature and must keep building.
+    assert platform_registry.create_adapter("plain-noinfo", PlatformConfig(enabled=True)) is not None
+    assert platform_registry.create_adapter("plain-proxy", PlatformConfig(enabled=True)) is not None
+    assert platform_registry.create_adapter("permissive", PlatformConfig(enabled=True)) is not None

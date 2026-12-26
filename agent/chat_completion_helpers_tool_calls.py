@@ -112,3 +112,31 @@ class _ToolCallAccumulator:
             self._notified.add(idx)
             return name
         return None
+
+
+# Visible (think-stripped) characters at which tool-call-turn content stops being treated as a
+# chatty preamble and goes through the ordinary emit path; shorter text keeps the delta-callback
+# route that only extracts reasoning tags from it.
+_TOOL_CALL_TEXT_MIN_CHARS = 24
+
+
+def route_suppressed_text(call, text: str) -> None:
+    """Route the content of a tool-call turn for ``_StreamingCall._route_suppressed_text``.
+
+    Substantive answer text that shares a message with a tool call is NOT a chatty preamble:
+    with at least ``_TOOL_CALL_TEXT_MIN_CHARS`` visible characters it is delivered through the
+    ordinary emit path, so every consumer receives it as answer text. Shorter/empty preambles
+    keep the delta-callback route (its consumer extracts reasoning tags from them). A held reply
+    (``reply_held``) routes nothing.
+    """
+    from agent.reply_delivery import reply_held
+
+    if reply_held(call.agent):
+        return
+    strip = getattr(call.agent, "_strip_think_blocks", None)
+    visible = (strip(text or "") if callable(strip) else (text or "")).strip()
+    if len(visible) >= _TOOL_CALL_TEXT_MIN_CHARS:
+        call._emit_text(text)
+    elif call.agent.stream_delta_callback:
+        call._quiet(lambda: (call.agent.stream_delta_callback(text),
+                             call.agent._record_streamed_assistant_text(text)))

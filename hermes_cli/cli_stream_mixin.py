@@ -563,6 +563,9 @@ class CLIStreamMixin:
         if not hasattr(self, "_turn_stream"):
             self._turn_stream = StringIO()
         self._turn_stream.write(text)
+        # Recorded text IS displayed text: the panel uses this to tell a turn whose text
+        # already reached the screen from one recorded without a live emit (no re-render).
+        self._stream_text_printed_live = True
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)

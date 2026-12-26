@@ -299,6 +299,7 @@ class CLIChatTurnMixin:
                 # boundaries (tool-calling loops), reset once per user turn.
                 self._reasoning_shown_this_turn = False
                 self._streamed_text_this_turn = ""
+                self._stream_text_printed_live = False
                 self._chat_setup_turn_audio(turn, message, voice_input)
                 # Per-prompt elapsed timer — frozen when the agent thread finishes.
                 self._prompt_start_time = time.time()
@@ -975,6 +976,30 @@ class CLIChatTurnMixin:
                 (self._stream_started and self._stream_box_opened) or _interrupted_streamed
                 or bool(turn.result and turn.result.get("shown_before_card"))  # its box printed above the job card
             ) and not is_error_response
+            # A tool-call turn may have carried substantive answer text alongside its tool call.
+            # That text survives the tool-call boundary in _streamed_text_this_turn but is NOT part
+            # of final_response (only the last assistant message). When final_response is just a
+            # suffix of the accumulated streamed text (e.g. a footer line appended after the
+            # answer), render the accumulated text so the answer is not silently dropped.
+            # Only applies when the box was not already streamed AND the recorded text never
+            # reached the screen: a live-emitted tool-call turn (the ordinary emit path) already
+            # printed it, and re-rendering it here would print that text a second time.
+            _render_response = response
+            _text_was_printed = getattr(self, "_stream_text_printed_live", False)
+            if (not already_streamed and not _text_was_printed
+                    and response and not is_error_response):
+                _streamed = getattr(self, "_streamed_text_this_turn", "") or ""
+                _norm_streamed = " ".join(_streamed.split())
+                _norm_response = " ".join(response.split())
+                # Length alone can't decide: tool-call text may be shorter than the final
+                # answer. Render the response alone only when it already contains that text.
+                if (_norm_streamed and _norm_response
+                        and _norm_streamed not in _norm_response):
+                    _render_response = _streamed.strip()
+                    # A separate final message may not be a suffix of the streamed text.
+                    # Keep both rather than dropping the final answer.
+                    if not _norm_streamed.endswith(_norm_response):
+                        _render_response += "\n\n" + response
             modern = getattr(self, "_modern_layout", False)
             # A gateway refusal is Hermes's own copy (quoted user text, a /discard line to copy):
             # markdown stripping or rendering would rewrite the quote and merge the lines.
@@ -994,7 +1019,7 @@ class CLIChatTurnMixin:
                 if _post_stream_text.strip():
                     _cprint(_post_stream_text)
             else:
-                print_reply_box(self, response, mode=mode)
+                print_reply_box(self, _render_response, mode=mode)
 
             # Billing CTA pins the single action (Nous → /billing topup, others → billing page) so it
             # stays visible instead of scrolling away inside the response prose.

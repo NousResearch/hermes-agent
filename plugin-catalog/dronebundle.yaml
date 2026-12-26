@@ -8,7 +8,7 @@ maintainer: DroneBundle
 tier: community
 category: tools
 docs_url: https://dronebundle.com/ai-connectors
-requires_hermes: ">=0.21.6"
+requires_hermes: ">=1.0.0"
 readme: true
 known_issues:
   - "Needs a DroneBundle account. Sign in once with `hermes mcp login dronebundle` after installing."

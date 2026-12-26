@@ -29,6 +29,8 @@ from pathlib import Path
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding.key_processor import KeyPress
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import (
     ConditionalContainer,
     FormattedTextControl,
@@ -53,6 +55,7 @@ from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
 from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
+from hermes_cli.clipboard import read_clipboard_text
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
 from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
@@ -1104,10 +1107,11 @@ class CLITuiMixin:
             event.app.invalidate()
 
     def _tui_handle_ctrl_v(self, event):
-        """Image paste for terminals without bracketed paste: GNOME Terminal/Konsole send raw
-        0x16. Terminals that intercept Ctrl+V (macOS Terminal, iTerm2, VSCode, Windows Terminal)
-        fire the bracketed-paste handler instead and never reach this."""
-        if self._try_attach_clipboard_image():
+        """Raw 0x16: the terminal did not paste (classic Windows console, GNOME Terminal, Konsole;
+        the others send a bracketed paste). Paste the text (Windows only), else attach an image."""
+        if text := read_clipboard_text():
+            event.key_processor.feed(KeyPress(Keys.BracketedPaste, text), first=True)
+        elif self._try_attach_clipboard_image():
             event.app.invalidate()
 
     def _tui_handle_ctrl_l(self, event):
@@ -1824,7 +1828,6 @@ class CLITuiMixin:
             _bind_prompt_submit_keys,
             _cli_multiline_shortcuts_enabled,
             _preserve_ctrl_enter_newline)
-        from prompt_toolkit.keys import Keys
         kb = KeyBindings()
         _multiline_shortcuts_enabled = _cli_multiline_shortcuts_enabled(self.config or CLI_CONFIG)
         self._tui_multiline_shortcuts = _multiline_shortcuts_enabled
@@ -1865,7 +1868,7 @@ class CLITuiMixin:
 
         kb.add(*self._tui_voice_record_key_sequence())(self._tui_handle_voice_record)
         kb.add(Keys.BracketedPaste, eager=True)(self._tui_handle_paste)
-        kb.add('c-v')(self._tui_handle_ctrl_v)
+        kb.add('c-v', record_in_macro=False)(self._tui_handle_ctrl_v)  # the fed paste is recorded
         kb.add('escape', 'v')(self._tui_handle_alt_v)
         from hermes_cli.cli_subagent_monitor import modal_prompt_active, open_monitor, toggle_dock
         for key in ('c-t', 'f6'):

@@ -1032,6 +1032,22 @@ async def reset_and_rehome_messages(runner, session_key, old_session_id):
     return entry, release
 
 
+def route_wake_rows(runner, source, producer, token_prefix):
+    """Every admission (any target, any status) that ``admit_route_wake(..., request_id=<token_prefix>...)``
+    committed for ``source``'s route, as ``{'token', 'status', 'outcome'}``; None when no authority serves it.
+    Read-only: the Kanban notifier ties a local subscription's cursor to these durable outcomes."""
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if authority is None:
+        return None
+    key = runner._session_key_for_source(source)
+    head = json.dumps([producer, key, token_prefix], separators=(',', ':'))[:-2]  # open: no '"]'
+    found = authority_persistence(authority).admissions.match(principal_id='automation:' + key)
+    return [{'token': json.loads(r.request_id)[2], 'status': str(r.status),
+             'outcome': None if r.outcome is None else str(r.outcome)}
+            for r in found if str(r.request_id).startswith(head)]
+
+
 def route_wake_identity(runner, source, producer, request_id=None) -> str:
     """The admission identity (its ``request_id``, and the admitted turn's ``message_id``) that
     ``admit_route_wake`` gives a *producer* wake for ``source``'s route."""

@@ -121,8 +121,9 @@ class GatewayKanbanWatchersMixin:
                 logger.warning("kanban notifier tick failed: %s", exc)
             await self._sleep_between_ticks(interval)
 
-    def _kanban_sub_op(self, board: Optional[str], op: str, sub: dict, **extra: Any) -> None:
-        """Sync helper (runs in to_thread): call ``kanban_db_notify.<op>`` for one subscription on its board."""
+    def _kanban_sub_op(self, board: Optional[str], op: str, sub: dict, **extra: Any) -> Any:
+        """Sync helper (runs in to_thread): call ``kanban_db_notify.<op>`` for one subscription on its board.
+        Returns the op's result (CAS outcome, readback)."""
         from hermes_cli import kanban_db as _kb
         from hermes_cli import kanban_db_connect as _kbc
         from hermes_cli import kanban_db_notify as _kbn
@@ -133,7 +134,7 @@ class GatewayKanbanWatchersMixin:
         with _kb.pin_first_board_resolution():
             conn = _kbc.connect(board=board)
             try:
-                getattr(_kbn, op)(
+                return getattr(_kbn, op)(
                     conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
                     thread_id=sub.get("thread_id") or "", **extra,
                 )
@@ -143,12 +144,27 @@ class GatewayKanbanWatchersMixin:
     def _kanban_advance(self, sub: dict, cursor: int, board: Optional[str] = None) -> None:
         self._kanban_sub_op(board, "advance_notify_cursor", sub, new_cursor=cursor)
 
-    def _kanban_unsub(self, sub: dict, board: Optional[str] = None) -> None:
-        self._kanban_sub_op(board, "remove_notify_sub", sub)
+    def _kanban_unsub(self, sub: dict, board: Optional[str] = None) -> bool:
+        return self._kanban_sub_op(board, "remove_notify_sub", sub)
 
-    def _kanban_rewind(self, sub: dict, claimed_cursor: int, old_cursor: int, board: Optional[str] = None) -> None:
-        """Undo a claimed notification cursor after send failure."""
-        self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
+    def _kanban_unsub_if_archive_consumed(self, sub: dict, board: Optional[str] = None) -> tuple:
+        """``(removed, cursor read back, archive event id)``."""
+        return self._kanban_sub_op(board, "remove_notify_sub_if_archive_consumed", sub)
+
+    def _kanban_note_retained(self, task_id: str, body: str, board: Optional[str] = None) -> int:
+        """The retained-subscription diagnostic, as a card comment."""
+        from hermes_cli import kanban_db as _kb
+        from hermes_cli import kanban_db_connect as _kbc
+        with _kb.pin_first_board_resolution():
+            conn = _kbc.connect(board=board)
+            try:
+                return _kb.add_comment(conn, task_id, "kanban-notifier", body)
+            finally:
+                conn.close()
+
+    def _kanban_rewind(self, sub: dict, claimed_cursor: int, old_cursor: int, board: Optional[str] = None) -> bool:
+        """Undo a claimed notification cursor after send failure (True when the CAS moved the row)."""
+        return self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
     async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task) -> None:
         """Upload artifact files referenced by a completed kanban task.

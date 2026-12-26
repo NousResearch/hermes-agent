@@ -389,7 +389,7 @@ class TestFormatMessageLinks:
         assert "\\)" in result
 
     def test_bracketed_label_becomes_link(self, adapter):
-        """``[[Fix] Title](url)`` and ``[\[16\]](url)`` are links whose visible label keeps the brackets."""
+        r"""``[[Fix] Title](url)`` and ``[\[16\]](url)`` are links whose visible label keeps the brackets."""
         result = adapter.format_message("[[Fix] Harden tokens](https://e.com/1) and [\\[16\\]](https://e.com/2)")
         assert result == "[\\[Fix\\] Harden tokens](https://e.com/1) and [\\[16\\]](https://e.com/2)"
 

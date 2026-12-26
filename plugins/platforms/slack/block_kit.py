@@ -95,8 +95,10 @@ _STRIKE_RE = re.compile(r"~~(.+?)~~")
 # rich_text ``text`` elements are literal: a ``:tada:`` shortcode that mrkdwn would render
 # stays as colons unless emitted as an ``emoji`` element. Needs a letter and a non-word
 # boundary on both sides so ``10:30:45`` and ``pkg:mod:fn`` are left alone.
+# URLs and code spans match first so a ``:id:`` inside them stays literal.
 _EMOJI_SHORTCODE_RE = re.compile(
-    r"(?<![\w:]):((?:[a-z0-9_+-]*[a-z][a-z0-9_+-]*|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
+    r"https?://\S+|(?<!`)(?P<ticks>`+)(?!`).+?(?<!`)(?P=ticks)(?!`)"
+    r"|(?<![\w:]):(?P<name>(?:[a-z0-9_+-]*[a-z][a-z0-9_+-]*|[+-]1)(?:::skin-tone-[2-6])?):(?![\w:])")
 _EMOJI_PLACEHOLDER_RE = re.compile(r"\x00E(\d+)\x00")
 
 
@@ -124,12 +126,14 @@ def _inline_elements(text: str) -> list[dict[str, Any]]:
     elements: list[dict[str, Any]] = []
 
     # Shortcodes are stashed behind placeholders before any other pass: the italic regex
-    # would otherwise claim ``_check_`` inside ``:white_check_mark:``. Code spans and
-    # link text/url get the literal back; everything else emits an ``emoji`` element.
+    # would otherwise claim ``_check_`` inside ``:white_check_mark:``. Link text gets the
+    # literal back; everything else emits an ``emoji`` element.
     emoji_names: list[str] = []
 
     def _stash_emoji(m: re.Match[str]) -> str:
-        emoji_names.append(m.group(1))
+        if not m["name"]:
+            return m.group(0)
+        emoji_names.append(m["name"])
         return f"\x00E{len(emoji_names) - 1}\x00"
 
     text = _EMOJI_SHORTCODE_RE.sub(_stash_emoji, text)

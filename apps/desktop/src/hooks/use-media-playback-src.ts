@@ -16,7 +16,21 @@ interface ResumePoint {
   time: number
 }
 
-/** The playable source for a transcript audio/video attachment.
+interface MediaPlaybackOptions {
+  /** Names one version of the file's bytes. Chromium's media cache is keyed by URL and outlives the
+   *  element, so a clip rewritten in place needs a URL it has not seen. */
+  revision?: string
+  /** A preview-rail tab names its own session, which need not be the focused one. */
+  sessionId?: string
+}
+
+// Only Electron's own scheme takes the extra parameter: a Webapp stream ticket admits exactly the
+// query it was minted for, and each resolve mints a new one, so its URL is already unique.
+function withRevision(src: string, revision?: string): string {
+  return revision && src.startsWith('hermes-media:') ? `${src}${src.includes('?') ? '&' : '?'}rev=${revision}` : src
+}
+
+/** The playable source for a transcript or preview-rail audio/video file.
  *
  * Webapp sources are stream-ticket URLs that expire, and the element needs a
  * valid one for every later range request (a seek, or play after a long
@@ -25,7 +39,7 @@ interface ResumePoint {
  * re-resolved on its next error and playback resumes where it stopped. Any
  * other source that fails before it loads, or one that resolves to the same
  * URL again, is a real failure. */
-export function useMediaPlaybackSrc(path: string) {
+export function useMediaPlaybackSrc(path: string, { revision, sessionId: sessionOverride }: MediaPlaybackOptions = {}) {
   const kind = mediaKind(path)
   const scope = useComposerScope()
 
@@ -39,7 +53,7 @@ export function useMediaPlaybackSrc(path: string) {
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || undefined
+  const sessionId = sessionOverride || storedId || runtimeId || undefined
 
   // A remount reuses the URL an earlier mount resolved: the browser keeps what it fetched, and the
   // clip's remembered position (keyed by URL) still applies.
@@ -49,7 +63,8 @@ export function useMediaPlaybackSrc(path: string) {
     path,
     owner?.connectionId ?? conn?.connectionId ?? '',
     owner?.profile ?? conn?.profile ?? '',
-    sessionId ?? ''
+    sessionId ?? '',
+    revision ?? ''
   ])
 
   // `reused`: the URL came from an earlier mount, so its ticket can have died with a gateway restart
@@ -81,7 +96,9 @@ export function useMediaPlaybackSrc(path: string) {
     }
 
     void resolveMediaPlaybackSrc(path, owner, sessionId)
-      .then(value => {
+      .then(resolved => {
+        const value = withRevision(resolved, revision)
+
         if (value.startsWith('blob:')) {
           objectUrl = value
         } else {
@@ -107,7 +124,7 @@ export function useMediaPlaybackSrc(path: string) {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [cacheKey, kind, owner, path, sessionId])
+  }, [cacheKey, kind, owner, path, revision, sessionId])
 
   const onLoadedMetadata = useCallback((event: PlaybackEvent) => {
     const element = event.currentTarget
@@ -160,7 +177,9 @@ export function useMediaPlaybackSrc(path: string) {
       const point = { element, paused: element.paused, time: element.currentTime }
 
       void resolveMediaPlaybackSrc(path, owner, sessionId)
-        .then(fresh => {
+        .then(resolved => {
+          const fresh = withRevision(resolved, revision)
+
           if (fresh === failing || fresh.startsWith('blob:')) {
             if (fresh !== failing) {
               URL.revokeObjectURL(fresh)
@@ -181,7 +200,7 @@ export function useMediaPlaybackSrc(path: string) {
         })
         .catch(fail)
     },
-    [cacheKey, media.reused, media.src, owner, path, sessionId]
+    [cacheKey, media.reused, media.src, owner, path, revision, sessionId]
   )
 
   // An element with preload="none" fetches nothing for a new source until asked, so one

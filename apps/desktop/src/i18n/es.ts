@@ -5270,6 +5270,8 @@ export const esOverrides = {
     unknownSize: 'tamaño desconocido',
     binaryTitle: 'Esto parece un archivo binario',
     binaryBody: label => `Previsualizar ${label} puede mostrar texto ilegible.`,
+    audioUnavailable: 'No se pudo cargar este archivo de audio para reproducirlo.',
+    videoUnavailable: 'No se pudo cargar este archivo de vídeo para reproducirlo.',
     largeTitle: 'Este archivo es grande',
     largeBody: (label, size) => `${label} pesa ${size}. Los archivos grandes pueden tardar un momento en cargarse.`,
     previewAnyway: 'Previsualizar de todos modos',

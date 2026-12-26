@@ -5286,6 +5286,8 @@ export const deOverrides = {
     unknownSize: 'unbekannte Größe',
     binaryTitle: 'Das sieht wie eine Binärdatei aus',
     binaryBody: label => `Die Vorschau von ${label} könnte unlesbaren Text zeigen.`,
+    audioUnavailable: 'Diese Audiodatei konnte nicht zur Wiedergabe geladen werden.',
+    videoUnavailable: 'Diese Videodatei konnte nicht zur Wiedergabe geladen werden.',
     largeTitle: 'Diese Datei ist groß',
     largeBody: (label, size) => `${label} ist ${size}. Große Dateien brauchen beim Laden eventuell einen Moment.`,
     previewAnyway: 'Trotzdem anzeigen',

@@ -8,12 +8,13 @@ import { openExternalLink } from '@/lib/external-link'
 import { downloadGatewayMediaFile, isRemoteGateway, mediaExternalUrl, mediaName } from '@/lib/media'
 
 /** Open a transcript file the way the OS would: locally through the system
- *  handler, on a remote gateway by downloading it over the authenticated API. */
-export function useOpenMediaFile(path: string) {
+ *  handler, on a remote gateway by downloading it over the authenticated API.
+ *  A preview-rail tab passes its own session, which need not be the focused one. */
+export function useOpenMediaFile(path: string, sessionOverride?: string) {
   const view = useSessionView()
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || ''
+  const sessionId = sessionOverride || storedId || runtimeId || ''
   const [openFailed, setOpenFailed] = useState(false)
 
   const open = () => {

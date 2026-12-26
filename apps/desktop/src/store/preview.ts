@@ -27,7 +27,7 @@ import { normalize } from '@/lib/text'
 
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
-import { $dirtyPreviewUrls } from './preview-edit'
+import { $dirtyPreviewUrls, kindKeepingDraft } from './preview-edit'
 import { clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX } from './preview-explicit'
 import {
   $pendingRuntimeByTab,
@@ -90,7 +90,7 @@ export interface PreviewTarget {
   /** `directory`/`missing` are typed non-previewable results from main-process
    * normalization (#101683): they never reach `openPreview` — callers branch on
    * them for the native folder action / not-found reporting instead. */
-  previewKind?: 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text'
+  previewKind?: 'audio' | 'binary' | 'directory' | 'html' | 'image' | 'missing' | 'pdf' | 'text' | 'video'
   renderMode?: PreviewRenderMode
   /** Tombstone set when a read/watch confirmed the file is gone. The tab stays
    *  open for the session showing an explicit "file no longer exists" state,
@@ -1005,6 +1005,12 @@ function withRenderMode(target: PreviewTarget, existing?: PreviewTarget): Previe
   return { ...target, renderMode: existing?.renderMode ?? 'preview' }
 }
 
+function withDraftEditor(target: PreviewTarget, existing?: PreviewTarget): PreviewTarget {
+  const previewKind = kindKeepingDraft(target.previewKind, Boolean(existing && $dirtyPreviewUrls.get()[existing.url]))
+
+  return previewKind === target.previewKind ? target : { ...target, previewKind }
+}
+
 /** An agent hand-over means "show the page": an HTML file opens rendered even
  *  when its tab is sitting in Source, unlike a re-open from the Files pane. */
 export function renderedHtmlTarget(target: PreviewTarget): PreviewTarget {
@@ -1389,7 +1395,7 @@ function retargetSinglePreviewTab(
           dataUrl: undefined,
           language: reclassified.language,
           mimeType: undefined,
-          previewKind: reclassified.previewKind,
+          previewKind: kindKeepingDraft(reclassified.previewKind, keepSourceWhileEditing),
           renderMode: keepSourceWhileEditing || deferRemoteHtml ? ('source' as const) : undefined,
           transient: deferRemoteHtml ? true : undefined
         }
@@ -1563,7 +1569,7 @@ export function openPreview(
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
-    target: withRenderMode(target, existing?.target)
+    target: withRenderMode(withDraftEditor(target, existing?.target), existing?.target)
   }
 
   // An explicit open in the wide redesign is an intent to SEE the page in the

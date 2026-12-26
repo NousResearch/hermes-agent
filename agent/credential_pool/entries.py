@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any, Optional
 
 import hermes_cli.auth as auth_mod
-from agent.credential_persistence import sanitize_borrowed_credential_payload
+from agent.credential_persistence import coerce_credential_priority, sanitize_borrowed_credential_payload
 from agent.credential_pool_errors import (
     COOLDOWN_KIND_TRANSIENT,
     transient_bench_seconds,
@@ -183,6 +183,7 @@ class PooledCredential:
     def __post_init__(self):
         if self.extra is None:
             self.extra = {}
+        self.priority = coerce_credential_priority(self.priority)
         self.auth_type = _normalize_pool_auth_type(self.provider, self.access_token, self.auth_type)
 
     def __getattr__(self, name: str):

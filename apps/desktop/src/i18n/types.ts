@@ -2166,6 +2166,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           optional: string
           secretSet: string
           secretStoredAs: (env: string) => string
+          addItem: (itemLabel: string) => string
+          removeItem: (itemLabel: string) => string
+          noItems: string
+          maxItemsReached: (max: number) => string
         }
       }
     officialCatalog: string

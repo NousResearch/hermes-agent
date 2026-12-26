@@ -116,5 +116,11 @@ export const ruPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} не может использовать эту папку: в ней хранятся настройки, ключи или данные плагинов Hermes. Выберите папку, в которой их нет.`,
     loadFailed: (name: string) => `Не удалось загрузить папки, открытые для ${name}.`
+  },
+  settingsForm: {
+    addItem: (itemLabel: string) => `Добавить ${itemLabel}`,
+    removeItem: (itemLabel: string) => `Удалить ${itemLabel}`,
+    noItems: 'Пока нет записей.',
+    maxItemsReached: (max: number) => `Достигнут максимум записей: ${max}.`
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

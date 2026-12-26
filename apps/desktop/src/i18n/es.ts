@@ -2843,7 +2843,11 @@ export const esOverrides = {
         required: 'Obligatorio',
         secretSet: '•••••••• (configurado)',
         secretStoredAs: (env: string) =>
-          `Se guarda en el .env del perfil como ${env}, nunca en config.yaml; déjalo en blanco para conservar el valor actual.`
+          `Se guarda en el .env del perfil como ${env}, nunca en config.yaml; déjalo en blanco para conservar el valor actual.`,
+        addItem: (itemLabel: string) => `Añadir ${itemLabel}`,
+        removeItem: (itemLabel: string) => `Quitar ${itemLabel}`,
+        noItems: 'Aún no hay entradas.',
+        maxItemsReached: (max: number) => `Se alcanzó el máximo de ${max} entradas.`
       }
     },
     officialCatalog: 'Disponibles para instalar',

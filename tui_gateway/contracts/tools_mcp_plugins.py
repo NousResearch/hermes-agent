@@ -705,6 +705,26 @@ class PluginSettingFieldType(WireEnum):
     enum = "enum"
     secret = "secret"
     json = "json"
+    object_list = "object_list"
+
+
+class PluginItemSecret(Result):
+    """Per-item secret metadata inside an ``object_list`` setting (never the value)."""
+
+    env: str
+    has_value: bool
+
+
+class PluginSettingSubfield(Result):
+    """One scalar field declaration inside an ``object_list`` ``config_schema`` entry."""
+
+    key: str
+    type: PluginSettingFieldType
+    label: str
+    description: str
+    required: bool
+    default: JsonValue | None = None
+    choices: list[str] | None = None
 
 
 class PluginSettingField(Result):
@@ -722,6 +742,11 @@ class PluginSettingField(Result):
     choices: list[str] | None = None
     env: str | None = None
     has_value: bool | None = None
+    item_label: str | None = None
+    max_items: int | None = None
+    env_prefix: str | None = None
+    fields: list[PluginSettingSubfield] | None = None
+    item_secrets: dict[str, dict[str, PluginItemSecret]] | None = None
 
 
 class PluginServerState(WireEnum):

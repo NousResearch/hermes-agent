@@ -6,9 +6,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
-import { Loader2, Save, SlidersHorizontal } from '@/lib/icons'
+import { Loader2, Plus, Save, SlidersHorizontal, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import type { PluginSettingField, PluginSettingFieldType } from '@/store/agent-plugins'
+import type { PluginSettingField, PluginSettingFieldType, PluginSettingSubfield } from '@/store/agent-plugins'
 
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading } from './primitives'
@@ -110,18 +110,127 @@ export function joinSentences(...parts: (null | string | undefined)[]): string {
     .join(' ')
 }
 
+interface ObjectListDraftItem {
+  id: string
+  values: Record<string, string>
+  secrets: Record<string, string>
+}
+
+const sanitizeEnvPart = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+
+function newObjectListItemId(existingIds: Set<string>): string {
+  const randomHex = () => {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(4)
+
+      crypto.getRandomValues(bytes)
+
+      return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+    }
+
+    return Math.floor(Math.random() * 0xffffffff)
+      .toString(16)
+      .padStart(8, '0')
+  }
+
+  let candidate = randomHex()
+
+  while (existingIds.has(candidate)) {
+    candidate = randomHex()
+  }
+
+  return candidate
+}
+
+function itemSecretEnv(field: PluginSettingField, itemId: string, subkey: string): string {
+  const known = field.item_secrets?.[itemId]?.[subkey]?.env
+
+  if (known) {
+    return known
+  }
+
+  const prefix = field.env_prefix ? sanitizeEnvPart(field.env_prefix) : sanitizeEnvPart(field.key)
+
+  return `${prefix}_${sanitizeEnvPart(itemId)}_${sanitizeEnvPart(subkey)}`
+}
+
+function subfieldToField(sub: PluginSettingSubfield, value: unknown, env?: string, hasValue?: boolean): PluginSettingField {
+  return {
+    choices: sub.choices,
+    default: sub.default,
+    description: sub.description,
+    env,
+    has_value: hasValue,
+    key: sub.key,
+    label: sub.label,
+    required: sub.required,
+    type: sub.type,
+    value
+  }
+}
+
+function objectListItemsFromField(field: PluginSettingField): ObjectListDraftItem[] {
+  const rawItems = Array.isArray(field.value) ? field.value : []
+  const subfields = field.fields ?? []
+
+  return rawItems
+    .filter((entry): entry is Record<string, unknown> => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+    .map((entry, idx) => {
+      const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `item-${idx + 1}`
+      const values: Record<string, string> = {}
+
+      for (const sub of subfields) {
+        if (sub.type === 'secret') {
+          continue
+        }
+
+        const val = sub.key in entry ? entry[sub.key] : sub.default
+
+        values[sub.key] = INITIAL_TEXT[sub.type](subfieldToField(sub, val))
+      }
+
+      return { id, secrets: {}, values }
+    })
+}
+
+function parseObjectListDraft(raw: string): ObjectListDraftItem[] {
+  if (!raw.trim()) {
+    return []
+  }
+
+  const parsed: unknown = JSON.parse(raw)
+
+  if (!Array.isArray(parsed)) {
+    return []
+  }
+
+  return parsed.filter(
+    (entry): entry is ObjectListDraftItem => entry !== null && typeof entry === 'object' && typeof (entry as ObjectListDraftItem).id === 'string'
+  )
+}
+
+function clearObjectListSecrets(raw: string): string {
+  const items = parseObjectListDraft(raw).map(item => ({ ...item, secrets: {} }))
+
+  return JSON.stringify(items)
+}
+
 /** What the input shows before the user touches it. */
 const INITIAL_TEXT: Record<PluginSettingFieldType, (field: PluginSettingField) => string> = {
   boolean: field => (field.value === true ? 'true' : 'false'),
   enum: field => String(field.value ?? field.choices?.[0] ?? ''),
   json: field => (field.value === undefined || field.value === null ? '' : JSON.stringify(field.value, null, 2)),
   number: field => (field.value === undefined || field.value === null ? '' : String(field.value)),
+  object_list: field => JSON.stringify(objectListItemsFromField(field)),
   secret: () => '',
   string: field => String(field.value ?? '')
 }
 
 /** Text → wire value; a thrown Error is the field's validation message. */
-const COERCE: Record<Exclude<PluginSettingFieldType, 'secret'>, (raw: string, field: PluginSettingField) => unknown> = {
+const COERCE: Record<
+  Exclude<PluginSettingFieldType, 'object_list' | 'secret'>,
+  (raw: string, field: PluginSettingField) => unknown
+> = {
   boolean: raw => raw === 'true',
   enum: (raw, field) => {
     if (!field.choices?.includes(raw)) {
@@ -237,6 +346,132 @@ function JsonControl({ disabled, id, onChange, raw }: ControlProps) {
   )
 }
 
+function ObjectListControl({ disabled, field, id, onChange, raw, secretSetHint }: ControlProps) {
+  const { t } = useI18n()
+  const s = t.skills.plugins.settingsForm
+  const items = parseObjectListDraft(raw)
+  const subfields = field.fields ?? []
+  const itemLabel = field.item_label?.trim() || 'Item'
+  const atLimit = typeof field.max_items === 'number' && items.length >= field.max_items
+
+  const updateItems = (next: ObjectListDraftItem[]) => onChange(JSON.stringify(next))
+
+  const addItem = () => {
+    const existingIds = new Set(items.map(item => item.id))
+    const newId = newObjectListItemId(existingIds)
+    const values: Record<string, string> = {}
+
+    for (const sub of subfields) {
+      if (sub.type === 'secret') {
+        continue
+      }
+
+      values[sub.key] = INITIAL_TEXT[sub.type](subfieldToField(sub, sub.default))
+    }
+
+    updateItems([...items, { id: newId, secrets: {}, values }])
+  }
+
+  const removeItem = (index: number) => {
+    updateItems(items.filter((_, idx) => idx !== index))
+  }
+
+  const setSubValue = (index: number, subkey: string, nextRaw: string, isSecret: boolean) => {
+    updateItems(
+      items.map((item, idx) => {
+        if (idx !== index) {
+          return item
+        }
+
+        return isSecret
+          ? { ...item, secrets: { ...item.secrets, [subkey]: nextRaw } }
+          : { ...item, values: { ...item.values, [subkey]: nextRaw } }
+      })
+    )
+  }
+
+  return (
+    <div className="grid gap-3" data-testid={`${id}-list`}>
+      {items.length === 0 ? (
+        <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">{s.noItems}</p>
+      ) : (
+        items.map((item, idx) => (
+          <div
+            className="grid gap-3 rounded-lg border border-(--ui-stroke-tertiary) p-3"
+            data-testid={`${id}-item-${idx}`}
+            key={item.id}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[length:var(--conversation-text-font-size)] font-medium">
+                {itemLabel} {idx + 1}
+              </span>
+              <Button
+                aria-label={`${s.removeItem(itemLabel)} ${idx + 1}`}
+                disabled={disabled}
+                onClick={() => removeItem(idx)}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                <Trash2 className="size-3.5" />
+                {s.removeItem(itemLabel)}
+              </Button>
+            </div>
+            <div className="grid gap-3">
+              {subfields.map(sub => {
+                const subId = `${id}-${item.id}-${sub.key}`
+                const isSecret = sub.type === 'secret'
+                const env = isSecret ? itemSecretEnv(field, item.id, sub.key) : undefined
+                const hasValue = isSecret ? Boolean(field.item_secrets?.[item.id]?.[sub.key]?.has_value) : undefined
+                const subField = subfieldToField(sub, undefined, env, hasValue)
+                const SubControl = FIELD_CONTROLS[sub.type]
+                const subLabel = fieldLabel(subField)
+                const subDescription =
+                  joinSentences(sub.description, isSecret && env ? s.secretStoredAs(env) : '') || undefined
+
+                return (
+                  <div className="grid gap-1" key={sub.key}>
+                    <div className="inline-flex flex-wrap items-center gap-2">
+                      <label className="text-[length:var(--conversation-caption-font-size)] font-medium" htmlFor={subId}>
+                        {subLabel}
+                      </label>
+                      {sub.required && <Pill>{s.required}</Pill>}
+                    </div>
+                    <SubControl
+                      disabled={disabled}
+                      field={subField}
+                      id={subId}
+                      onChange={nextRaw => setSubValue(idx, sub.key, nextRaw, isSecret)}
+                      raw={isSecret ? (item.secrets[sub.key] ?? '') : (item.values[sub.key] ?? '')}
+                      secretSetHint={secretSetHint}
+                    />
+                    {subDescription && (
+                      <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                        {subDescription}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ))
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={disabled || atLimit} onClick={addItem} size="sm" type="button" variant="outline">
+          <Plus className="size-3.5" />
+          {s.addItem(itemLabel)}
+        </Button>
+        {atLimit && typeof field.max_items === 'number' && (
+          <span className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+            {s.maxItemsReached(field.max_items)}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
 /** Field type → control. Adding a manifest type means one row here, one in
  *  INITIAL_TEXT and one in COERCE — never a branch in the renderer. */
 export const FIELD_CONTROLS: Record<PluginSettingFieldType, (props: ControlProps) => ReactNode> = {
@@ -244,12 +479,69 @@ export const FIELD_CONTROLS: Record<PluginSettingFieldType, (props: ControlProps
   enum: EnumControl,
   json: JsonControl,
   number: NumberControl,
+  object_list: ObjectListControl,
   secret: SecretControl,
   string: StringControl
 }
 
 export function initialDraft(fields: PluginSettingField[]): PluginSettingsDraft {
   return Object.fromEntries(fields.map(field => [field.key, INITIAL_TEXT[field.type](field)]))
+}
+
+function collectObjectListChanges(
+  field: PluginSettingField,
+  raw: string,
+  initialRaw: string,
+  secrets: Record<string, string>
+): { changed: boolean; value?: Record<string, unknown>[] } {
+  const items = parseObjectListDraft(raw)
+  const subfields = field.fields ?? []
+  const itemLabel = field.item_label?.trim() || 'Item'
+
+  const coerceItems = (list: ObjectListDraftItem[]) =>
+    list.map((item, idx) => {
+      const coerced: Record<string, unknown> = { id: item.id }
+
+      for (const sub of subfields) {
+        if (sub.type === 'secret') {
+          continue
+        }
+
+        const subField = subfieldToField(sub, undefined)
+
+        try {
+          coerced[sub.key] = COERCE[sub.type](item.values[sub.key] ?? '', subField)
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+
+          throw new Error(`${itemLabel} ${idx + 1} · ${message}`)
+        }
+      }
+
+      return coerced
+    })
+
+  // Validate all non-secret values before populating any secrets map.
+  const nextCoerced = coerceItems(items)
+  const initialCoerced = coerceItems(parseObjectListDraft(initialRaw))
+
+  for (const item of items) {
+    for (const sub of subfields) {
+      if (sub.type !== 'secret') {
+        continue
+      }
+
+      const secretVal = item.secrets[sub.key] ?? ''
+
+      if (secretVal) {
+        secrets[itemSecretEnv(field, item.id, sub.key)] = secretVal
+      }
+    }
+  }
+
+  const changed = JSON.stringify(nextCoerced) !== JSON.stringify(initialCoerced)
+
+  return changed ? { changed: true, value: nextCoerced } : { changed: false }
 }
 
 /** Split a draft into the two payloads: coerced non-secret values that
@@ -266,6 +558,16 @@ export function collectChanges(fields: PluginSettingField[], draft: PluginSettin
     if (field.type === 'secret') {
       if (raw && field.env) {
         secrets[field.env] = raw
+      }
+
+      continue
+    }
+
+    if (field.type === 'object_list') {
+      const result = collectObjectListChanges(field, raw, initial[field.key] ?? '[]', secrets)
+
+      if (result.changed && result.value !== undefined) {
+        values[field.key] = result.value
       }
 
       continue
@@ -332,7 +634,17 @@ export function PluginSettingsForm({
         // Secrets are never echoed back; clear them so the placeholder shows "set".
         setDraft(current =>
           Object.fromEntries(
-            fields.map(field => [field.key, field.type === 'secret' ? '' : (current[field.key] ?? '')])
+            fields.map(field => {
+              if (field.type === 'secret') {
+                return [field.key, '']
+              }
+
+              if (field.type === 'object_list') {
+                return [field.key, clearObjectListSecrets(current[field.key] ?? '[]')]
+              }
+
+              return [field.key, current[field.key] ?? '']
+            })
           )
         )
       }
@@ -398,7 +710,7 @@ export function PluginSettingsForm({
 
           // Editors too big for the control column take the full width under
           // the description, as native config rows do.
-          return field.type === 'json' ? (
+          return field.type === 'json' || field.type === 'object_list' ? (
             <ListRow
               below={<div className="mt-3">{control}</div>}
               data-tour={`plugin-field-${field.key}`}

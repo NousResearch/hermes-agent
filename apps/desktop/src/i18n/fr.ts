@@ -2859,7 +2859,11 @@ export const frOverrides = {
         required: 'Obligatoire',
         secretSet: '•••••••• (défini)',
         secretStoredAs: (env: string) =>
-          `Stocké dans le .env du profil sous ${env}, jamais dans config.yaml ; laissez vide pour conserver la valeur actuelle.`
+          `Stocké dans le .env du profil sous ${env}, jamais dans config.yaml ; laissez vide pour conserver la valeur actuelle.`,
+        addItem: (itemLabel: string) => `Ajouter ${itemLabel}`,
+        removeItem: (itemLabel: string) => `Supprimer ${itemLabel}`,
+        noItems: 'Aucune entrée pour le moment.',
+        maxItemsReached: (max: number) => `Maximum de ${max} entrées atteint.`
       }
     },
     officialCatalog: "Disponibles à l'installation",

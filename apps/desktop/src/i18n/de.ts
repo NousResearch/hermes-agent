@@ -2851,7 +2851,11 @@ export const deOverrides = {
         required: 'Erforderlich',
         secretSet: '•••••••• (gesetzt)',
         secretStoredAs: (env: string) =>
-          `Wird in der .env des Profils als ${env} gespeichert, nie in config.yaml; leer lassen, um den aktuellen Wert zu behalten.`
+          `Wird in der .env des Profils als ${env} gespeichert, nie in config.yaml; leer lassen, um den aktuellen Wert zu behalten.`,
+        addItem: (itemLabel: string) => `${itemLabel} hinzufügen`,
+        removeItem: (itemLabel: string) => `${itemLabel} entfernen`,
+        noItems: 'Noch keine Einträge.',
+        maxItemsReached: (max: number) => `Maximal ${max} Einträge erreicht.`
       }
     },
     officialCatalog: 'Verfügbar zum Installieren',

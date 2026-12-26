@@ -41,6 +41,12 @@ export const zhHantCapabilities = {
         refusedProtected: (name: string) =>
           `${name} 不能使用該資料夾：其中包含 Hermes 的設定、金鑰或外掛資料。請選擇不包含它們的資料夾。`,
         loadFailed: (name: string) => `無法載入與 ${name} 共用的資料夾。`
+      },
+      settingsForm: {
+        addItem: (itemLabel: string) => `新增${itemLabel}`,
+        removeItem: (itemLabel: string) => `移除${itemLabel}`,
+        noItems: '尚無項目。',
+        maxItemsReached: (max: number) => `已達上限（${max} 項）。`
       }
     },
     hub: {

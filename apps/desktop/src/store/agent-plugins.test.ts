@@ -332,6 +332,27 @@ describe('saveAgentPluginSettings (#46600, #87934)', () => {
     expect($agentPlugins.get()).toEqual([other])
     expect($agentPluginsProfile.get()).toBe('other')
   })
+
+  it('does not write secrets when the server rejects values validation', async () => {
+    $agentPluginsProfile.set('workbot')
+    const request = vi.fn(async () => {
+      throw new Error('at most 1 item(s)')
+    })
+    const writeSecret = vi.fn(async () => ({ ok: true }))
+
+    const ok = await saveAgentPluginSettings(request as never, {
+      failMessage: 'fail',
+      key: 'wp',
+      profile: 'workbot',
+      secrets: { WP_SITES_A1_PASSWORD: 'orphan-pw' },
+      values: { sites: [{ id: 'a1' }, { id: 'a2' }] },
+      writeSecret
+    })
+
+    expect(ok).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(writeSecret).not.toHaveBeenCalled()
+  })
 })
 
 describe('explicit plugin gateway owners', () => {

@@ -139,3 +139,59 @@ def test_plugin_editor_and_discovery_secret_names(isolated_home, monkeypatch):
     monkeypatch.setenv("EDITOR_TOKEN", VALUE)
     names = ["EDITOR_TOKEN", *PLUGIN_SECRETS, *KEPT]
     assert observe_child(local._sanitize_subprocess_env(dict(os.environ)), names) == {"EDITOR_TOKEN": None, **EXPECTED}
+
+
+def test_object_list_per_item_secrets_with_arbitrary_subfield_names_are_scrubbed(isolated_home, monkeypatch):
+    """Per-item secrets named ``credential`` / ``passphrase`` (not just ``key/token/secret/password``)
+    must be stripped from terminal/subprocess env, and newly saved items take effect mid-session."""
+    from hermes_cli.plugins_settings import item_secret_env_name, save_plugin_settings
+    from terminal_backends.plugin_secret_env import plugin_secret_env
+
+    home = isolated_home / "hermes"
+    pdir = home / "plugins" / "wp"
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "plugin.yaml").write_text(
+        "name: wp\nversion: 0.0.1\ndescription: test\n"
+        "config_schema:\n"
+        "  sites:\n"
+        "    type: object_list\n"
+        "    fields:\n"
+        "      url: {type: str}\n"
+        "      credential: {type: secret}\n"
+        "      passphrase: {type: secret}\n"
+        "      password: {type: secret}\n",
+        encoding="utf-8",
+    )
+    (pdir / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+
+    save_plugin_settings("wp", pdir, {"sites": [{"id": "a1", "url": "https://one.example"}]})
+    item1_envs = [
+        item_secret_env_name("wp", "sites", "a1", sub) for sub in ("credential", "passphrase", "password")
+    ]
+    item2_envs = [
+        item_secret_env_name("wp", "sites", "a2", sub) for sub in ("credential", "passphrase", "password")
+    ]
+    for env_name in (*item1_envs, *item2_envs):
+        monkeypatch.setenv(env_name, VALUE)
+
+    discovered = plugin_secret_env()
+    for env_name in item1_envs:
+        assert env_name in discovered
+    assert observe_child(
+        local._sanitize_subprocess_env(dict(os.environ)), [*item1_envs, "OPERATOR_PLAIN_VAR"],
+    ) == {**dict.fromkeys(item1_envs), "OPERATOR_PLAIN_VAR": KEPT_VALUE}
+
+    # Saving a second item without touching plugin.yaml immediately scrubs item 2 mid-session.
+    env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
+    try:
+        assert observe_terminal(env, item2_envs) == {k: VALUE for k in item2_envs}
+        save_plugin_settings(
+            "wp", pdir,
+            {"sites": [{"id": "a1", "url": "https://one.example"}, {"id": "a2", "url": "https://two.example"}]},
+        )
+        assert observe_terminal(env, [*item1_envs, *item2_envs, "OPERATOR_PLAIN_VAR"]) == {
+            **dict.fromkeys([*item1_envs, *item2_envs]),
+            "OPERATOR_PLAIN_VAR": KEPT_VALUE,
+        }
+    finally:
+        env.cleanup()

@@ -2412,7 +2412,13 @@ export const zhOverrides = {
       deepLinkErrorTitle: '插件安装链接已拒绝',
       deepLinkCatalogInvalidName: '链接中的目录名称缺失或无效。',
       deepLinkCatalogUnknown: (name: string) => `“${name}”不在 Hermes 插件目录中。未安装任何内容。`,
-      deepLinkCatalogUnavailable: '无法加载 Hermes 插件目录。请检查网络连接后重新打开链接。'
+      deepLinkCatalogUnavailable: '无法加载 Hermes 插件目录。请检查网络连接后重新打开链接。',
+      settingsForm: {
+        addItem: (itemLabel: string) => `添加${itemLabel}`,
+        removeItem: (itemLabel: string) => `移除${itemLabel}`,
+        noItems: '暂无条目。',
+        maxItemsReached: (max: number) => `已达到最大条目数（${max}）。`
+      }
     },
     officialCatalog: '可安装',
     officialPill: '官方',

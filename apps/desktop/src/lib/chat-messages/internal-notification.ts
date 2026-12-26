@@ -19,8 +19,9 @@ const KANBAN_WAKE_RE = /^\[kanban\] \S/
 // agent/completion_notices: `[IMPORTANT: …]` process/watch blocks, a batch header before
 // several (gateway/session_automation.py::_FOLD_HEADER), and a hook's closing frame.
 const PROCESS_ENVELOPE = '[IMPORTANT: '
-const PROCESS_BLOCK_SPLIT_RE = /\n\n(?=\[IMPORTANT: )/
-const PROCESS_BATCH_RE = /^(\d+) background process results arrived while this session was busy\./
+const PROCESS_BLOCK_SPLIT_RE = /(?<=\])\n\n(?=\[IMPORTANT: (?:Background process |\d+ background processes completed\. ))/
+// The scheduler groups ready completions; a busy chat can fold a group again.
+const PROCESS_BATCH_RE = /^\[IMPORTANT: (\d+) background (?:process results arrived while this session was busy|processes completed)\. [^\]\n]+\]$/
 const HOOK_END_RE = /\n\[IMPORTANT: End of shell hook output [^\n]*\]$/
 const DELEGATION_ENVELOPE = '[ASYNC DELEGATION'
 
@@ -48,16 +49,25 @@ export function asyncResultBody(raw: string): string | undefined {
   let bodies = [content]
 
   if (content.startsWith(PROCESS_ENVELOPE)) {
-    // Background-process completion: one `[IMPORTANT: …]` block per process, a batch header first.
-    bodies = content
-      .split(PROCESS_BLOCK_SPLIT_RE)
-      .map(block => block.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, ''))
-      .filter(block => !/^\d+ background processes completed\./.test(block))
+    const batch = processBatch(content)
+    bodies = [batch?.body ?? unwrapProcessBlock(content)]
   } else if (content.startsWith(DELEGATION_ENVELOPE)) {
     // Task goals can span lines; stopping at a newline leaks the next goal and transcript footer.
-    const tasks = content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')
-      ? content.split(/^--- [✓✗⚠] TASK \d+\/\d+(?:: [\s\S]*?)? {2}\(status=[^\n]*\) ---\r?\n/gm).slice(1)
+    const headers = content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')
+      ? Array.from(content.matchAll(/^--- ([✓✗⚠]) TASK (\d+\/\d+)(?:: [\s\S]*?)? {2}\(status=([^,\n)]*)[^\n]*\) ---\r?\n/gm))
       : []
+    const tasks = headers.map((header, index) => {
+      const [line, icon, position, status] = header
+      const output = content.slice(header.index! + line.length, headers[index + 1]?.index)
+
+      if (icon === '✓' && (status === 'completed' || status === 'success')) {
+        return output
+      }
+
+      const label = status === 'failed' ? 'failed' : status === 'interrupted' ? 'interrupted' : 'incomplete'
+
+      return `Task ${position} ${label}\n${output}`
+    })
 
     const result = content.match(/^--- (?:RESULT|ERROR) ---\r?\n/m)
 
@@ -116,17 +126,32 @@ function unwrapProcessBlock(block: string): string {
   return block.slice(block.startsWith(PROCESS_ENVELOPE) ? PROCESS_ENVELOPE.length : 0).replace(/\]$/, '')
 }
 
-function processNotice(text: string): InternalNotice {
-  const batch = text.slice(PROCESS_ENVELOPE.length).match(PROCESS_BATCH_RE)
+// Called only after the stored kind or presentation selected a machine notice. Never infer
+// authorship from a header. With ambiguous framing keep the result text instead of guessing.
+function processBatch(text: string): InternalNotice | null {
+  const split = text.indexOf('\n\n')
+  const batch = (split < 0 ? text : text.slice(0, split)).match(PROCESS_BATCH_RE)
 
   if (!batch) {
-    // One notice: only its outer frame is the producer's; the output inside stays as printed.
-    return headAndBody(unwrapProcessBlock(text))
+    return null
   }
 
-  const blocks = text.split(PROCESS_BLOCK_SPLIT_RE).slice(1).map(unwrapProcessBlock)
+  const title = `${batch[1]} background process results`
+  const data = split < 0 ? '' : text.slice(split + 2)
+  const blocks = data.split(PROCESS_BLOCK_SPLIT_RE)
+  // An older grouped result can be folded into a second completion on a busy chat.
+  const results = blocks.filter(block => !PROCESS_BATCH_RE.test(block))
+  const framed = results.every(block => block.startsWith('[IMPORTANT: Background process ') && block.endsWith(']'))
 
-  return { title: `${batch[1]} background process results`, body: blocks.join('\n\n').trim() }
+  if (results.length !== Number(batch[1]) || !framed) {
+    return { title, body: `Batch incomplete or ambiguous.\n\n${data}`.trim() }
+  }
+
+  return { title, body: results.map(unwrapProcessBlock).join('\n\n') }
+}
+
+function processNotice(text: string): InternalNotice {
+  return processBatch(text) ?? headAndBody(unwrapProcessBlock(text))
 }
 
 /** The notice of a producer shape this file knows, or null for a body it cannot place. */

@@ -19,7 +19,8 @@ from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
+    _from_cause_chain, _status_of, iter_explicit_causes, parse_retry_after_seconds, provider_error_source,
+    reset_delay_from_message, reset_envelope,
 )
 
 logger = logging.getLogger(__name__)
@@ -1152,6 +1153,22 @@ def _by_message(c: _Ctx) -> Optional[Verdict]:
     return _classify_402(c.msg, dict) if usage_limit else _first_match(size_text, _MESSAGE_TAIL_RULES)
 
 
+def _is_ssl_cert_verify_exception(exc: BaseException) -> bool:
+    return (
+        type(exc).__name__ == "SSLCertVerificationError"
+        or any(p in str(exc).lower() for p in _SSL_CERT_VERIFY_PATTERNS)
+    )
+
+
+def _is_transport_exception(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    return (
+        name in _TRANSPORT_ERROR_TYPES
+        or any(m in name for m in _TRANSPORT_TYPE_MARKERS)
+        or isinstance(exc, (TimeoutError, ConnectionError, OSError))
+    )
+
+
 def _by_transport(c: _Ctx) -> Optional[Verdict]:
     """SSL, disconnect, circuit-breaker and transport-type heuristics, in that order."""
     msg = c.msg
@@ -1184,9 +1201,10 @@ def _by_transport(c: _Ctx) -> Optional[Verdict]:
     # network call): as ``unknown`` it would burn every retry instantly.
     if c.error_type == "RuntimeError" and "consecutive stale attempts" in msg and "aborting this call" in msg:
         return _v(_R.timeout, **_ABORT_FALLBACK)
-    transport = (c.error_type in _TRANSPORT_ERROR_TYPES or any(m in c.error_type for m in _TRANSPORT_TYPE_MARKERS)
-                 or isinstance(c.error, (TimeoutError, ConnectionError, OSError)))
-    return _V_TIMEOUT if transport else None
+    causes = (c.error,) if c.status_code else tuple(iter_explicit_causes(c.error))
+    if not c.status_code and any(_is_ssl_cert_verify_exception(exc) for exc in causes):
+        return _V_SSL_CERT
+    return _V_TIMEOUT if any(_is_transport_exception(exc) for exc in causes) else None
 
 
 def _by_status(c: _Ctx) -> Optional[Verdict]:
@@ -1257,7 +1275,9 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     loop: built-in verdicts leave that hint unset on paths the pool still rotates, so only a hook can veto."""
     extra: dict[str, Any] = {}
     reason = verdict["reason"]
-    if isinstance(c.error, TimeoutError) or "Timeout" in c.error_type or "timed out" in c.msg:
+    causes = (c.error,) if c.status_code else tuple(iter_explicit_causes(c.error))
+    if (any(isinstance(exc, TimeoutError) or "Timeout" in type(exc).__name__ for exc in causes)
+            or "timed out" in c.msg):
         extra["transport"] = "timeout"
     elif (reason is _R.timeout and not c.status_code
           or any(p in c.msg for p in _SERVER_DISCONNECT_PATTERNS + _PREMATURE_CLOSE_PATTERNS + _CONNECTION_MESSAGE_PATTERNS)):

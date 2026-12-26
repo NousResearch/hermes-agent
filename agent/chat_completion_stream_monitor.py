@@ -30,6 +30,40 @@ logger = logging.getLogger(__name__)
 _STALE_ABANDON_KILLS = 3
 
 
+class StreamStaleKilled(TimeoutError):
+    """A stream attempt cut by the stale-stream watchdog after receiving no chunks
+    within the stale timeout window."""
+
+    def __init__(self, elapsed: float, threshold: float):
+        self.elapsed = elapsed
+        self.threshold = threshold
+        super().__init__(
+            f"Stream stalled for {elapsed:.0f}s with no chunks (stale timeout {threshold:g}s)"
+        )
+
+
+def stream_error_flags(e: Exception, agent: Any) -> tuple[bool, bool, bool, bool]:
+    """Return ``(is_timeout, is_conn_err, is_sse_conn_err, is_stream_parse_err)``.
+
+    For status-less wrapper exceptions (e.g. a model-provider plugin wrapping ``httpx.HTTPError``
+    via ``raise PluginError(...) from exc``), inspect the explicit ``__cause__`` chain so
+    transport failures keep stream retries. HTTP-status errors inspect only the outer error.
+    """
+    import httpx as _httpx
+    from agent.retry_utils import iter_explicit_causes
+
+    h = _cch()
+    timeout_types = (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout,
+                     StreamLifetimeExceeded, StreamStaleKilled)
+    conn_err_types = (_httpx.ConnectError, _httpx.ReadError, _httpx.RemoteProtocolError,
+                      ConnectionError, *h._anthropic_connection_error_types())
+    causes = (e,) if h._extract_status_code(e) is not None else tuple(iter_explicit_causes(e))
+    is_timeout = any(isinstance(exc, timeout_types) for exc in causes)
+    is_conn_err = any(isinstance(exc, conn_err_types) for exc in causes)
+    is_sse_conn_err = not is_timeout and not is_conn_err and any(h._is_sse_connection_error(exc) for exc in causes)
+    return is_timeout, is_conn_err, is_sse_conn_err, agent._is_provider_stream_parse_error(e)
+
+
 @dataclass(frozen=True)
 class ProbeReceiptKey:
     """Held-receipt key of the unmask probe's reply. Never equal to an int stream-attempt id;
@@ -79,6 +113,7 @@ class StreamingWaitMonitor:
     _liveness_withheld_at = None
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
+    _stale_kill = None  # (attempt id, elapsed s, threshold s) of the latest stale-stream kill
     _released_attempt = 0  # attempt currently sleeping in interruptible retry backoff (_wait_stream_retry_backoff)
 
     # ── caller-owned receipts for metered attempts the loop never receives ──
@@ -483,6 +518,21 @@ class StreamingWaitMonitor:
         err.__cause__ = e
         return err
 
+    def _as_stale_kill_error(self, e: Exception) -> Exception:
+        """The worker's transport error for an attempt the stale watchdog killed, replaced by
+        a typed timeout naming the stall (keeping the original error as ``__cause__``)."""
+        kill = self._stale_kill
+        if kill is None or isinstance(e, (StreamLifetimeExceeded, StreamStaleKilled)):
+            return e
+        if _cch()._extract_status_code(e) is not None:
+            return e
+        with self.stream_attempt_lock:
+            if kill[0] != int(self.stream_attempt_state["current"]):
+                return e
+        err = StreamStaleKilled(kill[1], kill[2])
+        err.__cause__ = e
+        return err
+
     def _monitor_loop(self) -> None:
         try:
             self._poll_until_done()
@@ -620,6 +670,10 @@ class StreamingWaitMonitor:
         # connection, so shut down the killed attempt's own socket too — still
         # shutdown-only, never close (see the helper).
         _killed_response = self._attempt_stream_response
+        with self.stream_attempt_lock:
+            _attempt = int(self.stream_attempt_state["current"])
+        if _attempt:
+            self._stale_kill = (_attempt, elapsed, self._stream_stale_timeout)
         with contextlib.suppress(Exception):
             self._cancel_current_stream_attempt("stale_stream_kill")
             self.clients.close_once("stale_stream_kill")

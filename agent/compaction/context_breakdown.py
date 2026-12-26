@@ -208,7 +208,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
     """Measure the live prompt with the replay decision used to key this snapshot."""
     from agent.prompt_cache_clock import cache_window_payload
     from agent.prompt_cache_lifecycle.miss import miss_payload
-    from agent.usage_anchor import anchored_reading
+    from agent.compaction.usage_anchor import anchored_reading
     from agent.system_prompt import build_system_prompt_parts
 
     parts = build_system_prompt_parts(agent)

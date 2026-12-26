@@ -69,14 +69,17 @@ def compute_threshold(effective: int, ratio: float) -> int:
 
 
 def compute_tail_budget(context_length: int, threshold: int) -> int:
-    """Compute the verbatim recent-rows token budget for a window and trigger threshold."""
+    """Compute the verbatim recent-rows token budget: 2.5% of the window clamped to
+    ``[10_000, 25_000]``, held to 50% of *threshold* when *threshold* is positive."""
     if context_length <= 0:
         return _TAIL_FLOOR
-    share = int(context_length * _TAIL_SHARE)
-    budget = max(_TAIL_FLOOR, min(_TAIL_CAP, share))
-    if threshold > 0 and budget >= threshold:
-        return max(1, int(threshold * 0.5))
-    return budget
+    window_term = min(_TAIL_CAP, int(context_length * 0.025))
+    if threshold <= 0:
+        return max(_TAIL_FLOOR, window_term)
+    half = int(threshold * 0.50)
+    floor_lim = min(_TAIL_FLOOR, half)
+    win_lim = window_term if threshold <= _MIN_SUMMARY_TOKENS else min(window_term, half)
+    return max(floor_lim, win_lim)
 
 
 @dataclass(frozen=True, slots=True)

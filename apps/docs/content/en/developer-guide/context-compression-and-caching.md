@@ -107,7 +107,7 @@ API-reported token counts.
 #### Token accounting: provider anchors and explicit heuristic fallbacks
 
 Every compaction gate (turn-start preflight, idle, pre-API pressure, post-tool)
-asks the **usage anchor** first (`agent/usage_anchor.py`): the provider's last
+asks the **usage anchor** first (`agent/compaction/usage_anchor.py`): the provider's last
 prompt and completion token counts plus a rough estimate of ONLY the messages appended since
 that response. The anchor identifies the priced transcript by a content
 fingerprint, so it survives the gateway re-reading history from the DB every
@@ -171,7 +171,7 @@ saved before the count existed fall back to a per-provider estimate from the
 ciphertext length.
 
 Images are priced at the per-image cost **learned from the provider's usage**
-(`agent/image_token_cost.py`), not a vendor formula: on a response whose delta
+(`agent/compaction/image_token_cost.py`), not a vendor formula: on a response whose delta
 since the previous anchor introduced N images, the residual between the real
 `prompt_tokens` and the text-only projection is N × the provider's price. The
 value is kept per `model@host` in `~/.hermes/cache/image_token_costs.json` and

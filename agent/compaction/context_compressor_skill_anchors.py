@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
 from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
 from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
 from agent.compaction.context_compressor_handoff import _ACTIVE_TASK_MAX_CHARS, _typed_user_text

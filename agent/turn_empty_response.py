@@ -34,6 +34,13 @@ NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
 # turn already leaves in the transcript (gateway.response_filters.LIVE_GATEWAY_SILENT_MARKERS).
 MACHINERY_NO_REPLY_ROW = "[SILENT]"
 
+# A scheduled cron turn can be deliberately silent: a monitoring prompt asks the model to
+# report only problems, so a clean provider stop with no text or reasoning is the intended
+# outcome rather than a dropped reply. It closes on the same no-reply marker the gateway
+# already treats as deliberate silence, which makes cron keep the run successful and
+# suppress delivery without a second scheduler-only protocol.
+CRON_SILENT_MARKER = "[SILENT]"
+
 
 def _latest_user_display_kind(messages: list[dict[str, Any]]) -> str | None:
     for msg in reversed(messages):
@@ -266,6 +273,28 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     return True
 
 
+def _cron_clean_stop_silent(agent: Any, assistant_message: Any, finish_reason: str, final_response: Any) -> bool:
+    """True for a scheduled cron run whose provider completed cleanly with nothing to say.
+
+    Only a clean ``stop`` qualifies. A dropped tool call (``tool_calls``), a truncated or
+    refused completion, a transport/API error, a reasoning-only reply, and every
+    interactive turn keep the existing retry/failure ladder and its protections against
+    silently losing a reply.
+    """
+    if getattr(agent, "platform", None) != "cron" or finish_reason != "stop":
+        return False
+    if getattr(agent, "_interrupt_requested", False):
+        return False
+    if str(final_response or "").strip():
+        return False
+    if any(getattr(assistant_message, attr, None)
+           for attr in ("reasoning", "reasoning_content", "reasoning_details")):
+        return False
+    if getattr(assistant_message, "tool_calls", None):
+        return False
+    return True
+
+
 def recover_empty_response(
     agent: Any, assistant_message: Any, response: Any, finish_reason: str, *, final_response: Any,
     messages: list[dict[str, Any]], api_messages: Any, conversation_history: Any,
@@ -296,6 +325,16 @@ def recover_empty_response(
     if (_recovered := _partial_stream_reply(agent)) is not None:
         _turn_exit_reason = "partial_stream_recovery"
         final_response = _recovered
+        return _verdict("break")
+
+    if _cron_clean_stop_silent(agent, assistant_message, finish_reason, final_response):
+        logger.info(
+            "Scheduled cron turn ended cleanly without a reply (finish_reason=stop, model=%s "
+            "provider=%s) — recording it as an intentional silent completion",
+            agent.model, agent.provider,
+        )
+        final_response = CRON_SILENT_MARKER
+        _turn_exit_reason = "text_response(finish_reason=stop)"
         return _verdict("break")
 
     if _machinery_quiet_exit(agent, assistant_message, finish_reason, messages):

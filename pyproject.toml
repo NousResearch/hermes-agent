@@ -457,6 +457,12 @@ mcp = [
   "httpx2==2.18.1",
   "starlette==1.10.0",
 ] # starlette: CVE-2026-48710
+# Webapp passkey (WebAuthn) second factor: plugins/dashboard_auth/webauthn. Opt-in
+# backend, so lazy-installed and NOT in [all]. Yubico fido2's only runtime dependency
+# is `cryptography>=40,<54`, which the exact core pin already satisfies.
+# NAME-TRAP: `webauthn` on PyPI is Duo's py_webauthn and `py-webauthn` is an unrelated
+# project; the dependency here is the dist name `fido2` only.
+webauthn = ["fido2==2.3.0"]
 # Backwards-compatible no-op alias. Relay is a core dependency on supported
 # wheel targets and intentionally unavailable on other platforms.
 nemo-relay = []

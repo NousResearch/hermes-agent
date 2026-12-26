@@ -14,7 +14,7 @@ Four bundled sign-in providers ship out of the box:
 - **[Nous Research (OAuth)](#nous-research) *(recommended)*** — the default choice for all remote access: **Tailscale Serve**, **Cloudflare Tunnel**, TLS reverse proxies, the **[Hermes Mobile](../mobile.md)** app, and the **Hermes Desktop** app. Every sign-in is verified against your Nous account.
 - **[Self-hosted OIDC](#self-hosted-oidc)** — bring your own OpenID Connect identity provider (Keycloak, Authentik, Zitadel, Authelia, Auth0, Okta, Google, etc.) behind HTTPS.
 - **[Deployment session token](#deployment-session-token)** — for secret-managed, token-only deployments (Nix/agenix, headless remote Desktop connections) using `HERMES_DASHBOARD_SESSION_TOKEN` behind HTTPS.
-- **[Username and password](#username-password) *(discouraged)*** — single shared credential with no external identity provider or MFA. Use only as a last resort on an isolated or offline LAN where OAuth/OIDC is unavailable, and **never on an internet-facing host**.
+- **[Username and password](#username-password) *(discouraged on its own)*** — single shared credential with no external identity provider. On its own, use only as a last resort on an isolated or offline LAN where OAuth/OIDC is unavailable, and **never on an internet-facing host**; with the **[passkey second factor](#passkey-second-factor)** every sign-in also needs a FIDO2 security key or passkey.
 
 :::tip[Want a turnkey setup without self-hosting?]
 If you don't want to configure tunnels, TLS reverse proxies, OAuth registration, or keep a host machine running in the background, **[Hermes Cloud](https://portal.nousresearch.com/cloud)** in Nous Portal gives you a turnkey managed Hermes instance out of the box — ready to connect from the **Hermes Desktop** app, the **Hermes Mobile** app, and browsers with zero networking setup.
@@ -235,6 +235,8 @@ dashboard:
     # password: "s3cret"
     secret: "<32+ random bytes, base64 or hex>"  # token-signing key
     session_ttl_seconds: 43200                    # optional; access-token lifetime (default 12h)
+    second_factor: ""                             # "webauthn": a passkey after the password (see below)
+    max_session_age_days: 0                       # days a login lives from its sign-in; 0 = no limit
 ```
 
 | Env var | Overrides | Notes |
@@ -250,6 +252,46 @@ When `secret` is empty, a random per-process key is generated, so **every sessio
 :::
 
 The `/auth/password-login` endpoint is rate-limited per client IP (default 10 attempts/minute → HTTP `429`) and returns a single generic `401 Invalid credentials` for both unknown users and wrong passwords, preventing username enumeration.
+
+### Passkey second factor [#passkey-second-factor]
+
+With `dashboard.basic_auth.second_factor: webauthn` the password only starts a sign-in: every sign-in then asks for a **passkey** (a FIDO2 security key such as a YubiKey, or a phone or password-manager passkey), and the password alone never signs anyone in. A passkey alone never signs in either. The bundled `plugins/dashboard_auth/webauthn` plugin runs the WebAuthn ceremony; the `basic` provider mints the session only after it passes.
+
+It needs:
+
+- The Webapp served on an `https://` origin (a TLS reverse proxy with `webapp.public_url` and [`dashboard.trusted_proxies`](#public-url-and-trusted-proxies)), or on `http://localhost`. Sign-in from any other origin, such as a LAN `http://` address, is refused: the passkey prompt cannot run there.
+- The opt-in `webauthn` extra (Yubico `fido2`): `hermes pm install --extra webauthn`. `hermes webapp passkey setup` offers to install it.
+
+```bash
+hermes webapp password --username admin            # the first factor
+hermes webapp passkey setup --rp-id hermes.example.com \
+  --origin https://hermes.example.com --trusted-proxy <proxy IP>
+hermes gateway restart
+hermes webapp passkey add --label "primary key"    # open the printed link at that origin, touch the key
+hermes webapp passkey add --label "backup key"
+```
+
+`setup` writes `dashboard.webauthn` and `dashboard.basic_auth.second_factor: webauthn`. Until a passkey is enrolled nobody can sign in. `hermes webapp passkey add` runs on the host, so shell access there is also how you get back in after losing every key.
+
+```yaml
+dashboard:
+  basic_auth:
+    second_factor: webauthn         # "" (default): the password signs in alone
+    max_session_age_days: 30        # 0 (default): no limit
+  webauthn:
+    rp_id: hermes.example.com       # the domain every passkey binds to, forever
+    rp_name: Hermes                 # label in the browser's passkey prompt
+    origins: [https://hermes.example.com]
+    user_verification: preferred    # or required: always ask for the key's PIN or biometric
+    allowed_credential_ids: []      # optional allowlist of base64url credential ids
+    credential_store: ""            # default <hermes home>/dashboard_webauthn.json (0600, public keys only)
+    challenge_ttl_seconds: 0        # 0 = 120; clamped 30..300: time from the password to the key touch
+```
+
+- **Fails closed.** If the passkey check cannot register (`fido2` missing, a `dashboard.webauthn` block that does not validate), password sign-in answers 503 instead of falling back to the password alone; `hermes logs` names the reason.
+- **Sessions.** Turning the second factor on ends every session minted on the password alone. `max_session_age_days` caps a login from its sign-in however often it is renewed, so every device repeats the passkey at least that often.
+- **Native apps.** `/api/auth/providers` advertises the sign-in as not password-only (`supports_password: false`, `second_factor: "webauthn"`), so Hermes Desktop signs in through the system browser ([Desktop native sign-in](../../guides/desktop-native-signin.md)), where the passkey prompt works. The Android app signs in inside its built-in browser, an Android WebView without the WebAuthn API, so the passkey step cannot run there (the sign-in page says so): on Android, open the Webapp in Chrome instead, where a security key works over NFC or USB. The [deployment session token](#deployment-session-token) signs in alone: leave `HERMES_DASHBOARD_SESSION_TOKEN` unset to keep the passkey mandatory.
+- **Keys and devices.** `hermes webapp passkey list` shows the enrolled keys and `hermes webapp passkey remove --label <label>` drops a lost one, offering to sign out every device. `hermes webapp --sign-out --all-devices` replaces `dashboard.basic_auth.secret`, which ends every password session (browsers, Hermes Desktop, the mobile app) once the gateway restarts.
 
 ### Writing your own password provider
 

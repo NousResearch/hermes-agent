@@ -1,3 +1,6 @@
+# health: allow FILE_LINES -- the passkey second factor's defaults (dashboard.basic_auth.second_factor,
+# max_session_age_days, dashboard.webauthn) are documented config surface beside basic_auth;
+# relocating the dashboard block to a topical sibling is a separate refactor.
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1018,11 +1021,31 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "password": "",
             "secret": "",
             "session_ttl_seconds": 0,  # 0 → plugin default (12h)
+            # "webauthn": the password only starts a sign-in, the passkey (dashboard.webauthn) ends it.
+            "second_factor": "",
+            # Days a login lives from its sign-in, however often it is renewed; 0 = no limit.
+            "max_session_age_days": 0,
         },
         "session_token_auth": {"enabled": True},  # session_token plugin: a provisioned HERMES_DASHBOARD_SESSION_TOKEN (literal or file:<path>) authorizes the gated dashboard; enabled: false opts out
         # Drain-control token auth (dashboard_auth/drain plugin): the secret is NOT here (env
         # HERMES_DASHBOARD_DRAIN_SECRET); no-op unless >=256-bit, weak secrets rejected (fail-closed).
         "drain_auth": {"scope": "drain", "min_secret_chars": 43},
+        # Passkey (WebAuthn) second factor of password sign-in (dashboard_auth/webauthn plugin,
+        # opt-in `webauthn` extra), required by dashboard.basic_auth.second_factor: webauthn.
+        # Active only when rp_id, rp_name AND origins are all set; every origin must pair with
+        # rp_id (W3C rule) or the provider fails to register and password sign-in fails closed.
+        # Passkeys don't run on plain http://<LAN-IP> (not a secure context); localhost does.
+        # Set up with `hermes webapp passkey setup`; enrol with `hermes webapp passkey add`.
+        "webauthn": {
+            "rp_id": "",  # registrable domain of every origin; frozen per credential
+            "rp_name": "",  # label shown in the browser's passkey UI
+            "origins": [],  # exact scheme+host[:port] the browser presents
+            # optional allowlist of base64url rawIds; empty = every enrolled credential works
+            "allowed_credential_ids": [],
+            "user_verification": "preferred",  # preferred | required
+            "credential_store": "",  # "" → default <hermes home>/dashboard_webauthn.json (0600)
+            "challenge_ttl_seconds": 0,  # 0 → default 120; clamped 30..300
+        },
         # Public URL (env HERMES_DASHBOARD_PUBLIC_URL): full authority (scheme + host + optional
         # prefix, e.g. https://example.com/hermes) for the OAuth redirect_uri; its hostname is
         # trusted by Host/Origin guards and engages the auth gate when non-loopback. For proxies

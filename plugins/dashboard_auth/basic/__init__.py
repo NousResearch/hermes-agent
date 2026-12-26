@@ -9,6 +9,12 @@ which every renewal of that login carries, so a copied token of it stops working
 even for an unknown username (no username-enumeration timing oracle). Config: ``dashboard.
 basic_auth.{username,password_hash|password,secret,session_ttl_seconds}`` or the
 ``HERMES_DASHBOARD_BASIC_AUTH_*`` env vars (env wins when non-empty; see ``_settings``).
+
+``dashboard.basic_auth.second_factor: webauthn`` makes the password a first factor only: the
+framework parks a correct password until the passkey passes (``hermes_cli.dashboard_auth.
+second_factor``), then ``complete_second_factor`` mints the session, and every token without that
+second factor is refused. ``max_session_age_days`` caps a login's life from its sign-in, however
+often it is renewed (0, the default, leaves it unbounded).
 """
 
 from __future__ import annotations
@@ -39,6 +45,9 @@ _TAG = "dashboard-auth-basic"
 # access token lapses, so the TTL controls refresh frequency, not login length.
 _DEFAULT_TTL_SECONDS = 12 * 60 * 60
 _REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60
+_DAY_SECONDS = 24 * 60 * 60
+# The second factors the framework can run (``second_factor`` config values).
+_SECOND_FACTORS = frozenset({"webauthn"})
 
 # Interactive-login scrypt parameters (~16 MiB, a few ms); n must be a power of two.
 _SCRYPT_N = 2**14
@@ -164,11 +173,13 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         "The login page POSTs to /auth/password-login instead.")
 
     def __init__(self, *, username: str, password_hash: str, secret: bytes, ttl_seconds: int = _DEFAULT_TTL_SECONDS,
-                 credential_id: str = "") -> None:
+                 credential_id: str = "", second_factor: str = "", max_session_age_seconds: int = 0) -> None:
         """*credential_id* is a restart-stable form of the credential (the configured plaintext when
         ``password_hash`` was hashed in-memory with a random salt); it defaults to ``password_hash``.
         Tokens are signed with a key derived from it, so a changed username or password ends every
-        session even when ``secret`` stays the same."""
+        session even when ``secret`` stays the same. *second_factor* names the factor every session
+        must have passed (``""``: the password alone signs in); *max_session_age_seconds* caps a
+        login's life from its sign-in (0: unbounded)."""
         if not username:
             raise ValueError("username must be non-empty")
         if not password_hash:
@@ -180,6 +191,11 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
             )
         if len(secret) < 16:
             raise ValueError("secret must be at least 16 bytes")
+        if second_factor and second_factor not in _SECOND_FACTORS:
+            raise ValueError(f"unsupported second_factor {second_factor!r}")
+        self.requires_second_factor = bool(second_factor)
+        self._second_factor = second_factor
+        self._max_age = max(0, int(max_session_age_seconds))
         self._username = username
         self._password_hash = password_hash
         binding = b"\0".join((b"hermes-dashboard-basic-session", username.encode(), (credential_id or password_hash).encode()))
@@ -201,11 +217,21 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
             raise InvalidCredentialsError("invalid username or password")
         return self._mint_session(self._username)
 
+    def complete_second_factor(self, *, user_id: str, factor: str) -> Session:
+        # Only the framework calls this, after this provider verified *user_id*'s password and the
+        # passkey passed; still refuse anything but the configured user and factor.
+        if not self.requires_second_factor:
+            raise NotImplementedError("dashboard.basic_auth.second_factor is not set")
+        if factor != self._second_factor or not hmac.compare_digest(
+                user_id.encode("utf-8"), self._username.encode("utf-8")):
+            raise InvalidCredentialsError("second factor does not match this sign-in")
+        return self._mint_session(self._username, factor=factor)
+
     # ---- session lifecycle -------------------------------------------------
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
         payload = _unsign(access_token, self._secret, "access")
-        if payload is None or self._is_revoked(payload):
+        if payload is None or self._is_revoked(payload) or not self._admits(payload):
             return None
         return self._session(str(payload.get("sub", "")), int(payload["exp"]), access_token, "")
 
@@ -213,9 +239,12 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         if not refresh_token:
             raise RefreshExpiredError("no refresh token present in session")
         payload = _unsign(refresh_token, self._secret, "refresh")
-        if payload is None or self._is_revoked(payload):
+        if payload is None or self._is_revoked(payload) or not self._admits(payload):
             raise RefreshExpiredError("refresh token expired or invalid")
-        return self._mint_session(str(payload.get("sub", self._username)), str(payload["sid"]))
+        # A renewal is the same login: it keeps its sid, sign-in time and second factor.
+        return self._mint_session(
+            str(payload.get("sub", self._username)), str(payload["sid"]),
+            factor=str(payload.get("mfa", "")), auth_time=int(payload.get("auth_time", 0)))
 
     def revoke_session(self, *, refresh_token: str) -> None:
         # Ends this login and every token renewed from it (they share its ``sid``); other logins
@@ -259,6 +288,16 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
             if exp > self._revoked.get(sid, 0):
                 self._revoked[sid] = exp
 
+    def _admits(self, payload: dict) -> bool:
+        """Whether a validly signed, unrevoked token still meets the configured policy: it passed the
+        second factor when one is required, and its login is younger than the session age cap.
+        Tokens minted before either setting carry no claim for it and are refused."""
+        if self.requires_second_factor and payload.get("mfa") != self._second_factor:
+            return False
+        if self._max_age and int(payload.get("auth_time", 0)) + self._max_age <= int(time.time()):
+            return False
+        return True
+
     def _is_revoked(self, payload: dict) -> bool:
         sid = payload.get("sid")
         if not sid:
@@ -266,19 +305,25 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         self._load_revoked()
         return self._revoked.get(str(sid), 0) > int(time.time())
 
-    def _mint_session(self, user_id: str, sid: str = "") -> Session:
+    def _mint_session(self, user_id: str, sid: str = "", *, factor: str = "", auth_time: int = 0) -> Session:
         # ``jti`` gives every session its own tokens, even two minted in one second: a listener that
         # drops a session's tokens (the Webapp's sign-out) must not get them back from a later login.
-        # ``sid`` names the login and survives renewals, so logout can revoke the whole chain.
+        # ``sid`` names the login and survives renewals, so logout can revoke the whole chain;
+        # ``auth_time`` (when it signed in) and ``mfa`` (the second factor it passed) survive too.
         now = int(time.time())
-        exp = now + self._ttl
+        auth_time = auth_time or now
         jti = secrets.token_urlsafe(16)
         sid = sid or secrets.token_urlsafe(16)
-        claims = {"sub": user_id, "jti": jti, "sid": sid}
+        claims: dict = {"sub": user_id, "jti": jti, "sid": sid, "auth_time": auth_time}
+        if factor:
+            claims["mfa"] = factor
+        exp, refresh_exp = now + self._ttl, now + _REFRESH_TTL_SECONDS
+        if self._max_age:
+            exp, refresh_exp = (min(value, auth_time + self._max_age) for value in (exp, refresh_exp))
         return self._session(
             user_id, exp,
             _sign({**claims, "kind": "access", "exp": exp}, self._secret),
-            _sign({**claims, "kind": "refresh", "exp": now + _REFRESH_TTL_SECONDS}, self._secret))
+            _sign({**claims, "kind": "refresh", "exp": refresh_exp}, self._secret))
 
     def _session(self, user_id: str, exp: int, access_token: str, refresh_token: str) -> Session:
         return Session(
@@ -395,7 +440,29 @@ def _settings() -> dict:
     except ValueError:
         ttl = _DEFAULT_TTL_SECONDS
     return {"username": username, "password_hash": password_hash, "secret": _resolve_secret(section), "ttl_seconds": ttl,
-            "credential_id": credential_id}
+            "credential_id": credential_id, **_sign_in_policy(section)}
+
+
+def _sign_in_policy(section: dict) -> dict:
+    """``second_factor`` and ``max_session_age_days`` as provider kwargs. A value this provider
+    cannot honour skips registration (no password sign-in at all) rather than letting the password
+    sign in alone or a login live past the cap."""
+    factor = str(section.get("second_factor") or "").strip().lower()
+    if factor and factor not in _SECOND_FACTORS:
+        raise SkipRegistration(
+            f"dashboard.basic_auth.second_factor {factor!r} is not supported (use 'webauthn', or "
+            "remove it to sign in with the password alone); password sign-in stays off until it is "
+            "fixed.", level="warning")
+    raw_days = section.get("max_session_age_days") or 0
+    try:
+        days = int(raw_days)
+    except (TypeError, ValueError):
+        days = -1
+    if days < 0:
+        raise SkipRegistration(
+            f"dashboard.basic_auth.max_session_age_days {raw_days!r} must be a whole number of days "
+            "(0 = no limit); password sign-in stays off until it is fixed.", level="warning")
+    return {"second_factor": factor, "max_session_age_seconds": days * _DAY_SECONDS}
 
 
 def register(ctx) -> None:

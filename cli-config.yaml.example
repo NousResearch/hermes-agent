@@ -2459,6 +2459,27 @@ updates:
 #       # in ~/.hermes/.env over putting it here in config.yaml.
 #       #   client_secret: ""
 
+# -----------------------------------------------------------------------------
+# Passkey (WebAuthn) second factor of the username/password sign-in. Every sign-in
+# then needs the password AND a passkey (a FIDO2 security key or a platform
+# passkey); neither signs in alone. Needs an https:// origin (or http://localhost)
+# and the opt-in extra: hermes pm install --extra webauthn. `hermes webapp passkey
+# setup` writes these keys; `hermes webapp passkey add` enrols a key.
+#
+# dashboard:
+#   basic_auth:
+#     second_factor: webauthn                    # "" (default): the password signs in alone
+#     max_session_age_days: 30                   # 0 (default): no limit
+#   webauthn:
+#     rp_id: "hermes.example.com"                # the domain every passkey binds to, forever
+#     rp_name: "Hermes"                          # label in the browser's passkey prompt
+#     origins:
+#       - "https://hermes.example.com"
+#     # user_verification: "preferred"           # preferred | required
+#     # credential_store: ""                     # default <hermes home>/dashboard_webauthn.json
+#     # challenge_ttl_seconds: 120               # password-to-key window; clamped 30..300
+#     # allowed_credential_ids: []               # optional base64url credential id allowlist
+
 # =============================================================================
 # External secret sources
 # =============================================================================

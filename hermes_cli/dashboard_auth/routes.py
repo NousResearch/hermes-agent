@@ -8,7 +8,8 @@ allowlists the public ones.
                                 the public URL's: 302 to the same start there first)
   GET  /auth/native/authorize  RFC 8252 native-app (desktop) login start
   GET  /auth/callback          completes login, sets session cookies
-  POST /auth/password-login    username/password login (JSON)
+  POST /auth/password-login    username/password login (JSON); with a second factor, starts the
+                                passkey step instead (``webauthn_routes`` finishes it)
   POST /auth/logout            clears cookies, best-effort revoke
   POST /auth/native/token      loopback code -> bearer tokens
   POST /auth/native/refresh    desktop-held refresh token rotation
@@ -33,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    completed_callbacks, get_provider, list_session_providers, native_flow)
+    completed_callbacks, get_provider, list_session_providers, native_flow, second_factor)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
@@ -41,7 +42,7 @@ from hermes_cli.dashboard_auth.base import (
 from hermes_cli.dashboard_auth.cookies import (
     clear_pkce_cookie, clear_session_cookies, clear_sso_attempt_cookie, detect_https,
     parse_pkce_payload, read_pkce_cookie, read_session_cookies, set_pkce_cookie,
-    set_session_cookies)
+    set_session_cookies, set_webauthn_challenge_cookie)
 from hermes_cli.dashboard_auth.login_page import (
     render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
     render_private_launch_html)
@@ -49,6 +50,7 @@ from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refr
 from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_entries, list_provider_entries
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path, keyed_identity)
+from hermes_cli.dashboard_auth.webauthn_state import ChallengeError
 from hermes_cli.web_server_surface import private_launch, surface
 
 _log = logging.getLogger(__name__)
@@ -259,7 +261,14 @@ def _complete_login(request: Request, provider: str, session: Session, *, broker
                     next_raw: str) -> tuple:
     """Shared tail of the callback + password routes after credentials verified: audit success,
     then either the native loopback redirect (no cookies) or the landing path. Returns
-    ``(target_url, native)``."""
+    ``(target_url, native)``. Every session and native code is minted through here, so it also
+    refuses a session of a provider that requires the second factor unless that provider still
+    verifies it: one minted on the password alone never leaves this function."""
+    p = get_provider(provider)
+    if p is not None and second_factor.requires_second_factor(p) and p.verify_session(
+            access_token=session.access_token) is None:
+        _login_failure(request, provider, "second_factor_missing")
+        raise _http(403, "This sign-in still needs its passkey step.")
     _login_success(request, session, provider)
     if broker_state:
         return _finish_native_login(
@@ -318,10 +327,19 @@ async def api_auth_providers(request: Request = None) -> Any:  # type: ignore[as
     if not list_session_providers():
         return JSONResponse({"detail": "no auth providers registered"}, status_code=503)
     # Named by registry key: a provider's ``name`` read now may differ from the one it registered under.
-    return {"providers": [
-        {"name": name, "display_name": p.display_name,
-         "supports_password": bool(getattr(p, "supports_password", False))}
-        for name, p in list_interactive_entries()]}
+    return {"providers": [_advertised_provider(name, p) for name, p in list_interactive_entries()]}
+
+
+def _advertised_provider(name: str, p) -> dict[str, Any]:
+    """A sign-in option as clients see it. A password provider that also requires the passkey is
+    not advertised as password-only, and names its second factor: native clients (Hermes Desktop)
+    then sign in through the system browser, where the passkey prompt works, instead of their
+    embedded window, where it does not."""
+    entry: dict[str, Any] = {"name": name, "display_name": p.display_name,
+                             "supports_password": bool(getattr(p, "supports_password", False))}
+    if second_factor.requires_second_factor(p):
+        entry.update(supports_password=False, second_factor="webauthn")
+    return entry
 
 
 # --- Public: OAuth round trip ----------------------------------------------
@@ -586,6 +604,13 @@ def _reset_password_rate_limit() -> None:
         _pw_attempts.clear()
 
 
+# Shared login budget for every credential-ceremony POST (password-login and the
+# webauthn ceremony routes ride the SAME per-IP bucket — design doc §6). Thin
+# aliases keep the historical password names import-stable for existing tests.
+_login_rate_limited = _password_rate_limited
+_reset_login_rate_limit = _reset_password_rate_limit
+
+
 class _PasswordLoginBody(BaseModel):
     # Providers use short stable IDs, not display names or URLs.
     provider: str = Field(max_length=128)
@@ -635,6 +660,9 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
     except ProviderError as e:
         _login_failure(request, body.provider, "provider_unreachable")
         raise _http(503, f"Provider unreachable: {e}")
+    if second_factor.requires_second_factor(p):
+        return _start_second_factor(
+            request, body.provider, session, broker_state=broker_state, next_raw=body.next)
     target, native = _complete_login(
         request, body.provider, session, broker_state=broker_state, next_raw=body.next)
     resp = JSONResponse({"ok": True, "next": target})
@@ -642,6 +670,41 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
         _clear_pkce(resp, request)
     else:
         _set_session(resp, request, session)
+    return resp
+
+
+def _start_second_factor(request: Request, provider: str, session: Session, *, broker_state: str,
+                         next_raw: str) -> JSONResponse:
+    """Park a password sign-in that passed and answer with the passkey ceremony it still needs.
+
+    The password's own session is dropped: ``/auth/webauthn/verify`` asks the provider for a new one
+    once the passkey passes. Fails closed (503) when no second factor is registered, and refuses
+    (403) an origin the passkeys are not bound to, rather than ever signing in on the password."""
+    entry = second_factor.second_factor_entry()
+    if entry is None:
+        _login_failure(request, provider, "second_factor_unavailable")
+        raise _http(503, "This Hermes requires a passkey after the password, but its passkey check "
+                         "is not available. Check `hermes logs` and `hermes webapp passkey setup` "
+                         "on the host.")
+    if not entry.provider.webauthn_offered_for_request(request):
+        _login_failure(request, provider, "second_factor_wrong_origin")
+        raise _http(403, "Passkeys work only at this Hermes's configured address. Sign in there.")
+    try:
+        options, handle = entry.provider.webauthn_login_options(client_ip=_client_ip(request))
+    except (ProviderError, ChallengeError) as exc:
+        _login_failure(request, provider, "second_factor_unavailable")
+        raise _http(503, str(exc))
+    ttl = max(30, int(getattr(entry.provider, "challenge_ttl_seconds", 120)))
+    first_factor = second_factor.FirstFactor(
+        provider=provider, user_id=session.user_id, broker_state=broker_state, next=next_raw,
+        expires_at=int(time.time()) + ttl)
+    if not second_factor.park(handle, first_factor):
+        raise _http(503, "Too many sign-ins in progress. Try again shortly.")
+    _audit(request, AuditEvent.SECOND_FACTOR_START, provider=provider, user_id=session.user_id)
+    resp = JSONResponse({"ok": True, "second_factor": "webauthn", "options": options}, headers=_NO_STORE)
+    set_webauthn_challenge_cookie(
+        resp, handle=handle, max_age=ttl, use_https=detect_https(request), prefix=_prefix(request),
+        gateway=webapp_sign_in.cookie_gateway(request))
     return resp
 
 

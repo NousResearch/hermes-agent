@@ -15,6 +15,7 @@ import html
 from urllib.parse import quote, urlencode
 
 from hermes_cli.dashboard_auth.registry import list_interactive_entries, list_session_providers
+from hermes_cli.dashboard_auth.second_factor import requires_second_factor
 
 # Single curly braces are ``str.format`` placeholders; CSS curlies are doubled.
 _LOGIN_HTML_TEMPLATE = """\
@@ -273,6 +274,7 @@ _LOGIN_HTML_TEMPLATE = """\
   </footer>
 </main>
 {password_script}
+{webauthn_script}
 </body>
 </html>
 """
@@ -469,6 +471,17 @@ _PASSWORD_FORM_SCRIPT = """\
       }).then(function (resp) {
         if (resp.ok) {
           return resp.json().then(function (data) {
+            if (data && data.second_factor) {
+              if (data.second_factor !== 'webauthn' || !window.hermesPasskeyStep) {
+                var unsupported = new Error('This sign-in needs a step this page cannot run.');
+                unsupported.userMessage = unsupported.message;
+                throw unsupported;
+              }
+              if (err) { err.textContent = 'Now confirm with your passkey.'; err.hidden = false; }
+              return window.hermesPasskeyStep(data.options).then(function (next) {
+                window.location.assign(next || (prefix + '/'));
+              });
+            }
             window.location.assign((data && data.next) || (prefix + '/'));
           });
         }
@@ -478,14 +491,95 @@ _PASSWORD_FORM_SCRIPT = """\
                                  : 'Sign-in failed. Please try again.');
         if (err) { err.textContent = msg; err.hidden = false; }
         if (btn) { btn.disabled = false; }
-      }).catch(function () {
-        if (err) { err.textContent = 'Network error. Please try again.'; err.hidden = false; }
+      }).catch(function (e) {
+        var msg = (e && e.userMessage) || 'Network error. Please try again.';
+        if (err) { err.textContent = msg; err.hidden = false; }
         if (btn) { btn.disabled = false; }
       });
     });
   }
   var forms = document.querySelectorAll('form.provider-form');
   for (var i = 0; i < forms.length; i++) { handle(forms[i]); }
+})();
+</script>
+"""
+
+# Emitted only when a password provider requires the passkey. The password script hands this the
+# request options ``/auth/password-login`` answered with; it runs the WebAuthn ceremony and
+# POSTs the assertion to ``/auth/webauthn/verify``, resolving to the landing URL (or the native
+# app's loopback). Secure contexts only (MDN), and only where the browser exposes the WebAuthn
+# API: an app's built-in WebView does not, so the step explains which browser to use instead.
+_WEBAUTHN_FORM_SCRIPT = """\
+<script>
+(function () {
+  var mainEl = document.querySelector('main');
+  var prefix = (mainEl && mainEl.getAttribute('data-prefix')) || '';
+  function userError(text) { var e = new Error(text); e.userMessage = text; return e; }
+  function b64urlToBytes(value) {
+    var s = String(value).replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) { s += '='; }
+    var bin = atob(s); var bytes = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) { bytes[i] = bin.charCodeAt(i); }
+    return bytes;
+  }
+  function bytesToB64url(buffer) {
+    var bytes = new Uint8Array(buffer); var s = '';
+    for (var i = 0; i < bytes.length; i++) { s += String.fromCharCode(bytes[i]); }
+    return btoa(s).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
+  }
+  function assertionToJSON(cred) {
+    return {
+      id: cred.id, rawId: bytesToB64url(cred.rawId), type: cred.type,
+      response: {
+        clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+        authenticatorData: bytesToB64url(cred.response.authenticatorData),
+        signature: bytesToB64url(cred.response.signature),
+        userHandle: cred.response.userHandle ? bytesToB64url(cred.response.userHandle) : null
+      }
+    };
+  }
+  window.hermesPasskeyStep = function (options) {
+    if (!window.isSecureContext) {
+      return Promise.reject(userError(
+        'Passkeys need a secure connection. Open this Hermes at its https:// address.'));
+    }
+    if (!window.PublicKeyCredential) {
+      // An app's built-in browser (an Android WebView, for one) ships without the WebAuthn API.
+      return Promise.reject(userError(
+        "This browser cannot use passkeys (an app's built-in browser, for example). "
+        + 'Open this Hermes in Chrome, Edge, Firefox or Safari.'));
+    }
+    var pk = (options && options.publicKey) || {};
+    var request = { challenge: b64urlToBytes(pk.challenge), rpId: pk.rpId,
+                    userVerification: pk.userVerification || 'preferred' };
+    if (pk.timeout) { request.timeout = pk.timeout; }
+    if (pk.allowCredentials && pk.allowCredentials.length) {
+      request.allowCredentials = pk.allowCredentials.map(function (d) {
+        var descriptor = { id: b64urlToBytes(d.id), type: d.type || 'public-key' };
+        if (d.transports) { descriptor.transports = d.transports; }
+        return descriptor;
+      });
+    }
+    return navigator.credentials.get({ publicKey: request })
+      .then(null, function () {
+        throw userError('The passkey step was cancelled or failed. Sign in again.');
+      })
+      .then(function (assertion) {
+        return fetch(prefix + '/auth/webauthn/verify', {
+          method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential: assertionToJSON(assertion) })
+        });
+      })
+      .then(function (resp) {
+        if (resp.ok) {
+          return resp.json().then(function (data) { return (data && data.next) || ''; });
+        }
+        throw userError(resp.status === 429
+          ? 'Too many attempts. Please wait and try again.'
+          : 'The passkey was not accepted. Sign in again.');
+      });
+  };
 })();
 </script>
 """
@@ -534,9 +628,11 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
         for name, p in interactive
     ]
     needs_password_script = any(getattr(p, "supports_password", False) for _, p in interactive)
+    needs_webauthn_script = any(requires_second_factor(p) for _, p in interactive)
     html_out = _LOGIN_HTML_TEMPLATE.format(
         provider_buttons="\n".join(buttons),
         password_script=_PASSWORD_FORM_SCRIPT if needs_password_script else "",
+        webauthn_script=_WEBAUTHN_FORM_SCRIPT if needs_webauthn_script else "",
     )
     # Inject the reverse-proxy prefix so the password-login JS can read
     # it from the <main> element's data attribute.  ``str.replace`` after ``str.format``
@@ -583,7 +679,8 @@ def render_native_provider_choice_html(
         return _EMPTY_HTML
     return _apply_proxy_prefix(
         _LOGIN_HTML_TEMPLATE.format(
-            provider_buttons="\n".join(buttons), password_script=""),
+            provider_buttons="\n".join(buttons), password_script="",
+            webauthn_script=""),
         prefix)
 
 

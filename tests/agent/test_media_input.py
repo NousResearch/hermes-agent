@@ -1,12 +1,19 @@
 """Native audio/video user-turn parts (agent/media_input.py): wire shape and context pricing."""
 
+import asyncio
 import shutil
 import subprocess
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from agent import media_input as mi
+from agent import secret_scope
 from agent.model_metadata import estimate_messages_tokens_rough
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.transports import video_read
+from terminal_backends import env_passthrough
+from tools.vision_tools_video_prep import _run_cancellable_subprocess
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
 
@@ -180,3 +187,49 @@ def test_video_goes_to_a_seeing_main_model_even_with_an_auxiliary_vision_backend
     cfg = {"auxiliary": {"vision": {"provider": "nous", "model": "google/gemini-3.8-flash"}}}
     assert image_routing.decide_image_input_mode("openai-api", "gpt-6.3-astra", cfg) == "text"
     assert decide_media_input_mode("video", "openai-api", "gpt-6.3-astra", cfg, api_mode="codex_responses") == "native"
+
+
+@pytest.fixture(params=["unscoped", "scoped"])
+def multiplex_media_scope(request, monkeypatch, tmp_path):
+    secrets = {"CUSTOM_PASSTHROUGH_KEY": "routed", "SCOPED_ONLY_KEY": "scoped"}
+    monkeypatch.setattr(env_passthrough, "_allowed_env_vars", set())
+    assert not env_passthrough.register_env_passthrough(secrets)
+    monkeypatch.setenv("CUSTOM_PASSTHROUGH_KEY", "launch")
+    monkeypatch.setenv("OPENAI_API_KEY", "provider")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "bot")
+    monkeypatch.setenv("BUZZ_MANAGED_AGENT", "1")
+    monkeypatch.setenv("BUZZ_PRIVATE_KEY", "private")
+
+    secret_scope.set_multiplex_active(True)
+    request.addfinalizer(lambda: secret_scope.set_multiplex_active(False))
+    if request.param == "scoped":
+        with bind_state(scope_for_profile(tmp_path), secrets=secrets):
+            yield str(tmp_path)
+    else:
+        assert secret_scope.current_secret_scope() is None
+        yield None
+
+
+def _capture_runner_env(runner) -> dict[str, str]:
+    cmd = ["ffprobe", "-version"]
+    if runner is _run_cancellable_subprocess:
+        with patch("asyncio.create_subprocess_exec") as spawn:
+            spawn.return_value.communicate = AsyncMock(return_value=(b"", b""))
+            asyncio.run(runner(cmd, timeout=5))
+    else:
+        with patch("subprocess.run") as spawn:
+            runner(cmd)
+    return spawn.call_args.kwargs["env"]
+
+
+@pytest.mark.parametrize("runner", [mi._run, video_read._run, _run_cancellable_subprocess],
+                         ids=["media_input", "video_read", "video_prep"])
+def test_media_runners_isolate_subprocess_env_under_multiplex(multiplex_media_scope, runner):
+    env = _capture_runner_env(runner)
+    assert "PATH" in env
+    if multiplex_media_scope:
+        assert env["HERMES_HOME"] == multiplex_media_scope
+    assert env.keys().isdisjoint({
+        "CUSTOM_PASSTHROUGH_KEY", "SCOPED_ONLY_KEY", "OPENAI_API_KEY",
+        "TELEGRAM_BOT_TOKEN", "BUZZ_MANAGED_AGENT", "BUZZ_PRIVATE_KEY",
+    })

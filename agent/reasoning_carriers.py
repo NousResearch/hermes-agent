@@ -20,6 +20,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, NamedTuple, Optional
 
+from session_rules.turns import thinking_part_text
+
 CARRIER_TYPE = "hermes.native_assistant"
 _GEMINI_KEY = "extra_content"
 
@@ -172,7 +174,8 @@ class StreamCarriers:
         self.text_parts: dict[str, list[str]] = {}
 
     def feed(self, delta: Any, reasoning: Optional[str]) -> Optional[str]:
-        """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment (readable reasoning)."""
+        """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment, else the typed
+        ``thinking`` parts of ``delta.content`` (Mistral's native /v1 streams its reasoning there): readable reasoning."""
         self.signature = thought_signature(field(delta, _GEMINI_KEY)) or self.signature
         for key in self.opaque_keys:
             opaque = field(delta, key)
@@ -183,7 +186,7 @@ class StreamCarriers:
             if isinstance(text, str) and text:
                 self.text_parts.setdefault(key, []).append(text)
                 reasoning = text if reasoning is None else reasoning
-        return reasoning
+        return reasoning if reasoning is not None else thinking_part_text(field(delta, "content")) or None
 
     def apply(self, response: Any) -> None:
         choices = getattr(response, "choices", None)

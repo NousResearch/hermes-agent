@@ -21,6 +21,7 @@ from agent.moonshot_schema import is_moonshot_model, sanitize_moonshot_tools
 from agent.request_compat import resolve_request_compat
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall, Usage
+from session_rules.turns import thinking_part_text
 
 # xAI reserves ``tool_search`` for its server-side tool (HTTP 400 on client
 # declarations); aliased on the wire, mapped back in normalize_response.
@@ -378,6 +379,33 @@ def _route_requires_mistral_tool_ids(provider: str | None, model: str | None, ba
     return any(marker in model_lower for marker in _MISTRAL_MODEL_MARKERS)
 
 
+def _is_mistral_native(base_url: str | None) -> bool:
+    """Mistral's native ``/v1`` schema, not its ``/openai/v1`` OpenAI-compatible route."""
+    from urllib.parse import urlparse
+    from utils import base_url_host_matches
+
+    url = str(base_url or "")
+    return base_url_host_matches(url, "mistral.ai") and urlparse(url).path.strip("/").split("/")[0] != "openai"
+
+
+def _mistral_native_think_chunk(msg: Any) -> Any:
+    """Assistant ``reasoning_content`` as the leading ThinkChunk native Mistral reads (the key itself
+    is a 422 there); a blank value is dropped. Other messages are returned unchanged."""
+    if not isinstance(msg, dict) or msg.get("role") != "assistant" or "reasoning_content" not in msg:
+        return msg
+    out = {k: v for k, v in msg.items() if k != "reasoning_content"}
+    text = msg["reasoning_content"]
+    if isinstance(text, str) and text.strip():
+        content = msg.get("content")
+        parts: list = [{"type": "thinking", "thinking": [{"type": "text", "text": text}]}]
+        if isinstance(content, list):
+            parts.extend(content)
+        elif isinstance(content, str) and content:
+            parts.append({"type": "text", "text": content})
+        out["content"] = parts
+    return out
+
+
 def _mistral_tool_id(key: str) -> str:
     """``key`` when already 9 alphanumeric characters, else a stable base62 digest of it."""
     if _MISTRAL_TOOL_ID_RE.fullmatch(key):
@@ -550,9 +578,13 @@ class ChatCompletionsTransport(ProviderTransport):
                                                  mistral_tool_ids=mistral_ids))
                            for m in messages]
         sanitized_pairs = _reconcile_chat_tool_ids(sanitized_pairs, mistral_tool_ids=mistral_ids)
-        if all(s is None for _, s in sanitized_pairs):
-            return messages
-        return [m if s is None else s for m, s in sanitized_pairs]
+        if any(s is not None for _, s in sanitized_pairs):
+            messages = [m if s is None else s for m, s in sanitized_pairs]
+        if _is_mistral_native(kwargs.get("base_url")):
+            shaped = [_mistral_native_think_chunk(m) for m in messages]
+            if any(a is not b for a, b in zip(shaped, messages)):
+                messages = shaped
+        return messages
 
     def convert_tools(self, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Tools are already in OpenAI format — identity."""
@@ -741,7 +773,10 @@ class ChatCompletionsTransport(ProviderTransport):
             content=content, tool_calls=tool_calls, finish_reason=finish_reason,
             # A profile-declared text carrier doubles as the readable reasoning (first declared wins).
             reasoning=getattr(msg, "reasoning", None) or next(
-                (provider_data[k] for k in text_keys if provider_data.get(k)), None), usage=usage,
+                (provider_data[k] for k in text_keys if provider_data.get(k)), None)
+            # Typed ``thinking`` parts (Mistral native /v1): response intake coerces list
+            # content to its text parts, so read them here or they are lost.
+            or thinking_part_text(content) or None, usage=usage,
             provider_data=provider_data or None,
             reasoning_promotion_veto=is_google_thought_delta(msg),
         )

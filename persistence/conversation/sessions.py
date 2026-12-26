@@ -46,6 +46,7 @@ __all__ = [
     "RETAG_SOURCE_TO",
     "RUNTIME_LOCK_KEY",
     "SESSION_ROW_COLUMNS",
+    "SESSION_TOOLSETS_KEY",
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
@@ -180,6 +181,9 @@ YOLO_KEY = "yolo_mode"
 
 #: The ``model_config`` key holding a chat's first-run onboarding run (``session_rules.onboarding_flow``'s record).
 ONBOARDING_RUN_KEY = "onboarding_run"
+
+#: The ``model_config`` key of the toolsets a plugin chose for a messaging conversation (``gateway/session_toolsets.py``).
+SESSION_TOOLSETS_KEY = "session_toolsets"
 
 #: Finish reasons of a last transcript row that classify the session ``ERROR``.
 ERROR_FINISH_REASONS: frozenset[str] = frozenset({"error", "agent_error", "content_filter"})

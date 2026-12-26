@@ -191,15 +191,17 @@ class GatewaySessionStore:
         self.connection.state(sid).adopt_snapshot(snapshot)
         return sid
 
-    def attach(self, session_id, *, typed=False):
+    def attach(self, session_id, *, typed=False, omit_messages=True):
         """``session.resume`` once per session id this viewer uses (idempotent), carrying this CLI's launch
         key as the thin client does (``GatewayConnection.resume``, the reconnect's too). A session that does
         not take the key (a keyed startup alias resuming a Desktop/TUI session) attaches as is. ``typed``
         (only :meth:`open_session`'s startup resume, where the user typed ``--api-key`` for that session)
-        refuses it instead, as the thin client does."""
-        if session_id in self.snapshots:
-            return self.snapshots[session_id]
-        snapshot = self.connection.resume(self.call, session_id, typed=typed)
+        refuses it instead, as the thin client does. Snapshot restore needs the live rows and can
+        upgrade a cached metadata-only attachment."""
+        cached = self.snapshots.get(session_id)
+        if cached is not None and (omit_messages or not cached.get("messages_omitted")):
+            return cached
+        snapshot = self.connection.resume(self.call, session_id, typed=typed, omit_messages=omit_messages)
         self._adopt(snapshot)
         return snapshot
 
@@ -298,7 +300,7 @@ class GatewaySessionStore:
         if child is None:
             mutate = prepared.get("mutate")
             if mutate is None:
-                snapshot = self._call("session.resume", abandon, session_id=session_id)
+                snapshot = self._call("session.resume", abandon, session_id=session_id, omit_messages=True)
                 mutate = prepared["mutate"] = {
                     "session_id": session_id, "request_id": uuid.uuid4().hex,
                     "expected_revision": snapshot["revision"],
@@ -313,7 +315,7 @@ class GatewaySessionStore:
         return child
 
     def _mutate(self, session_id, operation, payload, snapshot=None):
-        snapshot = snapshot or self.call("session.resume", session_id=session_id)
+        snapshot = snapshot or self.call("session.resume", session_id=session_id, omit_messages=True)
         fence = {}
         if operation in _GENERATION_FENCED:
             fence["expected_generation"] = snapshot["execution_generation"]
@@ -321,7 +323,7 @@ class GatewaySessionStore:
                          expected_revision=snapshot["revision"], operation=operation, payload=payload, **fence)
 
     def set_session_title(self, session_id, title):
-        snapshot = self.call("session.resume", session_id=session_id)
+        snapshot = self.call("session.resume", session_id=session_id, omit_messages=True)
         if snapshot["stored_session_id"] != session_id:
             # A later compression segment answers with its owner's snapshot, but a rename is fenced on
             # the row it names: send that row's own revision, or it is a revision_conflict forever.
@@ -414,7 +416,7 @@ class GatewaySessionStore:
 
     def delete_session(self, session_id, sessions_dir=None):
         self.snapshots.pop(session_id, None)
-        snapshot = self.call("session.resume", session_id=session_id)
+        snapshot = self.call("session.resume", session_id=session_id, omit_messages=True)
         # The owner answers and subscribes under the id it resolved the read to (a compression
         # segment maps to its logical owner), and reuses a subscription this viewer already holds.
         resolved = snapshot.get("session_id") or session_id

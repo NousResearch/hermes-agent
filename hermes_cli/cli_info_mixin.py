@@ -1069,7 +1069,7 @@ class CLIInfoMixin:
             print(t("cli.reload_mcp.reloading"))
         try:
             result = connection.call("reload.mcp", session_id=self.session_id, confirm=True)
-            snapshot = connection.call("session.resume", session_id=self.session_id) or {}
+            snapshot = connection.call("session.resume", session_id=self.session_id, omit_messages=True) or {}
         except GatewayClientError as e:
             print(f"  {t('gateway.reload_mcp.failed', error=str(e))}")
             return

@@ -406,7 +406,7 @@ class GatewayAgent:
         if not explicit and info.get("reasoning_effort") == effort:
             return True
         try:
-            snapshot = self.connection.call("session.resume", session_id=self.session_id)
+            snapshot = self.connection.call("session.resume", session_id=self.session_id, omit_messages=True)
             # A policy mutation is generation-fenced: the owner refuses it without the generation.
             self.connection.call("session.mutate", session_id=self.session_id, request_id=uuid.uuid4().hex,
                                  expected_revision=snapshot["revision"],
@@ -462,7 +462,7 @@ class GatewayAgent:
                 return True
         from hermes_cli.gateway_mutations import model_refusal_text
         payload = {"model": new_model, **({"provider": new_provider} if new_provider else {})}
-        snapshot = self.connection.call("session.resume", session_id=self.session_id)
+        snapshot = self.connection.call("session.resume", session_id=self.session_id, omit_messages=True)
         fence = dict(session_id=self.session_id, operation="model", expected_revision=snapshot["revision"],
                      expected_generation=snapshot["execution_generation"])
         result = self.connection.call("session.mutate", request_id=uuid.uuid4().hex, payload=payload, **fence) or {}
@@ -478,7 +478,7 @@ class GatewayAgent:
                 raise GatewayClientError(model_refusal_text(result, confirmed=True))
         state = self._state()
         try:
-            state.adopt_snapshot(self.connection.call("session.resume", session_id=self.session_id))
+            state.adopt_snapshot(self.connection.call("session.resume", session_id=self.session_id, omit_messages=True))
         except (GatewayClientError, KeyError, TypeError) as exc:
             # Committed: the next turn runs on the new model, so main must not roll its fields back.
             logger.warning("session.resume after the committed model switch failed: %s", exc)
@@ -534,7 +534,7 @@ class GatewayAgent:
                 logger.debug("session.resume %s failed: %s", value, exc)
         else:
             try:
-                self.connection.call("session.resume", session_id=value)
+                self.connection.call("session.resume", session_id=value, omit_messages=True)
             except GatewayClientError as exc:
                 logger.debug("session.resume %s failed: %s", value, exc)
         state = self._state()
@@ -717,7 +717,7 @@ class GatewayAgent:
         first turn publishes, without a round trip."""
         self._reset_session_figures()
         state = self._state()
-        if not (state.messages or state.usage):
+        if not (state.messages or state.message_count or state.usage):
             return
         if not self._refresh_stats() and state.usage:
             self.apply_session_usage(state.usage)
@@ -829,7 +829,7 @@ class GatewayAgent:
             payload["keep_last"] = max(1, sum(1 for m in verbatim_tail if m.get("role") == "user"))
         self._emit_print(COMPACTION_STATUS)
         self.compression_summary = None
-        snapshot = self.connection.call("session.resume", session_id=self.session_id)
+        snapshot = self.connection.call("session.resume", session_id=self.session_id, omit_messages=True)
         result = self.connection.call("session.mutate", timeout=COMPRESS_RPC_TIMEOUT, session_id=self.session_id,
                                       request_id=uuid.uuid4().hex, expected_revision=snapshot["revision"],
                                       expected_generation=snapshot["execution_generation"],

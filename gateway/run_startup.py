@@ -175,6 +175,7 @@ class GatewayStartupMixin:
         queue = getattr(self, "_startup_restore_queue", None)
         if queue is None:
             queue = self._startup_restore_queue = []
+        event._startup_parked = True
         queue.append(event)
         with suppress(Exception):
             source = event.source
@@ -186,6 +187,7 @@ class GatewayStartupMixin:
 
     async def _drain_startup_restore_queue(self) -> int:
         """Replay inbound messages queued while startup auto-resume ran."""
+        from gateway.session_ingress_burst import release_startup_input
         drained = 0
         queue = getattr(self, "_startup_restore_queue", None) or []
         while queue:
@@ -202,12 +204,14 @@ class GatewayStartupMixin:
                 # Mark the replay so _handle_message does not re-queue it while the restore gate is closed.
                 with suppress(Exception):
                     event._hermes_startup_restore_replay = True
+                    event._startup_parked = False
                 await adapter.handle_message(event)
             except Exception:
                 # One bad replay must not abort the drain: the remaining queued
                 # events still deserve their turn, and a raise here used to skip
                 # the gate release in _finish_startup_restore entirely.
                 logger.warning("Startup-restore queued replay failed; continuing drain", exc_info=True)
+                release_startup_input(event)
                 continue
             drained += 1
         return drained
@@ -1570,8 +1574,9 @@ class GatewayStartupMixin:
         ):
             self._schedule_update_notification_watch()
 
-    async def _start_finish_wiring(self, connected_count: int) -> None:
-        """Post-connect wiring: services, boot notifications, startup restore, recovered watchers."""
+    async def _start_finish_wiring(self, connected_count: int) -> bool:
+        """Post-connect wiring: services, boot notifications, startup restore, recovered watchers.
+        True when a restart or shutdown arrived during the restore: start() must stop there."""
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
         from gateway.shutdown_flush import recover_gateway_pending
         await self._start_post_connect_services(connected_count)
@@ -1600,6 +1605,8 @@ class GatewayStartupMixin:
         # auto-resume stays visible on the next user message.
         self._schedule_resume_pending_sessions()
         await self._finish_startup_restore()
+        if self._startup_should_abort():  # a restart while the restore gate held closed the store
+            return True
         from gateway.run_runtime import recover_gateway_native_sessions
         await recover_gateway_native_sessions(self)
         # Surface state.db init failures to messaging platforms before the user loses data.
@@ -1621,6 +1628,7 @@ class GatewayStartupMixin:
                 logger.info("Resumed watcher for recovered process %s", watcher.get("session_id"))
                 if i % 100 == 99:
                     await asyncio.sleep(0)
+        return False
 
     # Long-lived supervised watchers spawned at the end of start(), in order; supervised name = method
     # name minus the leading underscore.
@@ -1772,7 +1780,8 @@ class GatewayStartupMixin:
         # so ``gateway status`` / /api/status / the health snapshot surface it, instead of only a log
         # line next to "Gateway running with N platform(s)".
         self._update_runtime_status(self._serving_state())
-        await self._start_finish_wiring(connected_count)
+        if await self._start_finish_wiring(connected_count):
+            return True  # stop() owns the rest: no watchers, no readiness
         self._start_spawn_background_watchers()
         from hermes_cli.observability.shared_metrics_startup import record_process_ready
         record_process_ready("gateway_boot", background=True)

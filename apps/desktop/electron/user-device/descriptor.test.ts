@@ -102,6 +102,56 @@ describe('detectDeviceFacts', () => {
     expect(facts.cuaDriver).toBe(pinned)
   })
 
+  it('finds the cua-driver bundled with the app when no Hermes tools dir has one', () => {
+    const bundled = '/app/resources/agent-payload/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const facts = detectDeviceFacts(
+      host({
+        bundledToolsDir: '/app/resources/agent-payload/tools',
+        exists: file => file === '/bin/bash' || file === bundled,
+        hermesToolsDirs: ['/h/tools'],
+        readdir: root => (root === '/app/resources/agent-payload/tools' ? ['cua-driver-0.52.0-linux-x64'] : [])
+      }),
+      'd'
+    )
+
+    expect(facts.descriptor).toMatchObject({ computer_use: true })
+    expect(facts.cuaDriver).toBe(bundled)
+  })
+
+  it('prefers the bundled cua-driver over an older PM copy left in a Hermes tools dir', () => {
+    const bundled = '/app/resources/agent-payload/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const leftover = '/h/tools/cua-driver-0.21.0-linux-x64/cua-driver'
+    const facts = detectDeviceFacts(
+      host({
+        bundledToolsDir: '/app/resources/agent-payload/tools',
+        exists: file => file === '/bin/bash' || file === bundled || file === leftover,
+        hermesToolsDirs: ['/h/tools'],
+        readdir: root =>
+          root === '/app/resources/agent-payload/tools'
+            ? ['cua-driver-0.52.0-linux-x64']
+            : ['cua-driver-0.21.0-linux-x64']
+      }),
+      'd'
+    )
+
+    expect(facts.cuaDriver).toBe(bundled)
+  })
+
+  it('falls back to the Hermes tools dir when the bundled payload has no cua-driver', () => {
+    const pinned = '/h/tools/cua-driver-0.52.0-linux-x64/cua-driver'
+    const facts = detectDeviceFacts(
+      host({
+        bundledToolsDir: '/app/resources/agent-payload/tools',
+        exists: file => file === '/bin/bash' || file === pinned,
+        hermesToolsDirs: ['/h/tools'],
+        readdir: root => (root === '/h/tools' ? ['cua-driver-0.52.0-linux-x64'] : ['python-3.14.9-linux-x64'])
+      }),
+      'd'
+    )
+
+    expect(facts.cuaDriver).toBe(pinned)
+  })
+
   it('names macOS from sw_vers', () => {
     const facts = detectDeviceFacts(
       host({ exists: f => f === '/bin/bash', platform: 'darwin', run: () => '15.2\n' }),

@@ -128,3 +128,31 @@ def test_persisted_carrier_keys_of_an_uninstalled_plugin_never_reach_the_wire():
     wire = shape_wire_carriers([assistant], model="m", base_url=RELAY)[0]
     assert wire == {"role": "assistant", "content": "x"}
     assert assistant["reasoning_details"] == [record]  # history is never mutated
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "plugin_gone"])
+def test_signature_recovery_drops_the_carriers_of_live_and_resumed_turns(request, declared):
+    """A resumed turn holds only the persisted record; a live turn also holds the carrier keys top-level.
+    The one-shot thinking-signature repair takes both off the retry, so no turn replays its reasoning,
+    also when no installed profile declares the keys any more."""
+    if declared:
+        request.getfixturevalue("relay")
+    from agent.error_classifier import FailoverReason
+    from agent.reasoning_carriers import CARRIER_TYPE, shape_wire_carriers
+    from agent.turn_recovery import _recover_format_errors
+    from agent.turn_retry_state import TurnRetryState
+
+    resumed = {"role": "assistant", "content": "a",
+               "reasoning_details": [{"type": CARRIER_TYPE, "blob": "B1", "blob_text": "T1"}]}
+    live = {"role": "assistant", "content": "b", "blob": "B2", "blob_text": "T2",
+            "reasoning_details": [{"type": CARRIER_TYPE, "blob": "B2", "blob_text": "T2"}]}
+    messages = [{"role": "user", "content": "u"}, resumed, {"role": "user", "content": "v"}, live]
+    agent = SimpleNamespace(api_mode="chat_completions", base_url=RELAY, model="m", log_prefix="",
+                            _vprint=lambda *a, **k: None)
+
+    assert _recover_format_errors(
+        agent, RuntimeError("Invalid signature in thinking block"),
+        SimpleNamespace(reason=FailoverReason.thinking_signature), TurnRetryState(), messages, messages,
+    )
+    wire = shape_wire_carriers(messages, model="m", base_url=RELAY)
+    assert [m["content"] for m in wire if {"blob", "blob_text", "reasoning_details"} & m.keys()] == []

@@ -160,6 +160,27 @@ def carrier_record(assistant_message: Any) -> Optional[dict]:
     return {"type": CARRIER_TYPE, **record} if record else None
 
 
+def strip_replay_carriers(messages: Any) -> int:
+    """Drop every reasoning replay carrier from a request copy: ``reasoning_details`` and the top-level
+    carrier keys that live history holds beside it, declared or named by the message's own record (its
+    plugin may be gone). Returns how many messages lost a carrier."""
+    if not isinstance(messages, list):
+        return 0
+    declared = _message_keys()
+    removed = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        details = message.get("reasoning_details")
+        recorded = [k for d in (details if isinstance(details, list) else ())
+                    if isinstance(d, dict) and d.get("type") == CARRIER_TYPE for k in d if k != "type"]
+        present = [k for k in dict.fromkeys(("reasoning_details", *declared, *recorded)) if k in message]
+        for key in present:
+            message.pop(key)
+        removed += bool(present)
+    return removed
+
+
 class StreamCarriers:
     """Accumulates the carriers from streamed deltas: the latest signature / opaque blob per declared key (a
     provider may send a new opaque before each tool call and expect only the latest back) and the concatenated

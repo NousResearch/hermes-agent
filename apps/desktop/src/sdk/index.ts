@@ -214,6 +214,11 @@ let openSessionGeneration = 0
 let gatewaySwapTargetOwnerGeneration: number | null = null
 
 export interface PluginOpenSessionOptions {
+  /** Other stored ids of the SAME conversation. After a reset the gateway
+   *  answers for a chat's tip under its logical owner id and the surface
+   *  follows that id, so waiting on the tip alone times out on a chat that is
+   *  already painted. Only honored by the hydration wait. */
+  aliasStoredSessionIds?: readonly string[]
   awaitHydration?: boolean
   expectHistory?: boolean
   /** Always request a sequenced session.resume after the open, even when the
@@ -303,13 +308,17 @@ function beginHydrationBackgroundSync(profile: string): void {
   }, HYDRATION_SYNC_BADGE_TIMEOUT_MS)
 }
 
+function conversationStoredIds(storedSessionId: string, options: PluginOpenSessionOptions): string[] {
+  return [storedSessionId, ...(options.aliasStoredSessionIds ?? [])]
+}
+
 function waitForFocusedSessionHydration({
   expectHistory,
   generation,
   isCurrent,
   profile,
   requireActiveProfile,
-  storedSessionId,
+  storedSessionIds,
   timeoutMs
 }: {
   expectHistory: boolean
@@ -317,9 +326,12 @@ function waitForFocusedSessionHydration({
   isCurrent?: () => boolean
   profile: string
   requireActiveProfile: boolean
-  storedSessionId: string
+  /** Every stored id of the conversation; the surface may settle on any. */
+  storedSessionIds: readonly string[]
   timeoutMs: number
 }): Promise<void> {
+  const names = (id: null | string): boolean => id !== null && storedSessionIds.includes(id)
+
   return new Promise((resolve, reject) => {
     let settled = false
     const unbinds: Array<() => void> = []
@@ -355,10 +367,10 @@ function waitForFocusedSessionHydration({
       }
 
       const profileMatches = !requireActiveProfile || normalizeProfileKey($activeGatewayProfile.get()) === profile
-      const mainMatches = $selectedStoredSessionId.get() === storedSessionId
-      const storedTile = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
-      const tileMatches = $focusedStoredSessionId.get() === storedSessionId || Boolean(storedTile)
-      const focusedTileMatches = $focusedStoredSessionId.get() === storedSessionId
+      const mainMatches = names($selectedStoredSessionId.get())
+      const storedTile = $sessionTiles.get().find(tile => names(tile.storedSessionId))
+      const focusedTileMatches = names($focusedStoredSessionId.get())
+      const tileMatches = focusedTileMatches || Boolean(storedTile)
       const tileRuntimeId = focusedTileMatches ? $focusedRuntimeId.get() : (storedTile?.runtimeId ?? null)
 
       const tileState = focusedTileMatches
@@ -1038,7 +1050,7 @@ export const host = {
               // A background dial never moves $activeGatewayProfile, so gating
               // hydration on it would wait for something that is not coming.
               requireActiveProfile: ownerRoute ? false : plan.requireActiveProfileForHydration,
-              storedSessionId,
+              storedSessionIds: conversationStoredIds(storedSessionId, options),
               timeoutMs: hydrationTimeoutMs
             })
           }

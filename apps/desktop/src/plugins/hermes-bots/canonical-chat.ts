@@ -170,6 +170,7 @@ async function openStoredBotChat(
     // Default to the same in-place behavior as a session row. Explicit tab
     // opens preserve main; either intent fronts an already-open session first.
     intent,
+    aliasStoredSessionIds: canonicalIds.filter(id => id !== storedId),
     awaitHydration: !background,
     expectHistory,
     forceResume: true,

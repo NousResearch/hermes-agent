@@ -410,7 +410,7 @@ exit 1
 
 
 _SSH_RENAME_SCRIPT = r"""
-import ctypes, errno, json, os, platform, sys
+import ctypes, errno, json, os, platform, re, sys
 
 cfg = json.loads(sys.stdin.read())
 src = cfg["source"]
@@ -419,6 +419,7 @@ home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
 hermes_root = os.path.join(home, ".hermes")
 casefold_fs = sys.platform == "darwin"
 sfiles = set(cfg["sensitive_files"])
+sfile_re = re.compile(cfg["sensitive_file_pattern"])
 sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
 home_denied_files = [os.path.join(home, *p.split("/")) for p in cfg["home_denied_files"]]
 home_denied_dirs = [os.path.join(home, *p.split("/")) for p in cfg["home_denied_dirs"]]
@@ -463,7 +464,7 @@ def under_hermes_protected(p):
 
 def is_sensitive(p):
     base = os.path.basename(p).casefold()
-    if base == ".env" or base.startswith(".env.") or base == ".envrc" or base in sfiles:
+    if base == ".env" or base.startswith(".env.") or base == ".envrc" or base in sfiles or sfile_re.fullmatch(base):
         return True
     parts = tuple(part.casefold() for part in p.split("/") if part)
     if any(parts[i:i + len(seq)] == seq for seq in sseqs for i in range(len(parts) - len(seq) + 1)):
@@ -598,6 +599,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         SHELL_RC_FILES,
     )
     from hermes_cli.home_data_layout import (
+        GATEWAY_CONNECTION_STORE_RE,
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
         PROXY_TOKEN_FILE,
@@ -636,6 +638,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
             "destination": destination,
             "remote_home": remote_home,
             "sensitive_files": sensitive_files,
+            "sensitive_file_pattern": GATEWAY_CONNECTION_STORE_RE.pattern,
             "sensitive_dir_seqs": dir_seqs,
             "home_denied_files": home_denied_files,
             "home_denied_dirs": list(HOME_CREDENTIAL_DIRS),

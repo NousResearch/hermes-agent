@@ -352,6 +352,27 @@ def _rollback(snapshots, results, folders, claims):
 _ADVISORY_KEYS = ("lint_warnings", "lint_hint")
 
 
+def _single_op_batch_result(operations, default_name, task_id, session_id):
+    """Route delete/stow batches to the single-op handler when that is their only legal shape."""
+    from tools import skill_manager_tool as _smt  # health: allow PLC0415 -- local import avoids the tools cycle
+    from tools.registry import tool_error  # health: allow PLC0415 -- same lazy tools import as the batch body
+    actions = {op.get("action") for op in operations if isinstance(op, dict)}
+    action = next((a for a in ("delete", "stow") if a in actions), None)
+    if action is None:
+        return None
+    if len(operations) != 1:
+        reason = ("it doesn't compose with other ops' rollback" if action == "delete"
+                  else "it changes nothing on disk, so it has nothing to roll back")
+        return tool_error(f"{action} must be the SOLE op in its call — {reason}.", success=False)
+    nm = operations[0].get("name") or default_name
+    if not nm:
+        return tool_error(f"operations[0] ({action}) needs a 'name'.", success=False)
+    if action == "stow":
+        return _smt.skill_manage(action="stow", name=nm, task_id=task_id, session_id=session_id)
+    return _smt.skill_manage(action="delete", name=nm, task_id=task_id, session_id=session_id,
+                             absorbed_into=operations[0].get("absorbed_into"))
+
+
 def _skill_manage_batch(operations, default_name: str | None = None, task_id: str | None = None,
                         session_id: str | None = None) -> str:
     """Apply operations atomically: every touched skill is snapshotted first and any
@@ -365,15 +386,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         return tool_error("operations must be a non-empty array.", success=False)
     if len(operations) > _BATCH_MAX_OPS:
         return tool_error(f"operations is capped at {_BATCH_MAX_OPS} ops per call.", success=False)
-    if any(isinstance(op, dict) and op.get("action") == "delete" for op in operations):
-        if len(operations) != 1:
-            return tool_error("delete must be the SOLE op in its call — it doesn't "
-                              "compose with other ops' rollback.", success=False)
-        nm = operations[0].get("name") or default_name
-        if not nm:
-            return tool_error("operations[0] (delete) needs a 'name'.", success=False)
-        return _smt.skill_manage(action="delete", name=nm, task_id=task_id, session_id=session_id,
-                                 absorbed_into=operations[0].get("absorbed_into"))
+    if (single := _single_op_batch_result(operations, default_name, task_id, session_id)) is not None:
+        return single
     names, err = _validate_batch_ops(operations, default_name, tool_error, _smt)
     if err is not None:
         return err

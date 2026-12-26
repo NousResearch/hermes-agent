@@ -32,7 +32,7 @@ from tools.skills_tool_setup import (
 from agent import skill_utils
 from tools import skill_revocation, skills_tool_plugin
 from tools.skills_tool_plugin import (
-    MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
+    MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, SKILL_CONTENT_MAX_CHARS, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
@@ -727,6 +727,8 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
     return None, (f"{namespace}/{bare}" if bare else None)  # plugin not found → local scan
 
 
+
+
 def _under_any(path: Path, dirs) -> bool:
     """True when ``path`` (resolved where possible) lives under one of ``dirs``."""
     resolved = path
@@ -1009,6 +1011,17 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _truncate_rendered_skill(content: str) -> str:
+    """Cap verbose skill content; linked files stay loadable with file_path."""
+    if len(content) <= SKILL_CONTENT_MAX_CHARS:
+        return content
+    return (
+        content[:SKILL_CONTENT_MAX_CHARS]
+        + f"\n\n[...truncated {len(content) - SKILL_CONTENT_MAX_CHARS:,} chars. "
+        + "Load linked files with skill_view(name, file_path='references/...') for full content.]"
+    )
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
@@ -1094,6 +1107,8 @@ def skill_view(
                     + " ".join(str(d) for d in declared_deps)
                     + "` and reload."
                 )
+
+        rendered_content = _truncate_rendered_skill(rendered_content)
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),

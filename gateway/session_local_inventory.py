@@ -300,6 +300,17 @@ def session_inventory(authority, policy, agent, cwd):
         from hermes_cli.version_info import get_version_info
         info.update(version=get_version_info().base_version, release_date=__release_date__)
     info.update(volatile_inventory(cwd))
+    with contextlib.suppress(Exception):
+        # Token-optimization indicators `tui_gateway/server.py::_session_info` adds; the TUI
+        # banner renders them (ui-tui/src/components/branding.tsx).
+        from agent.prompt_builder import parse_project_skill_config
+        cfg = parse_project_skill_config()
+        info["index_format"] = cfg.get("index_format", "full")
+        info["skill_filter_active"] = bool(
+            cfg.get("include") or cfg.get("exclude")
+            or cfg.get("categories_include") or cfg.get("categories_exclude"))
+        info["max_tokens"] = getattr(agent, "max_tokens", None)
+        info["cost_awareness"] = bool(getattr(agent, "_cost_awareness", False))
     return info
 
 

@@ -508,6 +508,59 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
     return result
 
 
+TOOL_RESULT_MAX_CHARS = 8000  # truncate verbose tool results to save output tokens
+
+
+def _longest_json_string_path(value: Any, prefix: tuple = ()) -> tuple[int, tuple | None]:
+    if isinstance(value, str):
+        return len(value), prefix
+    if isinstance(value, dict):
+        best: tuple[int, tuple | None] = (0, None)
+        for key, child in value.items():
+            length, path = _longest_json_string_path(child, (*prefix, key))
+            if length > best[0]:
+                best = (length, path)
+        return best
+    if isinstance(value, list):
+        best = (0, None)
+        for index, child in enumerate(value):
+            length, path = _longest_json_string_path(child, (*prefix, index))
+            if length > best[0]:
+                best = (length, path)
+        return best
+    return 0, None
+
+
+def _truncate_tool_result(result: Any) -> Any:
+    """Cap a result string; the agent can re-run the tool or use read_file for full output."""
+    if not isinstance(result, str) or len(result) <= TOOL_RESULT_MAX_CHARS:
+        return result
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        return (result[:TOOL_RESULT_MAX_CHARS]
+                + f"\n\n[OUTPUT TRUNCATED: {len(result) - TOOL_RESULT_MAX_CHARS:,} chars omitted. "
+                + "Re-run with more specific parameters for full output.]")
+
+    budget = TOOL_RESULT_MAX_CHARS
+    encoded = json.dumps(parsed, ensure_ascii=False)
+    while len(encoded) > budget:
+        _, path = _longest_json_string_path(parsed)
+        if not path:
+            return result[:TOOL_RESULT_MAX_CHARS] + (
+                "\n\n[OUTPUT TRUNCATED. Re-run with more specific parameters for full output.]")
+        container: Any = parsed
+        for key in path[:-1]:
+            container = container[key]
+        key = path[-1]
+        text = container[key]
+        excess = len(encoded) - budget + 64
+        keep = max(0, len(text) - excess)
+        container[key] = text[:keep] + f"... [OUTPUT TRUNCATED {len(text) - keep} chars]"
+        encoded = json.dumps(parsed, ensure_ascii=False)
+    return encoded
+
+
 def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
@@ -646,7 +699,7 @@ def handle_function_call(
             return _emit(result, duration_ms=duration_ms, status="blocked", error_type="tool_policy_block",
                          error_message=policy_blocks[0])
         _emit(result, duration_ms=duration_ms)
-        return _apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids)
+        return _truncate_tool_result(_apply_transform_tool_result_hook(function_name, function_args, result, duration_ms, ids))
 
     except Exception as e:
         from storage_user_copy import error_type_name

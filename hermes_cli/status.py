@@ -5,10 +5,13 @@ import os
 import sys
 import time
 import importlib.util
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 from hermes_cli._startup_fast import project_root_str
+
+logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(project_root_str())
 
@@ -332,6 +335,43 @@ def _render_sessions(ctx):
             print(f"                {entry.get('surface') or 'unknown':<17} {entry.get('session_id') or '?':<24} {age}")
 
 
+def _render_token_optimization(ctx):
+    _section("Token Optimization")
+    _load_ctx_config(ctx)
+    try:
+        from agent.prompt_builder import parse_project_skill_config
+        cfg = parse_project_skill_config()
+        fmt = cfg.get("index_format", "full")
+        filter_active = bool(
+            cfg.get("include") or cfg.get("exclude")
+            or cfg.get("categories_include") or cfg.get("categories_exclude")
+        )
+        _kv("Index format:", fmt)
+        _kv_flag("Skill filter:", filter_active, "active", "inactive")
+    except (ImportError, OSError, ValueError, TypeError) as exc:
+        logger.debug("Could not render token optimization status: %s", exc, exc_info=True)
+        _kv("Index format:", color("unavailable", Colors.DIM))
+    model_cfg = ctx.config.get("model") if isinstance(ctx.config.get("model"), dict) else {}
+    max_tok = model_cfg.get("max_tokens")
+    compression = ctx.config.get("compression") if isinstance(ctx.config.get("compression"), dict) else {}
+    comp_thresh = compression.get("threshold")
+    reasoning = ctx.config.get("agent", {}).get("reasoning_effort", "") if isinstance(ctx.config.get("agent"), dict) else ""
+    if max_tok:
+        _kv("Output cap:", f"{max_tok:,} tokens/response")
+    if comp_thresh:
+        _kv("Compression:", f"{float(comp_thresh) * 100:.0f}% threshold")
+    if reasoning:
+        _kv("Reasoning:", reasoning)
+    try:
+        from tools.memory_tool_store import MemoryStore
+        _kv("Memory:", "compact summaries" if MemoryStore()._compact else "full entries")
+    except (ImportError, OSError, ValueError) as exc:
+        logger.debug("Could not read memory mode: %s", exc, exc_info=True)
+    cost_aware = bool((ctx.config.get("agent") or {}).get("cost_awareness", False)) if isinstance(ctx.config.get("agent"), dict) else False
+    _kv_flag("Cost aware:", cost_aware, "active", "inactive")
+    _kv("Skills:", "dynamically loaded and stowed")
+
+
 def _render_deep(ctx):
     if not ctx.deep:
         return
@@ -425,7 +465,7 @@ def _render_summary(ctx):
 _SECTIONS = (
     _render_header, _render_environment, _render_api_keys, _render_auth_providers, _render_nous_gateway,
     _render_apikey_providers, _render_terminal, _render_platforms, _render_gateway, _render_cron,
-    _render_sessions, _render_deep, _render_footer)
+    _render_sessions, _render_token_optimization, _render_deep, _render_footer)
 
 
 def show_status(args):

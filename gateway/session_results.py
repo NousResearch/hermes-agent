@@ -37,18 +37,24 @@ def record_terminal_failure(result):
 # is still scrubbed.
 _INLINE_MEDIA = re.compile(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=\s]*")
 
+# Provider-sealed Responses items: ``encrypted_content`` must replay byte-exact, and the ``gAAAA``
+# token pattern would otherwise mask the whole blob.
+_SEALED_ITEM_TYPES = ("reasoning", "compaction")
+
 
 def _redacted(value):
     """The stored result is a state.db copy of the model's answer and history: redacted at this
     storage boundary like every transcript row (``security.redact_secrets``), except base64
-    inline media. The live viewer prints the completion event, never this copy."""
+    inline media and provider-sealed ``encrypted_content``. The live viewer prints the completion
+    event, never this copy."""
     if isinstance(value, str):
         if _INLINE_MEDIA.fullmatch(value):
             return value
         from agent.redact import redact_sensitive_text
         return redact_sensitive_text(value)
     if isinstance(value, dict):
-        return {k: _redacted(v) for k, v in value.items()}
+        sealed = value.get("type") in _SEALED_ITEM_TYPES
+        return {k: v if sealed and k == "encrypted_content" else _redacted(v) for k, v in value.items()}
     if isinstance(value, list):
         return [_redacted(v) for v in value]
     return value

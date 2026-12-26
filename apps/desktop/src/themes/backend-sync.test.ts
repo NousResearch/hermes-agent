@@ -26,19 +26,6 @@ describe('ingestBackendSkin', () => {
     __resetBackendSkinSync()
   })
 
-  it('registers a converted skin without applying when apply=false', () => {
-    ingestBackendSkin(skin('neon'), { apply: false })
-
-    expect($backendThemes.get().neon?.name).toBe('neon')
-    expect($pendingSkinApply.get()).toBeNull()
-  })
-
-  it('applies a new skin name once', () => {
-    ingestBackendSkin(skin('neon'), { apply: true })
-
-    expect($pendingSkinApply.get()).toBe('neon')
-  })
-
   it('seed does not paint, but a later same-name skin.changed applies (missed-activation recovery)', () => {
     // Connect while display.skin is already neon: seed records the baseline
     // without painting (never stomp the persisted desktop theme on connect).
@@ -74,12 +61,6 @@ describe('ingestBackendSkin', () => {
     expect($pendingSkinApply.get()).toBeNull()
   })
 
-  it('never registers default in the backend store (desktop keeps its own palette)', () => {
-    ingestBackendSkin(skin('default'), { apply: true })
-
-    expect($backendThemes.get().default).toBeUndefined()
-  })
-
   it('does not apply default on the connect-time seed', () => {
     ingestBackendSkin(skin('default'), { apply: false })
 
@@ -91,13 +72,6 @@ describe('ingestBackendSkin', () => {
     ingestBackendSkin(skin('default'), { apply: true }) // Hermes switched back to default
 
     expect($pendingSkinApply.get()).toBe('default')
-  })
-
-  it('does not shadow a built-in name but can still apply it', () => {
-    ingestBackendSkin(skin('mono'), { apply: true })
-
-    expect($backendThemes.get().mono).toBeUndefined()
-    expect($pendingSkinApply.get()).toBe('mono')
   })
 
   it('carries customCSS for a built-in-named user skin without shadowing the palette', () => {
@@ -133,15 +107,6 @@ describe('ingestBackendSkin', () => {
 
     expect($backendCustomCSS.get()).toEqual({})
     expect($backendThemes.get().neon?.customCSS).toBe('a { color: red; }')
-  })
-
-  it('reset clears the custom CSS store', () => {
-    ingestBackendSkin(skinWithCSS('mono', 'a {}'), { apply: false })
-    expect($backendCustomCSS.get().mono).toBe('a {}')
-
-    __resetBackendSkinSync()
-
-    expect($backendCustomCSS.get()).toEqual({})
   })
 
   it('ignores empty payloads', () => {

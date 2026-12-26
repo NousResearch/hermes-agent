@@ -117,5 +117,17 @@ export const $focusedAgentProfile = computed(
     owner?.profile || rememberedSessionProfile(sessions, focused, activeProfile)
 )
 
+// A chat on another gateway must not select a namesake profile for this window's theme or pet.
+export const $focusedWindowProfile = computed(
+  [$focusedAgentOwner, $focusedAgentProfile, $activeGatewayProfile, $connection],
+  (owner, focusedProfile, activeProfile, connection): string => {
+    const windowConnection = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
+    const ownerConnection = (owner?.connectionId ?? '').trim()
+    const foreign = Boolean(ownerConnection && windowConnection && ownerConnection !== windowConnection)
+
+    return normalizeProfileKey(foreign ? activeProfile : focusedProfile)
+  }
+)
+
 // A plugin's `ctx.rest` / `ctx.socket` go to the same agent `host.state.profile` names.
 setPluginRequestOwner($focusedAgentOwner)

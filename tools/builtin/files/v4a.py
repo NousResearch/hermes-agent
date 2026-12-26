@@ -313,7 +313,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
-            elif not is_already_applied(simulated or "", search_pattern, replacement):
+            elif not is_already_applied(simulated or "", search_pattern, replacement, match_error):
                 # Already-applied hunks are no-ops (apply performs the same skip).
                 label = f"'{hunk.context_hint}'" if hunk.context_hint else "(no hint)"
                 errors.append(
@@ -580,7 +580,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
                 error = None
         if error:
             # Mirror validation's already-applied skip, else the two phases disagree and fail here.
-            if is_already_applied(new_content, search_pattern, replacement):
+            if is_already_applied(new_content, search_pattern, replacement, error):
                 continue
             hint = _no_match_hint(error, search_pattern, new_content)
             return _fail(f"Could not apply hunk: {error}" + hint)

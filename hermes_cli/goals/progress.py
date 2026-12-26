@@ -10,6 +10,12 @@ if TYPE_CHECKING:
     from .manager import GoalState
 
 
+def objective_changed_only(previous: dict, current: dict) -> bool:
+    """Only a rewording (including edit then revert) can inherit the old turn's progress."""
+    edited = dict(previous, goal=current["goal"], edited_round_key=current["edited_round_key"])
+    return current["status"] == "active" and edited != previous and edited == current
+
+
 PROGRESS_RULES = """
 For this evaluation, 'response' means the accumulated evidence plus the latest report.
 Keep earlier results unless contradicted; new failures reopen them. Do not require a recap.
@@ -89,3 +95,10 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
         quote = lines[line - 1].strip()
         if quote and quote != "[… omitted …]":
             state.evidence[criteria[index]] = [status, report_excerpt(quote, 480)]
+
+
+def _truncate(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` characters with a visible marker; the goal judge's prompt budget."""
+    if not text:
+        return ""
+    return text if len(text) <= limit else text[:limit] + "… [truncated]"

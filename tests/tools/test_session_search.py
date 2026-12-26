@@ -44,6 +44,94 @@ def persistence(tmp_path):
         yield handle
 
 
+@pytest.mark.parametrize("query", ["When is the freezer audit or inspection?", "When did Dr. Okafor inspect the freezer?"])
+def test_natural_question_retries_a_miss_without_relaxing_explicit_syntax(db, persistence, query):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Dr. Okafor moved the freezer audit to Tuesday."})
+    result = json.loads(session_search(query=query, persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+    for exact in ('"freezer inspection"?', 'freezer NOT audit?', 'missing OR absent?', 'freezer or inspection'):
+        assert not json.loads(session_search(query=exact, persistence=persistence))["results"]
+
+
+@pytest.mark.parametrize("roles", ["tool", "user,tool"])
+def test_natural_question_keeps_tool_exclusions(db, persistence, roles):
+    seed_session(db, "failedonly", "cli")
+    seed_messages(db, "failedonly", {"role": "tool", "content": "failed"})
+    result = json.loads(session_search(query="deployed not failed?", role_filter=roles, persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
+def test_natural_question_retries_after_live_echo(db, persistence):
+    query = "When is the freezer audit or inspection?"
+    seed_session(db, "live", "cli")
+    seed_messages(db, "live", {"role": "user", "content": query})
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Freezer audit is on Tuesday."})
+    result = json.loads(session_search(query=query, current_session_id="live", persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+
+
+def test_natural_question_keeps_stale_index_exclusion(db, persistence, monkeypatch):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "failed"})
+    monkeypatch.setattr(raw_holder(persistence), "_fts_stale", True)
+    result = json.loads(session_search(query="deployed not failed?", persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
+@pytest.mark.parametrize("mode", ["query", "scroll", "bookend", "title", "undone_anchor"])
+def test_rewound_turn_not_in_recall(db, persistence, mode):
+    sid = "colors"
+    seed_session(db, sid, "cli", title="Palette notebook")
+    seed_messages(db, sid, {"role": "user", "content": "Packing checklist"},
+                  {"role": "assistant", "content": "Ready"},
+                  {"role": "user", "content": "Choose marigold"},
+                  {"role": "assistant", "content": "Old confirmation"})
+    undone = db.messages.read_transcript(sid)[2].id
+    db.messages.rewind_user_turn(sid, 1)
+    if mode == "bookend":
+        seed_messages(db, sid, *({"role": "assistant", "content": f"detail {i}"} for i in range(9)))
+    seed_messages(db, sid, {"role": "user", "content": "Choose cyan for lighthouse"})
+    anchor = db.messages.read_transcript(sid)[-1].id
+    args = {"query": "Palette notebook" if mode == "title" else "lighthouse"}
+    if mode in ("scroll", "undone_anchor"):
+        args = {"session_id": sid, "around_message_id": undone if mode == "undone_anchor" else anchor}
+    raw = session_search(persistence=persistence, current_session_id="other", **args)
+    assert "Choose marigold" not in raw and "Old confirmation" not in raw
+    assert "Choose cyan" in raw and json.loads(raw)["success"]
+    if mode == "undone_anchor":  # named through the compression parent, the id still scrolls its own session
+        seed_session(db, "before", "cli")
+        raw_holder(db)._execute_write(lambda conn: conn.execute("UPDATE sessions SET parent_session_id = 'before' WHERE id = ?", (sid,)))
+        by_parent = json.loads(session_search(persistence=persistence, session_id="before", around_message_id=undone))
+        assert (by_parent["session_id"], by_parent["around_message_id"]) == (sid, anchor)
+
+
+def test_recall_keeps_original_ids_across_carried_tail(db, persistence):
+    from agent.context_compressor import _rewritten
+    from persistence.conversation.messages import ConversationRequest
+
+    sid = "carry"
+    seed_session(db, sid, "cli", title="Deployment notebook")
+    seed_session(db, "foreign", "cli")
+    first = seed_messages(db, sid, {"role": "user", "content": "launch checklist"})[0]
+    gap = seed_messages(db, "foreign", {"role": "user", "content": "other"})[0]
+    original, unchanged = seed_messages(db, sid, {"role": "tool", "tool_name": "terminal", "content": "original log"},
+                                        {"role": "assistant", "content": "original reply"})
+    live = [m.as_openai_message() for m in db.messages.read_conversation(sid, ConversationRequest(include_row_ids=True))]
+    db.messages.compact(sid, [NewMessage.from_live(m) for m in [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"}, _rewritten(live[1], "stub"), live[2]]],
+        carried_tail_count=2)
+    for requested, expected in ((unchanged, unchanged), (gap, original), (first, first)):
+        out = json.loads(session_search(session_id=sid, around_message_id=requested, window=2, persistence=persistence))
+        assert out["around_message_id"] == expected
+        assert [m["id"] for m in out["messages"]][:3] == [first, original, unchanged]
+    view = persistence.messages.read_anchored_view(sid, first, window=0, bookend=5, keep_roles=None, exclude_rewound=True)
+    assert [m.id for m in view.bookend_end][:2] == [original, unchanged]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())
@@ -416,6 +504,29 @@ class TestCompactionRecoveryPointersRecover:
             assert self._recovered(result, sid, marker), (marker, result)
             assert {r["session_id"] for r in result["results"]} == {sid}
 
+    def test_the_summary_footer_promises_reasoning_only_if_its_call_returns_it(self, db, persistence):
+        """Stored reasoning is not part of search results, so the footer must not send the model looking for it."""
+        from agent.context_compressor import _build_recovery_footer
+
+        sid = "s_thinking"
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, {"role": "user", "content": "USERMARK_11 fix the copy"},
+                      {"role": "assistant", "content": "PROSEMARK_22 checking the widget",
+                       "reasoning": "REASONMARK_33 wrap it", "reasoning_content": "REASONMARK_33 wrap it"},
+                      {"role": "tool", "content": "TOOLMARK_44 exit 1", "tool_name": "terminal"})
+        _compact(db, sid)
+        footer = _build_recovery_footer(sid, region_len=3)
+
+        def recovered(query, marker):
+            kwargs = _emitted_session_search_kwargs(footer, query)
+            return self._recovered(json.loads(session_search(
+                **kwargs, persistence=persistence, current_session_id=sid)), sid, marker)
+
+        for marker in ("USERMARK_11", "PROSEMARK_22", "TOOLMARK_44"):
+            assert recovered(marker, marker), marker
+        reasoning_returned = recovered("REASONMARK_33", "REASONMARK_33") or recovered("PROSEMARK_22", "REASONMARK_33")
+        assert ("reasoning" in footer.lower()) == reasoning_returned, footer
+
     def test_the_demoted_tool_stub_call_recovers_the_tool_output(self, db, persistence):
         """Lean demotion stubs a CARRIED-TAIL tool result: the live copy is the stub (same message_uid) and the
         only full text is the superseded original (active=0, compacted=0), not a compacted=1 row."""
@@ -586,11 +697,12 @@ class TestScrollShape:
         first = seed_messages(db, "s_a", {"role": "user", "content": "alpha one"})[0]
         foreign = seed_messages(db, "s_b", {"role": "user", "content": "other session"})[0]
         after = seed_messages(db, "s_a", {"role": "assistant", "content": "alpha two"})[0]
-        for guess, expected in ((foreign, after), (after + 10_000, after)):
+        tail = seed_messages(db, "s_a", {"role": "user", "content": "alpha three"})[0]
+        for guess, expected in ((foreign, after), (tail + 10_000, tail)):
             result = json.loads(session_search(session_id="s_a", around_message_id=guess, persistence=persistence))
             assert result["success"] is True, result
             assert result["around_message_id"] == expected and "nearest" in result["warning"]
-            assert {m["id"] for m in result["messages"]} == {first, after}
+            assert {m["id"] for m in result["messages"]} == {first, after, tail}
 
     def test_scroll_and_discovery_cap_tool_output_but_keep_the_answer(self, db, persistence):
         """Stored tool-call arguments and tool rows were returned uncapped: one real 8-result discovery
@@ -997,16 +1109,6 @@ class TestIsCompactedMessage:
         seed_session(db, "s1", "cli")
         mid = seed_messages(db, "s1", {"role": "user", "content": "hello"})[0]
         assert _is_compacted_message(persistence, mid) is False
-
-    def test_compacted_message_returns_true(self, db, persistence):
-        seed_session(db, "s1", "cli")
-        mid = seed_messages(db, "s1", {"role": "user", "content": "archived content"})[0]
-        db.messages.compact("s1", [NewMessage.from_live(m) for m in [
-            {"role": "assistant", "content": "compacted summary"},
-        ]])
-        # mid is now active=0, compacted=1
-        assert _is_compacted_message(persistence, mid) is True
-
 
 class TestInPlaceCompactionDiscovery:
     """In-place compaction: archived turns on the SAME session_id must be

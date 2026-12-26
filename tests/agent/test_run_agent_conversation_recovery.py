@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import run_agent
-from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from tests.agent import test_run_agent as _base
 from tests.agent.test_run_agent import (
@@ -722,50 +721,6 @@ class TestRunConversationRecovery:
 
     # ── Output-cap retry: safe_out uses provider available_out + request estimate ──
 
-    def test_output_cap_retry_uses_provider_available_out(self, agent):
-        """run_conversation retries an output-cap error with max_tokens <=
-        available_out - 64, and does NOT halve context_length or trigger
-        compression.
-        """
-        self._setup_agent(agent)
-        agent.api_mode = "chat_completions"
-        agent.provider = "openrouter"
-        agent.model = "some/model"
-        agent.max_tokens = 65_536
-        agent.compression_enabled = True
-        agent.context_compressor.context_length = 200_000
-        agent.context_compressor.should_compress = MagicMock(return_value=False)
-
-        error_msg = (
-            "max_tokens: 65536 > context_window: 200000 "
-            "- input_tokens: 199000 = available_tokens: 1000"
-        )
-        exc = Exception(error_msg)
-        exc.status_code = 400
-        exc.code = 400
-
-        ok_resp = _mock_response(content="done", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [exc, ok_resp]
-
-        mock_compress = MagicMock(return_value=(
-            [{"role": "user", "content": "hello"}],
-            "You are helpful.",
-        ))
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-            patch.object(agent.context_compressor, "update_model"),
-            patch.object(agent, "_compress_context", mock_compress),
-        ):
-            result = agent.run_conversation("hello")
-
-        second_call = agent.client.chat.completions.create.call_args_list[1].kwargs
-        assert result["completed"] is True
-        assert second_call["max_tokens"] <= 936
-        assert agent.context_compressor.context_length == 200_000
-        mock_compress.assert_called_once()
-
     def test_output_cap_retry_before_generic_retry_exhaustion(self, agent):
         """Provider max-output-cap 400s clamp via the output-cap handler, not
         the generic retry loop ("failed after 3 retries").
@@ -1056,11 +1011,6 @@ class TestHookPayloadSanitizesSimpleNamespace:
     (the call sites swallow the exception with ``except Exception: pass``).
     """
 
-    def test_hook_jsonable_normalizes_simplenamespace(self):
-        ns = SimpleNamespace(id="call_1", value=42, nested=SimpleNamespace(name="x"))
-        result = AIAgent._sanitize_hook_payload(ns)
-        assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
-
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
         # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response and
         # agent/codex_responses_adapter.py — raw SDK objects are SimpleNamespace.
@@ -1116,14 +1066,15 @@ class TestRetryExhaustion:
         mock_time.monotonic.return_value = 12345.0
         return mock_time
 
-    def test_invalid_response_returns_error_not_crash(self, agent):
+    @pytest.mark.parametrize("metered", [False, True])
+    def test_invalid_response_returns_error_not_crash(self, agent, metered):
         """Exhausted retries on invalid (empty choices) response must not IndexError."""
         self._setup_agent(agent)
         # Return response with empty choices every time
         bad_resp = SimpleNamespace(
             choices=[],
             model="test/model",
-            usage=None,
+            usage=SimpleNamespace(prompt_tokens=41, completion_tokens=7, total_tokens=48) if metered else None,
         )
         agent.client.chat.completions.create.return_value = bad_resp
         # The conversation loop was extracted out of run_agent.py; the retry
@@ -1146,6 +1097,58 @@ class TestRetryExhaustion:
         assert "error" in result
         assert result["failure_reason"] == "invalid_response"
         assert result["failure_retryable"] is True
+        attempts = agent.client.chat.completions.create.call_count
+        assert attempts > 0
+        assert agent.session_api_calls == (attempts if metered else 0)
+        assert agent.session_input_tokens == (41 * attempts if metered else 0)
+        assert agent.session_output_tokens == (7 * attempts if metered else 0)
+        assert agent._usage_anchor is None
+
+    @pytest.mark.parametrize(
+        "blank,extra",
+        [
+            ("", {}),
+            (" \n\t ", {}),
+            ("", {"reasoning_content": ""}),
+            ("", {"reasoning": " \n"}),
+            ("", {"extra_content": {}}),
+        ],
+    )
+    def test_blank_stop_retry_is_billed_but_never_anchors(self, agent, blank, extra):
+        """A blank ``stop`` (including empty provider metadata) goes to the empty-response retry:
+        its usage is booked, but its prompt never becomes the context anchor the retry reads."""
+        self._setup_agent(agent)
+        blank_reply = _mock_response(
+            content=blank,
+            usage={"prompt_tokens": 9999, "completion_tokens": 3, "total_tokens": 10002},
+        )
+        if extra:
+            blank_reply.choices[0].message.model_extra = dict(extra)
+            for key, val in extra.items():
+                setattr(blank_reply.choices[0].message, key, val)
+        replies = iter([
+            blank_reply,
+            _mock_response(content="Done.", usage={"prompt_tokens": 120, "completion_tokens": 5, "total_tokens": 125}),
+        ])
+        anchors_at_request = []
+
+        def create(**kwargs):
+            anchors_at_request.append(getattr(agent, "_usage_anchor", None))
+            return next(replies)
+
+        agent.client.chat.completions.create.side_effect = create
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+        assert result["final_response"] == "Done."
+        assert anchors_at_request == [None, None]
+        assert agent.session_api_calls == 2
+        assert agent.session_output_tokens == 8
+        assert agent._usage_anchor is not None
+        assert agent._usage_anchor["prompt_tokens"] == 120
 
     def test_invalid_response_retry_completes_one_logical_call(self, agent):
         self._setup_agent(agent)

@@ -1,17 +1,15 @@
 """
 Tests for audio cache utilities in gateway/platforms/base.py.
 
-Covers: get_audio_cache_dir, cache_audio_from_bytes, cleanup_audio_cache.
+Covers: get_audio_cache_dir, cleanup_audio_cache.
 """
 
 import os
 import time
-from pathlib import Path
 
 import pytest
 
 from gateway.platforms.base import (
-    cache_audio_from_bytes,
     cleanup_audio_cache,
     get_audio_cache_dir,
 )
@@ -26,25 +24,6 @@ def _redirect_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "gateway.platforms.base.AUDIO_CACHE_DIR", tmp_path / "audio_cache"
     )
-
-
-# ---------------------------------------------------------------------------
-# TestGetAudioCacheDir
-# ---------------------------------------------------------------------------
-
-
-
-# ---------------------------------------------------------------------------
-# TestCacheAudioFromBytes
-# ---------------------------------------------------------------------------
-
-class TestCacheAudioFromBytes:
-    def test_basic_caching(self):
-        data = b"fake-ogg-bytes"
-        path = cache_audio_from_bytes(data)
-        assert os.path.exists(path)
-        assert Path(path).read_bytes() == data
-
 
 
 # ---------------------------------------------------------------------------
@@ -101,4 +80,3 @@ class TestUnifiedMediaCacheCleanup:
         assert removed == 1
         assert not old_file.exists()
         assert fresh.exists()
-

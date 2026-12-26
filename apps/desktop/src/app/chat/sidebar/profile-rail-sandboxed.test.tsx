@@ -161,26 +161,7 @@ describe('ProfileRail sandboxed profiles', () => {
   // The route outlives its plugin: connection.json keeps the launcher entry when the
   // plugin is removed, disabled or fails to load, and only that plugin's page calls
   // host.clearProfileBackend. Hiding the remote-host dialog then leaves the person no control at all.
-  it('offers a way back to this computer on a sandboxed profile, so a removed plugin does not strand it', async () => {
-    const clearProfileBackend = vi.fn(async () => ({ applied: true }))
-
-    ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = { clearProfileBackend }
-
-    try {
-      renderRail()
-      fireEvent.contextMenu(screen.getByRole('button', { name: 'work — Sandboxed' }))
-      expect(await screen.findByText('Rename…')).toBeTruthy()
-
-      const items = screen.getAllByRole('menuitem').map(item => item.textContent ?? '')
-
-      // Whatever it is called: one entry that hands the profile back (main's clear already asks natively).
-      expect(items.filter(text => /this computer|switch back|sandbox|run locally/i.test(text))).not.toEqual([])
-    } finally {
-      delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
-    }
-  })
-
-  it('that entry asks the main process to give the profile back, for the plugin its route names', async () => {
+  it('offers a way back that asks the main process to give the profile back, for the plugin its route names', async () => {
     const bridge = {
       clearProfileBackend: vi.fn(async () => ({ applied: true })),
       confirmClearProfileBackend: vi.fn(),

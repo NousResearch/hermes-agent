@@ -518,7 +518,7 @@ _ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
 
 
 class SharedMetricsDesktopConnectionInventory(Params):
-    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+    """Saved connection counts and optional layout at report time; no label, host, URL or id."""
 
     saved_ssh: int = 0
     saved_remote: int = 0
@@ -531,6 +531,11 @@ class SharedMetricsDesktopConnectionInventory(Params):
     cloud_synced: int = 0
     cloud_manual: int = 0
     access_headers: int = 0
+    # Older renderers send no layout. Never infer their preferences from current defaults.
+    sidebar_style: Literal["cards", "slim", "rows"] | None = None
+    portal_density: Literal["comfortable", "compact"] | None = None
+    session_list_density: Literal["compact", "comfortable", "detailed"] | None = None
+    shell: Literal["redesign", "classic"] | None = None
 
 
 class SharedMetricsDesktopConnectionSwitch(Params):
@@ -693,7 +698,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -712,6 +718,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -899,6 +906,7 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
 
 
 class SessionControlAction(WireEnum):
+    goal_edit = "goal.edit"
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"
     goal_clear = "goal.clear"
@@ -915,7 +923,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
+
+    expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None
@@ -943,6 +955,7 @@ class SessionControlDispatch(Result):
 class SessionControlResult(Result):
     control: SessionControlSnapshot
     dispatch: SessionControlDispatch
+    goal_resume: str | None = None
 
 
 method("session.control", params=SessionControlParams, result=SessionControlResult,

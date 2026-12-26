@@ -7,6 +7,7 @@ import logging
 from dataclasses import replace
 from typing import Any, Callable, Optional
 
+from agent.compaction.compression_marker import elide
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 # Exit code that signals "block this action" independent of stdout (Claude Code / Cursor).
 BLOCK_EXIT_CODE = 2
 
-_STDERR_MESSAGE_LIMIT = 400
+_STDERR_LOG_LIMIT = 400  # log lines only; the agent reads a block reason up to the tool-result limit
 
 
 def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]]]:
@@ -77,18 +78,20 @@ def _evaluate_result(
         return _fail_closed_block(spec, r["error"] or f"timed out after {spec.timeout}s") if fail_closed else None
     stderr = r["stderr"].strip()
     if stderr:
-        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+        logger.debug("shell hook stderr (event=%s command=%s): %s", spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     if r["returncode"] == BLOCK_EXIT_CODE and blocking_event:
         parsed = _parse_response(spec.event, r["stdout"])
         if isinstance(parsed, dict) and parsed.get("action") == "block":
             return parsed
-        message = stderr[:_STDERR_MESSAGE_LIMIT] or _DEFAULT_BLOCK_MESSAGE
-        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message)
+        # health: allow PLC0415 -- 140 modules (the model-metadata stack) every hook registration would load
+        from tools.results import DEFAULT_RESULT_SIZE_CHARS
+        message = elide(stderr, DEFAULT_RESULT_SIZE_CHARS) or _DEFAULT_BLOCK_MESSAGE
+        logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message[:_STDERR_LOG_LIMIT])
         return {"action": "block", "message": message}
     # Other non-zero exits: still parse stdout so exit-code failures can carry a block directive.
     if r["returncode"] != 0:
         logger.warning("shell hook exited %d (event=%s command=%s); stderr=%s",
-                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_MESSAGE_LIMIT])
+                       r["returncode"], spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     stdout = (r["stdout"] or "").strip()
     parsed = _parse_response(spec.event, stdout)
     if parsed is None and fail_closed and r["returncode"] != 0:

@@ -34,6 +34,7 @@ from gateway.platforms.helpers import redact_phone
 from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.media_cache import mime_for_ext
 from speech.audio_container import CONTAINER_TO_EXT, sniff_container
+from plugins.platforms.signal.send_result import UNCONFIRMED_MESSAGE, may_have_reached_daemon, unconfirmed_send
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from plugins.platforms.signal.signal_rate_limit import (
     SIGNAL_BATCH_PACING_NOTICE_THRESHOLD, SIGNAL_MAX_ATTACHMENTS_PER_MSG, SIGNAL_RATE_LIMIT_MAX_ATTEMPTS,
@@ -50,6 +51,15 @@ SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
 HEALTH_CHECK_INTERVAL = 30.0  # seconds between health checks
 HEALTH_CHECK_STALE_THRESHOLD = 120.0  # seconds without SSE activity before concern
+
+_UNCONFIRMED = object()
+
+
+def _unconfirmed_delivery() -> SendResult:
+    # Use the same no-replay markers as a plugin transport's uncertain receipt.
+    return SendResult(success=False, error=UNCONFIRMED_MESSAGE,
+                      raw_response={"partial_overflow": True, "delivery_uncertain": True, "ambiguous": True})
+
 
 # Magic-byte prefixes checked before delegating to the shared audio/AV sniffer.
 _MAGIC_EXTENSIONS = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"%PDF", ".pdf"))
@@ -624,6 +634,8 @@ class SignalAdapter(BasePlatformAdapter):
             resp = await self.client.post(f"{self.http_url}/api/v1/rpc", json=payload, timeout=timeout)
             resp.raise_for_status()
             data = resp.json()
+            if method == "send" and unconfirmed_send(data):
+                return _UNCONFIRMED
             if "error" in data:
                 err = data["error"]
                 if raise_on_rate_limit and _is_signal_rate_limit_error(err):
@@ -641,6 +653,9 @@ class SignalAdapter(BasePlatformAdapter):
         except SignalRateLimitError:
             raise
         except Exception as e:
+            if method == "send" and may_have_reached_daemon(e):
+                logger.log(fail_level, "Signal send acknowledgement unavailable (%s)", type(e).__name__)
+                return _UNCONFIRMED
             logger.log(fail_level, "Signal RPC %s failed: %s", method, e)
             return None
 
@@ -710,6 +725,8 @@ class SignalAdapter(BasePlatformAdapter):
         """Run a ``send`` RPC, validate and track it; ``(result, None)`` or ``(None, failed SendResult)``."""
         if (result := await self._rpc("send", params)) is None:
             return None, SendResult(success=False, error=fail_error)
+        if result is _UNCONFIRMED:
+            return None, _unconfirmed_delivery()
         success, err_msg = self._validate_send_result(result)
         if not success:
             return None, SendResult(success=False, error=err_msg, raw_response=result)
@@ -735,6 +752,12 @@ class SignalAdapter(BasePlatformAdapter):
                         chat_id)
             last_result, err = await self._rpc_send(params, "RPC send failed")
             if err:
+                if idx > 1:
+                    # Even a pre-POST failure on this chunk must not replay the acknowledged prefix.
+                    err.raw_response = {
+                        **(err.raw_response or {}), "partial_overflow": True,
+                        "delivered_chunks": idx - 1, "total_chunks": len(chunks),
+                    }
                 return err
         # No editable message identifier; message_id=None keeps the stream consumer on the non-edit path.
         return SendResult(success=True, message_id=None, raw_response=last_result)
@@ -826,17 +849,18 @@ class SignalAdapter(BasePlatformAdapter):
             logger.debug("Signal batch %d/%d: %d attachments, estimated wait=%.1fs", idx, n_batches, n, estimated)
             if estimated >= SIGNAL_BATCH_PACING_NOTICE_THRESHOLD:
                 await self._notify_batch_pacing(chat_id, idx, n_batches, estimated)
-            if await self._send_attachment_batch(scheduler, dict(base_params, attachments=att_batch), n,
-                                                 f"{idx}/{n_batches}"):
+            accepted = await self._send_attachment_batch(
+                scheduler, dict(base_params, attachments=att_batch), n, f"{idx}/{n_batches}")
+            if accepted is None:
+                return _unconfirmed_delivery()
+            if accepted:
                 delivered = True
         return SendResult(
             success=delivered,
             error=None if delivered else "all Signal attachment batches failed")
 
-    async def _send_attachment_batch(self, scheduler, params: dict[str, Any], n: int, label: str) -> bool:
-        """Send one attachment batch with rate-limit pacing and a single transient retry. Tokens are
-        deducted only on validated success (None = server never accepted it); 429s feed the scheduler.
-        Returns True when the server accepted the batch."""
+    async def _send_attachment_batch(self, scheduler, params: dict[str, Any], n: int, label: str) -> bool | None:
+        """Return True on acceptance, False on failure, or None if retrying risks a duplicate."""
         send_timeout, max_attempts = _signal_send_timeout(n), SIGNAL_RATE_LIMIT_MAX_ATTEMPTS
         for attempt in range(1, max_attempts + 1):
             await scheduler.acquire(n)
@@ -853,6 +877,8 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.warning("Signal: rate-limited on batch %s (attempt %d/%d, server retry_after=%s); "
                                "scheduler will pace the retry", label, attempt, max_attempts, retry_after)
                 continue
+            if result is _UNCONFIRMED:
+                return None
             duration = time.monotonic() - t0
             success, err_msg = self._validate_send_result(result) if result is not None else (False, None)
             if success:

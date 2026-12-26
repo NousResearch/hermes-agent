@@ -63,6 +63,17 @@ def _idle_agent(session_id, *, idle_after=120, idle_for=600.0):
                            _cached_system_prompt="SYSTEM", _usage_anchor=None, tools=None, api_mode="chat_completions")
 
 
+def test_idle_plugin_without_a_target_still_respects_previous_compaction():
+    from gateway.run_watchers_idle import idle_admitted
+
+    agent = _idle_agent("s1")
+    assert not idle_admitted(agent, SMALL_HISTORY)
+    del agent.context_compressor.summary_target_ratio
+    assert idle_admitted(agent, SMALL_HISTORY)
+    agent.context_compressor.last_compression_rough_tokens = 2_000
+    assert not idle_admitted(agent, SMALL_HISTORY)
+
+
 @pytest.fixture
 def make_runner():
     from gateway.run import GatewayRunner

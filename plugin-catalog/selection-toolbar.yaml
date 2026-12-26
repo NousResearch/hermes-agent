@@ -1,0 +1,27 @@
+name: selection-toolbar
+repo: https://github.com/FIN1TY/hermes-selection-toolbar
+sha: d8b41635d8c1f4839bea9c10c1391d10de04addf
+title: "Hermes Selection Toolbar"
+description: "A selection toolbar for the Hermes Desktop chat: highlight text in a user or assistant message to quote-reply, copy it, or review and save it into Hermes' built-in memory (USER.md / MEMORY.md). Quote reply inserts quote cards into the composer (inline in the draft by default, or cards above the input in a legacy mode), sends them as Markdown blockquotes beside each reply, and shows the quotes again as read-only, expandable cards in sent messages; the memory panel shows the edited entry, duplicate / similarity / numeric-conflict checks, remaining capacity, a ~25 s undo, and an optional Refine action. Disclosure — reads the highlighted text (window.getSelection) in Hermes Desktop; Refine sends the edited draft to the profile's main model through Hermes (the open chat's model; may incur model cost); saving writes built-in memory in the profile's Hermes home and respects Hermes' limits and approval queue; edits the composer and renders quote cards in the transcript by reading Hermes Desktop markup (data-slot / data-composer-* attributes) and dispatching synthetic input events, and its Python half imports internal Hermes modules (tools.memory_tool, tools.context, agent.auxiliary_client) rather than public plugin APIs, so it depends on the Hermes Desktop / Python internals of the tested version (v1.0.7, macOS Apple Silicon); no network calls other than the model request, no credentials, no shell commands, no telemetry."
+maintainer: FIN1TY
+tier: community
+category: desktop
+requires_hermes: ">=1.0.7"
+version: "0.2.1"
+docs_url: https://github.com/FIN1TY/hermes-selection-toolbar#readme
+screenshots:
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/toolbar.png
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/cards.png
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/memory.png
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/inline-history.png
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/inline-edit.png
+  - https://raw.githubusercontent.com/FIN1TY/hermes-selection-toolbar/d8b41635d8c1f4839bea9c10c1391d10de04addf/docs/screenshots/settings.png
+known_issues:
+  - "Tested on Hermes Desktop v1.0.7 (macOS Apple Silicon) with a local model. Other Hermes versions and platforms are untested; run the repository's 检查兼容性.command before upgrading Hermes."
+  - "Legacy dashboard terminal chat and the CLI are not supported."
+  - "Depends on Hermes Desktop markup and internal Python modules (see the disclosure in the description)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

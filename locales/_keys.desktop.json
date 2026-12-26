@@ -471,6 +471,8 @@
     "assistant.thread.replyingTo",
     "assistant.thread.responseContinuing",
     "assistant.thread.responseStopped",
+    "assistant.thread.responseStoppedByHermes",
+    "assistant.thread.responseStoppedByRestart",
     "assistant.thread.restoreBody",
     "assistant.thread.restoreCheckpoint",
     "assistant.thread.restoreConfirm",

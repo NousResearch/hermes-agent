@@ -4152,6 +4152,8 @@ export const ruOverrides = {
       replyTargetAgent: 'Hermes',
       cancelReply: 'Отменить ответ',
       dismissError: 'Скрыть ошибку',
+      responseStoppedByRestart: 'Остановлено при перезапуске Hermes',
+      responseStoppedByHermes: 'Остановлено Hermes, а не вами',
       ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',

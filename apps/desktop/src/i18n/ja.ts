@@ -3958,6 +3958,8 @@ export const jaOverrides = {
       replyTargetAgent: 'Hermes',
       cancelReply: '返信をキャンセル',
       dismissError: 'エラーを閉じる',
+      responseStoppedByRestart: 'Hermes の再起動で停止しました',
+      responseStoppedByHermes: 'あなたではなく Hermes が停止しました',
       errorGenericProvider: 'AI サービス',
       ...jaErrorCard,
       errorCodes: {

@@ -5,13 +5,21 @@ import { format } from 'util';
 
 export const MIME_MAP = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
-  webp: 'image/webp', gif: 'image/gif',
-  mp4: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo',
-  mkv: 'video/x-matroska', '3gp': 'video/3gpp',
+  webp: 'image/webp', gif: 'image/gif', heic: 'image/heic', svg: 'image/svg+xml',
+  mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', avi: 'video/x-msvideo',
+  mkv: 'video/x-matroska', webm: 'video/webm', '3gp': 'video/3gpp',
+  mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav',
+  ogg: 'audio/ogg', opus: 'audio/opus', flac: 'audio/flac', aac: 'audio/aac',
   pdf: 'application/pdf',
   doc: 'application/msword',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  txt: 'text/plain', csv: 'text/csv', md: 'text/markdown', srt: 'text/plain',
+  json: 'application/json', xml: 'application/xml', html: 'text/html',
+  zip: 'application/zip', gz: 'application/gzip', epub: 'application/epub+zip',
 };
 
 export function normalizeWhatsAppId(value) {
@@ -650,7 +658,9 @@ export function deliveryStatusEvent({ key, update, receipt, isOwnSend }) {
 }
 
 export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, fileName }) {
-  const ext = filePath.toLowerCase().split('.').pop();
+  const pathExt = path.extname(filePath || '').slice(1).toLowerCase();
+  const nameExt = path.extname(fileName || '').slice(1).toLowerCase();
+  const ext = pathExt || nameExt;
   const type = mediaType || inferMediaType(ext);
   if (type === 'image' && ext === 'gif') {
     // Pure helper fallback: do not lie and label raw GIF bytes as mp4.
@@ -668,7 +678,7 @@ export function mediaPayloadForFile({ buffer, filePath, mediaType, caption, file
         document: buffer,
         fileName: fileName || path.basename(filePath),
         caption: caption || undefined,
-        mimetype: MIME_MAP[ext] || 'application/octet-stream',
+        mimetype: MIME_MAP[pathExt] || MIME_MAP[nameExt] || 'application/octet-stream',
       };
     default:
       return null;

@@ -555,6 +555,8 @@ async function syncRelayRosters() {
     }
 
     relay.rosterClearedFor = null
+    // The roster runs before the first drain. Keep its request leases from closing each socket.
+    syncRelayRetention(connections)
 
     const agentsByConnection = new Map<string, RelayAgentRow[]>()
     // One profiles.list per connection: its routes share a socket and answer one profile set.

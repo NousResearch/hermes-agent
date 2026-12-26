@@ -24,6 +24,9 @@ export function formatBytes(bytes: number): string {
   return `${unit === 0 ? value : value.toFixed(value >= 10 ? 0 : 1)} ${UNITS[unit]}`
 }
 
+/** Rows shown per folder, largest first; a folder can hold far more files than a page can draw. */
+const MAX_ROWS = 100
+
 /** The Settings page. `/storage` also reaches it in the Webapp, which has no disk to measure. */
 export function StorageSettings(): ReactElement {
   const { t } = useI18n()
@@ -163,7 +166,7 @@ export function StorageSection(): ReactElement | null {
             <span className="text-sm font-medium tabular-nums">{formatBytes(summary.totalBytes)}</span>
           </div>
           {entries.length === 0 && <p className="text-xs text-muted-foreground">{s.empty}</p>}
-          {entries.map(entry => {
+          {entries.slice(0, MAX_ROWS).map(entry => {
             const Icon = entry.kind === 'dir' ? FolderOpen : FileText
 
             return (
@@ -210,6 +213,9 @@ export function StorageSection(): ReactElement | null {
               </div>
             )
           })}
+          {entries.length > MAX_ROWS && (
+            <p className="pt-2 text-xs text-muted-foreground">{s.more(entries.length - MAX_ROWS)}</p>
+          )}
           {summary.truncated && <p className="pt-2 text-xs text-muted-foreground">{s.truncated}</p>}
         </div>
       )}

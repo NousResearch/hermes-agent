@@ -7,6 +7,7 @@ export interface StorageSectionTranslations {
   scanning: string
   failed: string
   empty: string
+  more: (count: number) => string
   truncated: string
   folder: string
   file: string

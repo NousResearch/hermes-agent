@@ -157,6 +157,23 @@ it('lets the icon button reveal without the row opening the folder', async (): P
   await waitFor((): void => expect(summary).toHaveBeenLastCalledWith(['sessions']))
 })
 
+it('shows the largest rows of a huge folder and says how many are left', async (): Promise<void> => {
+  const entries = Array.from({ length: 1350 }, (_, i) => ({ name: `chat-${i}.json`, bytes: 5000 - i, kind: 'file' }))
+  const summary = vi.fn().mockResolvedValue({ ...HOME, entries })
+
+  vi.stubGlobal('hermesDesktop', { api, storage: { summary, reveal: vi.fn() } })
+
+  render(
+    <I18nProvider>
+      <StorageSection />
+    </I18nProvider>
+  )
+
+  await screen.findByText('and 1,250 more')
+  expect(screen.getAllByText(/^chat-/)).toHaveLength(100)
+  expect(screen.getByText('chat-0.json')).toBeTruthy()
+})
+
 it('renders nothing without the bridge', (): void => {
   vi.stubGlobal('hermesDesktop', {})
 

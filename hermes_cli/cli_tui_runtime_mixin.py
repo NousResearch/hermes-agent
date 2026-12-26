@@ -83,7 +83,7 @@ class CLITuiRuntimeMixin:
             if isinstance(hold.item, AutomaticPrompt):
                 return hold, item
             # Back in line while that turn runs: what the user queues meanwhile must land behind it.
-            self._mutate_pending_input(lambda items: [hold.item, *items])
+            self._mutate_pending_input(lambda items: [hold.item, *items])  # ty: ignore[missing-attribute]
             return None, item
         if hold.done():
             return None, hold.item
@@ -130,6 +130,8 @@ class CLITuiRuntimeMixin:
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
             return
+        literal = isinstance(original, SubmittedPrompt) and original.literal
+        is_seeded_query = is_seeded_query or literal
         notification_preview = user_input if isinstance(user_input, TimelineNotification) else None
         self._status_bar_suppressed_after_resize = False  # input ends post-resize suppression
 
@@ -186,6 +188,8 @@ class CLITuiRuntimeMixin:
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
+        if literal:  # chat() may put it back in line: it must come back as text
+            user_input = SubmittedPrompt(user_input, submitted_at=original.submitted_at, literal=True)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 

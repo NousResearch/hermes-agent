@@ -562,13 +562,24 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
     if p in _TOOL_RESULT_MEDIA_PROVIDERS:
         return True
     if p in _GEMINI_PROVIDERS:
-        m = model.strip().lower() if isinstance(model, str) else ""
-        return any(tag in m for tag in ("gemini-3", "gemini-pro-3", "gemini-flash-3"))
+        from agent.gemini_model_family import gemini_supports_multimodal_tool_responses  # health: allow PLC0415 -- lazy import on Gemini check
+        return gemini_supports_multimodal_tool_responses(model)
     try:
-        from providers import get_provider_profile
+        from providers import get_provider_profile  # health: allow PLC0415 -- lazy provider profile lookup
         profile = get_provider_profile(p)
-        return profile is not None and bool(profile.supports_vision)
-    except Exception:
+        if profile is None:
+            return False
+        from agent.gemini_urls import is_gemini_studio_base_url, is_native_gemini_base_url  # health: allow PLC0415 -- lazy import on Gemini check
+        is_gemini_profile = (
+            (bool(profile.base_url) and (is_native_gemini_base_url(profile.base_url) or is_gemini_studio_base_url(profile.base_url)))
+            or profile.api_mode.strip().lower() in ("gemini_native", "google_interactions")
+            or profile.models_dev_id.strip().lower() == "google"
+        )
+        if is_gemini_profile:
+            from agent.gemini_model_family import gemini_supports_multimodal_tool_responses  # health: allow PLC0415 -- lazy import on Gemini check
+            return gemini_supports_multimodal_tool_responses(model)
+        return bool(profile.supports_vision)
+    except Exception:  # health: allow BLE001 -- profile lookup failures fall back to aux-LLM text
         return False
 
 
@@ -726,6 +737,9 @@ async def _vision_analyze_native(
     or a JSON error string (the normal tool-result contract) on failure."""
     if not isinstance(image_url, str) or not image_url.strip():
         return tool_error("image_url is required", success=False)
+    from agent.file_safety import get_nt_namespace_error  # health: allow PLC0415 -- lazy import to avoid circular tool-load import
+    if nt_err := get_nt_namespace_error(image_url.strip(), verb="Read"):
+        return tool_error(nt_err, success=False)
     already_native = _native_turn_duplicate(image_url, region)
     if already_native is not None:
         return already_native
@@ -980,7 +994,7 @@ async def vision_analyze_tool(
     return await _run_analysis("image", image_url, user_prompt, model, stage)
 
 
-def check_video_requirements() -> bool:
+def _has_aux_vision_client() -> bool:
     """True when ``call_llm(task="vision")`` could resolve a client.
 
     Mirrors its fallback chain: explicit ``auxiliary.vision.provider``, then auto (main
@@ -999,13 +1013,21 @@ def check_video_requirements() -> bool:
         )
 
 
+def check_video_requirements() -> bool:
+    """Video/audio gate (``video_analyze``): native video/audio fast-path OR aux vision client."""
+    from tools.vision_tools_native_fast_path import (  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+        should_use_native_audio_fast_path,
+        should_use_native_video_fast_path,
+    )
+    return should_use_native_video_fast_path() or should_use_native_audio_fast_path() or _has_aux_vision_client()
+
+
 def check_vision_requirements() -> bool:
     """Image gate (``vision_analyze``): an aux vision client OR the native fast
     path. The handler attaches pixels straight to a vision-capable main model, so a main model on a
     provider the aux resolver does not know (OAuth, local vLLM) must not hide a working tool (#47149).
-    ``video_analyze`` keeps the aux-only gate — its handler has no native path.
     """
-    return _should_use_native_vision_fast_path() or check_video_requirements()
+    return _should_use_native_vision_fast_path() or _has_aux_vision_client()
 
 
 from tools.registry import registry, tool_error
@@ -1055,14 +1077,22 @@ VISION_ANALYZE_SCHEMA = {
 
 def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
     """First non-empty ``auxiliary.<section>.model`` from config.yaml, else the first non-empty
-    env var (legacy override), else None."""
+    profile-scoped env var (legacy override), else None."""
     for section in sections:
         _vmodel = _cfg_auxiliary(section, "model")
         if _vmodel:
             if str(_vmodel).strip():
                 return str(_vmodel).strip()
             break
-    return next((v for v in (os.getenv(e, "").strip() for e in env_vars) if v), None)
+    from agent.secret_scope import UnscopedSecretError, get_secret  # health: allow PLC0415 -- lazy import on fallback env read
+    for env_name in env_vars:
+        try:
+            val = (get_secret(env_name, "") or "").strip()
+        except UnscopedSecretError:
+            return None
+        if val:
+            return val
+    return None
 
 
 async def _handle_vision_analyze(args: dict[str, Any], **kw: Any) -> str:
@@ -1124,84 +1154,56 @@ def _video_to_base64_data_url(video_path: Path, mime_type: Optional[str] = None)
 
 
 async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths: list) -> Path:
-    """Local video path for a terminal-backend path, local file, or HTTP(S) URL. Only files created
-    here are appended to ``temp_paths`` — never user-provided paths. Terminal-backend reads use the
-    shared media resolver with ``permitted=("video",)`` — the exact pipeline vision_analyze uses
-    (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, ingest cap)."""
-    from tools.image_source import (
-        ImageResolutionError, ResolveContext, _is_local_terminal_backend, local_source_spelling,
-        resolve_image_source,
-    )
-    from tools.context import host_feature_enabled
-    if not host_feature_enabled("media_processing"):
-        raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
-    source = video_url.removeprefix("file://")
-    local_path = Path(os.path.expanduser(source))
-    lowered = (video_url or "").strip().lower()
-    path_like = bool(lowered) and not lowered.startswith(("http://", "https://", "data:"))
-    if not _is_local_terminal_backend() and path_like:
-        logger.info("Reading video source via terminal backend: %s", video_url)
-        suffix = Path(source).suffix.lower()
-        if suffix not in _VIDEO_MIME_TYPES:
-            raise ValueError(_unsupported_video_format(suffix))
-        try:
-            resolved = await resolve_image_source(
-                video_url, ResolveContext(task_id=task_id), permitted=("video",))
-        except ImageResolutionError as exc:
-            raise ValueError(f"Could not read video from terminal backend: {exc}") from exc
-        temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
-        path = temp_dir / f"terminal_video_{uuid.uuid4()}{suffix}"
-        _write_private_bytes(path, resolved.data)
-        temp_paths.append(path)
-        return path
-    if path_like:
-        local_path = Path(await asyncio.to_thread(local_source_spelling, str(local_path)))
-    if local_path.is_file():
-        from agent.file_safety import raise_if_read_blocked
-        raise_if_read_blocked(str(local_path))
-        logger.info("Using local video file: %s", video_url)
-        return local_path
-    if await _validate_image_url_async(video_url):
-        blocked = check_website_access(video_url)
-        if blocked:
-            raise PermissionError(blocked["message"])
-        # Hardened here rather than inside _download_media: that helper takes
-        # a caller-supplied destination (tools/image_source.py hands its
-        # sibling a /tmp NamedTemporaryFile it owns the mode of), and
-        # chmod-ing an arbitrary caller's parent to 0700 would be a
-        # destructive side effect on a path Hermes does not own.
-        temp_dir = _secure_cache_dir("cache/video", "temp_video_files")
-        path = temp_dir / f"temp_video_{uuid.uuid4()}.mp4"
-        temp_paths.append(path)
-        # Video downloads retry every failure class (legacy behavior).
-        await _download_media(
-            video_url, path, 3, media_label="Video", accept="video/*,*/*;q=0.8",
-            max_bytes=_MAX_VIDEO_BASE64_BYTES, timeout=60.0, retry_all=True)
-        return path
-    raise ValueError("Invalid video source. Provide an HTTP/HTTPS URL or a valid local file path.")
+    """Delegate video materialization to the hardened shared helper in ``vision_tools_native_fast_path``."""
+    from tools.vision_tools_native_fast_path import materialize_media  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+    return await materialize_media(video_url, task_id, temp_paths)
 
 
 async def video_analyze_tool(
     video_url: str, user_prompt: str, model: str | None = None, task_id: Optional[str] = None) -> str:
     """Analyze a video via multimodal LLM. Returns JSON {success, analysis}."""
+    from tools.vision_tools_native_fast_path import (  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+        _read_and_encode_video_bounded,
+        _validate_media_file_lightweight,
+        materialize_media,
+    )
+
     async def stage(prompt: str, debug_call_data: dict, temp_paths: list) -> tuple:
-        temp_video_path = await _materialize_video(video_url, task_id, temp_paths)
-        video_size_bytes = temp_video_path.stat().st_size
-        video_size_mb = video_size_bytes / (1024 * 1024)
-        logger.info("Video ready (%.1f MB)", video_size_mb)
+        temp_video_path = await materialize_media(video_url, task_id, temp_paths)
         detected_mime = _detect_video_mime_type(temp_video_path)
         if not detected_mime:
             raise ValueError(_unsupported_video_format(temp_video_path.suffix))
+        max_raw_bytes = ((_MAX_VIDEO_BASE64_BYTES - 64) * 3) // 4
+        check_safety = temp_video_path not in temp_paths
+        video_size_bytes, pre_err = await asyncio.to_thread(
+            _validate_media_file_lightweight,
+            temp_video_path,
+            max_raw_bytes=max_raw_bytes,
+            max_base64_bytes=_MAX_VIDEO_BASE64_BYTES,
+            strict_container=False,
+            check_file_safety=check_safety,
+            is_audio=False,
+        )
+        if pre_err:
+            raise ValueError(pre_err)
+        video_size_mb = video_size_bytes / (1024 * 1024)
+        logger.info("Video ready (%.1f MB)", video_size_mb)
         if video_size_bytes > _VIDEO_SIZE_WARN_BYTES:
             logger.warning("Video is %.1f MB — may be slow or rejected", video_size_mb)
         if hosted := await analyze_video_via_hosted_read(temp_video_path, prompt, model):
             return hosted, None
-        video_data_url = _video_to_base64_data_url(temp_video_path, mime_type=detected_mime)
-        if len(video_data_url) > _MAX_VIDEO_BASE64_BYTES:
-            raise ValueError(
-                f"Video too large for API: base64 payload is {len(video_data_url) / (1024 * 1024):.1f} MB "
-                f"(limit {_MAX_VIDEO_BASE64_BYTES / (1024 * 1024):.0f} MB). "
-                f"Compress or trim the video and retry.")
+        video_size_bytes, video_data_url, err = await _run_encode_on_cpu_executor(
+            _read_and_encode_video_bounded,
+            temp_video_path,
+            detected_mime,
+            max_raw_bytes=max_raw_bytes,
+            max_base64_bytes=_MAX_VIDEO_BASE64_BYTES,
+            strict_container=False,
+            check_file_safety=check_safety,
+            is_audio=False,
+        )
+        if err or not video_data_url:
+            raise ValueError(err or "Could not encode video file.")
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
@@ -1220,22 +1222,25 @@ async def video_analyze_tool(
 VIDEO_ANALYZE_SCHEMA = {
     "name": "video_analyze",
     "description": (
-        "Analyze a video from a URL or local file path using a multimodal AI model. "
-        "Sends the video to a video-capable model (e.g. Gemini) for understanding. "
-        "Use this for video files — for images, use vision_analyze instead. "
-        "Supports mp4, webm, mov, avi, mkv, mpeg formats. "
-        "Note: large videos (>20 MB) may be slow; max ~50 MB."
+        "Analyze a video or audio file from a URL, public YouTube URL, or local file path using a multimodal AI model. "
+        "Sends the video or audio directly to a multimodal model (e.g. Gemini) for understanding — "
+        "pass audio files directly without converting or wrapping them into video. "
+        "Use this for video and audio files — for images, use vision_analyze instead. "
+        "Supports video (mp4, m4v, webm, mov, avi, mkv, mpeg, mpg, 3gp, flv, wmv) "
+        "and audio (mp3, wav, ogg, oga, opus, flac, aac, m4a, aiff, aif) formats, "
+        "plus public YouTube URLs on native Gemini 3+ routes. "
+        "Size limits: ~15 MiB raw (~20 MB base64) for native inline delivery, ~50 MB for auxiliary analysis."
     ),
     "parameters": {
         "type": "object",
         "properties": {
             "video_url": {
                 "type": "string",
-                "description": "Video URL (http/https) or local file path to analyze.",
+                "description": "Video or audio URL (http/https), public YouTube URL (native Gemini 3+ routes), or local file path to analyze.",
             },
             "question": {
                 "type": "string",
-                "description": "Your specific question about the video. The AI will describe what happens in the video and answer your question.",
+                "description": "Your specific question about the video or audio. The AI will describe or listen to the media and answer your question.",
             },
         },
         "required": ["video_url", "question"],
@@ -1243,14 +1248,9 @@ VIDEO_ANALYZE_SCHEMA = {
 }
 
 
-def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[str]:
-    video_url, question = args.get("video_url", ""), args.get("question", "")
-    full_prompt = (
-        "Fully describe and explain everything happening in this video, "
-        "including visual content, motion, audio cues, text overlays, and scene "
-        f"transitions. Then answer the following question:\n\n{question}")
-    model = _configured_aux_model(("video", "vision"), ("AUXILIARY_VIDEO_MODEL", "AUXILIARY_VISION_MODEL"))
-    return video_analyze_tool(video_url, full_prompt, model, task_id=kw.get("task_id"))
+def _handle_video_analyze(args: dict[str, Any], **kw: Any) -> Awaitable[Any]:
+    from tools.vision_tools_native_fast_path import handle_video_analyze  # health: allow PLC0415 -- breaks circular import with vision_tools_native_fast_path
+    return handle_video_analyze(args, **kw)
 
 
 registry.register(

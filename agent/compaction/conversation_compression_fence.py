@@ -27,7 +27,7 @@ class CompressionCommitFence:
         *,
         monotonic: Callable[[], float] | None = None,
     ) -> None:
-        self._monotonic = monotonic or time.monotonic
+        self._monotonic = monotonic or (lambda: time.monotonic())
         self._lock = threading.Lock()
         self._cancelled = False
         self._commit_started = False

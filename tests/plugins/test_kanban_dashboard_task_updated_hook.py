@@ -101,3 +101,26 @@ def test_bulk_priority_fires_task_updated_per_task(client, captured_updates):
     fired = {kw["task_id"]: kw for kw in captured_updates}
     assert set(fired) == {tid1, tid2}
     assert all(kw["changed_fields"] == ["priority"] for kw in fired.values())
+
+
+def test_patch_rejected_title_leaves_assignee_untouched(client, captured_updates):
+    tid = _make_task()
+    captured_updates.clear()
+    r = client.patch(f"/api/plugins/kanban/tasks/{tid}", json={"assignee": "bob", "title": " "})
+    assert r.status_code == 400
+    with kbc.connect() as conn:
+        assert kb.get_task(conn, tid).assignee == "alice"
+    assert captured_updates == []
+
+
+def test_patch_assignee_and_fields_is_one_update_even_when_done(client, captured_updates):
+    tid = _make_task()
+    with kbc.connect() as conn:
+        assert kb.complete_task(conn, tid, summary="done", force=True)
+    captured_updates.clear()
+    r = client.patch(
+        f"/api/plugins/kanban/tasks/{tid}", json={"assignee": "bob", "title": " new ", "priority": 4})
+    assert r.status_code == 200
+    task = r.json()["task"]
+    assert (task["assignee"], task["title"], task["priority"], task["status"]) == ("bob", "new", 4, "done")
+    assert [kw["changed_fields"] for kw in captured_updates] == [["assignee", "title", "priority"]]

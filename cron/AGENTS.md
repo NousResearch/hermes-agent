@@ -142,7 +142,8 @@ Durable SQLite-backed board letting multiple profiles/workers collaborate. Users
 zero outside a kanban task (footprint ladder rung 3).
 
 - **CLI:** `hermes_cli/kanban.py` facade + `kanban_*.py` siblings (`db`, `db_connect`, `db_dispatch`,
-  `db_notify`, `db_graph` (task initialization and decomposition), ...). Verbs are declared in
+  `db_notify`, `db_graph` (task initialization and decomposition),
+  `db_edit` (assignee/field edits, combined one-transaction patch), ...). Verbs are declared in
   `kanban_parser.py`; dispatch must accept aliases (`list` and `ls`).
 - **Toolset:** `tools/kanban_tools.py` — `kanban_show, kanban_complete, kanban_request_review,
   kanban_request_changes, kanban_block, kanban_schedule, kanban_heartbeat, kanban_comment,

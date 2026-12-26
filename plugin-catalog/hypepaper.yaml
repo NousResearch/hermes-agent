@@ -1,9 +1,9 @@
 name: hypepaper
 title: HypePaper
 repo: https://github.com/ca1773130n/hypepaper-plugin
-sha: 94ea3fb07d7b80073bdf6cb736e618310c3e3834
+sha: 406411fd92a542a9a545ae4026399a864b7d1ff9
 version: "1.0.0"
-description: "Search research papers, benchmark results and citations through HypePaper's hosted MCP server (api.hypepaper.app). Needs a free HypePaper account (OAuth sign-in in the browser); most calls use the account's monthly credits. Search words and tool arguments are sent to HypePaper. The hosted tool list can change without a new plugin version."
+description: "Search research papers, benchmark results and citations through HypePaper's hosted MCP server (api.hypepaper.app). Needs a free HypePaper account (OAuth sign-in in the browser); most calls use the account's monthly credits. Five tools save benchmark watches or library notes in that account. Search words and tool arguments are sent to HypePaper. The hosted tool list can change without a new plugin version."
 maintainer: ca1773130n
 tier: community
 category: tools

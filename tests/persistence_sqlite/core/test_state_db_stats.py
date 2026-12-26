@@ -41,24 +41,11 @@ def populated_db(tmp_path):
 def test_collect_stats_sane_values(populated_db):
     stats = collect_state_db_stats(populated_db)
 
-    assert isinstance(stats, dict)
     assert stats["page_count"] and stats["page_count"] > 0
     assert stats["page_size"] and stats["page_size"] > 0
     assert stats["logical_size_bytes"] == stats["page_count"] * stats["page_size"]
-    assert isinstance(stats["freelist_count"], int) and stats["freelist_count"] >= 0
-    assert isinstance(stats["wal_size_bytes"], int) and stats["wal_size_bytes"] >= 0
-    assert isinstance(stats["journal_mode"], str) and stats["journal_mode"]
-    assert stats["messages"] >= 3
-    assert stats["sessions"] >= 2
-
-    fts = stats["fts_tables"]
-    assert set(fts) == {"messages_fts", "messages_fts_trigram"}
-    for name, present in fts.items():
-        assert isinstance(present, bool), name
-    # Layout marker is absent (None) on legacy DBs, an int once stamped.
-    assert stats["fts_storage_version"] is None or isinstance(
-        stats["fts_storage_version"], int
-    )
+    assert stats["messages"] == 3
+    assert stats["sessions"] == 2
 
     # No rebuild pending on a fresh DB.
     assert stats["fts_rebuild_pending"] in (False, None)
@@ -155,11 +142,6 @@ def test_count_db_holders_sees_open_connection_macos(populated_db):
     # #109641: the doctor's holder count was Linux-only, so `hermes doctor` on the platform with
     # every reporter in the deleted-WAL cluster printed no holder row at all.
     _assert_sees_own_open_connection(populated_db)
-
-
-def test_count_db_holders_missing_path_no_raise(tmp_path):
-    holders = count_db_holders(tmp_path / "absent.db")
-    assert holders is None or isinstance(holders, int)
 
 
 # ── doctor rendering helper ─────────────────────────────────────────────

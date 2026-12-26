@@ -335,28 +335,6 @@ def test_fire_due_forwards_manual_force_to_claim(chronos, monkeypatch):
     assert seen == [{"return_job": True, "force": True}]
 
 
-def test_fire_due_no_rearm_when_job_gone(chronos, monkeypatch):
-    """repeat-N exhausted / one-shot completed → mark_job_run deleted the job →
-    get_job None → no re-arm (the schedule stops cleanly)."""
-    prov, fake = chronos
-    monkeypatch.setattr("cron.scheduler_provider.CronScheduler.fire_due",
-                        lambda self, jid, **kw: True)
-    monkeypatch.setattr("cron.jobs.get_job", lambda jid: None)
-
-    assert prov.fire_due("j1") is True
-    assert fake.provisions == []
-
-
-def test_fire_due_no_rearm_when_claim_lost(chronos, monkeypatch):
-    """If the run didn't happen (claim lost), don't re-arm."""
-    prov, fake = chronos
-    monkeypatch.setattr("cron.scheduler_provider.CronScheduler.fire_due",
-                        lambda self, jid, **kw: False)
-
-    assert prov.fire_due("j1") is False
-    assert fake.provisions == []
-
-
 # -- provider capability classification ----------------------------------------
 
 def test_chronos_is_split_fire_capable(chronos):

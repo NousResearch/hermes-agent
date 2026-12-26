@@ -180,6 +180,64 @@ def test_update_turning_a_plugin_on_asks_for_its_unchanged_requirements(plugin_w
         assert asked == [("kind-switch-dep==1",)]
 
 
+def test_assume_deps_consent_skips_prompt_only_when_already_active(plugin_world, monkeypatch):
+    """``assume_deps_consent=True`` admits new Python deps unattended only when the plugin is already
+    active; an inactive plugin flipping to ``kind: model-provider`` still refuses unattended and still
+    prompts (refusing on decline) when interactive."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_transaction import _refresh_declared_dependencies
+
+    world = plugin_world
+    target, staged = world.home / "plugins" / "switcher", world.root / "stage" / "switcher"
+    for tree, kind, deps in (
+        (target, "standalone", ""),
+        (staged, "standalone", "python_dependencies: [kind-switch-dep==1]\n"),
+    ):
+        tree.mkdir(parents=True)
+        (tree / "plugin.yaml").write_text(f"name: switcher\nkind: {kind}\n{deps}", encoding="utf-8")
+        (tree / "__init__.py").write_text("", encoding="utf-8")
+    (world.home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": ["switcher"], "disabled": []}}),
+                                            encoding="utf-8")
+
+    asked: list[tuple[str, ...]] = []
+    answer = [(False, "dependency install declined")]
+    monkeypatch.setattr(plugins_cmd, "_consent_python_deps",
+                        lambda _name, specs, _console: asked.append(tuple(specs)) or answer[0])
+
+    # Already active: assume_deps_consent skips refusal/prompt; default still refuses.
+    _refresh_declared_dependencies(
+        target, staged, {"name": "switcher"}, interactive=False, assume_deps_consent=True,
+    )
+    assert asked == []
+    with pytest.raises(plugins_cmd.PluginOperationError) as exc:
+        _refresh_declared_dependencies(target, staged, {"name": "switcher"}, interactive=False)
+    assert exc.value.failure_class == "deps_declined"
+
+    # Inactive plugin turning on via kind: model-provider still refuses unattended and prompts interactively.
+    (world.home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": [], "disabled": []}}),
+                                            encoding="utf-8")
+    (staged / "plugin.yaml").write_text(
+        "name: switcher\nkind: model-provider\npython_dependencies: [kind-switch-dep==1]\n", encoding="utf-8",
+    )
+    with pytest.raises(plugins_cmd.PluginOperationError) as exc:
+        _refresh_declared_dependencies(
+            target, staged, {"name": "switcher"}, interactive=False, assume_deps_consent=True,
+        )
+    assert exc.value.failure_class == "deps_declined" and asked == []
+
+    with pytest.raises(plugins_cmd.PluginOperationError, match="Update declined"):
+        _refresh_declared_dependencies(
+            target, staged, {"name": "switcher"}, interactive=True, assume_deps_consent=True,
+        )
+    assert asked == [("kind-switch-dep==1",)]
+
+    answer[0] = (True, None)
+    _refresh_declared_dependencies(
+        target, staged, {"name": "switcher"}, interactive=True, assume_deps_consent=True,
+    )
+    assert len(asked) == 2
+
+
 def test_default_on_model_provider_install_prepares_python_dependencies_without_enable(plugin_world):
     """Regression for #166417 (B): a flat kind: model-provider plugin installed with --no-enable
     is active by default and must get its declared python_dependencies installed by PM."""

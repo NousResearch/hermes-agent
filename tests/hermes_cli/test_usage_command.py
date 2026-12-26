@@ -136,5 +136,6 @@ def test_hermes_usage_explains_anthropic_model_cooldown(tmp_path, capsys, caplog
     out, err = capsys.readouterr()
     assert out == "" and err.count("\n") == 1
     assert "model-specific cooldown" in err and "no credential is configured" not in err
+    assert "Retry after the cooldown ends" in err
     assert "private-model" not in err and "sk-ant-" not in err
     assert not [r for r in caplog.records if r.levelno >= 30 and "Account usage fetch failed" in r.getMessage()]

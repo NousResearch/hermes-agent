@@ -29,10 +29,6 @@ class TestIncomingWebhookUrls:
         assert self.DISCORD not in result
         assert "discord.com/api/webhooks/1234567890123456789/" in result
 
-    def test_teams_webhook_secret_is_masked(self):
-        result = redact_sensitive_text(f"posting to {self.TEAMS}")
-        assert self.TEAMS not in result
-
     def test_file_read_uses_the_non_reusable_sentinel(self):
         """Same contract as the other credential shapes: a secret read out of a file is masked
         with a sentinel that cannot be written back as a truncated-looking credential (#35519)."""

@@ -6,6 +6,6 @@ class UsageCredentialUnavailable(RuntimeError):
 
     def __init__(self, *, model_cooldown: bool = False) -> None:
         if model_cooldown:
-            super().__init__("a model-specific cooldown prevents account selection for usage. Retry after it expires")
+            super().__init__("cannot select an account during a model-specific cooldown. Retry after the cooldown ends")
         else:
             super().__init__("every configured credential is cooling down or disabled")

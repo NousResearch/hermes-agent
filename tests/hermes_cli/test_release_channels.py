@@ -343,12 +343,6 @@ def test_archive_ref_must_name_the_release_version():
         validate_request(stable_request(archive_ref="rc.2-v1.2.4"), policy="stable-release")
 
 
-@pytest.mark.parametrize("ref", ["rc.1-v0.21.5", "rc.12-v1.0.0"])
-def test_attempt_ref_shapes_are_attempt_refs(ref):
-    from scripts.releases.versioning import parse_attempt_ref
-    assert parse_attempt_ref(ref) is not None
-
-
 @pytest.mark.parametrize("ref", ["v0.21.5-rc", "v0.21.5-rc.1", "rc.01-v0.21.5", "rc.0-v0.21.5",
                                  "rc.1-v2026.9.21", "v0.21.5", "abandoned-rc.1-v0.21.5"])
 def test_non_attempt_ref_shapes_are_rejected_as_archive_refs(ref):

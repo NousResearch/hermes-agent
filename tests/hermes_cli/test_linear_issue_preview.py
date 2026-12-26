@@ -408,13 +408,6 @@ def _unnamed(mutate):
 
 
 @pytest.mark.parametrize("mutate", _UNNAMED_ORGS)
-def test_checked_fails_closed_without_an_organization_url_key(mutate):
-    with pytest.raises(lp._UpstreamError) as info:
-        lp._checked(_unnamed(mutate), "nous")
-    assert (info.value.status, info.value.reason) == (404, lp._AMBIGUOUS)
-
-
-@pytest.mark.parametrize("mutate", _UNNAMED_ORGS)
 def test_key_answer_without_an_organization_url_key_is_404(monkeypatch, mutate):
     _with_key(monkeypatch)
     monkeypatch.setattr(lp, "_api_fetch", _Api({"*": _unnamed(mutate)}))

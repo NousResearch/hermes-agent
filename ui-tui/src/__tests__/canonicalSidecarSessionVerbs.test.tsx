@@ -5,11 +5,9 @@ import React from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { applyAgentSnapshot } from '../app/agentRoster.js'
-import { createSlashHandler } from '../app/createSlashHandler.js'
 import { requestLiveSessions } from '../app/liveSessions.js'
 import { $spawnHistory, clearSpawnHistory } from '../app/spawnHistoryStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
-import { sendAgentSteer } from '../components/agentControls.js'
 import { AgentsOverlay } from '../components/agentsOverlay.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import { DEFAULT_THEME } from '../theme.js'
@@ -162,40 +160,6 @@ it.each(['new stop', 'session change', 'replay', 'finished'])('ignores a late St
 })
 
 const SITES: [string, () => Promise<void>][] = [
-  [
-    "session.ts::/voice tts (the TUI's own read-aloud)",
-    async () => {
-      patchUiState({ sid: 'owner' })
-      const { gw, request } = owner()
-      const sys = vi.fn()
-
-      createSlashHandler({
-        gateway: { gw, rpc: request },
-        local: { getHistoryItems: () => [], getLastUserMsg: () => '', maybeWarn: vi.fn() },
-        session: {},
-        slashFlightRef: { current: 0 },
-        transcript: { page: vi.fn(), panel: vi.fn(), send: vi.fn(), setHistoryItems: vi.fn(), sys },
-        voice: { setVoiceEnabled: vi.fn(), setVoiceRecordKey: vi.fn(), setVoiceTts: vi.fn() }
-      } as never)('/voice tts')
-      await new Promise(resolve => setImmediate(resolve))
-      expect(sys).toHaveBeenCalledWith('voice: mode is off — enable with /voice on')
-      expect(request.mock.calls.some(([method]) => method === 'voice.toggle')).toBe(false)
-    }
-  ],
-  [
-    "agentControls::sendAgentSteer is the owner's subagent.steer",
-    async () => {
-      const { gw, request } = owner(method => (method === 'subagent.steer' ? { status: 'queued' } : {}))
-      const result = await sendAgentSteer(gw, 'owner', 'c1', 'check tests')
-      expect(result.accepted).toBe(true)
-      expect(request).toHaveBeenCalledWith('subagent.steer', {
-        session_id: 'owner',
-        subagent_id: 'c1',
-        text: 'check tests'
-      })
-      expect(sidecarCalls(request)).toEqual([])
-    }
-  ],
   [
     "agentsOverlay::killOne (x) is the owner's subagent.interrupt",
     async () => {

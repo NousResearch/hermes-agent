@@ -335,7 +335,7 @@ def test_the_registry_stand_in_lends_a_session_db_that_reads_gateway_sessions(mo
     assert [w.category for w in caught] == [DeprecationWarning]
     text = str(caught[0].message)
     assert "hermes_state_registry.acquire" in text and "persistence_assembly.open_persistence" in text
-    assert "v0.27.0" in text and caught[0].filename == __file__
+    assert hermes_state._REMOVAL_RELEASE in text and caught[0].filename == __file__
     assert isinstance(db, hermes_state.SessionDB)
     assert [row["content"] for row in db.get_messages("g1")] == ["hello from telegram"]
     rows = db.list_gateway_sessions()
@@ -376,7 +376,7 @@ def test_the_first_name_used_warns_once_naming_its_replacement_and_the_removal_r
     assert [w.category for w in caught] == [DeprecationWarning]
     text = str(caught[0].message)
     assert "hermes_state.DEFAULT_DB_PATH" in text and "persistence_assembly.store_location" in text
-    assert "v0.27.0" in text and hermes_state._MIGRATION_GUIDE in text
+    assert hermes_state._REMOVAL_RELEASE in text and hermes_state._MIGRATION_GUIDE in text
     assert caught[0].filename == __file__
 
 

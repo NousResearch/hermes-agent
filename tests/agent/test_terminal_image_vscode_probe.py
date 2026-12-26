@@ -2,8 +2,8 @@
 
 The far end of the PTY plays the terminal: it answers the probe the way VS Code's xterm.js was
 measured to answer with ``terminal.integrated.enableImages`` on (sixel reply + DA1) and off
-(DA1 only), optionally late, then types ``hi`` once the probe has returned (the probe restores the
-tty with TCSAFLUSH, which drops input still pending, so keys typed during it are not the claim).
+(DA1 only), optionally late, then types ``hi`` once the probe has returned (keys typed during it go
+to ``hermes_cli.cli_typeahead``, not to the tty, so they are not the claim).
 After the probe the child reads its tty and feeds it to prompt_toolkit's parser with the CLI's input
 tables, as the prompt would: ``typed`` is what would land in the user's prompt.
 """

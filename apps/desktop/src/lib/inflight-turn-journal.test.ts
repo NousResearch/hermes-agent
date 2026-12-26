@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
+import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
+import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
+import { mergeCurrentResponseText } from '@/app/session/hooks/use-message-stream/response-parts'
+import { appendAssistantTextPart, appendReasoningPart, type ChatMessage, chatMessageText } from '@/lib/chat-messages'
 import {
   clearInFlightTurnJournal,
   type JournalableSessionState,
@@ -1004,7 +1007,271 @@ describe('mergeInFlightMessages', () => {
   })
 })
 
+function journalCuts(saved: ChatMessage[], parts: ChatMessage['parts']) {
+  const id = `saved-${saved.filter(row => row.role === 'assistant').length}`
+  return parts.flatMap((part, i) => {
+    const ends = part.type === 'reasoning' || part.type === 'text'
+      ? [{ ...part, text: part.text.slice(0, 4) }, part] : [part]
+    return ends.map(end => [...saved, assistant(id, '', { parts: [...parts.slice(0, i), end] })])
+  })
+}
+
+function* journalLayouts() {
+  for (let corrections = 0; corrections <= 3; corrections++) {
+    for (const tools of ['before', 'after', 'both', 'none']) {
+      const stored = [user('prompt', 'Look')]
+      const saved = [stored[0]]
+      const cuts = [saved.slice()]
+      for (let i = 0; i <= corrections; i++) {
+        if (i) {
+          stored.push(user(`user-inflight-correction-${i}-rt`, `Change${i}`))
+          saved.push(stored.at(-1)!)
+          cuts.push(saved.slice())
+        }
+        const sealed = i < corrections
+        const parts: ChatMessage['parts'] = [{ type: 'reasoning', text: `Thinking${i}` }]
+        if (tools === 'both' || tools === (sealed ? 'before' : 'after')) {
+          parts.push({ type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' })
+          stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts: [...parts] }))
+        }
+        const reply = assistant(sealed ? `inflight-assistant-segment-${i}-rt` : 'assistant-stream-rt', `Answer${i}`, {
+          interim: sealed, pending: !sealed
+        })
+        if (parts.length === 1) { reply.parts.unshift(parts[0]) }
+        stored.push(reply)
+        parts.push(reply.parts.at(-1)!)
+        cuts.push(...journalCuts(saved, parts))
+        saved.push(assistant(`saved-${i}`, '', { parts }))
+      }
+      yield { stored, cuts }
+    }
+  }
+
+  // The wire projects prose separately, even when it streamed between
+  // tool rounds. History can fold all rounds into one assistant bubble.
+  for (let rounds = 1; rounds <= 3; rounds++) {
+    for (let proseAt = 0; proseAt <= rounds; proseAt++) {
+      for (const folded of [false, true]) {
+        const prompt = user('prompt', 'Look')
+        const stored = [prompt]
+        const reply = assistant('assistant-stream-rt', 'Answer', { pending: true })
+        const live: ChatMessage['parts'] = []
+        for (let i = 0; i < rounds; i++) {
+          const parts: ChatMessage['parts'] = [
+            { type: 'reasoning', text: 'Review.' + ' More.'.repeat(i) },
+            { type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' }
+          ]
+          if (folded && i) {
+            stored.at(-1)!.parts.push(...parts)
+          } else {
+            stored.push(assistant(`history-${i}`, '', { rowId: i + 1, durableComplete: false, parts }))
+          }
+          live.push(...parts)
+        }
+        stored.push(reply)
+        live.splice(proseAt * 2, 0, ...reply.parts)
+        const cuts: ChatMessage[][] = []
+        // A thought absent from the journal cannot shift later rounds.
+        if (rounds > 1) {
+          const first = live.findIndex(part => part.type === 'reasoning')
+          cuts.push(...journalCuts([prompt], live.toSpliced(first, 1)))
+        }
+        cuts.push(...journalCuts([prompt], live))
+        yield { stored, cuts }
+
+        // The projection is one Markdown block, even when tools interrupted it.
+        if (proseAt === rounds) { continue }
+        for (const [before, after] of [
+          ['| File | Status |\n| --- | --- |', '\n| config | OK |'],
+          ['Use **blue', ' now**.'],
+          ['See [the guide]', '(https://example.org/guide).']
+        ]) {
+          const split = live.with(proseAt * 2, { type: 'text', text: before })
+          split.push({ type: 'text', text: after })
+          const answer: ChatMessage = { ...reply, parts: [{ type: 'text', text: before + after, timestamp: 1 }] }
+          const fragments = journalCuts([prompt], split)
+          yield { stored: stored.with(-1, answer), cuts: fragments }
+          // A previous recovery may already have inserted the tools into the answer row.
+          if (folded) {
+            yield { stored: [prompt, { ...answer, parts: [...stored[1].parts, ...answer.parts] }], cuts: fragments }
+          }
+        }
+      }
+    }
+  }
+}
+
 describe('mid-turn redirect corrections', () => {
+  it('renders the further cut of a turn once, including mid-thought and mid-answer', () => {
+    const view = renderHook((rows: ChatMessage[]) => useRuntimeMessageRepository(rows), { initialProps: [] as ChatMessage[] })
+    const options = { sameActiveTurn: true, keepPending: true }
+    function checkRendered(messages: ChatMessage[], stored: ChatMessage[]) {
+      view.rerender(messages)
+      const rendered = view.result.current.messages.flatMap(({ message }) => message.content.map(p =>
+        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type))
+      expect(rendered).toEqual(stored.flatMap(row => row.parts.map(p =>
+        p.type === 'tool-call' ? p.toolCallId : 'text' in p ? p.text : p.type)))
+    }
+    for (const { stored, cuts } of journalLayouts()) {
+      for (const cut of cuts) {
+        const { messages } = mergeInFlightMessages(structuredClone(stored), cut, options)
+        expect(messages.map(row => row.parts)).toStrictEqual(stored.map(row => row.parts))
+        expect(messages).toEqual(stored)
+        expect(mergeInFlightMessages(messages, cut, options).messages).toEqual(stored)
+        checkRendered(messages, stored)
+        const last = cut.at(-1)!
+        if (last.role === 'assistant') {
+          const progress = assistantWithTool('extra', '').parts[0]
+          const live = cut.with(-1, { ...last, parts: [...last.parts, progress] })
+          // For divergent live progress, distinguish stored prose from an
+          // unverified text-only backend dump (#76444).
+          const durable = stored.map((row, i) => row.pending ? { ...row, rowId: i + 1 } : row)
+          const merged = mergeInFlightMessages(durable, live, { sameActiveTurn: true, keepPending: true })
+          expect(merged.messages.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
+            ...stored.flatMap(row => row.parts), progress
+          ]))
+        }
+      }
+      // The journal may also be ahead of a durable tool round. Extending
+      // that thought in place must be stable on subsequent recovery.
+      const earlier = stored.map(row => row.durableComplete === false ? {
+        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: part.text.slice(0, 4) } : part)
+      } : row)
+      const full = cuts.at(-1)!
+      const recovered = mergeInFlightMessages(earlier, full, options).messages
+      expect.soft(recovered).toEqual(stored)
+      expect(mergeInFlightMessages(recovered, full, options).messages).toEqual(recovered)
+      // Unrelated thoughts in that slot are separate occurrences, not
+      // extensions. Neither can be deleted or added again on replay.
+      const distinct = earlier.map(row => row.durableComplete === false ? {
+        ...row, parts: row.parts.map(part => part.type === 'reasoning' ? { ...part, text: 'Different' } : part)
+      } : row)
+      const combined = mergeInFlightMessages(distinct, full, options).messages
+      expect(mergeInFlightMessages(combined, full, options).messages).toEqual(combined)
+      expect(combined.flatMap(row => row.parts)).toEqual(expect.arrayContaining([
+        ...distinct.flatMap(row => row.parts), ...stored.flatMap(row => row.parts)
+      ]))
+    }
+
+    // Cut the same turn twice, in both orders, including mid-response.
+    const prompt = user('prompt', 'Look')
+    const reply = (parts: ChatMessage['parts']) => assistant('assistant-stream-rt', '', { pending: true, parts })
+    const merge = (base: ChatMessage['parts'], snapshot: ChatMessage['parts']) =>
+      mergeInFlightMessages([prompt, reply(base)], [prompt, reply(snapshot)], options).messages
+    const turn: ChatMessage['parts'] = [{ type: 'text', text: 'Checking the file.' }]
+    for (let i = 1; i <= 3; i++) {
+      const answer = `Result ${i}`
+      turn.push(
+        { type: 'reasoning', text: `Thinking ${i}` },
+        { type: 'tool-call', toolName: 'terminal', toolCallId: `call${i}`, args: {}, result: 'ok' },
+        { type: 'text', text: answer }
+      )
+      const cuts = [[], ...journalCuts([prompt], turn).map(rows => rows[1].parts)]
+      for (const [t1, stored] of cuts.entries()) {
+        for (const [t2, snapshot] of cuts.entries()) {
+          const recovered = merge(stored, snapshot)
+          expect(recovered).toStrictEqual([prompt, reply(cuts[Math.max(t1, t2)])])
+          expect(merge(recovered[1].parts, snapshot)).toEqual(recovered)
+          const caught = merge(turn, recovered[1].parts)
+          expect(caught).toStrictEqual([prompt, reply(turn)])
+          checkRendered(caught, [prompt, reply(turn)])
+        }
+        // The wire may already include both responses while all tools
+        // are journal-only. Resume, then settle just the last response.
+        const flat = [{ type: 'text' as const, text: chatMessageText(reply(stored)) }]
+        const reopened = merge(flat, turn)[1]
+        expect(reopened.parts).toStrictEqual(turn)
+        const continued = appendAssistantTextPart(reopened.parts, ' here')
+        const final = mergeCurrentResponseText(continued, answer + ' here.', 1)
+        expect(final).toEqual([...turn.slice(0, -1), expect.objectContaining({ text: answer + ' here.' })])
+        checkRendered(merge(final, turn), [prompt, reply(final)])
+      }
+      // A throttled journal can also stop right after the call or in
+      // the middle of its reply while the flat buffer has advanced.
+      const full = [{ type: 'text' as const, text: chatMessageText(reply(turn)) }]
+      for (const cut of cuts.slice(-3)) {
+        expect(merge(full, cut)[1].parts).toEqual(turn)
+      }
+    }
+    view.unmount()
+  })
+
+  it('only overlays matching sealed intervals and never targets a closed reply', () => {
+    const prompt = user('prompt', 'Look')
+    const sealed = assistant('inflight-assistant-segment-0-runtime', 'First. Second.', { interim: true })
+    const steer = user('user-inflight-correction-0-runtime', 'Change')
+    const closed = assistant('assistant-stream-runtime', 'Done.', { pending: false })
+    const saved = [prompt, assistantWithTool('one', 'First. '), assistant('two', 'Second.')]
+    const options = { sameActiveTurn: true, keepPending: true }
+    const result = mergeInFlightMessages([prompt, sealed, steer, closed], saved, options)
+    expect(result.messages[1].parts).toEqual([saved[1].parts[0], ...sealed.parts])
+    expect(mergeInFlightMessages(result.messages, saved, options).messages).toEqual(result.messages)
+    expect(result.messages).toHaveLength(4)
+    expect(result.streamId).toBeNull()
+
+    // A sealed document is no longer a target for post-tool deltas.
+    const link = assistant(sealed.id, 'See [the guide](https://example.org).', { interim: true })
+    const split = [prompt, assistant('intro', 'See [the guide]'), assistantWithTool('end', '(https://example.org).')]
+    const linked = mergeInFlightMessages([prompt, link, steer, closed], split, options)
+    expect(linked.messages[1].parts).toEqual([...link.parts, split[2].parts[0]])
+    expect(mergeInFlightMessages(linked.messages, split, options).messages).toEqual(linked.messages)
+
+    for (const unmatched of [
+      { ...sealed, id: 'other' },
+      { ...sealed, id: 'durable', interim: false },
+      assistant(sealed.id, 'Different.', { interim: true })
+    ]) {
+      const open = { ...closed, pending: true }
+      const recovery = mergeInFlightMessages([prompt, unmatched, steer, open], saved, options)
+      expect(recovery.messages.find(row => row.id === unmatched.id)).toEqual(unmatched)
+      expect(recovery.streamId).not.toBe(open.id)
+    }
+  })
+
+  it('keeps completed tools in their sealed segments and targets only the newest reply across corrections', () => {
+    const prompt = { ...user('prompt', 'Look'), submissionId: 'first-send' }
+    const first = assistantWithTool('saved-1', 'First.', { interim: true, pending: false })
+    Object.assign(first.parts[0], { result: 'ok', completedAt: 42 })
+    const second = assistant('saved-2', 'Rebuilt.', { pending: true })
+    const live = assistant('assistant-stream-runtime', 'New direction.', { pending: true })
+    const segment = (n: number, text: string) => assistant(`inflight-assistant-segment-${n}-runtime`, text, {
+      interim: true, pending: false
+    })
+    const base = [
+      prompt, segment(0, 'First.'), user('user-inflight-correction-0-runtime', 'Change'),
+      segment(1, 'Rebuilt.'), user('user-inflight-correction-1-runtime', 'Again'), live,
+      user('user-queued-runtime', 'Next')
+    ]
+    const tail = [prompt, first, user('steer', 'Change'), second]
+    const options = { keepPending: true, sameActiveTurn: true }
+
+    const durable = { ...first, id: 'history-2', rowId: 2, interim: false, durableComplete: false,
+      parts: [first.parts[1], first.parts[0]] }
+    const stored = base.with(1, durable)
+      .with(2, { ...base[2], id: 'history-5', rowId: 5 })
+    const toolOnly = tail.with(1, { ...first, parts: first.parts.slice(0, 1) })
+    // REST has the call/result, but the following prose is still projected.
+    const storedCall = { ...assistantWithTool('history-2', '').parts[0], result: 'ok' }
+    const split = base.toSpliced(1, 0, { ...durable, parts: [storedCall] })
+    persistInFlightTurnState(journalState({ messages: tail, streamId: second.id }))
+    vi.runAllTimers()
+    const serialized = readInFlightTurnJournal('stored-1')!.messages
+    expect(serialized[1].parts[0]).toMatchObject({ result: {}, completedAt: 42 })
+    for (const owner of [base, stored, split]) {
+      const snapshots = [tail.slice(0, 2), tail, toolOnly.slice(0, 2), toolOnly]
+      if (owner !== base) { snapshots.push(serialized) }
+      for (const saved of snapshots) {
+        const result = mergeInFlightMessages(owner, saved, options)
+        expect.soft(result.messages.map(chatMessageText)).toEqual(owner.map(chatMessageText))
+        expect.soft(result.messages[1]).toMatchObject(owner === base ? { ...owner[1], parts: first.parts } : owner[1])
+        expect.soft(result.messages.flatMap(row => row.parts).filter(part => part.type === 'tool-call'))
+          .toEqual([first.parts[0]])
+        expect.soft(result.streamId).toBe(live.id)
+        expect.soft(mergeInFlightMessages(result.messages, saved, options)).toEqual(result)
+      }
+    }
+  })
+
   beforeEach(() => {
     window.localStorage.clear()
     vi.useFakeTimers()
@@ -1108,6 +1375,9 @@ describe('mid-turn redirect corrections', () => {
     const dump = assistant('live', 'thinking chatter\nRan terminal', { pending: true })
     const result = mergeInFlightMessages([prompt, dump], [prompt, user('a', 'A'), progress], { sameActiveTurn: true })
     expect(chatMessageText(result.messages.at(-1)!)).toBe('')
+    const open = mergeInFlightMessages([prompt, dump], [prompt, progress], { sameActiveTurn: true, keepPending: true })
+    expect(chatMessageText(open.messages.at(-1)!)).toBe('')
+    expect(open.messages.at(-1)?.parts).toContainEqual(progress.parts[0])
   })
 
   it('anchors repeated corrections on the latest stored occurrence on REST fallback', async () => {

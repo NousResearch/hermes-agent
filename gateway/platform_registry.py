@@ -94,7 +94,7 @@ class PlatformEntry:
     plugin_name: str = ""  # owning manifest so ``hermes gateway setup`` can auto-enable it
     allowed_users_env: str = ""  # comma-separated allowed user IDs (_is_user_authorized)
     allow_all_env: str = ""  # truthy "allow everyone" switch
-    max_message_length: int = 0  # smart-chunking cap; 0 = no limit
+    max_message_length: int = 0  # the adapter's smart-chunking cap; 0 = no limit
     pii_safe: bool = False  # session descriptions redact PII (phone numbers, etc.)
     emoji: str = "🔌"  # CLI/gateway display
     allow_update_command: bool = True  # /update may be issued from this platform
@@ -187,6 +187,9 @@ class PlatformEntry:
     # the predicate refuses, catching credentials pasted into the wrong field.
     env_value_rules: dict = field(default_factory=dict)
     # --- env ---
+    # True: the automatic-enable probe hands ``is_connected`` the whole saved block plus the env seed (an
+    # SDK ``configured``). False: only ``extra``, so a saved token alone never turns the platform on.
+    is_connected_reads_config: bool = False
     # Ordered ``step(GatewayConfig) -> None`` env->config bridge run by ``_apply_env_overrides`` for a
     # platform with activation evidence (``gateway.platform_env.EnvCred`` / ``home_step`` /
     # ``reply_mode_step``); () = none. Unlike ``env_enablement_fn`` it runs whether or not deps are
@@ -210,6 +213,8 @@ class PlatformEntry:
     thread_reply_anchor: bool = False
     # Native voice bubbles need Ogg/Opus: auto-TTS writes ``.ogg`` and send_voice gets Opus.
     opus_voice: bool = False
+    # ``max_message_length`` of ``standalone_sender_fn`` when it differs from the adapter's; 0 = the same.
+    standalone_max_message_length: int = 0
 
     def __post_init__(self) -> None:
         if isinstance(self.adapter_factory, AdapterFactory) and self.adapter_factory.name != self.name:

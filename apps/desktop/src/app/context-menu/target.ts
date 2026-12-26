@@ -7,6 +7,7 @@
  * image section still appears because the target carries both.
  */
 
+import { previewSelectAllText } from '@/app/chat/right-rail/preview-select-all'
 import { replyExcerpt, type ReplyTarget } from '@/store/reply-target'
 
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
@@ -108,7 +109,9 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     linkUrl: linkUrl === '#' ? '' : linkUrl,
     imageUrl: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
     onImage: Boolean(image),
-    selectionText: window.getSelection()?.toString().trim() ?? '',
+    // An intact select-all of a windowed file preview copies its whole buffer,
+    // not the rendered rows the DOM selection holds.
+    selectionText: previewSelectAllText() ?? window.getSelection()?.toString().trim() ?? '',
     reply: replyMenuTarget(element, window.getSelection()?.toString().trim() ?? '')
   }
 }

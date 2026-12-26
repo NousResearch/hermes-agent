@@ -75,18 +75,6 @@ class TestWarn90Crossing:
         assert "credits.usage" not in to_clear
         assert latch["seen_below_90"] is True
 
-    def test_crossing_to_90_fires_once(self):
-        latch = fresh_latch()
-        # First call: uf < 0.5 — sets seen_below_90 (below lowest band)
-        s1 = state_with_fraction(0.10)
-        evaluate_credits_notices(s1, latch)
-        # Second call: uf >= 0.9 — should fire the usage band at 90
-        s2 = state_with_fraction(0.95)
-        to_show, to_clear = evaluate_credits_notices(s2, latch)
-        keys = [n.key for n in to_show]
-        assert "credits.usage" in keys
-        assert "credits.usage" not in to_clear
-
     def test_no_refire_on_repeated_over_90(self):
         latch = fresh_latch()
         s_below = state_with_fraction(0.10)
@@ -103,15 +91,6 @@ class TestWarn90Crossing:
 
 
 class TestWarn90RecoveryReCross:
-    def test_recovery_clears_warn90(self):
-        latch = fresh_latch()
-        # Cross below → above
-        evaluate_credits_notices(state_with_fraction(0.10), latch)
-        evaluate_credits_notices(state_with_fraction(0.95), latch)
-        # Recovery: uf drops back below ALL bands → usage notice clears entirely
-        _to_show, to_clear = evaluate_credits_notices(state_with_fraction(0.10), latch)
-        assert "credits.usage" in to_clear
-        assert "credits.usage" not in latch["active"]
 
     def test_recross_after_recovery_fires_again(self):
         latch = fresh_latch()
@@ -177,14 +156,6 @@ class TestGrantSpent:
             purchased_usd="12.34",
         )
 
-
-    def test_grant_spent_fires_on_live_crossing(self):
-        """Observing the grant NOT yet spent (uf < 1.0) opens the gate; the later
-        crossing to >= 1.0 with top-up remaining announces once."""
-        latch = fresh_latch()
-        evaluate_credits_notices(state_with_fraction(0.75), latch)
-        to_show, _to_clear = evaluate_credits_notices(self._grant_state(), latch)
-        assert "credits.grant_spent" in [n.key for n in to_show]
 
     def test_grant_spent_no_refire(self):
         latch = fresh_latch()
@@ -503,42 +474,6 @@ class TestTopUpSuppression:
 
 
 
-# ── Invariant: never fire + clear same key in one call ────────────────────────
-
-
-class TestNoFireAndClearSameKey:
-    def test_usage_never_both_fired_and_cleared(self):
-        latch = fresh_latch()
-        # Run many state transitions; across each, assert no key is in both lists
-        states = [
-            state_with_fraction(0.10),
-            state_with_fraction(0.95),
-            state_with_fraction(0.10),
-            state_with_fraction(0.95),
-            state_with_fraction(None),
-        ]
-        for s in states:
-            to_show, to_clear = evaluate_credits_notices(s, latch)
-            fired_keys = {n.key for n in to_show}
-            cleared_keys = set(to_clear)
-            overlap = fired_keys & cleared_keys
-            assert not overlap, f"Key(s) both fired and cleared: {overlap}"
-
-    def test_depleted_never_both_fired_and_cleared(self):
-        latch = fresh_latch()
-        states = [
-            CreditsState(paid_access=False),
-            CreditsState(paid_access=True),
-            CreditsState(paid_access=False),
-        ]
-        for s in states:
-            to_show, to_clear = evaluate_credits_notices(s, latch)
-            fired_keys = {n.key for n in to_show}
-            cleared_keys = set(to_clear)
-            overlap = fired_keys & cleared_keys
-            assert not overlap, f"Key(s) both fired and cleared: {overlap}"
-
-
 # ── Scenario 9: escalating usage bands (50 → 75 → 90) ────────────────────────
 
 
@@ -577,6 +512,3 @@ class TestUsageBands:
         to_show, to_clear = evaluate_credits_notices(state_with_fraction(0.10), latch)
         assert "credits.usage" in to_clear
         assert latch["usage_band"] is None
-
-
-

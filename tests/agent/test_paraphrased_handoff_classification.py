@@ -3,8 +3,8 @@ classify as a summary row instead of being published as an ordinary assistant re
 
 import pytest
 
-from acp_adapter.server import _history_summary_meta
-from agent.compaction_display import project_compaction_message_for_display
+from acp_adapter.history import _history_summary_meta
+from agent.compaction.compaction_display import project_compaction_message_for_display
 from agent.context_compressor import (
     _HANDOFF_MARKER_PREFIX,
     _MERGED_SUMMARY_DELIMITER,
@@ -12,7 +12,7 @@ from agent.context_compressor import (
     ContextCompressor,
     is_compaction_summary_message,
 )
-from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+from agent.compaction.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
 
 # The observed #132934 shape: the bracketed marker survives, the boilerplate after it
 # is rewritten by the model (38 shared chars, then diverges).

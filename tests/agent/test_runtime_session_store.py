@@ -238,3 +238,52 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
             store._outbox_owner.close()
     finally:
         db.close()
+
+
+def test_outbox_normalizes_isolates_and_serializes_journal_once_on_apply(tmp_path, monkeypatch):
+    """_apply freezes/normalizes caller payload from the one serialized journal, not a copy."""
+    messages = [{'role': 'user', 'content': 'frozen',
+                 'meta': {'tags': ('a', 'b')}, 'counts': {2: 3}}]
+    expected = [{'role': 'user', 'content': 'frozen',
+                 'meta': {'tags': ['a', 'b']}, 'counts': {'2': 3}}]
+    calls = []
+
+    def rpc(method, **params):
+        if method != 'worker.persist':
+            return {'value': True}
+        calls.append(params['payload'])
+        if len(calls) == 1:
+            # Caller mutation after the journal write must not reach the pending entry.
+            messages[0]['content'] = 'caller changed'
+            messages[0]['meta']['tags'] = ('changed',)
+            messages[0]['counts'][2] = 'changed'
+            raise TimeoutError('offline')
+        count = len(params['payload']['messages'])
+        return {'count': count, 'annotations': [None] * count}
+
+    real_dumps = json.dumps
+    journal_dumps = []
+
+    def counting_dumps(value, *args, **kwargs):
+        if isinstance(value, dict) and 'scope' in value and 'pending' in value:
+            journal_dumps.append(value)
+        return real_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(json, 'dumps', counting_dumps)
+    store = RuntimeSessionStore(rpc, {'session_id': 's'}, tmp_path / 'private')
+    journal_dumps.clear()  # ignore the constructor's initial empty journal write
+    try:
+        with pytest.raises(TimeoutError):
+            store.append_messages_batch('s', messages)
+        disk = json.loads(store.path.read_text())
+        assert len(journal_dumps) == 1  # not one deep-copy dump plus one save dump
+        assert store.journal == disk
+        assert store.journal['pending'][0]['payload']['messages'] == expected
+        assert messages[0]['content'] == 'caller changed'  # caller keeps its own copy
+
+        assert store.retry_pending() == [{'count': 1, 'annotations': [None]}]
+        assert calls[-1]['messages'] == expected
+        assert json.loads(store.path.read_text()) == store.journal
+        assert store.journal['pending'] == []
+    finally:
+        store._outbox_owner.close()

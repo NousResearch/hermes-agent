@@ -827,6 +827,16 @@ class TestStrictUrlCredentialRedaction:
                 "/resume?token=***;view=public",
             ),
             (
+                "https://x.test/cb?access_token[]=BRACKET_SECRET&view=public",
+                "BRACKET_SECRET",
+                "https://x.test/cb?access_token[]=***&view=public",
+            ),
+            (
+                "https://x.test/cb?access_token%5B%5D=ENC_BRACKET&view=public",
+                "ENC_BRACKET",
+                "https://x.test/cb?access_token%5B%5D=***&view=public",
+            ),
+            (
                 "//user:NET_SECRET@x.test/path",
                 "NET_SECRET",
                 "//***:***@x.test/path",
@@ -849,8 +859,80 @@ class TestStrictUrlCredentialRedaction:
         assert result == expected
 
     def test_similarly_named_public_params_remain_unchanged(self):
-        text = "/metrics?token_count=17&session_id=public"
+        text = (
+            "/metrics?token_count=17&session_id=public&"
+            "token_count[]=23&access_tokenized[]=public&"
+            "token%5B_count=17&token%5B%5D_count=17"  # a bracket that is not a trailing array suffix
+        )
         assert redact_sensitive_text(text, redact_url_credentials=True) == text
+
+    @pytest.mark.parametrize("source", [
+        "const token=[];token[0]===42&&next();",
+        "const y=ready?token[0]=1:2;",
+        "if(ok){password[i]=input[i];secret[key]=value}",
+        "function reset!(token);token[]=0;end",
+        "void main(){int[4] token;token[]=42;}",
+    ])
+    def test_indexed_names_in_source_text_remain_unchanged(self, source):
+        """An indexed name before ``=``, or ``name[]=`` after a ``;``, is a statement in program text."""
+        assert redact_sensitive_text(source, redact_url_credentials=True) == source
+
+    def test_public_array_param_does_not_hide_a_credential_in_its_value(self):
+        text = "https://x.test/?urls[]=https://y.test/cb?access_token=NESTED_SECRET&view=public"
+        assert (redact_sensitive_text(text, redact_url_credentials=True)
+                == "https://x.test/?urls[]=https://y.test/cb?access_token=***&view=public")
+
+    def test_percent_encoded_indexed_array_key_is_masked(self):
+        text = "https://x.test/cb?access_token%5B0%5D=ENC_INDEX_SECRET&view=public"
+        assert (redact_sensitive_text(text, redact_url_credentials=True)
+                == "https://x.test/cb?access_token%5B0%5D=***&view=public")
+
+    @pytest.mark.parametrize("key", [
+        "user%5Bprivate_key%5D", "aws%5Bsecret_access_key%5D", "user%5Bprivate%5D%5Bkey%5D",
+        "user%5Bprivate_key%5D%5B%5D", "user%5Bprivate_key%5D%5B0%5D",
+    ])
+    def test_encoded_nested_key_keeps_its_named_segments_for_classification(self, key):
+        """Only an array suffix is dropped: a named segment can be the part that says the value is secret."""
+        assert (redact_sensitive_text(f"https://x.test/cb?{key}=NESTED_KEY_SECRET&view=public", redact_url_credentials=True)
+                == f"https://x.test/cb?{key}=***&view=public")
+
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("https://x.test/?urls[]=https://y.test/cb?access_token[]=SECRET&view=public",
+         "https://x.test/?urls[]=https://y.test/cb?access_token[]=***&view=public"),
+        ("?items[]=/a?urls[]=/b?token[]=SECRET#frag", "?items[]=/a?urls[]=/b?token[]=***#frag"),
+        ("?access_token[]=ab?view[]=SECRET&view[]=public", "?access_token[]=***&view[]=public"),
+    ])
+    def test_array_credential_nested_in_a_public_array_value_is_masked(self, text, expected):
+        assert redact_sensitive_text(text, redact_url_credentials=True) == expected
+
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("/cb?access_token[]=abc'tailSECRET&view=public", "/cb?access_token[]=***&view=public"),
+        ("/cb?access_token[]='abcSECRET&view=public", "/cb?access_token[]=***&view=public"),
+        ("open('/cb?access_token[]=abc').strip()", "open('/cb?access_token[]=***').strip()"),
+    ])
+    def test_array_value_follows_the_scalar_apostrophe_rule(self, text, expected):
+        assert redact_sensitive_text(text, redact_url_credentials=True) == expected
+
+    @pytest.mark.parametrize("amp", ["&amp;", "&AMP;", "&#38;", "&#038;", "&#x26;", "&#X26;"])
+    def test_array_key_after_an_html_escaped_ampersand_is_masked(self, amp):
+        """HTML source writes the separator as an entity; a bare ``;`` stays a statement separator."""
+        text = f'<a href="https://x.test/cb?urls[]=/b?a=1{amp}token[]=SECRET{amp}view[]=public">;token[]=0;'
+        assert (redact_sensitive_text(text, redact_url_credentials=True)
+                == text.replace("SECRET", "***"))
+
+    def test_long_chain_of_public_array_params_is_scanned_in_linear_time(self):
+        chain = "/m" + "?a[]=b" * 40_000
+        t0 = time.perf_counter()
+        assert (redact_sensitive_text(f"{chain}&token[]=SECRET", redact_url_credentials=True)
+                == f"{chain}&token[]=***")
+        assert time.perf_counter() - t0 < 2.0
+
+    def test_long_run_of_encoded_bracket_pairs_classifies_in_linear_time(self):
+        # A name that ends in something else after the run: each pair restarted the suffix scan (quadratic).
+        text = "/m?a" + "%5B%5D" * 40_000 + "x=1"
+        t0 = time.perf_counter()
+        assert redact_sensitive_text(text, redact_url_credentials=True) == text
+        assert time.perf_counter() - t0 < 2.0
 
 
 class TestBareTokenUserinfoRedaction:

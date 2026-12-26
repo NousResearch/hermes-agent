@@ -1,0 +1,17 @@
+name: pr-ready-checker
+repo: https://github.com/phon-t/pr-ready
+sha: 75bccda517e335458a19b3c59ec32c7a8d15f5f8
+description: "Gate a branch before the PR exists: branch hygiene, clean tree, whitespace, secrets/debug scan, lint, scoped tests, Conventional Commits, PR-body draft, docs drift, CI status. FAIL blocks; a real git pre-push hook enforces it."
+maintainer: phon-t
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/phon-t/pr-ready#readme
+version: "0.2.0"
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+  - pr_ready_check
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

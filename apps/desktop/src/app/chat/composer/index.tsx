@@ -715,6 +715,7 @@ export const ChatBar = memo(function ChatBar({
     attachments,
     backendSwitching: backendTransition !== null,
     busy,
+    busyInputMode,
     composingRef,
     editorRevisionRef,
     onCancel,

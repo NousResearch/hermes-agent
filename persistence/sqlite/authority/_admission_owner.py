@@ -14,6 +14,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
+from ..conversation._store.turn_clock import sync_turn_clock
 from ._runtime import (
     _execution_rows,
     ADMISSION_PREFIX,
@@ -220,6 +221,7 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers: SteerTr
         for member in _execution_rows(conn, current):
             conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
                          (member['admission_id'],))
+        sync_turn_clock(conn, current['target_session_id'])
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')

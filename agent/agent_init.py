@@ -470,9 +470,9 @@ _TURN_STATE: dict[str, Any] = {
     "_run_budget_wrapup_injected": False,  # one-shot latch for the 80% wrap-up notice
     # Activity tracking (API call / tool / stream chunk) for the gateway timeout handler and
     # "still working" notifications. Named provenances are stamped only by compression writers.
-    "_last_activity_ts": lambda: time.time(),
-    "_last_activity_desc": "initializing",
+    "_last_activity_ts": lambda: time.time(), "_last_activity_desc": "initializing",
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
+    "_turn_started_at": None,  # epoch start of the running turn; heartbeats carry it to ``sessions.turn_started_at``
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
     "_current_tool": None,
     "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
@@ -1665,7 +1665,7 @@ def _resolve_context_length(agent, _agent_cfg, base_url):
     # Persisted for switch_model / fallback AFTER the custom_providers branch (per-model overrides).
     agent._config_context_length = _config_context_length
     if _config_context_length is not None:
-        from agent.context_pin import warn_once_on_pin_disagreement
+        from agent.compaction.context_pin import warn_once_on_pin_disagreement
         warn_once_on_pin_disagreement(agent.model, agent.base_url or "", _config_context_length)
 
     _lmstudio_runtime_context_length = agent._ensure_lmstudio_runtime_loaded(_config_context_length)
@@ -1952,7 +1952,7 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/usage_anchor.py); invalidated on compaction/session switch.
+    # Usage anchors (agent/compaction/usage_anchor.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
     "_turn_preflight_display_snapshot": None,

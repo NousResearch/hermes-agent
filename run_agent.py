@@ -123,7 +123,7 @@ from agent.turn_facade import TurnFacadeMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
-from agent.session_activity import ActivityProvenance
+from agent.session_activity import ActivityProvenance, reset_session_activity_persist_window
 from agent.process_transport import implicit_non_stream_stale_timeout
 from agent.message_sanitization import (
     deterministic_call_id as _codex_deterministic_call_id,
@@ -373,6 +373,8 @@ class AIAgent(
                     else:
                         self._session_db.patch_session_model_config(self.session_id, patch)
             self._session_db_created = True
+            # The turn's first heartbeat found no row to stamp; let the next one write its clock now.
+            reset_session_activity_persist_window(self)
         except Exception as e:
             # Transient failure (e.g. SQLite lock): _session_db_created stays False so the next turn retries.
             logger.warning("Session DB creation failed (will retry next turn): %s", e)

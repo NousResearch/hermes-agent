@@ -126,6 +126,13 @@ def _first_segments_not_marked_with_their_parent(cursor: sqlite3.Cursor) -> list
 # v35: data-only — re-bind a continued subagent's ``_delegate_from`` to the row's own parent (same place).
 SCHEMA_VERSION = 35
 
+# Nullable columns a read-only open may find missing (a store its gateway, still on the previous release, has
+# not reconciled). They only say when a running turn started, so a reader answers NULL instead of failing.
+READER_OPTIONAL_COLUMNS = {
+    "sessions": frozenset({"turn_started_at"}),
+    "session_admissions": frozenset({"started_at"}),
+}
+
 # FTS storage-layout version, tracked INDEPENDENTLY of SCHEMA_VERSION in the
 # state_meta key ``fts_storage_version``. The main schema version advances
 # freely on open (so future migrations always land); the FTS *layout* only
@@ -235,6 +242,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     last_activity_at REAL,
     last_activity_description TEXT,
     last_activity_provenance TEXT,
+    -- When the running turn started; NULL while idle (conversation/_store/turn_clock.py).
+    turn_started_at REAL,
     api_call_count INTEGER DEFAULT 0,
     handoff_state TEXT,
     handoff_platform TEXT,
@@ -345,6 +354,8 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
     -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
     transcript_mark INTEGER,
+    -- Epoch seconds of the claim that made the row ``started``; NULL for a row claimed before the column existed.
+    started_at REAL,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
@@ -615,6 +626,14 @@ BEGIN
 # otherwise dies on the bare FK with no hint. It prints the RAISE text verbatim and buckets errors by phrase,
 # so the text must stay free of the words it reads as storage damage, lock contention or disk trouble.
 DEFERRED_INDEX_SQL = """
+DROP TRIGGER IF EXISTS sessions_turn_clock_end;
+CREATE TRIGGER IF NOT EXISTS sessions_turn_clock_end
+AFTER UPDATE OF ended_at ON sessions
+WHEN new.ended_at IS NOT NULL AND new.turn_started_at IS NOT NULL
+BEGIN
+    -- An ended session runs no turn, whichever of the end paths closed it.
+    UPDATE sessions SET turn_started_at = NULL WHERE id = new.id;
+END;
 DROP TRIGGER IF EXISTS sessions_runtime_ledger_delete_guard;
 CREATE TRIGGER IF NOT EXISTS sessions_runtime_ledger_delete_guard
 BEFORE DELETE ON sessions

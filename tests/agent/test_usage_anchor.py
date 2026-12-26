@@ -1,4 +1,4 @@
-"""Usage-anchored context accounting (agent/usage_anchor.py).
+"""Usage-anchored context accounting (agent/compaction/usage_anchor.py).
 
 Context-size checks anchor on the provider-reported ``usage.prompt_tokens``
 of the last main-loop response and estimate ONLY the messages appended
@@ -24,7 +24,7 @@ import pytest
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.turn_context import _preflight_request_tokens
-from agent.usage_anchor import (
+from agent.compaction.usage_anchor import (
     anchored_context_tokens,
     capture_usage_anchor,
     persisted_anchor_tokens,
@@ -359,7 +359,7 @@ class TestCodexAppServerAnchor:
         from agent import model_metadata
         from agent.codex_runtime import _record_codex_app_server_usage
         from agent.context_compressor import ContextCompressor
-        from agent.usage_anchor import persist_usage_anchor
+        from agent.compaction.usage_anchor import persist_usage_anchor
         from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
         from gateway.session_tui_reads import _idle_lookup
 

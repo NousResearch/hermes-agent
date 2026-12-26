@@ -163,6 +163,8 @@
     "assistant.approval.effect.undoUnknown",
     "assistant.approval.effect.undoable",
     "assistant.approval.effect.unread",
+    "assistant.approval.fileEdit.partial",
+    "assistant.approval.fileEdit.title",
     "assistant.approval.gatewayDisconnected",
     "assistant.approval.jumpToApproval",
     "assistant.approval.moreOptions",

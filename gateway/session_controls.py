@@ -1018,13 +1018,15 @@ class AuthorityConnection:
             transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
+                'turn_started_at': snapshot.turn_started_at,
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
-                'prompts': list(snapshot.prompts), 'info': info,
+                'prompts': list(snapshot.prompts),
+                'info': {**info, 'turn_started_at': snapshot.turn_started_at},  # one read: never two answers
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,

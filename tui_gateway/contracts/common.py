@@ -69,7 +69,7 @@ class PromptCacheMiss(Result):
 
 
 class Usage(OpenModel):
-    """``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."""
+    """``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``."""
 
     model: str = ""
     input: int = 0
@@ -293,6 +293,15 @@ class RuleProposal(Params):
     pattern_keys: list[str]
 
 
+class ApprovalFileDiff(Result):
+    """A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a
+    unified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out."""
+
+    path: str
+    diff: str
+    partial: bool = False
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -312,6 +321,7 @@ class PendingApproval(OpenModel):
     runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
     boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
     why: str | None = None
+    file_diff: ApprovalFileDiff | None = None
     rule_proposal: RuleProposal | None = None
 
 

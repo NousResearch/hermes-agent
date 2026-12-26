@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from agent.compaction import compaction_events
 from agent.context_compressor import ContextCompressor
 from agent.turn_overflow import _recover_context_length
 from agent.turn_retry_state import TurnRetryState
@@ -49,8 +50,8 @@ def test_overflow_retries_with_recoverable_results_before_summarizing(overflow, 
     st, db, rows = overflow
     retry = TurnRetryState()
     events = []
-    monkeypatch.setattr("agent.compaction.relay_compaction.compaction_target_available", lambda *a, **kw: True)
-    monkeypatch.setattr("agent.compaction.relay_compaction.emit_compaction_mark", lambda sid, name, data, **kw: events.append(data) or True)
+    monkeypatch.setattr(compaction_events, "compaction_target_available", lambda *a, **kw: True)
+    monkeypatch.setattr(compaction_events, "emit_compaction_mark", lambda sid, name, data, **kw: events.append(data) or True)
 
     verdict = _recover_context_length(st, retry, "prompt is too long: 82000 tokens")
 

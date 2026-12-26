@@ -8,7 +8,7 @@ from typing import Optional
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
 from persistence.sqlite._schema_ddl import (
-    _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
+    READER_OPTIONAL_COLUMNS, _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
 from persistence.sqlite.conversation._store.rules import (
     AUTO_LOAD_SCAFFOLD_SQL_LIKE, EPOCH_MAX, EPOCH_MIN, SKILL_SCAFFOLD_SQL_LIKE,
@@ -328,3 +328,12 @@ def _not_pinned_sql(alias: str = "s") -> str:
     """Predicate sparing pinned rows and the unpinned continuations a pinned segment covers: pinned is a
     durable keep flag, so every bulk prune, sweep and archive (``delete_empty_sessions`` too) applies it."""
     return f"COALESCE({alias}.pinned, 0) = 0 AND {alias}.id NOT IN ({_PINNED_TAIL_SQL})"
+
+
+def absent_optional_columns(holder, table: str) -> frozenset[str]:
+    """The ``READER_OPTIONAL_COLUMNS`` of ``table`` missing from the store of a read-only ``holder``. A writer
+    reconciled its store on open and lacks none."""
+    if not holder.read_only:
+        return frozenset()
+    live = {row[0] for row in holder._read_all("SELECT name FROM pragma_table_info(?)", (table,))}
+    return READER_OPTIONAL_COLUMNS.get(table, frozenset()) - live

@@ -581,7 +581,7 @@ export interface ProjectRef {
   name: string
   primary_path?: string | null
 }
-/** ``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``. */
+/** ``tui_gateway/server.py::_get_usage`` + ``agent/compaction/context_breakdown.py::context_usage_fields``. */
 export interface Usage {
   model?: string
   input?: number
@@ -3425,6 +3425,7 @@ export interface PendingApproval {
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null
+  file_diff?: ApprovalFileDiff | null
   rule_proposal?: RuleProposal | null
   [key: string]: unknown
 }
@@ -3454,6 +3455,12 @@ export interface ApprovalBoundaryNetwork {
   policy: 'unrestricted' | 'on' | 'off' | 'unknown'
   source: 'verified' | 'configured' | 'unknown'
   [key: string]: unknown
+}
+/** A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a unified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out. */
+export interface ApprovalFileDiff {
+  path: string
+  diff: string
+  partial?: boolean
 }
 /** The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``): this profile's ``command_allowlist`` entries for these detector keys. Present only when saving one is safe, so a client offers "save a rule for next time" on an expired card only then. */
 export interface RuleProposal {
@@ -3853,7 +3860,7 @@ export interface SessionActiveListParams {
 export interface SessionActiveListResult {
   sessions: SessionActiveItem[]
 }
-/** ``server._session_live_item``. */
+/** ``server._session_live_item`` / ``gateway.session_active_list.active_list``. ``started_at`` is when the session was created; ``turn_started_at`` when its running turn started (null while idle). */
 export interface SessionActiveItem {
   current: boolean
   id: string
@@ -3866,6 +3873,7 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+  turn_started_at?: number | null
 }
 export type LiveSessionStatus = 'idle' | 'starting' | 'waiting' | 'working' | 'streaming' | 'resuming'
 /** ``session_id`` is the STORED id. */
@@ -4077,7 +4085,7 @@ export interface SessionContextBreakdownParams {
   session_id: string
   profile?: string | null
 }
-/** ``agent.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds) plus the per-file context manifest (empty until the agent exists). */
+/** ``agent.compaction.context_breakdown.compute_session_context_breakdown`` (empty categories before the agent builds) plus the per-file context manifest (empty until the agent exists). */
 export interface SessionContextBreakdownResult {
   categories: ContextCategory[]
   context_max: number
@@ -5442,6 +5450,7 @@ export interface CanonicalSessionInfo {
   archived?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
+  turn_started_at?: number | null
   yolo?: boolean | null
   approval_mode?: string | null
   api_mode?: string | null
@@ -5722,7 +5731,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript. An owner predating any of them omits it. */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript; ``turn_clock`` means ``session.activity`` accepts ``turn_started_at``. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5734,6 +5743,7 @@ export interface WorkerAdoption {
   dispatch_receipts: boolean
   publish_excluded_tail_ids?: boolean
   compaction_prompt?: boolean
+  turn_clock?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5816,6 +5826,7 @@ export interface CanonicalSnapshot {
   display_messages?: TranscriptMessage[] | null
   message_count: number
   running: boolean
+  turn_started_at?: number | null
   authority_epoch: number
   replay_epoch: string
   last_sequence: number
@@ -5875,6 +5886,7 @@ export interface CanonicalPendingPrompt {
   restored?: boolean | null
   why?: string | null
   effect?: Record<string, unknown> | null
+  file_diff?: ApprovalFileDiff | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -5913,6 +5925,7 @@ export interface CanonicalSnapshotInfo {
   archived?: boolean | null
   started_at?: number | null
   last_active_at?: number | null
+  turn_started_at?: number | null
   yolo?: boolean | null
   approval_mode?: string | null
   api_mode?: string | null
@@ -6413,6 +6426,7 @@ export interface ApprovalRequestParams {
   why?: string | null
   rule_proposal?: RuleProposal | null
   effect?: ApprovalEffect | null
+  file_diff?: ApprovalFileDiff | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'

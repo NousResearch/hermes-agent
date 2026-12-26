@@ -111,6 +111,18 @@ def test_rich_messages_opt_in_sends_tables_through_send_rich_message(standalone)
     assert standalone.bot.send_message.await_args.kwargs["parse_mode"] == "MarkdownV2"
 
 
+def test_rich_messages_always_sends_ordinary_prose_rich_from_the_standalone_sender(standalone) -> None:
+    """Cron and ``hermes send`` follow the same ``rich_messages: always`` as live replies."""
+    prose = "Morning brief: **two meetings** today."
+    standalone.run(prose, extra={"rich_messages": "always"})
+    assert standalone.bot.do_api_request.await_args.kwargs["api_kwargs"]["rich_message"]["markdown"] == prose
+    standalone.bot.send_message.assert_not_awaited()
+
+    standalone.run(prose, extra={"rich_messages": True})  # the default opt-in keeps prose on MarkdownV2
+    assert standalone.bot.do_api_request.await_count == 1
+    assert standalone.bot.send_message.await_args.kwargs["parse_mode"] == "MarkdownV2"
+
+
 def test_rejected_html_retries_as_markdown_before_plain_text(standalone) -> None:
     """One unsupported tag beside a supported one fails the HTML parse; the Markdown still renders."""
     async def send_message(**kwargs):

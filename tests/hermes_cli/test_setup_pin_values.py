@@ -34,14 +34,7 @@ def test_cold_setup_uses_exact_lock_values(tmp_path, missing_target, real_bash):
     hook = tmp_path / "transport.sh"
     hook.write_text('''curl() {
     printf '%s\\n' "$@" > "$PROBE_ARGS"
-    while [ "$#" -gt 0 ]; do
-        if [ "$1" = -o ]; then
-            cp "$PROBE_DOWNLOAD" "$2"
-            return
-        fi
-        shift
-    done
-    return 37
+    cat "$PROBE_DOWNLOAD"
 }
 ''', encoding="utf-8")
     env = dict(os.environ, HOME=tmp_path.as_posix(), HERMES_HOME=(tmp_path / "home").as_posix(),

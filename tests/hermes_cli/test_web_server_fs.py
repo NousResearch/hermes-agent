@@ -802,8 +802,9 @@ def test_fs_write_text_never_decodes_percent_path(client, tmp_path):
     assert (tmp_path / "report%20v2.md").read_text() == "new"
 
 
-def test_fs_write_text_keeps_line_endings_on_windows(client, tmp_path, monkeypatch):
-    """#175944: the editor sends each line's own ending. Windows text mode would write CRLF as CR CR LF."""
+@pytest.mark.parametrize("desktop", ["old", "new"])
+def test_fs_write_text_keeps_crlf_on_windows_for_old_and_new_desktops(client, tmp_path, monkeypatch, desktop):
+    """#175944: a new Desktop sends each line's own ending. An old one sends LF and relies on this host for CRLF."""
     fdopen = os.fdopen
 
     def windows_fdopen(fd, mode="r", *args, **kwargs):
@@ -812,13 +813,20 @@ def test_fs_write_text_keeps_line_endings_on_windows(client, tmp_path, monkeypat
         return fdopen(fd, mode, *args, **kwargs)
 
     monkeypatch.setattr(os, "fdopen", windows_fdopen)
+    monkeypatch.setattr(os, "linesep", "\r\n")
     target = tmp_path / "notes.txt"
-    target.write_bytes(b"a\r\nb\nc\r\n")
+    target.write_bytes(b"a\r\nb\r\n")
 
-    response = client.post("/api/fs/write-text", json={"path": str(target), "content": "aX\r\nb\nc\r\n"})
+    for expected in (b"aX\r\nb\r\n", b"aXX\r\nb\r\n"):
+        read = client.get("/api/fs/read-text", params={"path": str(target)}).json()
+        assert read["exactWrites"] is True
+        content = read["text"].replace("a", "aX", 1)
+        body = {"content": content, "exact": True} if desktop == "new" else {"content": content.replace("\r\n", "\n")}
+        saved = client.post("/api/fs/write-text", json={"path": str(target), **body})
 
-    assert response.status_code == 200
-    assert target.read_bytes() == b"aX\r\nb\nc\r\n"
+        assert saved.status_code == 200
+        assert target.read_bytes() == expected
+        assert saved.json()["byteSize"] == len(expected)
 
 
 @pytest.mark.parametrize("name", [".env", "config.yaml", "auth.json"])

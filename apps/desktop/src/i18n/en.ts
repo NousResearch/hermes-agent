@@ -3629,6 +3629,12 @@ export const en: Translations = {
       'Adjust or continue'
     ],
     startVoice: 'Start voice conversation',
+    liveCopilot: 'Live Copilot',
+    liveCopilotHint: 'Talk while Hermes watches and works the screen.',
+    liveCopilotComputerUseUnavailable: 'Computer use is not ready on this machine.',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: 'Resume',
+    liveCopilotStop: 'Stop',
     openDirective: 'Open',
     queueMessage: 'Queue message',
     steer: 'Steer the current run',

@@ -3618,6 +3618,12 @@ export const zhOverrides = {
       '调整或继续'
     ],
     startVoice: '开始语音对话',
+    liveCopilot: '实时副驾驶',
+    liveCopilotHint: '边说边让 Hermes 观看并操作屏幕。',
+    liveCopilotComputerUseUnavailable: '这台机器上的电脑操控尚未就绪。',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: '继续',
+    liveCopilotStop: '停止',
     openDirective: '打开',
     queueMessage: '排队消息',
     steer: '引导当前运行',

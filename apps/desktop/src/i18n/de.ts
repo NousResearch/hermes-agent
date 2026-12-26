@@ -4173,6 +4173,12 @@ export const deOverrides = {
       'Anpassen oder fortfahren'
     ],
     startVoice: 'Sprachkonversation starten',
+    liveCopilot: 'Live-Copilot',
+    liveCopilotHint: 'Sprechen Sie, während Hermes den Bildschirm sieht und bedient.',
+    liveCopilotComputerUseUnavailable: 'Computersteuerung ist auf diesem Rechner nicht bereit.',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: 'Fortsetzen',
+    liveCopilotStop: 'Stopp',
     openDirective: 'Öffnen',
     queueMessage: 'Nachricht einreihen',
     steer: 'Laufenden Lauf steuern',

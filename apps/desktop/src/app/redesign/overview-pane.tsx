@@ -20,6 +20,7 @@ import { useRoutinesLoadRetry } from '@/app/routines/use-routines-load-retry'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { PixelIcon } from '@/components/ui/pixel-icon'
+import { ReactiveOrb } from '@/components/ui/reactive-orb'
 import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
@@ -59,6 +60,7 @@ import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates } from '@/store/session-states'
 import { $toolProgress } from '@/store/tool-progress'
 
+import { OverviewLiveCopilot, useCopilotOrbState } from './overview-live-copilot'
 import { OVERVIEW_STATUS_LABELS, useDebouncedOverviewStatus } from './overview-status'
 
 export const OVERVIEW_PANE_ID = 'portal-overview'
@@ -469,6 +471,8 @@ function OverviewPaneContent() {
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
   const { name, orbConnectionId } = useOverviewAgent(owner.connectionId, focusedId, profile)
+  const copilotOrbState = useCopilotOrbState()
+  const liveCopilotHero = copilotOrbState !== 'idle'
   const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
@@ -541,12 +545,13 @@ function OverviewPaneContent() {
     >
       <div className="portal-overview-inner">
         <header className="portal-overview-agent" data-section="agent">
-          <span className="portal-overview-orb">
+          <span className="portal-overview-orb" data-live-copilot={liveCopilotHero ? '' : undefined}>
+            {liveCopilotHero ? <ReactiveOrb className="portal-overview-reactive-orb" size={88} state={copilotOrbState} /> : null}
             <AgentOrb
               className="portal-overview-orb-tile"
               connectionId={orbConnectionId}
               profile={profile}
-              size={88}
+              size={liveCopilotHero ? 28 : 88}
             />
           </span>
           <h2 className="portal-overview-name">{name}</h2>
@@ -574,6 +579,8 @@ function OverviewPaneContent() {
             </div>
           </section>
         )}
+
+        <OverviewLiveCopilot />
 
         <OverviewAgentScreen connectionId={owner.connectionId ?? null} profile={profile || 'default'} />
 

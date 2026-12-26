@@ -1,8 +1,11 @@
 import { useEffect, useRef } from 'react'
 
+import { computerUseActingFromMessages } from '@/lib/copilot-orb-state'
 import { isTopEscapeLayer } from '@/lib/escape-layers'
 import { triggerHaptic } from '@/lib/haptics'
 import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
+import { $liveCopilotEnabled, $liveCopilotPaused } from '@/store/live-copilot'
+import { $messages } from '@/store/session'
 
 import { type ComposerTarget, getActiveComposer } from '../focus'
 
@@ -82,6 +85,12 @@ export function useComposerEscCancel({
       triggerHaptic('cancel')
       void Promise.resolve(onCancelReply?.())
 
+      return
+    }
+
+    // Live Copilot acting owns Esc: the emergency-stop hook pauses, haltRuns,
+    // and preventDefaults so this cancel path does not also fire.
+    if ($liveCopilotEnabled.get() && !$liveCopilotPaused.get() && computerUseActingFromMessages($messages.get())) {
       return
     }
 

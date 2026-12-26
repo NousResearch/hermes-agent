@@ -146,6 +146,54 @@
   font-weight: var(--portal-weight-medium);
   line-height: 1;
 }
+.portal-overview-orb[data-live-copilot] .portal-overview-orb-tile {
+  position: absolute;
+  inset-inline-end: 0;
+  inset-block-end: 0;
+  z-index: 1;
+}
+
+.portal-overview-reactive-orb {
+  position: relative;
+  z-index: 0;
+}
+
+.portal-overview-live-copilot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.portal-overview-live-copilot-copy {
+  min-width: 0;
+}
+
+.portal-overview-live-copilot-hint {
+  margin: 0.25rem 0 0;
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+  font-size: var(--portal-type-meta-size);
+}
+
+.portal-overview-live-copilot-orb {
+  display: flex;
+  justify-content: center;
+  padding-block: 0.5rem;
+}
+
+.portal-overview-live-copilot-pill {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-size: var(--portal-type-meta-size);
+  text-align: center;
+}
+
+.portal-overview-live-copilot-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
 .portal-overview-name {
   margin: 0;
   color: var(--portal-text-primary);

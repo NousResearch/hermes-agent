@@ -3204,6 +3204,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     newSessionPlaceholders: readonly string[]
     followUpPlaceholders: readonly string[]
     startVoice: string
+    liveCopilot: string
+    liveCopilotHint: string
+    liveCopilotComputerUseUnavailable: string
+    liveCopilotPaused: string
+    liveCopilotResume: string
+    liveCopilotStop: string
     openDirective: string
     queueMessage: string
     steer: string

@@ -4179,6 +4179,12 @@ export const frOverrides = {
       'Ajustez ou continuez'
     ],
     startVoice: 'Démarrer la conversation vocale',
+    liveCopilot: 'Copilote en direct',
+    liveCopilotHint: 'Parlez pendant qu’Hermes observe et agit sur l’écran.',
+    liveCopilotComputerUseUnavailable: 'Le contrôle de l’ordinateur n’est pas prêt sur cette machine.',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: 'Reprendre',
+    liveCopilotStop: 'Arrêter',
     openDirective: 'Ouvrir',
     queueMessage: "Mettre le message en file d'attente",
     steer: "Diriger l'exécution en cours",

@@ -2979,6 +2979,12 @@ export const ruOverrides = {
       'Скорректируйте или продолжите'
     ],
     startVoice: 'Начать голосовой разговор',
+    liveCopilot: 'Живой второй пилот',
+    liveCopilotHint: 'Говорите, пока Hermes смотрит на экран и действует.',
+    liveCopilotComputerUseUnavailable: 'Управление компьютером на этой машине не готово.',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: 'Продолжить',
+    liveCopilotStop: 'Стоп',
     openDirective: 'Открыть',
     queueMessage: 'Вставить сообщение в очередь',
     steer: 'Направить текущий запуск',

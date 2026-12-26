@@ -2761,6 +2761,12 @@ export const jaOverrides = {
       '調整または続行'
     ],
     startVoice: '音声会話を開始',
+    liveCopilot: 'ライブ Copilot',
+    liveCopilotHint: '話しながら Hermes が画面を見て操作します。',
+    liveCopilotComputerUseUnavailable: 'このマシンではコンピュータ操作の準備ができていません。',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: '再開',
+    liveCopilotStop: '停止',
     openDirective: '開く',
     queueMessage: 'メッセージをキューに入れる',
     redirect: '現在の実行をリダイレクト',

@@ -4,9 +4,11 @@ import type { ReadableAtom } from 'nanostores'
 import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { ReactiveOrb } from '@/components/ui/reactive-orb'
 import { Tip } from '@/components/ui/tooltip'
 import type { DesktopAgentRoster } from '@/global'
 import { useI18n } from '@/i18n'
+import { computerUseActingFromMessages, deriveCopilotOrbState } from '@/lib/copilot-orb-state'
 import { connectionMachineName } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { cn } from '@/lib/utils'
@@ -14,7 +16,10 @@ import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $liveCopilotEnabled, $liveCopilotPaused } from '@/store/live-copilot'
 import { $activeProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
+import { $messages } from '@/store/session'
+import { $voicePlayback } from '@/store/voice-playback'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { GHOST_ICON_BTN } from '../control-classes'
@@ -180,6 +185,18 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
   const c = t.composer
   const agent = useAgentName(profile, connectionId)
   const speaking = conversation.status === 'speaking'
+  const paused = useStore($liveCopilotPaused)
+  const liveCopilot = useStore($liveCopilotEnabled)
+  const playback = useStore($voicePlayback)
+  const messages = useStore($messages)
+  const orbState = deriveCopilotOrbState({
+    computerUseActing: computerUseActingFromMessages(messages),
+    liveCopilotEnabled: liveCopilot,
+    paused,
+    playbackSpeaking: playback.status === 'speaking',
+    voiceActive: conversation.active,
+    voiceStatus: conversation.status
+  })
   const label = conversation.muted ? c.hermesMuted(agent) : voiceStripLabel(conversation.status, agent, c)
 
   return (
@@ -190,7 +207,8 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
       data-speaking={speaking ? '' : undefined}
     >
       <span className="portal-voice-avatar">
-        <AgentOrb connectionId={connectionId} profile={profile || undefined} size={32} />
+        {conversation.active ? <ReactiveOrb size={32} state={orbState} /> : null}
+        <AgentOrb connectionId={connectionId} profile={profile || undefined} size={conversation.active ? 18 : 32} />
       </span>
       <span className="portal-voice-status" data-slot="portal-voice-status">
         {label}

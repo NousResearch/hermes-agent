@@ -16,6 +16,7 @@ import {
 } from '@/store/voice-playback'
 
 import { sanitizeTextForSpeech } from './speech-text'
+import { startPlaybackLevelFallback, tapPlaybackGraph } from './voice-playback-level-tap'
 
 // Free Edge TTS occasionally hands back audio that never fires `playing`/`ended`
 // nor `error` — leaving voice mode stuck "speaking" forever. Reject if playback
@@ -186,8 +187,9 @@ function speechOutput(context: AudioContext): AudioNode {
   if (!output) {
     output = context.createGain()
     output.gain.value = silenced ? 0 : 1
-    output.connect(context.destination)
+    tapPlaybackGraph(context, output)
     outputs.set(context, output)
+    startPlaybackLevelFallback()
   }
 
   return output

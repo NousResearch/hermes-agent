@@ -4164,6 +4164,12 @@ export const esOverrides = {
       'Ajustar o continuar'
     ],
     startVoice: 'Iniciar conversación de voz',
+    liveCopilot: 'Copiloto en vivo',
+    liveCopilotHint: 'Habla mientras Hermes observa y opera la pantalla.',
+    liveCopilotComputerUseUnavailable: 'El uso del ordenador no está listo en esta máquina.',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: 'Reanudar',
+    liveCopilotStop: 'Detener',
     openDirective: 'Abrir',
     queueMessage: 'Poner mensaje en cola',
     steer: 'Guiar la ejecución actual',

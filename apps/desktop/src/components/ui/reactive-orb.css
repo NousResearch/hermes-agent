@@ -1,0 +1,27 @@
+.reactive-orb {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  border-radius: var(--portal-radius-round, 9999px);
+  pointer-events: none;
+}
+
+.reactive-orb-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reactive-orb[data-state='paused'] {
+  opacity: 0.72;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reactive-orb-canvas {
+    /* Static paint still draws; the canvas loop itself parks. */
+    filter: none;
+  }
+}

@@ -31,6 +31,12 @@ export const zhHantChat = {
       '調整或繼續'
     ],
     startVoice: '開始語音對話',
+    liveCopilot: '即時副駕駛',
+    liveCopilotHint: '邊說邊讓 Hermes 觀看並操作螢幕。',
+    liveCopilotComputerUseUnavailable: '這台機器上的電腦操控尚未就緒。',
+    liveCopilotPaused: 'Paused — Esc or move mouse to pause',
+    liveCopilotResume: '繼續',
+    liveCopilotStop: '停止',
     openDirective: '開啟',
     queueMessage: '排隊訊息',
     stop: '停止',

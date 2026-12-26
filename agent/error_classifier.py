@@ -124,6 +124,9 @@ _BILLING_PATTERNS = (
     "credits exhausted", "credits have been exhausted", "requires available credits",
     "account balance is too low", "no usable credits", "top up your credits", "payment required",
     "billing hard limit", "exceeded your current quota", "account is deactivated", "plan does not include",
+    # z.ai 429 code 1311: the plan lacks the model. Permanent, so the payment
+    # fallback must switch backends instead of cooling down as a rate limit.
+    "subscription plan", "does not yet include",
     "out of extra usage", "out of funds", "run out of funds", "balance_depleted", "insufficient funds",
     "can only afford",
     # OpenRouter org-level monthly cap arrives as 403 "Budget limit exceeded (monthly limit)" (#107166):

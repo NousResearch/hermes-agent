@@ -91,3 +91,29 @@ def test_upstream_capacity_429_is_not_a_credential_to_bench(monkeypatch, body, b
     if benches_pool:
         assert pool.rotate_calls[0]["status_code"] == 429
         assert pool.rotate_calls[0]["api_key_hint"] == "sk-failed"
+
+
+def test_429_zai_subscription_plan_is_payment():
+    """z.ai 429 code 1311 plan entitlement is billing, not a transient rate limit."""
+    exc = _Err(
+        "Error code: 429 - {'error': {'code': '1311', 'message': "
+        "'Your current subscription plan does not yet include access to "
+        "GLM-5V-Turbo'}}",
+        429,
+    )
+    verdict = classify_api_error(exc)
+    assert verdict.reason is FailoverReason.billing
+    assert verdict.retryable is False
+
+
+def test_zai_plan_ratelimiterror_is_not_rate_limit():
+    class RateLimitError(Exception):
+        pass
+
+    exc = RateLimitError(
+        "Your current subscription plan does not yet include access to GLM-5V-Turbo"
+    )
+    exc.status_code = 429
+    verdict = classify_api_error(exc)
+    assert verdict.reason is FailoverReason.billing
+    assert verdict.retryable is False

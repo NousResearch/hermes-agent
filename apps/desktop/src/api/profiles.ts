@@ -31,7 +31,7 @@ export function getConnectionServedProfiles(connectionId: string): Promise<{ gat
 }
 
 // Matches CREATE_RPC_TIMEOUT (hermes_cli/profile_provision_gateway.py): fresh profile creation
-// seeds bundled skills (up to 60s) and runs the bounded default-plugins preflight (120s).
+// seeds bundled skills (up to 60s) and allows 120s for Python profile provisioning (PROFILE_CREATE_ENSURE_TIMEOUT).
 export const PROFILE_CREATE_TIMEOUT_MS = 300_000
 
 export function createProfile(

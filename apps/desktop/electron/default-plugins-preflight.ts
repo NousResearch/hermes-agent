@@ -5,7 +5,7 @@
  * (or `<launcher> --run-module hermes_cli.default_plugins ensure --json --timeout <secs>` for
  * PM-managed CLI launchers) using the exact same runtime and environment as `runGatewayEnsure`.
  *
- * Bounded (default 120 s on primary boot; 5 s on pooled local dials so they stay well inside
+ * Bounded (default 10 s on primary boot; 5 s on pooled local dials so they stay well inside
  * renderer dial budgets), awaited before the local backend starts, and strictly fail-open: every
  * non-zero exit (2 = owed, 3 = timeout continuing in background, 4 = skipped by policy), timeout
  * kill, or interpreter crash is logged as one `[default-plugins]` line to desktop.log and startup
@@ -17,7 +17,7 @@ import { spawn } from 'node:child_process'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
-export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 120
+export const DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS = 10
 // Pooled local dials (`dialPoolBackend`) have no pausable boot timer and are bounded by
 // SOURCE_SWITCH_DIAL_TIMEOUT_MS (135s) / RECONNECT_ATTEMPT_TIMEOUT_MS (20s): 5s + 3s grace + 1s
 // force-kill (9s ceiling) fits cleanly inside both alongside `runGatewayEnsure` (75s), while a
@@ -73,7 +73,7 @@ export interface RunDefaultPluginsPreflightOptions {
   execPath?: string
   log?: (line: string) => void
   signal?: AbortSignal
-  /** Explicit timeout in seconds; defaults to 120. */
+  /** Explicit timeout in seconds; defaults to 10. */
   timeoutSeconds?: number
   /** Extra grace beyond `--timeout` before Desktop sends SIGTERM so Python can emit exit-3 JSON. */
   killGraceMs?: number
@@ -572,6 +572,8 @@ const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0])
 export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunnerDeps<TResult>) {
   const preflight = deps.runPreflight ?? runDefaultPluginsPreflight
   let settled = false
+  let generation = 0
+  const pending = new WeakMap<{ ran: boolean }, Promise<void>>()
 
   async function prepare<TBackend extends PreflightBackend>(
     backend: TBackend,
@@ -585,13 +587,12 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
 
     throwIfPreflightAborted(signal)
 
-    if (!options.once || !options.once.ran) {
-      if (options.once) {
-        options.once.ran = true
-      }
-
+    const check = async () => {
       if (!settled || options.recheck) {
+        const attempt = ++generation
+        settled = false
         await options.onBefore?.()
+        throwIfPreflightAborted(signal)
 
         const result = await preflight(spawnBackend, {
           cwd,
@@ -603,11 +604,30 @@ export function createPreflightGatewayRunner<TResult>(deps: PreflightGatewayRunn
         })
 
         throwIfPreflightAborted(signal, result.aborted)
-        settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+        // An older, slower dial must not overwrite the latest restart outcome.
+        if (attempt === generation) {
+          settled = !result.timedOut && result.exitCode !== null && SETTLED_PREFLIGHT_EXIT_CODES.has(result.exitCode)
+        }
       }
 
       await options.onAfter?.()
     }
+
+    const { once } = options
+    if (!once) {
+      await check()
+    } else if (!once.ran) {
+      // Publish before invoking hooks so concurrent starts observe the same failure or completion.
+      let work = pending.get(once)
+      if (!work) {
+        work = Promise.resolve().then(check).then(() => {
+          once.ran = true
+        }).finally(() => pending.delete(once))
+        pending.set(once, work)
+      }
+      await work
+    }
+    throwIfPreflightAborted(signal)
 
     return () => {
       throwIfPreflightAborted(deps.getSignal())

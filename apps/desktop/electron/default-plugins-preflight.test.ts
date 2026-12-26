@@ -1,4 +1,4 @@
-import type { ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, type SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs/promises'
 import os from 'node:os'
@@ -33,20 +33,25 @@ afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true })
 })
 
+// Launch fixtures through Node on every OS. Windows cannot execute a shebang directly.
+const spawnScript = ((file: string, args: string[], options: SpawnOptions) =>
+  spawn(process.execPath, [file, ...args], options)) as typeof spawn
+
 async function writeFakeScript(name: string, body: string): Promise<string> {
-  const file = path.join(tmpDir, name)
-  await fs.writeFile(file, body, { mode: 0o755 })
+  const file = path.join(tmpDir, name + '.cjs')
+  await fs.writeFile(file, body)
 
   return file
 }
 
-test('resolveDefaultPluginsTimeoutSeconds defaults to 120 and validates explicit overrides', () => {
-  expect(resolveDefaultPluginsTimeoutSeconds()).toBe(120)
+test('resolveDefaultPluginsTimeoutSeconds defaults to 10 and validates explicit overrides', () => {
+  expect(resolveDefaultPluginsTimeoutSeconds()).toBe(10)
   expect(resolveDefaultPluginsTimeoutSeconds(45)).toBe(45)
   expect(resolveDefaultPluginsTimeoutSeconds(12.5)).toBe(12.5)
-  expect(resolveDefaultPluginsTimeoutSeconds(0)).toBe(120)
-  expect(resolveDefaultPluginsTimeoutSeconds(-5)).toBe(120)
-  expect(resolveDefaultPluginsTimeoutSeconds(Number.NaN)).toBe(120)
+  expect(resolveDefaultPluginsTimeoutSeconds(0)).toBe(10)
+  expect(resolveDefaultPluginsTimeoutSeconds(-5)).toBe(10)
+  expect(resolveDefaultPluginsTimeoutSeconds(Number.NaN)).toBe(10)
+  expect(resolveDefaultPluginsTimeoutSeconds(15)).toBe(15)
 })
 
 test('parseDefaultPluginsJsonLine extracts the last JSON object line even with noisy output', () => {
@@ -76,14 +81,14 @@ test('success (exit 0) parses JSON payload and logs a single [default-plugins] l
 
   const fakeLauncher = await writeFakeScript(
     'hermes-ok',
-    `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(payload)}'\nexit 0\n`
+    `console.log(JSON.stringify(${JSON.stringify(payload)})); process.exitCode = 0`
   )
 
   const logs: string[] = []
 
   const result = await runDefaultPluginsPreflight(
     { kind: 'command', command: fakeLauncher, env: {}, shell: false },
-    { cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
+    { spawnImpl: spawnScript, cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
   )
 
   expect(result.skipped).toBe(false)
@@ -106,14 +111,14 @@ test.each([
 
   const fakeLauncher = await writeFakeScript(
     `hermes-exit-${code}`,
-    `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify(payload)}'\nexit ${code}\n`
+    `console.log(JSON.stringify(${JSON.stringify(payload)})); process.exitCode = ${code}`
   )
 
   const logs: string[] = []
 
   const result = await runDefaultPluginsPreflight(
     { kind: 'command', command: fakeLauncher, env: {}, shell: false },
-    { cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
+    { spawnImpl: spawnScript, cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
   )
 
   expect(result.skipped).toBe(false)
@@ -128,14 +133,14 @@ test.each([
 test('crash (non-zero exit without JSON) logs error tail and continues', async () => {
   const fakeLauncher = await writeFakeScript(
     'hermes-crash',
-    '#!/bin/sh\necho "Traceback (most recent call last):" >&2\necho "ModuleNotFoundError: No module named broken" >&2\nexit 1\n'
+    `console.error("Traceback (most recent call last):"); console.error("ModuleNotFoundError: No module named broken"); process.exitCode = 1`
   )
 
   const logs: string[] = []
 
   const result = await runDefaultPluginsPreflight(
     { kind: 'command', command: fakeLauncher, env: {}, shell: false },
-    { cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
+    { spawnImpl: spawnScript, cwd: tmpDir, home: tmpDir, parentEnv: { PATH: process.env.PATH }, log: line => logs.push(line) }
   )
 
   expect(result.skipped).toBe(false)
@@ -196,7 +201,7 @@ test('timeout kills a hanging child process and resolves cleanly', async () => {
 
   const hanger = await writeFakeScript(
     'hermes-hang',
-    `#!/bin/sh\necho $$ > "${pidFile}"\nexec "${process.execPath}" -e "setInterval(() => {}, 1000)"\n`
+    `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)`
   )
 
   const logs: string[] = []
@@ -204,6 +209,7 @@ test('timeout kills a hanging child process and resolves cleanly', async () => {
   const result = await runDefaultPluginsPreflight(
     { kind: 'command', command: hanger, env: {}, shell: false },
     {
+      spawnImpl: spawnScript,
       cwd: tmpDir,
       home: tmpDir,
       parentEnv: { PATH: process.env.PATH },
@@ -486,7 +492,7 @@ test('source checkout backend uses its python interpreter and exact PYTHONPATH/e
 
   expect(inv.command).toBe('/opt/python/bin/python3')
   expect(inv.shell).toBe(false)
-  expect(inv.args).toEqual(['-P', '-m', 'hermes_cli.default_plugins', 'ensure', '--json', '--timeout', '120'])
+  expect(inv.args).toEqual(['-P', '-m', 'hermes_cli.default_plugins', 'ensure', '--json', '--timeout', '10'])
   expect(inv.env.HERMES_HOME).toBe(path.join(tmpDir, 'home'))
   expect(inv.env.PYTHONPATH).toBe(root)
   expect(inv.env.PATH).toContain('/dev/bin')
@@ -511,7 +517,7 @@ test('installed launcher backend uses --run-module and quotes Windows .cmd comma
     'ensure',
     '--json',
     '--timeout',
-    '120'
+    '10'
   ])
   expect(inv.env.HERMES_HOME).toBe('C:\\Users\\John Doe\\.hermes')
   expect(inv.env.HERMES_RUNTIME_DIR).toBe('C:\\tools')
@@ -551,8 +557,8 @@ console.log(JSON.stringify(out))
 
   const backend = { kind: 'command', command: dumpBin, args: ['gateway', 'ensure', '--json'], env: backendEnv, shell: false }
 
-  const preflight = await runDefaultPluginsPreflight(backend, { cwd: tmpDir, home, parentEnv })
-  const gateway = await runGatewayEnsure(backend, tmpDir, home, parentEnv)
+  const preflight = await runDefaultPluginsPreflight(backend, { spawnImpl: spawnScript, cwd: tmpDir, home, parentEnv })
+  const gateway = await runGatewayEnsure({ ...backend, command: process.execPath, args: [dumpBin, ...backend.args] }, tmpDir, home, parentEnv)
   const gatewayDump = JSON.parse(gateway.stdout)
 
   expect(preflight.exitCode).toBe(0)
@@ -561,7 +567,7 @@ console.log(JSON.stringify(out))
   const { argv: preflightArgv, ...preflightEnv } = preflight.payload as Record<string, unknown>
   const { argv: gatewayArgv, ...gatewayEnv } = gatewayDump as Record<string, unknown>
 
-  expect(preflightArgv).toEqual(['--run-module', 'hermes_cli.default_plugins', 'ensure', '--json', '--timeout', '120'])
+  expect(preflightArgv).toEqual(['--run-module', 'hermes_cli.default_plugins', 'ensure', '--json', '--timeout', '10'])
   expect(gatewayArgv).toEqual(['gateway', 'ensure', '--json'])
   expect(preflightEnv).toEqual(gatewayEnv)
 })
@@ -754,4 +760,65 @@ test('a preflight skipped by policy is run again by the next start, once install
   await runner.run(backend, 'default', {}) // settled: skipped
 
   expect(ran).toEqual([4, 0])
+})
+
+test('concurrent starts sharing a boot token wait for preflight and retry after a failed hook', async () => {
+  const controller = new AbortController()
+  const runEnsure = vi.fn(async () => 'ok')
+  const runPreflight = vi.fn(async () => ({
+    skipped: false, exitCode: 0, timedOut: false, aborted: false,
+    elapsedMs: 1, payload: null, error: null, logLine: null
+  }))
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure,
+    runPreflight,
+    log: () => undefined,
+    getSignal: () => controller.signal
+  })
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+  const once = { ran: false }
+  const onBefore = vi.fn(async () => { throw new Error('boot interrupted') })
+  const start = () => runner.run(backend, 'default', { once, onBefore })
+  const outcomes = await Promise.allSettled([start(), start()])
+  expect(outcomes.map(result => result.status)).toEqual(['rejected', 'rejected'])
+  expect(onBefore).toHaveBeenCalledTimes(1)
+  expect(runEnsure).not.toHaveBeenCalled()
+
+  await Promise.all([runner.run(backend, 'default', { once }), runner.run(backend, 'default', { once })])
+  expect(runPreflight).toHaveBeenCalledTimes(1)
+  expect(runEnsure).toHaveBeenCalledTimes(2)
+})
+
+test('a late success cannot suppress retry after a newer preflight timed out', async () => {
+  let release!: () => void
+  const slow = new Promise<void>(resolve => { release = resolve })
+  let attempts = 0
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => 'ok',
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const current = ++attempts
+      if (current === 1) { await slow }
+      return {
+        skipped: false, exitCode: 0, timedOut: current === 2, aborted: false,
+        elapsedMs: 1, payload: null, error: null, logLine: null
+      }
+    }
+  })
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+  const first = runner.run(backend, 'default')
+  await runner.run(backend, 'default', { recheck: true })
+  release()
+  await first
+  await runner.run(backend, 'default')
+  expect(attempts).toBe(3)
 })

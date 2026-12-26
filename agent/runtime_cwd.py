@@ -9,6 +9,7 @@ logical cwd via `_SESSION_CWD`.
 
 import logging
 import os
+import re
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,16 @@ _SESSION_CWD: ContextVar = ContextVar("HERMES_SESSION_CWD", default=_UNSET)
 # self-spawned into this tree (desktop default) must never let an os.getcwd() fallback
 # inject this repo's contributor AGENTS.md as project context.
 _PACKAGE_ROOT = Path(project_root_str())
+
+# Backends whose ``terminal.cwd`` names a path inside a container or remote host rather
+# than the Hermes host filesystem. Canonical set shared with ``agent.prompt_builder`` so
+# local cwd resolution and environment hints never drift apart.
+REMOTE_TERMINAL_BACKENDS = frozenset({
+    "docker", "modal", "daytona", "ssh", "vercel_sandbox", "managed_modal",
+})
+
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _is_install_tree(p: Path) -> bool:
@@ -61,6 +72,14 @@ def reset_session_cwd(token: Token) -> None:
     _SESSION_CWD.reset(token)
 
 
+def _scope_terminal_env_var(name: str, default: str = "") -> str:
+    try:
+        from terminal_backends.terminal_scope import terminal_env
+    except ImportError:
+        return os.environ.get(name, default)
+    return terminal_env(name, default)
+
+
 def scope_terminal_cwd() -> str:
     """Scope-aware TERMINAL_CWD value (may be empty) — every cwd consumer reads through this.
 
@@ -68,11 +87,36 @@ def scope_terminal_cwd() -> str:
     the process-global env var may hold another profile's. Only an ImportError falls back: an
     active refusal scope must raise, not silently resolve the launch profile's cwd.
     """
+    return _scope_terminal_env_var("TERMINAL_CWD", "")
+
+
+def _docker_mounts_host_cwd(raw: str) -> bool:
+    """True when docker binds a host TERMINAL_CWD into the container.
+
+    Mirrors ``gateway.session_policy.terminal_uses_host_cwd`` and
+    ``tools.terminal_tool``'s Windows drive-path auto-mount so host workspaces
+    stay resolvable while container-only paths stay quiet.
+    """
+    mounts = (_scope_terminal_env_var("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "") or "").strip().lower()
+    return mounts in _TRUTHY_ENV or bool(_WINDOWS_DRIVE_RE.match(raw))
+
+
+def _is_remote_terminal_backend(backend: str | None = None) -> bool:
+    """True when the active terminal scope runs in a container or on a remote host."""
+    if backend is None:
+        backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend in REMOTE_TERMINAL_BACKENDS:
+        return True
+    if not backend or backend == "local":
+        return False
     try:
-        from terminal_backends.terminal_scope import terminal_env
+        from agent.terminal_env_registry import provider_flag
     except ImportError:
-        return os.environ.get("TERMINAL_CWD", "")
-    return terminal_env("TERMINAL_CWD", "")
+        return False
+    return bool(
+        provider_flag(backend, "is_remote", False)
+        or provider_flag(backend, "is_container", False)
+    )
 
 
 def _existing_dir(raw: str, label: str) -> Path | None:
@@ -101,7 +145,15 @@ def _resolve_configured_cwd(
             if p is not None or override_is_final:
                 return p
     raw = scope_terminal_cwd().strip()
-    return _existing_dir(raw, "TERMINAL_CWD") if raw else None
+    if not raw:
+        return None
+    backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend == "docker" and _docker_mounts_host_cwd(raw):
+        p = Path(raw).expanduser()
+        return p if p.is_dir() else None
+    if _is_remote_terminal_backend(backend):
+        return None
+    return _existing_dir(raw, "TERMINAL_CWD")
 
 
 def process_cwd() -> str:

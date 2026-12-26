@@ -260,6 +260,20 @@ def profile_lifecycle(command: str, args) -> bool:
     answer = serve_profile_hot(host_home, name)
     if ack_confirmed(answer, "served", name):
         print(f"Profile '{name}' restarted by the host gateway.")
+        # The verb's name promises a process restart; under the multiplexer it
+        # is a serving recycle inside the running host. Say what did NOT change,
+        # or a sticky-profile shell reads "restarted" and believes the gateway
+        # process cycled (observed 2026-12-17: bare restart verb under sticky
+        # active_profile left MainPID unchanged and was reported done by its
+        # operator; the recycle is traceable in the gateway log, the unit's
+        # journal shows no cycle at that hour).
+        print(
+            "  Note: the gateway process itself was not restarted — only this "
+            "profile's serving was recycled inside the running host. To cycle "
+            "the process, run the verb from the default profile: "
+            "hermes -p default gateway restart (or restart this host's gateway "
+            "service unit)."
+        )
     else:
         print(f"Profile '{name}' stopped, but serving was not confirmed: {ack_failure(answer)}.")
         print("The host retries on its next rescan (within 30s). Check gateway status.")

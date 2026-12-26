@@ -57,6 +57,7 @@ from agent.credential_pool_selection import (
     borrowed_pool_root,
     persisted_row,
     sole_credential,
+    usage_capped,
 )
 from agent.credential_pool_timestamps import (
     _parse_absolute_timestamp,
@@ -383,11 +384,11 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         and ``next_available_at`` never run the early-reopen probe."""
         with self._lock:
             endpoint_url = _endpoint_scope(self._entries, endpoint_url)
-            available, pending = self._available_entries(clear_expired=True, model=model)
+            available, pending = self._available_entries(clear_expired=True, model=model, endpoint_url=endpoint_url)
         if (renew := _serving(pending, endpoint_url)) and not _serving(available, endpoint_url):  # a cooling row whose expired token the probe needs rotated first
             self._refresh_pending_entries(renew)
             with self._lock:
-                available, _pending = self._available_entries(clear_expired=True, model=model)
+                available, _pending = self._available_entries(clear_expired=True, model=model, endpoint_url=endpoint_url)
         return bool(_serving(available, endpoint_url))
 
     def next_available_at(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> Optional[float]:
@@ -399,7 +400,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         """
         with self._lock:
             endpoint_url = _endpoint_scope(self._entries, endpoint_url)
-            available, _pending = self._available_entries(model=model, new_selection=True)
+            available, _pending = self._available_entries(model=model, new_selection=True, endpoint_url=endpoint_url)
             if _serving(available, endpoint_url):
                 return None
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
@@ -1416,7 +1417,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,
-        new_selection: bool = False,
+        new_selection: bool = False, endpoint_url: Optional[str] = None,
     ) -> tuple[list[PooledCredential], list[PooledCredential]]:
         """Return (available, pending_refresh) for entries not in cooldown.
 
@@ -1426,6 +1427,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         xai-oauth), which are returned as *pending_refresh* so the caller
         refreshes them outside the lock instead of stalling every pool
         consumer during cross-process flock acquisition + OAuth network I/O.
+        When none is available (with *endpoint_url*: none serving it), the entries
+        benched only by a soft usage cap are returned instead, still benched.
         """
         now = time.time()
         cleared_any = False
@@ -1506,7 +1509,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if cleared_any:
             self._persist(removed_ids=entries_to_prune)
             available = self._still_available({e.id for e in available}, model)  # the write may adopt newer rows
-        return available, pending_refresh
+        return self._or_usage_capped(available, model, endpoint_url, refresh=refresh), pending_refresh
+
+    def _or_usage_capped(self, available: list[PooledCredential], model: Optional[str], endpoint_url: Optional[str],
+                         *, refresh: bool) -> list[PooledCredential]:
+        """``available``, or the last resort when nothing in it serves ``endpoint_url``: see ``usage_capped``."""
+        if _serving(available, endpoint_url):
+            return available
+        capped = {e.id for e in self._entries if usage_capped(e) and not claude_code_row_off(self.provider, e)}
+        rows = _serving(self._still_available(capped, model), endpoint_url)
+        if refresh:
+            rows = [row for e in rows if (row := self._refresh_entry(e, force=False) if self._entry_needs_refresh(e) else e)]
+        return rows or available
 
     def _log_no_available_entries(self) -> None:
         """Emit the empty-pool INFO line at most once per throttle window."""
@@ -1555,7 +1569,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         token refresh runs outside the pool lock."""
         with self._lock:
             plan = self._mark_failed_entry(**failure)
-        return None if plan is None else self._rotate_to(*plan)
+            failed = self._find(lambda e: e.id == failure.get("credential_id"))
+        return None if plan is None else self._rotate_to(*plan, endpoint_url=failed.runtime_base_url if failed else None)
 
     def _mark_failed_entry(
         self,

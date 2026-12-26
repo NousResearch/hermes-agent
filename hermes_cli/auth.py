@@ -1035,7 +1035,7 @@ def _merge_disk_cooldown_state(
         # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
         # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
         from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
-        from agent.credential_pool_selection import with_disk_status
+        from agent.credential_pool_selection import usage_capped, with_disk_status
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
             reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
@@ -1051,7 +1051,7 @@ def _merge_disk_cooldown_state(
         if reauthed:
             return entry
         disk_ts = _parse_absolute_timestamp(disk_entry.get("last_status_at")) or 0.0
-        if disk_ts <= mem_ts:
+        if disk_ts <= mem_ts and not usage_capped(PooledCredential.from_dict(provider_id, entry)):  # soft cap: a live rejection wins
             return merged
         if disk_status == STATUS_EXHAUSTED:
             until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))

@@ -135,6 +135,38 @@ describe('preview store', () => {
     expect($previewTabs.get()[0].target.label).toBe('Item')
   })
 
+  it('restores the live Browser URL when the outgoing pane commits after a profile switch', () => {
+    try {
+      setPreviewScope('browser-a')
+      newBrowserTab()
+      const [outgoing] = $previewTabs.get()
+
+      setPreviewScope('browser-b')
+      openPreview(urlTarget('https://example.org/'))
+      commitBrowserTabLocation(outgoing.id, 'https://example.com/', 'Example Domain')
+      expect($previewTabs.get().map(tab => tab.target.url)).toEqual(['https://example.org/'])
+
+      setPreviewScope('browser-a')
+      expect($previewTabs.get()[0]).toMatchObject({
+        id: outgoing.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('browser-a')
+      dropPreviewTabsForProfile('browser-b')
+    }
+  })
+
+  it('ignores a late page commit for a closed Browser tab', () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+    closeRightRailTab(tab.id)
+
+    commitBrowserTabLocation(tab.id, 'https://example.com/')
+    expect($previewTabs.get()).toEqual([])
+  })
+
   it('opens more than one Browser on request, each holding its own page', () => {
     openPreview(urlTarget('https://news.ycombinator.com'))
     newBrowserTab()
@@ -863,6 +895,25 @@ describe('preview session scoping (#73890)', () => {
     const relaunched = await relaunchedPreviewStore()
 
     expect(relaunched.$previewTabs.get().map(tab => [tab.id, tab.sessionId, Boolean(tab.pinned)])).toEqual(live)
+  })
+
+  it('restores a Browser page on relaunch when its profile was still in the background', async () => {
+    newBrowserTab()
+    const [tab] = $previewTabs.get()
+
+    try {
+      setPreviewScope('other')
+      commitBrowserTabLocation(tab.id, 'https://example.com/', 'Example Domain')
+
+      const relaunched = await relaunchedPreviewStore()
+
+      expect(relaunched.$previewTabs.get()[0]).toMatchObject({
+        id: tab.id,
+        target: { url: 'https://example.com/', label: 'Example Domain' }
+      })
+    } finally {
+      setPreviewScope('default')
+    }
   })
 
   it('pops out a Browser tab that is not the last one persisted', async () => {

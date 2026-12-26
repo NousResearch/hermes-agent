@@ -772,8 +772,25 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     return
   }
 
-  const tabs = $previewTabs.get()
-  const index = tabs.findIndex(tab => tab.id === tabId)
+  let owner = viewKey
+  let tabs = $previewTabs.get()
+  let index = tabs.findIndex(tab => tab.id === tabId)
+
+  // The outgoing pane can unmount after the rail has switched profiles.
+  if (index === -1) {
+    for (const [key, bucket] of tabsByProfile) {
+      if (key === viewKey) {
+        continue
+      }
+
+      index = bucket.findIndex(tab => tab.id === tabId)
+      if (index !== -1) {
+        owner = key
+        tabs = bucket
+        break
+      }
+    }
+  }
 
   if (index === -1) {
     return
@@ -786,20 +803,18 @@ export function commitBrowserTabLocation(tabId: string, url: string, title?: str
     return
   }
 
-  $previewTabs.set(
-    tabs.map((item, i) =>
-      i === index
-        ? {
-            ...item,
-            target: {
-              ...item.target,
-              ...(nextTitle ? { label: nextTitle } : {}),
-              url: nextUrl
-            }
-          }
-        : item
-    )
-  )
+  const next = tabs.slice()
+  next[index] = {
+    ...tab,
+    target: { ...tab.target, ...(nextTitle ? { label: nextTitle } : {}), url: nextUrl }
+  }
+
+  if (owner === viewKey) {
+    $previewTabs.set(next)
+  } else {
+    tabsByProfile.set(owner, next)
+    persistTabs()
+  }
 }
 
 /** Pull one tab out of shared storage into this renderer's view. Two callers,

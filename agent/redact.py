@@ -23,6 +23,7 @@ from agent.redact_control_split import mask_control_split_tokens, mask_prefix_ma
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
+from agent.redaction.split_keys import join_split_keys
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
     may_have_assignment_key, redact_credential_store_lines,
@@ -1348,6 +1349,7 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     that read a secret-bearing file would hold a head/tail mask shaped like a real but
     truncated key and could write it back as a dead credential (#35519)."""
     mask = _mask_token_nonreusable if mask_nonreusable else _mask_token
+    text = join_split_keys(text, _key_has_secret_keyword)
     if "=" in text and may_have_assignment_key(text):
         text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``

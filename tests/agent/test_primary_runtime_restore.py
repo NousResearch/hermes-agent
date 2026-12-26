@@ -18,6 +18,36 @@ from unittest.mock import MagicMock, patch
 from run_agent import AIAgent
 
 
+def test_fallback_round_trip_scopes_the_live_context_pin():
+    from agent.agent_init import set_config_context_length
+    from agent.agent_runtime_helpers import restore_primary_runtime
+    from agent.context_pin import agent_context_marker
+    from agent.route_binding import bind_route_entry
+
+    endpoint = "https://api.openai.com/v1"
+    agent = AIAgent(model="gpt-4.1", provider="openai-api", api_key="fixture", base_url=endpoint,
+                    quiet_mode=True, skip_memory=True, skip_context_files=True, enabled_toolsets=[])
+    # A live edit after construction. Same numeric window as the fallback, but only the primary is pinned.
+    cc = agent.context_compressor
+    set_config_context_length(agent, 128_000)
+    cc.context_length = 128_000
+    entry = dict(model="gpt-4o", provider="openai-api", api_key="fixture", base_url=endpoint)
+    assert bind_route_entry(agent, entry, entry["provider"], entry["model"])
+    assert agent_context_marker(agent) != "pinned"
+    assert agent._config_context_length is cc._config_context_length is None
+    assert restore_primary_runtime(agent)
+    assert agent._config_context_length == cc._config_context_length == cc.context_length == 128_000
+    assert agent_context_marker(agent) == "pinned"
+
+    # The TUI consumes a settings revision once, even when a fallback is serving it.
+    from tui_gateway.session_compression import _apply_live_compression_config
+    assert bind_route_entry(agent, entry, entry["provider"], entry["model"])
+    _apply_live_compression_config(agent, {"model": {"default": "gpt-4.1", "context_length": 300_000}})
+    assert cc._config_context_length is None
+    assert restore_primary_runtime(agent)
+    assert agent._config_context_length == cc._config_context_length == cc.context_length == 300_000
+
+
 def _make_tool_defs(*names: str) -> list:
     return [
         {

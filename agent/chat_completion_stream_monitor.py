@@ -513,20 +513,20 @@ class StreamingWaitMonitor:
             if sleep_watch is not None:
                 self._skip_sleep(sleep_watch.slept())
             _hb_now = time.time()
-            if _is_local_base and self._poll_local_load_notice(_hb_now):
-                continue
-            # Reasoning callbacks do not clear the classic CLI spinner. The empty
-            # protocol payload resets status without adding synthetic reasoning.
-            if (self._mon.wait_notice_started_ts is not None
-                    and self.last_chunk_time["t"] > self._mon.wait_notice_started_ts):
-                self.agent._emit_wait_notice("")
-                self._mon.wait_notice_started_ts = None
-                self._mon.wait_notice.reset()
-            if _hb_now - self._mon.last_heartbeat >= _HEARTBEAT_INTERVAL:
-                self._mon.last_heartbeat = _hb_now
-                self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
+            local_progress = _is_local_base and self._poll_local_load_notice(_hb_now)
+            if not local_progress:
+                # Reasoning callbacks do not clear the classic CLI spinner. The empty
+                # protocol payload resets status without adding synthetic reasoning.
+                if (self._mon.wait_notice_started_ts is not None
+                        and self.last_chunk_time["t"] > self._mon.wait_notice_started_ts):
+                    self.agent._emit_wait_notice("")
+                    self._mon.wait_notice_started_ts = None
+                    self._mon.wait_notice.reset()
+                if _hb_now - self._mon.last_heartbeat >= _HEARTBEAT_INTERVAL:
+                    self._mon.last_heartbeat = _hb_now
+                    self._heartbeat(int(_hb_now - self.last_chunk_time["t"]))
             _stale_elapsed = time.time() - self.last_chunk_time["t"]
-            if _stale_elapsed > self._stream_stale_timeout:
+            if not local_progress and _stale_elapsed > self._stream_stale_timeout:
                 self._mon.wait_notice_started_ts = None  # Reconnect status has its own owner.
                 self._mon.wait_notice.reset()
                 self._kill_stale_stream(_stale_elapsed)

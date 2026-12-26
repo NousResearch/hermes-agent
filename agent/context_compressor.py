@@ -277,6 +277,11 @@ _PRESSURE_KEEP_RECENT_MESSAGES = 3
 _SMALL_CTX_WINDOW_LIMIT = 512_000
 _SMALL_CTX_THRESHOLD_PERCENT = 0.75
 
+# Dedupe repeated floor-override warnings: users on low-context models with low
+# configured thresholds would see the WARNING on every compaction-check pass.
+# Emit once per distinct (threshold, floor) pair per process lifetime.
+_WARNED_FLOOR_OVERRIDES: set[tuple[float, float]] = set()
+
 
 
 
@@ -916,7 +921,18 @@ class ContextCompressor(
     def _effective_threshold_percent(context_length: int, threshold_percent: float) -> float:
         """Raise-only small-context threshold floor: models under 512K trigger at >= 75%."""
         if context_length and context_length < _SMALL_CTX_WINDOW_LIMIT:
-            return max(threshold_percent, _SMALL_CTX_THRESHOLD_PERCENT)
+            effective = max(threshold_percent, _SMALL_CTX_THRESHOLD_PERCENT)
+            if effective > threshold_percent:
+                key = (threshold_percent, effective)
+                if key not in _WARNED_FLOOR_OVERRIDES:
+                    logger.warning(
+                        "compression.threshold=%.2f raised to %.2f: small-context "
+                        "floor for models under %d tokens (configured value is "
+                        "kept in config but takes no effect)",
+                        threshold_percent, effective, _SMALL_CTX_WINDOW_LIMIT,
+                    )
+                    _WARNED_FLOOR_OVERRIDES.add(key)
+            return effective
         return threshold_percent
 
     @staticmethod

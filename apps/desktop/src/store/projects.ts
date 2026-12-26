@@ -1573,6 +1573,47 @@ export async function deleteProject(id: string): Promise<void> {
   void refreshProjectTree()
 }
 
+// Archive an explicit project from the sidebar menu. Optimistic like
+// `deleteProject`: the row leaves the cached tree and list the instant it is
+// clicked (the entered-scope effect exits if you archived the project you were
+// inside), reconciling from the server payload. Unlike delete, archive is
+// reversible: `projects.archive` with `restore: true` brings it back.
+//
+// The backend answers the FULL project list, so the archived row stays in
+// `$projects`; what the sidebar paints is `projects.tree`, which drops
+// archived projects. The tree refresh below is therefore what hides the row.
+export async function archiveProject(id: string): Promise<void> {
+  const context = await activeProjectsContext(writableProjectProfile())
+  const snap = snapshotProjects()
+  // Capture membership BEFORE removal — the project's folders (which determine
+  // ownership) are hidden once it's dropped from the cache.
+  const kickToIntro = openSessionBelongsToProject(id, snap.projects)
+
+  $projects.set(snap.projects.filter(project => project.id !== id))
+  $projectTree.set(snap.tree.filter(node => node.id !== id))
+
+  if (snap.active === id) {
+    $activeProjectId.set(null)
+  }
+
+  // The open session's project is hidden — reset to the intro draft (the
+  // session itself survives; it just falls back to Recents).
+  if (kickToIntro) {
+    requestFreshSession()
+  }
+
+  await persistOrRollback(snap, async () => {
+    applyPayload(
+      await gatewayRequestOn<ProjectsPayload>(
+        context.gateway,
+        'projects.archive',
+        projectParams({ id, restore: false }, context.profile)
+      )
+    )
+  })
+  void refreshProjectTree()
+}
+
 export async function setActiveProject(id: null | string): Promise<void> {
   const context = await activeProjectsContext(writableProjectProfile())
 

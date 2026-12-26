@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
-import { revealPath } from '@/store/projects'
+import { archiveProject, revealPath } from '@/store/projects'
 
 import { ProjectMenu } from './project-menu'
 import type { SidebarProjectTree } from './workspace-groups'
@@ -38,6 +38,7 @@ vi.mock('@/i18n', () => ({
           menu: 'Actions',
           menuAddFolder: 'Add folder',
           menuAppearance: 'Appearance',
+          menuArchive: 'Archive',
           menuDelete: 'Delete',
           menuRename: 'Rename',
           menuSetActive: 'Set active',
@@ -71,6 +72,7 @@ vi.mock('@/store/notifications', () => ({
 }))
 
 vi.mock('@/store/projects', () => ({
+  archiveProject: vi.fn(),
   copyPath: vi.fn(),
   deleteProject: vi.fn(),
   openProjectAddFolder: vi.fn(),
@@ -181,5 +183,28 @@ describe('ProjectMenu', () => {
     } finally {
       delete window.document.documentElement.dataset.hermesDesktopHost
     }
+  }, 15000)
+
+  // #89662: the backend has had `projects.archive` for a long time, but the
+  // project menu never offered it, so "set a project aside" was only reachable
+  // through the CLI. An explicit project gets the Archive item.
+  it('archives an explicit project from the menu', async () => {
+    render(<ProjectMenu isActive={false} project={project} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
+
+    expect(archiveProject).toHaveBeenCalledWith('p1')
+  }, 15000)
+
+  // An auto project has no row in projects.db — there is nothing to archive,
+  // so the item must not be offered (it would fail the RPC).
+  it('does not offer Archive for an auto project', async () => {
+    render(<ProjectMenu isActive={false} project={autoProject} />)
+    openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+    expect(await screen.findByRole('menuitem', { name: 'Remove from sidebar' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Archive' })).toBeNull()
+    expect(archiveProject).not.toHaveBeenCalled()
   }, 15000)
 })

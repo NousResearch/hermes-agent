@@ -30,6 +30,7 @@ export const enProjects: Translations['sidebar']['projects'] = {
   menuAddFolder: 'Add folder',
   menuSetActive: 'Set active',
   menuClearActive: 'Clear active',
+  menuArchive: 'Archive',
   menuDelete: 'Delete',
   moveToProject: 'Move to project',
   movedTo: name => `Moved to ${name}`,

@@ -25,6 +25,7 @@ import { confirm } from '@/store/confirm'
 import { $panesFlipped, dismissAutoProject, restoreAutoProject } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import {
+  archiveProject,
   copyPath,
   deleteProject,
   openProjectAddFolder,
@@ -89,7 +90,7 @@ function useProjectActions({
     }
   }
 
-  // Rename / add folder / set active — explicit projects only (auto ones lack a
+  // Rename / add folder / set active / archive — explicit projects only (auto ones lack a
   // materialized record). Appearance is handled per-surface (popover vs submenu)
   // by the caller since its picker chrome differs.
   const identityItems: ActionItemSpec[] = project.isAuto
@@ -114,7 +115,13 @@ function useProjectActions({
               key: 'set-active',
               label: p.menuSetActive,
               onSelect: () => void setActiveProject(project.id)
-            }
+            },
+        {
+          icon: 'archive',
+          key: 'archive',
+          label: p.menuArchive,
+          onSelect: () => void archiveProject(project.id)
+        }
       ]
 
   // The OS file manager needs the local filesystem; a remote backend's

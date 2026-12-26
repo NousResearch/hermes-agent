@@ -21,6 +21,7 @@ import {
   addProjectFolder,
   addProjectFolders,
   applyRenamedSessionTitle,
+  archiveProject,
   createProject,
   deleteProject,
   enterProject,
@@ -231,6 +232,42 @@ describe('projects RPC profile forwarding', () => {
       project_id: 'p_123'
     })
     setShowAllProfiles(false)
+  })
+})
+
+describe('archiving a project from the sidebar', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    $activeGatewayProfile.set('default')
+    $profiles.set([{ is_default: true, name: 'default' } as never])
+    $projects.set([])
+    setShowAllProfiles(false)
+  })
+
+  // #89662: the sidebar menu archives through the same RPC. The row must leave
+  // the cached list and tree optimistically, and the call must carry
+  // restore=false (the opposite of the Settings restore path).
+  it('archives a project from the sidebar through projects.archive with restore=false', async () => {
+    const live = { archived: false, folders: [], id: 'p-live', name: 'Live', slug: 'live' } as unknown as ProjectInfo
+    const archived = { archived: true, folders: [], id: 'p-live', name: 'Live', slug: 'live' } as unknown as ProjectInfo
+    const request = vi.fn(async (method: string) => {
+      if (method === 'projects.archive') {
+        return { active_id: null, projects: [live, archived] }
+      }
+
+      return { active_id: null, projects: [], scoped_session_ids: [] }
+    })
+    activeGateway.mockReturnValue({ connectionState: 'open', request } as never)
+    gatewayAtom.set({ connectionState: 'open', request } as never)
+
+    $projects.set([live])
+    $projectTree.set([{ id: 'p-live', label: 'Live', path: '/live', repos: [] } as never])
+
+    await archiveProject('p-live')
+
+    expect(request).toHaveBeenCalledWith('projects.archive', { id: 'p-live', profile: 'default', restore: false })
+    // The tree the sidebar paints no longer carries the row.
+    expect($projectTree.get().map(node => node.id)).not.toContain('p-live')
   })
 })
 

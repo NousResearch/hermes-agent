@@ -454,22 +454,84 @@ def _title_from_reasoning(message: Any) -> str:
 
 # Code pages a model's UTF-8 bytes have come back through (``à`` = C3 A0 read as cp1250 gives ``Ă`` plus
 # a no-break space, which the whitespace collapse below would then make permanent).
-_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1")
+_MOJIBAKE_CODECS = ("cp1252", "cp1250", "latin-1", "iso8859_16", "cp874")
+
+
+def _damage_like(run: str, codec: str, typed: Optional[set[str]] = None) -> bool:
+    """Whether a run of non-ASCII glyphs looks like spelled UTF-8 bytes, not clean native text.
+    Clean Thai pairs end in a consonant that can close a syllable (``รถ``, ``รง``); the cp874
+    spelling of ``é`` (``รฉ``) cannot. Clean Romanian runs use only Romanian letters (``Ăși``);
+    the iso8859-16 spelling of ``è`` (``Ăš``) does not."""
+    if len(run) == 1:
+        return False
+    if codec == "cp874":
+        if all("\u0e00" <= c <= "\u0e7f" for c in run):
+            return len(run) == 2 and run[1] not in "กขคฆงจชซฌฎฏฐฑฒดตถทธศษสนณรลฬอยวบปพฟภ"
+        return len(run) >= 3 or run[0] in "เแโใไฤ"
+    # ``ĂȘ`` is also the iso8859-16 spelling of French ``ê``; only treat it as damage when
+    # the user actually typed ``ê``, so clean Romanian ``ĂȘTIA`` stays clean.
+    return run == "ĂȘ" and bool(typed and "ê" in typed) or any(c not in "ăâîșțşţĂÂÎȘȚŞŢ" for c in run)
+
+
+def _plausible_mojibake(text: str, repaired: str, codec: str, typed: Optional[set[str]]) -> bool:
+    """Whether an iso8859-16/cp874 round trip is damage rather than clean text. Those code pages also
+    read clean titles as UTF-8 (Thai ``รง`` is ``ç``, Romanian ``Ăși`` is ``úi``, Polish ``ÓŁ`` is
+    ``ӣ``), so the round trip alone is not evidence. Require restored characters the user typed
+    (when the source had any), common Latin letters/punctuation only, every non-ASCII run
+    damage-like, and a mostly-ASCII title. That also lets an unaccented source repair, where
+    ``typed`` is empty and has nothing to match."""
+    restored = [c for c in repaired if ord(c) > 0x7F]
+    if any(not (0xC0 <= ord(c) <= 0xFF and c not in "×÷") and c not in "ŒœŸ–—‘’“”…€" for c in restored):
+        return False
+    if typed and not all(c in typed for c in restored):
+        return False
+    runs, start = [], None
+    for i, c in enumerate(text + " "):
+        if ord(c) > 0x7F and start is None:
+            start = i
+        elif ord(c) <= 0x7F and start is not None:
+            runs.append((start, i))
+            start = None
+    if not runs or not all(_damage_like(text[a:b], codec, typed) for a, b in runs):
+        return False
+    if sum(c.isascii() and c.isalpha() for c in repaired) < max(3, 2 * len(restored)):
+        return False
+    return True  # every run is damage-like and the title is mostly ASCII
 
 
 def _repair_mojibake(text: str, typed: Optional[set[str]] = None) -> str:
     """``text`` with UTF-8 restored when it is UTF-8 read through a single-byte code page; unchanged
     otherwise. Strict both ways, so ordinary accented text never round-trips into something else. With
     ``typed`` (the non-ASCII characters of the title input), a repair must only produce characters the
-    user typed: clean Romanian ``Ăş`` is also valid cp1250-read UTF-8 for ``ú``."""
+    user typed: clean Romanian ``Ăş`` is also valid cp1250-read UTF-8 for ``ú``. The iso8859-16/cp874
+    round trips instead need ``_plausible_mojibake`` evidence, which also lets them repair titles
+    generated from an unaccented source, where ``typed`` has nothing to match."""
+    variants = [text]
+    # A stored title may already have lost the NBSP in ``Ă`` + NBSP (``à``) to the whitespace
+    # collapse, leaving an isolated ``Ă ``. Restore it only beside another damaged pair, so a
+    # word-final ``Ă`` in clean Romanian text is left alone.
+    if any(ord(a) > 0x7F and ord(b) > 0x7F for a, b in zip(text, text[1:])):
+        restored_nbsp = re.sub(r"(?<!\S)Ă (?=[\w\"\'«])", "Ă\u00a0 ", text)
+        if restored_nbsp != text:
+            variants.append(restored_nbsp)
+    candidates: list[tuple[int, str]] = []
     for codec in _MOJIBAKE_CODECS:
-        try:
-            repaired = text.encode(codec).decode("utf-8")
-        except (UnicodeEncodeError, UnicodeDecodeError):
-            continue
-        if repaired != text and (typed is None or all(c in typed for c in repaired if ord(c) > 0x7F)):
-            return repaired
-    return text
+        for variant in variants:
+            try:
+                repaired = variant.encode(codec).decode("utf-8")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                continue
+            if repaired == variant:
+                continue
+            if codec in ("iso8859_16", "cp874"):
+                if _plausible_mojibake(variant, repaired, codec, typed):
+                    # Several restored characters outrank the older codecs, whose reading of
+                    # ``Ăš`` as ``Ú`` is the ambiguity #174582 reports; a single restored
+                    # character keeps the older codecs' precedence.
+                    candidates.append((0 if sum(ord(c) > 0x7F for c in repaired) >= 2 else 2, repaired))
+            elif typed is None or all(c in typed for c in repaired if ord(c) > 0x7F):
+                candidates.append((1, repaired))
+    return min(candidates, key=lambda candidate: candidate[0])[1] if candidates else text
 
 
 def _typed_chars(source: str) -> set[str]:
@@ -479,12 +541,20 @@ def _typed_chars(source: str) -> set[str]:
 
 def _byte_spellings() -> dict[str, tuple[int, ...]]:
     """Each glyph a UTF-8 byte >= 0x80 shows as under the code pages models echo: cp1252/cp1250/latin-1
-    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs)."""
+    plus Greek cp1253 and Turkish cp1254 (#149025's ``ArkadaμƒΔ±ΕŸ`` mixes cp1252 and cp1253 glyphs);
+    iso8859-16 joins them (#174582), but cp874 deliberately does not: Thai consonant pairs spell
+    valid UTF-8 (``รง`` in ``โครงสร้าง`` is C3 A7 = ``ç``), so byte-spelled repair would corrupt
+    clean Thai titles in bilingual prompts. cp874 repair stays whole-string in ``_repair_mojibake``.
+    The Romanian comma letters ``șțȘȚ`` stay out for the same reason: clean ``Ăși`` would otherwise
+    byte-spell ``úi``."""
     table: dict[str, list[int]] = {}
-    for codec in (*_MOJIBAKE_CODECS, "cp1253", "cp1254"):
+    for codec in ("cp1252", "cp1250", "latin-1", "iso8859_16", "cp1253", "cp1254"):
         for byte in range(0x80, 0x100):
             with suppress(UnicodeDecodeError):
-                spelled = table.setdefault(bytes([byte]).decode(codec), [])
+                glyph = bytes([byte]).decode(codec)
+                if glyph in "șțȘȚ":
+                    continue
+                spelled = table.setdefault(glyph, [])
                 if byte not in spelled:
                     spelled.append(byte)
     return {glyph: tuple(found) for glyph, found in table.items()}
@@ -493,17 +563,24 @@ def _byte_spellings() -> dict[str, tuple[int, ...]]:
 _BYTE_SPELLINGS = _byte_spellings()
 
 
-def _decode_spelled(glyphs: str) -> str:
-    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise."""
+def _decode_spelled(glyphs: str, typed: Optional[set[str]] = None) -> str:
+    """The single character whose UTF-8 bytes ``glyphs`` spell, one glyph per byte; ``""`` otherwise.
+
+    A glyph can spell different bytes under different code pages (``š`` is 0x9A in cp1250 but 0xA8 in
+    iso8859-16, so ``Ăš`` decodes as both ``Ú`` and ``è``): when ``typed`` is given, a candidate the
+    user typed wins over an earlier combo they did not."""
     options = [_BYTE_SPELLINGS.get(glyph) for glyph in glyphs]
     if not all(options):
         return ""
+    first = ""
     for combo in itertools.product(*options):
         with suppress(UnicodeDecodeError):
             decoded = bytes(combo).decode("utf-8")
             if len(decoded) == 1:
-                return decoded
-    return ""
+                if typed is None or decoded in typed:
+                    return decoded
+                first = first or decoded
+    return first
 
 
 def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
@@ -517,7 +594,7 @@ def _repair_spelled_chars(text: str, typed: set[str]) -> Optional[str]:
     out: list[str] = []
     i, repaired = 0, False
     while i < len(text):
-        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n])) in typed), "")
+        char = next((c for n in (2, 3, 4) if (c := _decode_spelled(text[i:i + n], typed)) in typed), "")
         if char:
             i += len(char.encode("utf-8"))
             out.append(char)

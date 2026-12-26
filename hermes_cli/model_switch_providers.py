@@ -731,7 +731,9 @@ def _load_slow_catalog_in_background(
             api_key, api_url, native_catalog_provider, has_explicit_models, headers=headers,
             timeout=CUSTOM_ENDPOINT_PROBE_TIMEOUT, api_mode=api_mode)
 
-    _m._spawn_swr_refresh(f"slow-catalog:{api_url}", _fetch)
+    # Per credential, as the cache is: two accounts on one URL each load their own list.
+    account = _m._custom_endpoint_fingerprint(api_key, api_mode, headers)
+    _m._spawn_swr_refresh(f"slow-catalog:{api_url}#{account}", _fetch)
 
 
 def _discover_endpoint_models(

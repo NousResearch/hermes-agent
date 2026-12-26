@@ -123,6 +123,15 @@ def test_chat_picker_shows_a_slow_catalog_on_the_next_open(monkeypatch):
         answer.set()
         wait_until(lambda: not models._swr_refresh_inflight, timeout=20, what="full list loaded")
         assert open_picker() == ["slow-a", "slow-b"]
+
+        # An expired list is served at once; its background refresh gets the full budget too.
+        budgets = []
+        monkeypatch.setattr(models, "fetch_api_models",
+                            lambda *_a, **kw: budgets.append(kw["timeout"]) or ["slow-a", "slow-c"])
+        monkeypatch.setitem(models.cached_fetch_api_models.__kwdefaults__, "ttl_seconds", 0)
+        assert open_picker() == ["slow-a", "slow-b"]
+        wait_until(lambda: not models._swr_refresh_inflight, timeout=20, what="expired list refreshed")
+        assert budgets == [CUSTOM_ENDPOINT_PROBE_TIMEOUT]
     finally:
         answer.set()
         server.shutdown()

@@ -1270,6 +1270,54 @@ async def test_patch_session_persists_pinned_and_archived(adapter, session_db):
 
 
 @pytest.mark.asyncio
+async def test_session_listing_carries_shared_read_state(adapter, session_db):
+    """Listing rows expose the derived ``unread`` and the ``last_read_at`` watermark.
+
+    PATCH already accepted ``unread`` (it writes the shared ``last_read_at`` watermark), but no
+    session object returned it, so an API client could mark a chat read and never see whether
+    another surface had. Semantics match the Dashboard REST listing and the RPC rows: NULL
+    watermark = never tracked = read, 0 = explicitly unread, activity after the watermark = unread.
+    """
+    session_id = seed_session(session_db, "read-state-session", "api_server")
+    app = _create_session_app(adapter)
+
+    async def listed(cli):
+        resp = await cli.get("/api/sessions")
+        assert resp.status == 200, await resp.text()
+        return next(s for s in (await resp.json())["data"] if s["id"] == session_id)
+
+    async with TestClient(TestServer(app)) as cli:
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] is None
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": True})
+        assert resp.status == 200, await resp.text()
+        assert (await resp.json())["session"]["last_read_at"] == 0
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 0
+
+        resp = await cli.patch(f"/api/sessions/{session_id}", json={"unread": False})
+        read_at = (await resp.json())["session"]["last_read_at"]
+        assert read_at > 0
+        row = await listed(cli)
+        assert row["unread"] is False
+        assert row["last_read_at"] == read_at
+        resp = await cli.get(f"/api/sessions/{session_id}")
+        assert (await resp.json())["session"]["last_read_at"] == read_at
+
+        # A reply after the watermark makes it unread again, with no write on the message path
+        # (the watermark is backdated rather than waiting out the clock).
+        raw_holder(session_db)._execute_write(lambda conn: conn.execute(
+            "UPDATE sessions SET last_read_at = 1.0 WHERE id = ?", (session_id,)))
+        seed_messages(session_db, session_id, {"role": "assistant", "content": "new reply"})
+        row = await listed(cli)
+        assert row["unread"] is True
+        assert row["last_read_at"] == 1.0
+
+
+@pytest.mark.asyncio
 async def test_patch_session_rejects_non_boolean_pinned(adapter, session_db):
     session_id = seed_session(session_db, "pin-type-session", "api_server")
     app = _create_session_app(adapter)

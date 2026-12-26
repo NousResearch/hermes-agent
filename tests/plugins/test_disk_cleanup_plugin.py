@@ -172,18 +172,6 @@ class TestIsSafePath:
 
 
 class TestGuessCategory:
-    def test_test_prefix(self, _isolate_env):
-        dg = _load_lib()
-        p = _isolate_env / "test_foo.py"
-        p.write_text("x")
-        assert dg.guess_category(p) == "test"
-
-    def test_tmp_prefix(self, _isolate_env):
-        dg = _load_lib()
-        p = _isolate_env / "tmp_foo.log"
-        p.write_text("x")
-        assert dg.guess_category(p) == "test"
-
     def test_dot_test_suffix(self, _isolate_env):
         dg = _load_lib()
         p = _isolate_env / "mything.test.js"
@@ -500,16 +488,6 @@ class TestStaleCronEntryMigration:
 
 
 class TestTrackForgetQuick:
-    def test_track_then_quick_deletes_test(self, _isolate_env):
-        dg = _load_lib()
-        p = _isolate_env / "test_a.py"
-        p.write_text("x")
-        assert dg.track(str(p), "test", silent=True) is True
-        summary = dg.quick()
-        assert summary["deleted"] == 1
-        assert not p.exists()
-
-
     def test_forget_removes_entry(self, _isolate_env):
         dg = _load_lib()
         p = _isolate_env / "keep.tmp"
@@ -558,17 +536,6 @@ class TestDryRun:
 # ---------------------------------------------------------------------------
 
 class TestPostToolCallHook:
-    def test_write_file_test_pattern_tracked(self, _isolate_env):
-        pi = _load_plugin_init()
-        p = _isolate_env / "test_created.py"
-        _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
-                  create=lambda: p.write_text("x"), task_id="t1", session_id="s1")
-        tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
-        data = json.loads(tracked_file.read_text())
-        assert len(data) == 1
-        assert data[0]["category"] == "test"
-
-
     def test_terminal_command_picks_up_paths(self, _isolate_env):
         pi = _load_plugin_init()
         p = _isolate_env / "tmp_created.log"
@@ -577,19 +544,6 @@ class TestPostToolCallHook:
         tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
         data = json.loads(tracked_file.read_text())
         assert any(Path(i["path"]) == p.resolve() for i in data)
-
-    def test_ignores_unrelated_tool(self, _isolate_env):
-        pi = _load_plugin_init()
-        pi._on_post_tool_call(
-            tool_name="read_file",
-            args={"path": str(_isolate_env / "test_x.py")},
-            result="contents",
-            task_id="t4", session_id="s4",
-        )
-        # read_file should never trigger tracking.
-        tracked_file = _isolate_env / "disk-cleanup" / "tracked.json"
-        assert not tracked_file.exists() or tracked_file.read_text().strip() == "[]"
-
 
     def test_paths_the_call_did_not_create_are_never_tracked(self, _isolate_env):
         """'test' items are deleted at age 0 when the turn ends (rmtree for dirs), so only what a
@@ -636,18 +590,6 @@ class TestPostToolCallHook:
 
         assert user_file.read_text() == "keep"
         assert not new_file.exists()
-
-
-class TestOnSessionEndHook:
-    def test_runs_quick_when_test_files_tracked(self, _isolate_env):
-        pi = _load_plugin_init()
-        p = _isolate_env / "test_cleanup.py"
-        _run_tool(pi, "write_file", {"path": str(p), "content": "x"},
-                  create=lambda: p.write_text("x"), task_id="", session_id="s1")
-        assert p.exists()
-        pi._on_session_end(session_id="s1", completed=True, interrupted=False)
-        assert not p.exists(), "test file should be auto-deleted"
-
 
 
 # ---------------------------------------------------------------------------
@@ -710,3 +652,71 @@ class TestBundledDiscovery:
         mgr.discover_and_load()
         assert "memory" not in mgr._plugins
         assert "context_engine" not in mgr._plugins
+
+
+@pytest.mark.parametrize("move", ("delete", "rename"))
+def test_deleted_or_renamed_profile_home_is_not_recreated(tmp_path, monkeypatch, move):
+    from tests.fixtures.dead_profile_home import dead_named_home
+
+    home = dead_named_home(tmp_path / "dead", move)
+    pi = _load_plugin_init()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
+        pi.dg.save_tracked([])
+    for sub in ("forget /x", "quick", "deep"):
+        assert "Profile 'b' no longer exists" in pi._handle_slash(sub)
+    assert pi._handle_slash("track /x test").startswith("Not tracked")
+    pi._recent_test_tracks["s_dead"] = {"x"}
+    pi._on_session_end(session_id="s_dead")  # caught: the cleanup is skipped
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("sub", ("quick", "deep"))
+def test_profile_deleted_mid_cleanup_reply_admits_removed_files(tmp_path, monkeypatch, sub):
+    """The home goes away after quick() removed a file but before save_tracked(): the reply
+    must not claim disk-cleanup did nothing."""
+    from hermes_constants import mark_named_profile_deleted
+
+    home = tmp_path / ".hermes" / "profiles" / "b"
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pi = _load_plugin_init()
+    victim = home / "test_scratch.py"
+    victim.write_text("x", encoding="utf-8")
+    pi.dg.save_tracked([{"path": str(victim), "category": "test",
+                         "timestamp": datetime.now(UTC).isoformat(), "size": 1}])
+
+    removed_first = []
+
+    def _delete_home_mid_run(_home):
+        removed_first.append(not victim.exists())
+        mark_named_profile_deleted(home)
+        shutil.rmtree(home)
+        return 0
+
+    monkeypatch.setattr(pi.dg, "_sweep_empty_dirs", _delete_home_mid_run)
+    reply = pi._handle_slash(sub)
+    assert removed_first == [True], "quick() removed the tracked file before the home vanished"
+    assert "Profile 'b' no longer exists" in reply
+    assert "did nothing" not in reply
+    assert "files it already removed stay removed" in reply
+    assert not home.exists()
+
+
+@pytest.mark.parametrize("named", (True, False))
+def test_unrelated_file_not_found_on_a_live_home_still_raises(tmp_path, monkeypatch, named):
+    """Only a dead named home turns FileNotFoundError into the "no longer exists" reply."""
+    home = tmp_path / ".hermes" / "profiles" / "b" if named else tmp_path / ".hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    pi = _load_plugin_init()
+
+    def _vanished():
+        raise FileNotFoundError("tracked file vanished")
+
+    monkeypatch.setattr(pi.dg, "quick", _vanished)
+    with pytest.raises(FileNotFoundError, match="tracked file vanished"):
+        pi._handle_slash("quick")

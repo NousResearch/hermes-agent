@@ -21,27 +21,28 @@ from hermes_cli.commands import COMMANDS, SUBCOMMANDS
 
 # (config-file signature, personalities) memo for /personality completion.
 _personalities_memo: Optional[
-    tuple[tuple[Optional[str], Optional[int], Optional[int]], dict[str, Any]]
+    tuple[tuple[Any, ...], dict[str, Any]]
 ] = None
 
 
 def _personalities_from_cli_config() -> dict[str, Any]:
-    """``available_personalities(load_cli_config())`` memoised on config path+signature:
-    load_cli_config() is a full YAML parse + deep merge and the completer runs per keystroke.
+    """``available_personalities(load_config())`` memoised on config path+signature: the completer runs
+    per keystroke. (Never ``load_cli_config()``: it resets ``TERMINAL_CWD`` to the launch directory.)
     Falls back to a fresh load when the file cannot be stat'ed."""
     global _personalities_memo
-    from cli import load_cli_config
+    from hermes_cli.config import get_config_path, load_config
     from hermes_cli.personality import available_personalities
     try:
-        from hermes_cli.config import get_config_path
         from hermes_cli.config_backend import config_cache_version
         cfg_path = get_config_path()
         sig = (str(cfg_path), *config_cache_version(cfg_path))
     except Exception:
         sig = (None, None, None, None, None)
-    if _personalities_memo is None or _personalities_memo[0] != sig:
-        _personalities_memo = (sig, available_personalities(load_cli_config()))
-    return _personalities_memo[1]
+    memo = _personalities_memo
+    if memo is None or memo[0] != sig:
+        memo = (sig, available_personalities(load_config()))
+        _personalities_memo = memo
+    return memo[1]
 
 
 def _file_size_label(path: str) -> str:
@@ -123,8 +124,7 @@ def _tools_completions(sub_text: str, sub_lower: str):
         return
     already = set(completed[1:])
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.tools_config import (
-        CONFIGURABLE_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys)
+    from tools.toolsets import CONFIGURABLE_TOOLSETS, UNLISTED_TOOLSETS, _get_platform_tools, _get_plugin_toolset_keys
     # Readonly loader: per keystroke and never mutates, so skip load_config()'s deepcopy.
     # Read-only path: the completer only inspects the config (toolset enable state + MCP server names) — it
     # never mutates it. Use the readonly loader so the per-keystroke completion doesn't pay the defensive
@@ -134,7 +134,7 @@ def _tools_completions(sub_text: str, sub_lower: str):
     enabled = _get_platform_tools(config, "cli", include_default_mcp_servers=False)
     mcp_servers = config.get("mcp_servers") or {}
     want_enabled = subcommand != "enable"
-    rows = [(k, label) for k, label, _d in CONFIGURABLE_TOOLSETS]
+    rows = [(k, label) for k, label, _d in CONFIGURABLE_TOOLSETS if k not in UNLISTED_TOOLSETS]
     rows += [(k, "plugin toolset") for k in sorted(_get_plugin_toolset_keys())]
     rows = [(k, m) for k, m in rows if (k in enabled) == want_enabled]
     if isinstance(mcp_servers, dict):
@@ -500,7 +500,7 @@ class SlashCommandAutoSuggest(AutoSuggest):
         if len(parts) == 1 and not text.endswith(" "):
             # Still typing the name: prefer the SHORTEST match so /he ghosts "lp", not "artbeat".
             word = text[1:].lower()
-            for cmd in sorted(COMMANDS, key=len):
+            for cmd in sorted(COMMANDS.keys(), key=lambda c: len(c)):
                 cmd_name = cmd[1:]
                 if self._allowed(cmd) and cmd_name.startswith(word) and cmd_name != word:
                     return Suggestion(cmd_name[len(word):])

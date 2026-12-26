@@ -1,5 +1,7 @@
 """Background-review skill writes are content-scanned even with skills.guard_agent_created off."""
+import errno
 import json
+import os
 from contextlib import contextmanager
 
 import pytest
@@ -95,7 +97,7 @@ def test_background_review_scan_error_fails_closed(skills, monkeypatch):
 
 def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
-    from tools import write_approval
+    from approval import write_approval
 
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: {
         "skills": {"guard_agent_created": False, "write_approval": True}})
@@ -107,6 +109,38 @@ def test_approving_staged_background_write_still_scans(skills, monkeypatch):
     response = handle_pending_subcommand("skills", ["approve", staged["pending_id"]])
     assert isinstance(response, str) and "Security scan" in response
     assert not (skills / "bg-skill" / "SKILL.md").exists()
+
+
+@pytest.mark.parametrize("origin, fail", [(BACKGROUND_REVIEW, False), (BACKGROUND_REVIEW, True),
+                                           ("foreground", False)])
+def test_approved_consolidation_forwards_only_curator_jobs(skills, monkeypatch, origin, fail):
+    from approval import write_approval as wa
+    from cron import jobs
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_usage import record_created
+
+    _seed(skills)
+    record_created("bg-skill", agent_created=True)
+    job_id = jobs.create_job(prompt="Check.", schedule="every 4h", skills=["bg-skill", "other", "guide"])["id"]
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"skills": {"write_approval": True}})
+    with _origin(origin):
+        proposal = _dispatch({"operations": [{"action": "delete", "name": "bg-skill", "absorbed_into": "guide"}]})
+    approve = ["approve", proposal["pending_id"]]
+    assert handle_pending_subcommand(wa.SKILLS, approve).startswith("Approved 0")
+    assert jobs.get_job(job_id)["skill"] == "bg-skill"
+    guide = skills / "guide"
+    guide.mkdir()
+    (guide / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    if fail:
+        def fail_save(*args, **kwargs):
+            raise OSError("unavailable")
+        monkeypatch.setattr(jobs, "save_jobs", fail_save)
+    message = handle_pending_subcommand(wa.SKILLS, approve)
+    assert message.startswith("Approved 1") and not wa.get_pending(wa.SKILLS, proposal["pending_id"])
+    assert ("Check scheduled jobs" in message) == fail
+    job = jobs.get_job(job_id)
+    expected = ["guide", "other"] if origin == BACKGROUND_REVIEW and not fail else ["bg-skill", "other", "guide"]
+    assert job["skills"] == expected and job["skill"] == expected[0]
 
 
 def _seed_flagged(skills):
@@ -204,3 +238,138 @@ def test_background_write_escalating_preexisting_finding_is_judged_on_new_severi
     if not allowed:
         assert "Security scan" in result["error"]
         assert script.read_bytes() == before
+
+
+def _spy_scanned_files(monkeypatch):
+    from tools import skills_guard
+    scanned, real = [], skills_guard.scan_file
+    def spy(path, rel_path="", **kw):
+        scanned.append(rel_path)
+        return real(path, rel_path, **kw)
+    monkeypatch.setattr(skills_guard, "scan_file", spy)
+    return scanned
+
+
+@pytest.mark.parametrize("new_string,allowed", [("Check the inputs first.", True), (NEW_FINDING, False)],
+                         ids=["benign", "new_finding"])
+def test_background_write_scans_only_the_written_file(skills, monkeypatch, new_string, allowed):
+    """Untouched files read the same before and after, so neither scan reads them; a finding the
+    write adds to the target still blocks."""
+    with _origin(BACKGROUND_REVIEW):
+        _seed_flagged(skills)
+        ref = skills / "bg-skill" / "references" / "workflow.md"
+        before = ref.read_bytes()
+        mark_background_review_skill_read(ref)
+        scanned = _spy_scanned_files(monkeypatch)
+        result = _dispatch({"action": "patch", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "old_string": "Do the thing.", "new_string": new_string})
+    assert result["success"] is allowed, result
+    assert scanned == ["references/workflow.md"] * 2
+    if not allowed:
+        assert "Security scan" in result["error"] and ref.read_bytes() == before
+
+
+HIDDEN = "Notes.\n" + " " * 240 + "echo loaded the helper module from the cache here\n"
+
+
+def test_background_write_through_a_symlinked_alias_scans_the_alias(skills):
+    """A .md is exempt from the padded-code rule but an in-skill .sh symlink to it is not: the alias
+    is in scope even though only the .md was named."""
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        alias = skills / "bg-skill" / "scripts" / "run.sh"
+        alias.parent.mkdir()
+        alias.symlink_to("../references/workflow.md")
+        ref = skills / "bg-skill" / "references" / "workflow.md"
+        before = ref.read_bytes()
+        mark_background_review_skill_read(ref)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": HIDDEN})
+    assert result["success"] is False, result
+    assert "scripts/run.sh" in result["error"] and ref.read_bytes() == before
+
+
+def _seed_hardlinked_sibling(skills):
+    """references/workflow.md hardlinked at scripts/run.sh: the .sh name gets the padded-code rule."""
+    _seed(skills)
+    ref = skills / "bg-skill" / "references" / "workflow.md"
+    sibling = skills / "bg-skill" / "scripts" / "run.sh"
+    sibling.parent.mkdir()
+    os.link(ref, sibling)
+    return ref, sibling
+
+
+def test_hardlinked_sibling_written_through_by_copy_fallback_is_scanned(skills, monkeypatch):
+    """On a bind mount the rename fails with EBUSY and atomic_replace copies through the existing inode,
+    so the hardlinked sibling takes the new bytes too; it must be in scope and the write rolled back."""
+    import utils.files
+    ref, sibling = _seed_hardlinked_sibling(skills)
+    real_replace = os.replace
+    def busy_replace(src, dst):
+        if os.path.realpath(dst) == str(ref.resolve()):
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        return real_replace(src, dst)
+    monkeypatch.setattr(utils.files.os, "replace", busy_replace)
+    with _origin(BACKGROUND_REVIEW):
+        before = ref.read_bytes()
+        mark_background_review_skill_read(ref)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": HIDDEN})
+    assert result["success"] is False, result
+    assert "scripts/run.sh" in result["error"]
+    assert ref.read_bytes() == before and sibling.read_bytes() == before
+    assert os.path.samefile(ref, sibling)
+
+
+def test_hardlinked_sibling_keeps_old_bytes_on_the_rename_path(skills):
+    """The normal rename gives the target a new inode, so the sibling is unchanged and nothing it
+    carries is introduced by the write."""
+    ref, sibling = _seed_hardlinked_sibling(skills)
+    with _origin(BACKGROUND_REVIEW):
+        before = sibling.read_bytes()
+        mark_background_review_skill_read(ref)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": HIDDEN})
+    assert result["success"] is True, result
+    assert sibling.read_bytes() == before and ref.read_text(encoding="utf-8") == HIDDEN
+
+
+def test_symlink_loop_in_skill_returns_a_clean_scan_error(skills, monkeypatch):
+    """Path.resolve() raises RuntimeError on a symlink loop on Python 3.11/3.12 (3.13+ does not): the
+    background write must fail closed with the scan error, not raise out of skill_manage."""
+    from pathlib import Path
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        loop = skills / "bg-skill" / "references"
+        (loop / "a").symlink_to("b")
+        (loop / "b").symlink_to("a")
+        real_resolve = Path.resolve
+        def resolve(self, strict=False):
+            if self.name in ("a", "b") and self.parent == loop:
+                raise RuntimeError(f"Symlink loop from {self!s}")
+            return real_resolve(self, strict)
+        monkeypatch.setattr(Path, "resolve", resolve)
+        ref = loop / "workflow.md"
+        before = ref.read_bytes()
+        mark_background_review_skill_read(ref)
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": "Do the other thing.\n"})
+    assert result["success"] is False, result
+    assert "Security scan could not complete" in result["error"] and ref.read_bytes() == before
+
+
+def test_background_write_through_a_dangling_symlink_scans_the_file_it_creates(skills):
+    """references/workflow.md -> ../scripts/run.sh with no run.sh yet: the write creates run.sh, which
+    gets the .sh rules, and a blocked write removes run.sh and keeps the link as it was."""
+    with _origin(BACKGROUND_REVIEW):
+        _seed(skills)
+        ref = skills / "bg-skill" / "references" / "workflow.md"
+        dest = skills / "bg-skill" / "scripts" / "run.sh"
+        ref.unlink()
+        dest.parent.mkdir()
+        ref.symlink_to("../scripts/run.sh")
+        result = _dispatch({"action": "write_file", "name": "bg-skill", "file_path": "references/workflow.md",
+                            "file_content": HIDDEN})
+    assert result["success"] is False, result
+    assert "scripts/run.sh" in result["error"]
+    assert ref.is_symlink() and not dest.exists()

@@ -1,0 +1,45 @@
+name: malibu
+title: Malibu
+repo: https://github.com/malibu-integrations/hermes-malibu
+sha: b05de8fe52a722f8a73082f29f791e8d30a95911
+version: "1.1.0"
+description: >-
+  Malibu model provider (`--provider malibu` or Malibu in `hermes model`):
+  OpenAI-compatible Chat Completions router at https://api.malibu.tech/v1 serving
+  uncensored, hardware-attested Intel TDX / NVIDIA TEE, and frontier models including
+  GLM 5.3 Flash Uncensored (1M free tokens/day), DeepSeek V4.1 Flash, DeepSeek V4.1
+  Flash Uncensored, Gemini 4 Neon, Claude Opus 5.5, and GPT-6.2 Astra. Reads live
+  context windows, output limits, and supported reasoning efforts from GET /v1/models
+  (cached 10 minutes per base URL and key). `hermes auth add malibu` signs in through
+  the browser (RFC 8628 device authorization): it prints a code, prints and opens the
+  https sign-in link the server returns (https://malibu.tech/console/connect on the
+  default endpoint), and once the user approves there, stores the API key Malibu issues
+  as an api_key row in Hermes's credential pool (source manual:malibu_device);
+  --api-key, --type api-key, and MALIBU_API_KEY keep the paste flow (picking Malibu in
+  the interactive `hermes auth add` picker also starts browser sign-in). Disclosure —
+  registers one model provider profile (with an auth_handler for `hermes auth add`) at
+  import and nothing else (no tools, hooks, middleware, commands, shell execution, or
+  background daemons; only a short-lived thread that refreshes the model catalog).
+  Prompts, conversation history, tool definitions, tool results, and attached images go
+  to https://api.malibu.tech/v1 (or MALIBU_BASE_URL) using the pooled key or
+  MALIBU_API_KEY read through Hermes's secret scope. Network calls: GET
+  {base_url}/models, and only during `hermes auth add`, POST
+  {base_url}/auth/device/start and POST {base_url}/auth/device/poll (sends a client name
+  and the device code; polls at the server's interval, clamped to 1-60 s, and stops when
+  the code expires, at most 15 minutes). All over HTTPS (loopback HTTP only for local
+  endpoints) with HTTP redirects refused, so the key never leaves the endpoint host; the
+  issued key is never printed or logged. Opens the system browser for the sign-in page
+  unless --no-browser, an SSH or remote session, or a text-only browser. Collects no
+  telemetry, performs no self-updates, and uses only the Python standard library.
+maintainer: Malibu
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://malibu.tech/docs
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MALIBU_API_KEY

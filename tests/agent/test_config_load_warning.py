@@ -41,8 +41,8 @@ def make_agent(monkeypatch):
     with (
         patch("agent.process_bootstrap.OpenAI"),
         patch("agent.model_metadata_http.get") as metadata_get,
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("tools.env_probe.warm_environment_probe_async"),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("agent.environment_probe.warm_environment_probe_async"),
     ):
         # The prewarm thread and compressor keep imported metadata aliases; stop
         # their shared HTTP boundary while retaining the real metadata resolution.
@@ -67,6 +67,7 @@ def test_config_failure_warns_without_exposing_values_and_preserves_defaults(
 
     home = get_hermes_home()
     configured = (
+        # 1h, not the auto default (which starts this platform-less agent on 5m), so a fallback is visible.
         "prompt_caching:\n  cache_ttl: 1h\n"
         "model:\n  reasoning_echo: true\n"
         "compression:\n  enabled: false\n"

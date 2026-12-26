@@ -4,6 +4,8 @@ import type { TranslationOverrides } from './define-locale'
 export const frBoot = {
   boot: {
     ready: 'Hermes Desktop est prêt',
+    loadingDesktopHeadline: 'Chargement de l’app de bureau…',
+    loadingSubtitle: 'Elle s’ouvre ici dès que votre agent est prêt. Cela peut prendre un moment.',
     desktopBootFailedWithMessage: message => `Échec du démarrage : ${message}`,
     steps: {
       connectingGateway: 'Connexion au gateway desktop',
@@ -12,6 +14,15 @@ export const frBoot = {
       retryingRemoteBackend: 'Reconnexion au backend Hermes distant…',
       startingDesktopConnection: 'Démarrage de la connexion desktop',
       startingHermesDesktop: 'Démarrage de Hermes Desktop…'
+    },
+    // Les textes de démarrage de la Webapp : un onglet de navigateur ne nomme pas l’app de bureau (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes est prêt',
+      loadingHeadline: 'Chargement de l’app web…',
+      steps: {
+        startingConnection: 'Démarrage de la connexion',
+        startingHermes: 'Démarrage de Hermes…'
+      }
     },
     errors: {
       backgroundExited: "Le processus en arrière-plan de Hermes s'est arrêté.",
@@ -38,7 +49,9 @@ export const frBoot = {
       diskFull: "Le disque est plein ; Hermes n'a donc pas pu démarrer.",
       portInUse: 'Un autre programme utilise le port réseau nécessaire à Hermes.',
       installMissing:
-        "Une partie de l'installation de Hermes est manquante. Choisissez Réparer l'installation pour la restaurer."
+        "Une partie de l'installation de Hermes est manquante. Choisissez Réparer l'installation pour la restaurer.",
+      savedState:
+        "Cette version de Hermes ne peut pas lire une partie de votre travail enregistré ; elle n'a donc pas démarré."
     },
     failure: {
       title: "Hermes n'a pas pu démarrer",
@@ -55,6 +68,9 @@ export const frBoot = {
       back: 'Retour',
       openLogs: 'Ouvrir les journaux',
       repairHint: "La réparation relance l'installateur et peut prendre quelques minutes sur une machine neuve.",
+      savedStateGuide: 'Ouvrir le guide de récupération',
+      savedStateHint:
+        "Si vous êtes récemment revenu à une version plus ancienne de Hermes, réinstallez la plus récente. Sinon, suivez le guide pour restaurer vos conversations d'avant la mise à jour.",
       remoteSignInHint: signInLabel =>
         `Déconnecte la session navigateur distante enregistrée, puis ouvre ${signInLabel}. Utilisez le gateway local pour passer au backend intégré.`,
       signOutAndSignIn: 'Se déconnecter et se reconnecter',
@@ -73,6 +89,7 @@ export const frBoot = {
       signedInMessage: 'Reconnexion au gateway distante…',
       signInIncompleteTitle: 'Connexion incomplète',
       signInIncompleteMessage: "La fenêtre de connexion s'est fermée avant la fin de l'authentification.",
+      browserSignInIncompleteMessage: "La connexion n'a pas été terminée dans le navigateur.",
       signInFailed: 'Échec de la connexion',
       signInToRemoteGateway: 'Se connecter au gateway distante',
       signInWithProvider: provider => `Se connecter avec ${provider}`,

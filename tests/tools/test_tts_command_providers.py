@@ -22,11 +22,8 @@ from unittest.mock import patch
 
 import pytest
 
-from tools.tts_command_provider import (
+from speech.command_provider import (
     DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH,
-    DEFAULT_COMMAND_TTS_OUTPUT_FORMAT,
-    DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS,
-    _get_command_tts_timeout,
     _get_named_provider_config,
     _is_command_provider_config,
     _iter_command_providers,
@@ -37,7 +34,6 @@ from tools.tts_command_provider import (
 from tools.tts_tool import (
     BUILTIN_TTS_PROVIDERS,
     _generate_command_tts,
-    _get_command_tts_output_format,
     _resolve_command_provider_config,
     _resolve_max_text_length,
     check_tts_requirements,
@@ -131,7 +127,7 @@ class TestCommandTtsEnv:
             captured["env"] = kwargs["env"]
             return Proc()
 
-        monkeypatch.setattr("tools.tts_command_provider.spawn_owned", fake_popen)
+        monkeypatch.setattr("speech.command_provider.spawn_owned", fake_popen)
 
         result = _run_command_tts("echo hi", timeout=1)
 
@@ -201,23 +197,6 @@ class TestIterCommandProviders:
         }
         names = sorted(name for name, _ in _iter_command_providers(cfg))
         assert names == ["piper-cli", "voxcpm"]
-
-
-# ---------------------------------------------------------------------------
-# config getters
-# ---------------------------------------------------------------------------
-
-class TestConfigGetters:
-    def test_timeout_defaults(self):
-        assert _get_command_tts_timeout({}) == float(DEFAULT_COMMAND_TTS_TIMEOUT_SECONDS)
-
-
-    def test_output_format_defaults(self):
-        assert _get_command_tts_output_format({}) == DEFAULT_COMMAND_TTS_OUTPUT_FORMAT
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -443,12 +422,29 @@ class TestGenerateCommandTts:
         # BOM-less alike (repo policy: reads utf-8-sig).
         assert out.read_text(encoding="utf-8-sig") == "hello world"
 
+    @pytest.mark.platforms("posix")  # POSIX sh execution proof
+    @pytest.mark.parametrize("template", [
+        "sh -c 'cp {input_path} {output_path}'",
+        'sh -c "cp {input_path} {output_path}"',
+        "sh -c 'cp {input_path} `echo {output_path}`'",
+    ])
+    def test_model_chosen_output_path_never_reaches_the_shell(self, tmp_path, template):
+        """A template that re-parses its placeholders (``sh -c '...'``) cannot be protected by
+        quoting, so the caller's ``output_path`` is never put in the command: the command writes
+        a Hermes-named file that is moved to the requested path afterwards."""
+        marker = tmp_path / "pwned"
+        out = tmp_path / f"x$(touch {marker}).mp3"
+        result = _generate_command_tts("hello world", str(out), "nested-sh", {"command": template}, {})
+        assert not marker.exists()
+        assert result == str(out)
+        assert out.read_text(encoding="utf-8-sig") == "hello world"
+
 
     @pytest.mark.platforms("posix")  # POSIX-only timeout semantics
     def test_timeout_raises_runtime(self, tmp_path):
         config = {
             "command": f'"{sys.executable}" -c "import time; time.sleep(10)"',
-            "timeout": 1,
+            "timeout": 0.2,
         }
         with pytest.raises(RuntimeError, match="timed out"):
             _generate_command_tts(
@@ -491,6 +487,18 @@ class TestTextToSpeechToolWithCommandProvider:
         assert data["provider"] == "py-copy"
         assert data["voice_compatible"] is False
         assert Path(data["file_path"]).exists()
+
+    @pytest.mark.platforms("posix")  # POSIX sh execution proof
+    def test_tool_output_path_with_shell_syntax_does_not_execute(self, tmp_path):
+        marker = tmp_path / "pwned"
+        cfg = {"provider": "nested", "providers": {"nested": {
+            "type": "command", "command": "sh -c 'cp {input_path} {output_path}'", "output_format": "mp3"}}}
+        out = tmp_path / f"x$(touch {marker}).mp3"
+        with patch("tools.tts_tool._load_tts_config", return_value=cfg):
+            data = json.loads(text_to_speech_tool(text="hi", output_path=str(out)))
+        assert not marker.exists()
+        assert data["success"] is True, data
+        assert data["file_path"] == str(out) and out.exists()
 
     def test_voice_compatible_opt_in_toggles_flag(self, tmp_path):
         """voice_compatible=true is reflected in the response when the
@@ -572,7 +580,7 @@ class TestCommandTtsEnvPassthrough:
             captured["env"] = kwargs["env"]
             return Proc()
 
-        monkeypatch.setattr("tools.tts_command_provider.spawn_owned", fake_popen)
+        monkeypatch.setattr("speech.command_provider.spawn_owned", fake_popen)
 
         result = _run_command_tts(
             "echo hi", timeout=1, env_passthrough=["MY_TTS_API_KEY"]
@@ -584,7 +592,7 @@ class TestCommandTtsEnvPassthrough:
         assert "OPENAI_API_KEY" not in env
 
     def test_allowlist_parsed_from_provider_config(self):
-        from tools.tts_command_provider import command_env_passthrough as _command_provider_env_passthrough
+        from speech.command_provider import command_env_passthrough as _command_provider_env_passthrough
 
         assert _command_provider_env_passthrough(
             {"env_passthrough": ["A_KEY", " B_KEY ", ""]}
@@ -595,7 +603,7 @@ class TestCommandTtsEnvPassthrough:
     def test_allowlist_refuses_hermes_provider_credentials(self):
         """Provider config cannot smuggle Hermes-managed credentials back into the
         scrubbed command child env (#138361, GHSA-rhgp-j443-p4rf policy)."""
-        from tools.tts_command_provider import command_env_passthrough as _command_provider_env_passthrough
+        from speech.command_provider import command_env_passthrough as _command_provider_env_passthrough
 
         assert _command_provider_env_passthrough(
             {"env_passthrough": ["MY_TTS_API_KEY", "OPENAI_API_KEY", "anthropic_api_key"]}
@@ -613,31 +621,8 @@ class TestCommandProviderSpawnGroupKwargs:
     only where the branch is real (``platforms`` gating).
     """
 
-    def test_nt_branch_hides_the_console_window(self, monkeypatch):
-        from hermes_cli import _subprocess_compat
-        from tools.tts_command_provider import provider_popen_group_kwargs
-
-        # Pin the compat module's host probe so the nt data branch is assertable
-        # on every host (the helper caches IS_WINDOWS from the real platform).
-        monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-        kwargs = provider_popen_group_kwargs("nt")
-        # CREATE_NEW_PROCESS_GROUP (0x200) | CREATE_NO_WINDOW (0x08000000):
-        # group so the idle-timeout kill can signal the tree, no window so
-        # the cmd.exe shim doesn't flash a console.
-        assert kwargs["creationflags"] == 0x08000000 | 0x00000200
-        assert "start_new_session" not in kwargs
-
-    def test_nt_branch_matches_the_shared_detach_bundle(self, monkeypatch):
-        from hermes_cli import _subprocess_compat
-        from tools.tts_command_provider import provider_popen_group_kwargs
-
-        monkeypatch.setattr(_subprocess_compat, "IS_WINDOWS", True)
-        assert provider_popen_group_kwargs("nt")["creationflags"] == (
-            _subprocess_compat.windows_detach_flags_without_breakaway()
-        )
-
     def test_posix_branch_leaves_the_group_to_spawn_owned(self):
-        from tools.tts_command_provider import provider_popen_group_kwargs
+        from speech.command_provider import provider_popen_group_kwargs
 
         # spawn_owned makes the child a session/group leader (and ties the group to our life).
         assert provider_popen_group_kwargs("posix") == {}
@@ -666,7 +651,9 @@ class TestCommandProviderSpawnGroupKwargs:
             captured.update(kwargs)
             return Proc()
 
-        monkeypatch.setattr("tools.tts_command_provider.subprocess.Popen", fake_popen)
+        monkeypatch.setattr("speech.command_provider.subprocess.Popen", fake_popen)
+        # A fake process has no handle to bind into the owned-children job or resume.
+        monkeypatch.setattr("hermes_cli.process_identity._bind_owned_child", lambda proc: None)
 
         result = _run_command_tts("echo hi", timeout=1)
 
@@ -700,7 +687,7 @@ class TestCommandProviderSpawnGroupKwargs:
             captured.update(kwargs, purpose=purpose)
             return Proc()
 
-        monkeypatch.setattr("tools.tts_command_provider.spawn_owned", fake_spawn_owned)
+        monkeypatch.setattr("speech.command_provider.spawn_owned", fake_spawn_owned)
 
         result = _run_command_tts("echo hi", timeout=1)
 
@@ -719,7 +706,7 @@ class TestIdleKillConsoleHidden:
 
     @pytest.mark.platforms("windows")
     def test_idle_kill_taskkill_hides_console_windows(self, monkeypatch):
-        import tools.tts_command_provider as mod
+        import speech.command_provider as mod
 
         runs = []
         real_run = subprocess.run

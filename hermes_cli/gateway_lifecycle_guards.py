@@ -59,9 +59,13 @@ def _candidate_homes(system: bool = False) -> list[Path]:
     homes = [gw.get_hermes_home()]
     if (gw.supports_systemd_services() and gw._select_systemd_scope(system)
             and gateway_service_owner.foreign_systemd_unit_home(True) is None
-            and (unit_home := gateway_service_owner.service_home_for_unit(gw.get_systemd_unit_path(system=True), True))
-            not in homes):
-        homes.insert(0, unit_home)
+            and (unit_home := gateway_service_owner.service_home_for_unit(gw.get_systemd_unit_path(system=True), True))):
+        # Whose each home is, before any adoption: this candidate and the installed unit's pinned home (the
+        # one adoption takes; it can differ from the candidate, e.g. the caller's own default home).
+        for home in filter(None, (unit_home, gw._hermes_home_from_systemd_unit_file(system=True))):
+            gateway_service_owner.note_system_unit_home(home)
+        if unit_home not in homes:
+            homes.insert(0, unit_home)
     owner = gw._host_multiplexer_for_all_verb()
     if owner is not None and Path(owner.home) not in homes:
         homes.append(Path(owner.home))

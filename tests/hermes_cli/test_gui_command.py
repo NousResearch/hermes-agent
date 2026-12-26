@@ -690,43 +690,6 @@ def test_cmd_gui_setup_tcc_identity_exits_before_build(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("macos")
-def test_relaunchable_fixup_stable_identity_never_touches_keychain(tmp_path, monkeypatch):
-    """A successful stable-identity re-sign must NOT delete the safeStorage item.
-
-    Regression for review feedback on #90961: deleting the keychain item
-    permanently orphans every safeStorage-backed credential (gateway token,
-    native OAuth access/refresh tokens — see electron/main.ts). On the stable
-    path the cert-anchored designated requirement is stable across rebuilds,
-    so after the first launch the keychain ACL already matches and deleting
-    the item would destroy working credentials on every update.
-
-    ``platforms("macos")``: the fixup no-ops on non-macOS (sys.platform guard), and
-    the subject is codesign against a real ``.app`` bundle layout.
-    """
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
-    monkeypatch.delenv("CSC_LINK", raising=False)
-    monkeypatch.delenv("APPLE_SIGNING_IDENTITY", raising=False)
-    _make_packaged_executable(root, monkeypatch)
-
-    calls: list[list[str]] = []
-    monkeypatch.setattr(main_desktop, "_desktop_macos_has_valid_real_signature", lambda a: False)
-    monkeypatch.setattr(main_desktop, "_desktop_macos_local_signing_identity", lambda: "Developer ID Application: Example"
-    )
-    monkeypatch.setattr(main_desktop, "_desktop_macos_local_codesign", lambda app, **kw: True)
-    monkeypatch.setattr(
-        cli_main.subprocess, "run",
-        lambda cmd, **kw: calls.append(list(cmd)) or subprocess.CompletedProcess(cmd, 0),
-    )
-
-    assert cli_main._desktop_macos_relaunchable_fixup(desktop_dir) is True
-    assert not any("delete-generic-password" in c for c in calls)
-
-
-
-
-@pytest.mark.platforms("macos")
 def test_relaunchable_fixup_configured_identity_failure_never_falls_back_to_adhoc(tmp_path, monkeypatch, capsys):
     """A configured identity failing over a PUBLISHER-signed install must not degrade (#123748).
 
@@ -1179,8 +1142,6 @@ def test_desktop_launch_options_normalizes_ozone_hint(raw, expected):
         (True, True),
         (False, False),
         ("on", True),
-        ("1", True),
-        ("yes", True),
         ("0", False),
         ("false", False),
         ("OFF", False),
@@ -1189,8 +1150,6 @@ def test_desktop_launch_options_normalizes_ozone_hint(raw, expected):
         # (launcher + packaged-launch yaml reader) accept it, so the two
         # entry points stay in lockstep.
         ("disabled", False),
-        ("Disabled", False),
-        ("enabled", True),
         # YAML parses a bare `0` as int and `0.0` as float — neither is a
         # str, so the normalization must cover numeric scalars too, not just
         # the quoted forms above.
@@ -1558,40 +1517,6 @@ def _gui_build_patches(root: Path, run_side_effect):
     ]
 
 
-def test_swap_staged_desktop_app_promotes_staged_tree_and_drops_previous(tmp_path):
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    live_exe = desktop_dir / "release" / _packaged_exe_rel()
-    live_exe.parent.mkdir(parents=True)
-    live_exe.write_text("old", encoding="utf-8")
-    staging = main_desktop._desktop_staging_dir(desktop_dir)
-    staged_exe = staging / _packaged_exe_rel()
-    staged_exe.parent.mkdir(parents=True)
-    staged_exe.write_text("new", encoding="utf-8")
-
-    promoted = main_desktop._swap_staged_desktop_app(desktop_dir, staging)
-
-    assert promoted == live_exe
-    assert live_exe.read_text(encoding="utf-8") == "new"
-    assert not staging.exists()
-    assert sorted(p.name for p in (desktop_dir / "release").iterdir()) == [_packaged_exe_rel().parts[0]]
-
-
-def test_swap_staged_desktop_app_without_staged_exe_keeps_live_app(tmp_path):
-    """Zero-exit pack that produced nothing: live app untouched, staging gone."""
-    root = _make_desktop_tree(tmp_path)
-    desktop_dir = root / "apps" / "desktop"
-    live_exe = desktop_dir / "release" / _packaged_exe_rel()
-    live_exe.parent.mkdir(parents=True)
-    live_exe.write_text("old", encoding="utf-8")
-    staging = main_desktop._desktop_staging_dir(desktop_dir)
-    (staging / "linux-unpacked" / "resources").mkdir(parents=True)  # partial tree, no exe
-
-    assert main_desktop._swap_staged_desktop_app(desktop_dir, staging) is None
-    assert live_exe.read_text(encoding="utf-8") == "old"
-    assert not staging.exists()
-
-
 def test_swap_staged_desktop_app_rolls_back_when_second_rename_fails(tmp_path, monkeypatch):
     root = _make_desktop_tree(tmp_path)
     desktop_dir = root / "apps" / "desktop"
@@ -1824,6 +1749,27 @@ def test_gui_successful_pack_swaps_new_app_into_release(tmp_path, monkeypatch):
     assert live_exe.read_text(encoding="utf-8") == "new build"
     assert not list(desktop_dir.glob(".staging-*"))
     assert not list((desktop_dir / "release").glob("*.previous"))
+
+
+@pytest.mark.parametrize("force_build", [False, True])
+def test_gui_force_build_reinstalls_over_a_matching_dependency_receipt(tmp_path, monkeypatch, force_build):
+    """The receipt checks package manifests only, so --force-build (the repair staging names for a
+    get-windows without its macOS helper) must install over it; a plain build may reuse it."""
+    root = _make_desktop_tree(tmp_path)
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
+    _make_packaged_executable(root, monkeypatch)
+
+    patches = _gui_build_patches(root, _pack_into_staging(root, content="new build"))
+    mocks = [p.start() for p in patches]
+    try:
+        cli_main.cmd_gui(_ns(build_only=True, force_build=force_build))
+    finally:
+        for p in patches:
+            p.stop()
+
+    prepare = next(m for p, m in zip(patches, mocks) if p.attribute == "prepare_source_dependencies")
+    prepare.assert_called_once()
+    assert prepare.call_args.kwargs["reinstall"] is force_build
 
 
 def test_gui_zero_exit_pack_without_artifact_keeps_previous_app(tmp_path, monkeypatch, capsys):

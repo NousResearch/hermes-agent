@@ -93,6 +93,8 @@ export interface InstallStamp {
   channelBuild?: Readonly<ChannelBuildRequest>
   /** Cross-application receiver shipped in this artifact, absent on older builds. */
   receiverProtocol?: 1
+  /** Outer macOS DMG signed and notarized by this build's packaging hooks. */
+  signedDmg?: true
   /** Pinned release tag; null for channel builds, one-offs and bootstrap. */
   tag: string | null
 }
@@ -113,6 +115,16 @@ function freezeStamp(stamp: InstallStamp): Readonly<InstallStamp> {
 /** The baked stamp of this artifact, or null on dev bundles. */
 export const INSTALL_STAMP: Readonly<InstallStamp> | null =
   typeof __HERMES_INSTALL_STAMP__ === 'undefined' ? null : freezeStamp(__HERMES_INSTALL_STAMP__)
+
+export function isLightVariant(): boolean {
+  return INSTALL_STAMP?.payload === 'light'
+}
+
+export function assertLocalBackendAllowed(): void {
+  if (isLightVariant()) {
+    throw new Error('Hermes Light is remote-only. Connect to an existing Hermes gateway.')
+  }
+}
 
 /**
  * The install shape this process runs as — THE single split every

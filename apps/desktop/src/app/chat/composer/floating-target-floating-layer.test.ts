@@ -86,7 +86,7 @@ describe('floating composer focus-follow vs an open floating layer', () => {
 
     second.plainButton.focus()
     expect(document.activeElement).toBe(second.plainButton)
-    expect(getActiveComposer()).toBe('tile:second')
+    expect(getActiveComposer('focus')).toBe('tile:second')
 
     // Return-focus protection is consumed, not a persistent redirect bypass.
     second.editor.focus()

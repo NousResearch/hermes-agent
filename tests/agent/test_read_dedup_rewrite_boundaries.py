@@ -16,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tools.file_tools_read_tracking import _read_tracker, _read_tracker_lock, _task_data
+from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
 from tools.skills_tool import _skill_view_with_bump
 from tools.skills_tool_dedup import _skill_view_tracker, reset_skill_view_dedup
 
@@ -62,15 +62,15 @@ def _dedup_state():
 def _run(agent, history, monkeypatch):
     tool_defs = [{"type": "function", "function": {"name": "skill_view", "description": "skill_view",
                                                    "parameters": {"type": "object", "properties": {}}}}]
-    monkeypatch.setattr("model_tools.get_tool_definitions", lambda *a, **kw: tool_defs)
-    monkeypatch.setattr("model_tools.check_toolset_requirements", lambda *a, **kw: {})
+    monkeypatch.setattr("tools.schemas.get_tool_definitions", lambda *a, **kw: tool_defs)
+    monkeypatch.setattr("tools.schemas.check_toolset_requirements", lambda *a, **kw: {})
     agent.tool_delay = 0
     agent.save_trajectories = False
     with (
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
-        patch("model_tools.handle_function_call",
+        patch("tools.calls.handle_function_call",
               lambda name, args, task_id=None, **_kw: _skill_view_with_bump(args, task_id=task_id)),
     ):
         result = agent.run_conversation("go on", conversation_history=history, task_id=TASK)
@@ -139,8 +139,13 @@ def test_native_checkpoint_rearms_read_dedup(served, monkeypatch):
     ]
     monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
 
+    released = []  # the identical-result guard is told too, with no history to look in
+    monkeypatch.setattr("agent.tool_guardrails.ToolCallGuardrailController.release_dropped_result",
+                        lambda self, messages=None: released.append(messages))
+
     result = _run(agent, served, monkeypatch)
 
+    assert released == [None]
     re_view = [m for m in result["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_view"]
     assert re_view and "Do the demo steps." in re_view[-1]["content"]
     assert _dedup_state()[1] is False  # the file read served before the checkpoint is off the wire too

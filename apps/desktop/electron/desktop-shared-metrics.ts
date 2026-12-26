@@ -28,6 +28,10 @@ export function registerDesktopSharedMetrics(): DesktopSharedMetrics {
     appVersion: () => app.getVersion(),
     onRecorded: () => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:updates:metric:pending')
       }
     }

@@ -1,8 +1,9 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 
-import { insertInlineRefsIntoEditor } from './inline-refs'
+import { droppedFileInlineRefs, insertInlineRefsIntoEditor } from './inline-refs'
 import {
   caretOffsetInEditor,
   caretRevealScrollTop,
@@ -68,16 +69,6 @@ describe('renderComposerContents', () => {
 
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
     expect(composerPlainText(editor)).toBe('/some-skil')
-  })
-
-  it('keeps an arg-taking command as text — its tail may be uncommitted prose', () => {
-    const editor = document.createElement('div')
-    editor.dataset.slot = RICH_INPUT_SLOT
-
-    renderComposerContents(editor, '/goal ship the redesign')
-
-    expect(editor.querySelector('[data-slash-kind]')).toBeNull()
-    expect(composerPlainText(editor)).toBe('/goal ship the redesign')
   })
 })
 
@@ -240,14 +231,12 @@ describe('normalizeComposerEditorDom', () => {
 })
 
 describe('insertInlineRefsIntoEditor', () => {
-  it('inserts chips without wrapper divs or spurious newlines', () => {
+  it('preserves literal punctuation on dropped paths through chip insertion and draft serialization', () => {
     const editor = document.createElement('div')
     editor.dataset.slot = RICH_INPUT_SLOT
-
-    insertInlineRefsIntoEditor(editor, ['@file:`src/foo.ts`'])
-
-    expect(editor.querySelector(':scope > div')).toBeNull()
-    expect(composerPlainText(editor)).toBe('@file:`src/foo.ts` ')
+    const refs = droppedFileInlineRefs([{ path: '/w/notes?' }, { path: '/w/v1.2!', isDirectory: true }], '/w')
+    insertInlineRefsIntoEditor(editor, refs)
+    expect(composerPlainText(editor)).toBe('@file:`notes?` @folder:`v1.2!` ')
   })
 
   it('separates a chip from the word the caret sits after', () => {

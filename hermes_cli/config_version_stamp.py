@@ -7,6 +7,7 @@ raw stamp directly. ``_coerce_config_version`` stays module-private here.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Optional, Tuple
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -83,12 +84,15 @@ def check_config_version(*, raise_on_parse_error: bool = False) -> tuple[int, in
     return (0 if stamp is None else stamp), latest
 
 
-def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
+def note_first_stamp(
+    home, on_disk: dict, to_write: dict, *, pinned_out: list[str] | None = None,
+    preserve_keys: set[tuple[str, ...]] | None = None,
+) -> list[str]:
     """``save_config`` is about to give *home*'s config.yaml (*on_disk*: missing or never stamped) its first
     ``_config_version`` outside a migration, so the steps up to that version never see this home. Do into
     *to_write* what they would have done with the home's pre-split files: record the left-core rows in use
-    (``left_core_migration.record_core_use``), or the stamp would make a home that ran the core feature look
-    newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
+    (``left_core_migration.record_core_use``; a Labs row is not, a missing file proving no use), or the stamp
+    would make a home that ran the core feature look newer than the split, and move its AGENT_BROWSER_* settings (``config_migrations_browser``), which
     nothing reads any more. Returns those browser moves."""
     if "_config_version" in on_disk or "_config_version" not in to_write:
         return []
@@ -96,10 +100,89 @@ def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
     if worker_config_snapshot() is not None:
         return []  # a frozen worker never reads the profile's files; its owner migrates the home
     from hermes_cli.config_migrations_browser import adopt_agent_browser_env
+    from hermes_cli.config_migrations import pending_lsp_defaults
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
+    # An unrelated save can stamp an old config before post-update runs. Only reset
+    # values carried over from disk, not a new choice made by this write.
+    lsp = to_write.get("lsp")
+    if isinstance(lsp, dict) and _coerce_config_version(to_write["_config_version"]) >= 60:
+        for key, value in pending_lsp_defaults(on_disk).items():
+            if lsp.get(key) == on_disk["lsp"][key] and ("lsp", key) not in (preserve_keys or ()):
+                lsp[key] = value
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
-        record_core_use(home, to_write, version)
-    return adopt_agent_browser_env(home, to_write)
+        record_core_use(home, to_write, version, first_stamp=True)
+    return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out, preserve_keys=preserve_keys)
+
+
+def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None) -> list[str]:
+    """Stamp a newly created ``config.yaml`` with the current schema version and run first-stamp adoption."""
+    config["_config_version"] = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
+    return note_first_stamp(home, {}, config, pinned_out=pinned_out)
+
+
+def lsp_reset_pending(config: dict) -> bool:
+    """An explicit old stamp is not consent, even if the migration could not finish."""
+    return "_config_version" in config and _coerce_config_version(config["_config_version"]) < 60
+
+
+def _requires_lsp_migration(key: str, value: str) -> bool:
+    """Opting out is always safe, even when the upgrade cannot run."""
+    from hermes_cli.config import _coerce_config_set_value
+
+    if key == "lsp.enabled":
+        return _coerce_config_set_value(key, value) is not False
+    if key == "lsp.install_strategy":
+        return value != "manual"
+    return key == "lsp"
+
+
+def _validate_lsp_edit(key: str, value: str, force: bool) -> None:
+    """Do not commit a migration for a refused edit. Check again under the normal write lock."""
+    from copy import deepcopy
+    from hermes_cli.config import (
+        _coerce_config_set_value, _exit_invalid, _refuse_container_type_mismatch, _set_nested,
+        read_raw_config_readonly,
+    )
+    from hermes_cli.config_section_guard import _guard_section_overwrite
+
+    doc = deepcopy(read_raw_config_readonly())
+    parsed = _coerce_config_set_value(key, value)
+    _guard_section_overwrite(key, parsed, doc, force)
+    parsed = _refuse_container_type_mismatch(key, parsed, doc, force)
+    try:
+        _set_nested(doc, key, parsed)
+    except ValueError as exc:
+        _exit_invalid(f"✗ {exc}")
+
+
+@contextmanager
+def edit_for_config_set(path, key: str, value: str, force: bool):
+    """Apply the old defaults reset before an explicit choice, never on top of it.
+
+    An absent file already reads as current: stamp it in the setter's first write.
+    Existing files must go through the normal ladder so no other step is skipped.
+    """
+    from hermes_cli.config import InvalidUserConfigError, migrate_config, user_config_edit
+    from hermes_cli.config_backend import config_exists, supports_file_tooling
+
+    lsp_choice = supports_file_tooling() and _requires_lsp_migration(key, value)
+    if lsp_choice:
+        stamp, _ = read_config_version_stamp(raise_on_parse_error=True)
+        if stamp is None or stamp < 60:
+            _validate_lsp_edit(key, value, force)
+            migrate_config(interactive=False, quiet=True)
+    with user_config_edit(path) as doc:
+        if lsp_choice:
+            # Check the actual document under the write lock: migration can refuse
+            # a below-floor config or stop at an earlier step without raising.
+            if not doc and not config_exists(path):
+                stamp_new_config(path.parent, doc)
+            elif "_config_version" not in doc or lsp_reset_pending(doc):
+                raise InvalidUserConfigError(
+                    f"Cannot set {key} until config migration reaches version 60. "
+                    "Resolve any migration warnings and run `hermes config migrate` first."
+                )
+        yield doc
 
 
 def stamp_missing_config() -> bool:

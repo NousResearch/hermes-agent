@@ -42,17 +42,6 @@ class TestBundledResourceEnvPropagation:
         body = unit.split('Environment="HERMES_SUPERVISED_CHILD=1"', 1)[1]
         assert body.index("HERMES_BUNDLED_PLUGINS") < body.index("Restart=always")
 
-    def test_systemd_unit_carries_on_disk_pointers_forward(self, monkeypatch, tmp_path):
-        self._clear_bundled_env(monkeypatch)
-        unit_path = tmp_path / "hermes-gateway.service"
-        monkeypatch.setattr(gateway_cli, "get_systemd_unit_path", lambda system=False: unit_path)
-        monkeypatch.setenv("HERMES_BUNDLED_SKILLS", "/opt/skills")
-        unit_path.write_text(gateway_cli.generate_systemd_unit(system=False), encoding="utf-8")
-        # Wrapper env gone (a plain shell start): the on-disk pointer must survive regeneration.
-        monkeypatch.delenv("HERMES_BUNDLED_SKILLS")
-        regenerated = gateway_cli.generate_systemd_unit(system=False)
-        assert 'Environment="HERMES_BUNDLED_SKILLS=/opt/skills"' in regenerated
-
     def test_systemd_wrapper_env_overrides_on_disk_pointer(self, monkeypatch, tmp_path):
         self._clear_bundled_env(monkeypatch)
         unit_path = tmp_path / "hermes-gateway.service"

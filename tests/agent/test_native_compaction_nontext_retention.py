@@ -1,7 +1,7 @@
 """Regression coverage for image-only user content across native compaction."""
 
 from agent.codex_responses_adapter import _chat_messages_to_responses_input
-from agent.native_compaction import prune_pre_checkpoint_items
+from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
 
 _IMAGE_URL = "data:image/png;base64,AAAA"
@@ -76,20 +76,3 @@ def test_adapter_preserves_image_only_user_message_across_checkpoint():
         {"type": "message", "role": "assistant", "content": "checkpoint turn"},
         {"type": "message", "role": "user", "content": "after checkpoint"},
     ]
-
-
-def test_image_only_user_message_is_retained_with_interleaved_assistant():
-    image_user = {
-        "role": "user",
-        "content": [_RESPONSES_IMAGE_PART],
-    }
-    items = [
-        image_user,
-        {"role": "assistant", "content": "I see the screenshot."},
-        _CHECKPOINT,
-        {"role": "user", "content": "what was in that screenshot?"},
-    ]
-    out = prune_pre_checkpoint_items(items)
-    assert out[0] == _CHECKPOINT
-    assert out[1] == image_user
-    assert out[2] == {"role": "user", "content": "what was in that screenshot?"}

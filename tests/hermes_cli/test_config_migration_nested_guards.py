@@ -48,7 +48,7 @@ def _read_config(tmp_path):
 )
 def test_malformed_nested_value_is_migrated_not_crashed(tmp_path, current_ver, config, path, expected):
     """Each cited step replaces the malformed slot and still lands the migrated value."""
-    from hermes_cli.config_migrations import run_migrations
+    from tests.migration_helpers import run_migrations
 
     _write_config(tmp_path, {"_config_version": current_ver, **config})
     results = {"env_added": [], "config_added": [], "warnings": []}
@@ -101,7 +101,7 @@ def test_failing_step_on_an_unversioned_config_leaves_it_unversioned(tmp_path):
     from hermes_cli import config_migrations
     from hermes_cli.config import migrate_config
 
-    def _boom(results, quiet):
+    def _boom(config, results, quiet):
         raise RuntimeError("boom")
 
     _write_config(tmp_path, {"model": {"default": "x/y"}})

@@ -1,9 +1,10 @@
-import { hermesApi } from '@/api/client'
+import { hermesApi, uploadLocalFile } from '@/api/client'
 import type { ComposerAttachment } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
 
-import type { SubmissionDestination } from './submission-destination'
+import { connectionAuthorityKey, type SubmissionDestination } from './submission-destination'
+import { readFileDataUrlForAttach } from './utils'
 
 /**
  * Upload an image attachment over HTTP for a server-owned composer queue.
@@ -15,29 +16,64 @@ export async function uploadServerOwnedImage(
   destination: SubmissionDestination,
   path: string,
   label: string,
-  sessionId: string
+  sessionId: string,
+  // Audio/video clips stage through /api/chat/media-upload (64 MiB), read by the attach reader.
+  clip = false
 ): Promise<ComposerAttachment> {
   const owner = destination.owner
-  const connectionId = typeof owner === 'object' && owner ? owner.connectionId : $connection.get()?.connectionId
+  const ownerObj = typeof owner === 'object' && owner ? owner : null
+  const rawConnectionId = ownerObj ? ownerObj.connectionId : destination.source.connectionId
+  const mode = ownerObj?.mode ?? destination.connectionMode
+  const connectionId = rawConnectionId || (mode === 'remote' ? undefined : 'local')
 
-  const profile =
-    typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || $activeGatewayProfile.get()
-
-  const dataUrl = attachment.previewUrl?.includes(';base64,')
-    ? attachment.previewUrl
-    : await window.hermesDesktop?.readFileDataUrl(path)
-
-  if (!dataUrl) {
-    throw new Error(`Could not read ${label}`)
+  // Unnamed remote primaries have no registry connectionId to pin on hermesApi;
+  // validate against the submission-start authority before reading bytes and
+  // before POSTing so a primary switch mid-submission never sends an image to a
+  // different backend.
+  const assertUnnamedPrimaryUnchanged = () => {
+    if (connectionId === undefined && connectionAuthorityKey($connection.get()) !== destination.connectionAuthority) {
+      throw new Error('Submission destination changed; retry from the original session')
+    }
   }
 
-  const result = await hermesApi<{ path: string; mime_type: string }>({
-    method: 'POST',
-    path: '/api/chat/image-upload',
-    connectionId: connectionId ?? 'local',
-    profile,
-    body: { data_url: dataUrl, filename: label }
-  })
+  assertUnnamedPrimaryUnchanged()
+
+  const profile =
+    typeof owner === 'object' && owner ? owner.targetProfile || owner.profile : owner || destination.source.profile || $activeGatewayProfile.get()
+
+  const route = clip ? '/api/chat/media-upload' : '/api/chat/image-upload'
+  const inHand = !clip && attachment.previewUrl?.includes(';base64,') ? attachment.previewUrl : null
+
+  // Main streams a file on this machine itself; only bytes already here, a browser tab's file and an
+  // older shell take the data-URL path below.
+  let result = inHand
+    ? null
+    : await uploadLocalFile<{ path: string; mime_type: string }>({
+        connectionId,
+        filename: label,
+        filePath: path,
+        path: route,
+        profile
+      })
+
+  if (!result) {
+    const dataUrl =
+      inHand ?? (clip ? await readFileDataUrlForAttach(path) : await window.hermesDesktop?.readFileDataUrl(path))
+
+    if (!dataUrl) {
+      throw new Error(`Could not read ${label}`)
+    }
+
+    assertUnnamedPrimaryUnchanged()
+
+    result = await hermesApi<{ path: string; mime_type: string }>({
+      method: 'POST',
+      path: route,
+      connectionId,
+      profile,
+      body: { data_url: dataUrl, filename: label }
+    })
+  }
 
   return {
     ...attachment,

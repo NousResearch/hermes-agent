@@ -3,7 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo } from 'react'
 
 import type { HermesGateway } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { translateNow, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import {
   type CommandsCatalogLike,
@@ -21,6 +21,7 @@ import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion
 import { normalize } from '@/lib/text'
 import { onboardingChatStore } from '@/store/onboarding-session'
 import { $sessions } from '@/store/session'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
 import type { CompletionEntry, CompletionPayload } from './use-live-completion-adapter'
@@ -57,6 +58,49 @@ function commandText(value: string): string {
 
 /** How many recent sessions to surface inline before the "Browse all…" entry. */
 const SESSION_INLINE_LIMIT = 7
+
+/** Recent chats matching a `/resume` search, then the "Browse all" row. */
+function sessionCompletions(search: string): CompletionEntry[] {
+  const needle = normalize(search)
+
+  const matches = (
+    needle
+      ? $sessions
+          .get()
+          .filter(
+            session =>
+              sessionTitle(session).toLowerCase().includes(needle) ||
+              (session.preview ?? '').toLowerCase().includes(needle) ||
+              session.id.toLowerCase().includes(needle)
+          )
+      : $sessions.get()
+  ).slice(0, SESSION_INLINE_LIMIT)
+
+  // Nothing matches: close the menu rather than hold it open on "Browse all".
+  if (needle && !matches.length) {
+    return []
+  }
+
+  const items: CompletionEntry[] = matches.map(session => ({
+    text: `/resume ${session.id}`,
+    display: sessionTitle(session),
+    meta: (session.preview ?? '').trim(),
+    group: translateNow('sidebar.sessions')
+  }))
+
+  // Trailing "more" affordance (Cursor-style): picking it opens the full
+  // session picker overlay directly. `text` stays a bare `/resume` so that
+  // submitting it (Enter) still opens the overlay if the action is skipped.
+  items.push({
+    text: '/resume',
+    display: translateNow('composer.browseAllSessions'),
+    meta: '',
+    group: translateNow('sidebar.sessions'),
+    action: 'session-picker'
+  })
+
+  return items
+}
 
 export interface SlashCompletions {
   /** Null while this session offers no `/` menu: the onboarding chat before its setup ends. */
@@ -110,12 +154,12 @@ export function useSlashCompletions(options: {
       requestCompletion<CommandsCatalogLike>(gateway, owner, 'commands.catalog', sessionParams)
     )
       .then(catalog => {
-        filterDesktopCommandsCatalog(catalog)
+        filterDesktopCommandsCatalog(catalog, sessionId)
       })
       .catch(() => {
         // Next keystroke retries; don't block the composer on a warm-up miss.
       })
-  }, [gateway, epoch, keysFor, sessionParams])
+  }, [gateway, epoch, keysFor, sessionId, sessionParams])
 
   const fetcher = useCallback(
     async (query: string): Promise<CompletionPayload> => {
@@ -148,40 +192,7 @@ export function useSlashCompletions(options: {
       const sessionArg = /^\/(?:resume|sessions|switch)\s+(.*)$/is.exec(text)
 
       if (sessionArg) {
-        const needle = normalize(sessionArg[1])
-
-        const matches = (
-          needle
-            ? $sessions
-                .get()
-                .filter(
-                  session =>
-                    sessionTitle(session).toLowerCase().includes(needle) ||
-                    (session.preview ?? '').toLowerCase().includes(needle) ||
-                    session.id.toLowerCase().includes(needle)
-                )
-            : $sessions.get()
-        ).slice(0, SESSION_INLINE_LIMIT)
-
-        const items: CompletionEntry[] = matches.map(session => ({
-          text: `/resume ${session.id}`,
-          display: sessionTitle(session),
-          meta: (session.preview ?? '').trim(),
-          group: 'Sessions'
-        }))
-
-        // Trailing "more" affordance (Cursor-style): picking it opens the full
-        // session picker overlay directly. `text` stays a bare `/resume` so that
-        // submitting it (Enter) still opens the overlay if the action is skipped.
-        items.push({
-          text: '/resume',
-          display: 'Browse all sessions…',
-          meta: '',
-          group: 'Sessions',
-          action: 'session-picker'
-        })
-
-        return { items, query }
+        return { items: sessionCompletions(sessionArg[1] ?? ''), query }
       }
 
       const { catalogKey, owner, scopeKey } = keysFor()
@@ -191,7 +202,8 @@ export function useSlashCompletions(options: {
           const catalog = filterDesktopCommandsCatalog(
             await cachedSlashCompletion(catalogKey, () =>
               requestCompletion<CommandsCatalogLike>(gateway, owner, 'commands.catalog', sessionParams)
-            )
+            ),
+            sessionId
           )
 
           // Prefer the categorized layout so the popover renders section headers
@@ -305,7 +317,7 @@ export function useSlashCompletions(options: {
         return { items: [], query }
       }
     },
-    [gateway, skinThemes, activeSkin, keysFor, sessionParams]
+    [gateway, skinThemes, activeSkin, keysFor, sessionId, sessionParams]
   )
 
   const toItem = useCallback((entry: CompletionEntry, index: number): Unstable_TriggerItem => {
@@ -357,6 +369,7 @@ export function useSlashCompletions(options: {
   const live = useLiveCompletionAdapter({ enabled, epoch: `${epoch}:${locale}`, fetcher, isCached, toItem })
   // Slash commands come after setup: none in the onboarding chat until its run ends.
   const off = useStore(useMemo(() => onboardingChatStore(sessionId ?? null), [sessionId]))
+  const setupGuide = useStore($setupGuideOnboarding)
 
-  return off ? { adapter: null, loading: false } : live
+  return off && !setupGuide ? { adapter: null, loading: false } : live
 }

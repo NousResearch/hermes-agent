@@ -3,8 +3,9 @@
 Extends the exit-code semantics table in ``terminal_tool`` with a bounded scan of failed-command
 output mapped to ONE short, actionable recovery hint. Rules: only fires on non-zero exit; first
 match wins, patterns ordered by observed production frequency; scans only the first
-``_SCAN_CHARS`` so hints key on error headers, not deep context; hints state the *next action*
-in 1-2 sentences; pure function, no I/O or config reads.
+``_SCAN_CHARS`` so hints key on error headers, not deep context (the one exception, the
+wrapper's own failed ``cd``, reads the last line of the final ``_SCAN_CHARS``); hints state the
+*next action* in 1-2 sentences; pure function, no I/O or config reads.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ def _regex_hint(pattern: str, message: str | Callable[[str], str], flags: int = 
     def hint(command: str, output: str) -> Optional[str]:
         m = rx.search(output)
         if m:
-            return message(m.group(1)) if callable(message) else message.format(*m.groups())
+            return message.format(*m.groups()) if isinstance(message, str) else message(m.group(1))
         return None
 
     return hint
@@ -75,9 +76,25 @@ _OUTPUT_HINTS: list[Callable[[str, str], Optional[str]]] = [
 # cover per-command. Checked after output patterns.
 _EXIT_CODE_HINTS: dict[int, str] = {
     126: "Exit 126: the file was found but is not executable — `chmod +x` it or invoke it via its interpreter (e.g. `bash script.sh`).",
-    137: "Exit 137: the process was SIGKILLed — usually out-of-memory or an external kill. Reduce memory use or check `dmesg | tail` before retrying.",
     124: "Exit 124: the command hit its timeout. Raise timeout= (foreground max 600s) or run it with background=true and notify_on_complete=true.",
 }
+
+# The per-command wrapper runs ``builtin cd -- <cwd> || exit 126`` before the command when it
+# may not fall back (an explicit workdir; terminal_backends/environment_session_env.py), so a 126 whose last line is bash's error
+# for that ``cd`` means the command never ran: the working directory is the problem, and the
+# chmod hint above sends the model after the wrong file. The shell path may start with a drive
+# letter, and bash localizes "line N: " ("Zeile 2: ", "ligne 2 : ").
+_WRAPPER_CD_FAILURE = re.compile(r"(?:[A-Za-z]:)?[^:\n]*: (?:[^:\n]+ \d+ ?: )?cd: (.+): ([^:\n]+)")
+
+
+def _wrapper_cd_hint(output: str) -> Optional[str]:
+    last_line = (output or "")[-_SCAN_CHARS:].rstrip().rsplit("\n", 1)[-1]
+    m = _WRAPPER_CD_FAILURE.fullmatch(last_line)
+    if not m:
+        return None
+    return (f"The command never ran: Hermes could not enter its working directory {m.group(1)} "
+            f"({m.group(2)}) before running it, so a `cd` inside the command cannot help. Pass "
+            "`workdir` set to an accessible directory (on each call while this one stays unusable).")
 
 
 # Masked-success detection: `cargo build 2>&1 | tail -20` exits with tail's 0
@@ -136,20 +153,38 @@ def _first_token(command: str) -> str:
     return ""
 
 
+# The parallel runner counts collection failures and crashes separately from
+# failed tests. Only its explicit failed-file footer is decisive, not "0 failed".
+_RUNNER_FAILURE = re.compile(
+    r"(?m)^=== Summary: \d+ files, \d+ tests passed, \d+ failed[^\n;]*; FAILED: [1-9]\d* of \d+ files?\b"
+)
+
+
 def annotate_masked_success(command: str, output: str) -> Optional[str]:
     """Warning note when an exit-0 result likely masks a failure (caller gates on exit 0)."""
     cmd = command or ""
     window = (output or "")[:_SCAN_CHARS]
-    if (not cmd or not window or _first_token(cmd) in _READONLY_HEADS
-            or not _FAILURE_SHAPES.search(window)):
+    if not cmd or not window or _first_token(cmd) in _READONLY_HEADS:
         return None
-    return next((note for rx, note in _MASKING_SHAPES if rx.search(cmd)), None)
+    if _FAILURE_SHAPES.search(window):
+        for rx, note in _MASKING_SHAPES:
+            if rx.search(cmd):
+                return note
+    # A trailing successful command can hide the runner's status without a
+    # pipeline. Keep both scans bounded; progress can push the footer past the head.
+    if (re.search(r"(?:^|[\s/'\"])run_tests(?:\.sh|_parallel\.py)(?=[\s'\";&|)]|$)", cmd)
+            and (_RUNNER_FAILURE.search(window) or _RUNNER_FAILURE.search(output[-_SCAN_CHARS:]))):
+        return ("The test runner reported failed files despite shell exit_code 0. Check the failed-file "
+                "summary before treating this as a pass; run the tests separately if needed.")
+    return None
 
 
 def annotate_failure(command: str, exit_code: int, output: str) -> Optional[str]:
     """Return one short recovery hint for a failed command, or None (exit 0)."""
     if exit_code == 0:
         return None
+    if exit_code == 126 and (hint := _wrapper_cd_hint(output)):
+        return hint
     window = (output or "")[:_SCAN_CHARS]
     for fn in _OUTPUT_HINTS if window else ():
         try:

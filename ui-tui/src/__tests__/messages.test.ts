@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest'
 import { fmtMsgTimestamp, MessageLine } from '../components/messageLine.js'
 import { MAX_HISTORY } from '../config/limits.js'
 import { toTranscriptMessages } from '../domain/messages.js'
-import { appendTranscriptMessage, capTranscriptHistory, upsert } from '../lib/messages.js'
+import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_THEME } from '../theme.js'
 
 describe('toTranscriptMessages', () => {
@@ -97,6 +97,27 @@ describe('toTranscriptMessages', () => {
     expect(result[0]?.text).toBeTruthy()
     expect(result[0]?.text).not.toBe('event')
   })
+
+  it("shows a plugin card as a system line with the card's own text, not the model's line", () => {
+    const [message] = toTranscriptMessages([
+      {
+        role: 'user',
+        text: '[cwplug posted a card share-1]',
+        display_kind: 'plugin_card',
+        display_metadata: { display_text: 'Share "deploy-checklist" with your team?' }
+      }
+    ])
+
+    expect(message).toMatchObject({ kind: 'event', role: 'system', text: 'Share "deploy-checklist" with your team?' })
+  })
+
+  it("falls back to the model's bounded line for a stored plugin card row without display_text", () => {
+    const [message] = toTranscriptMessages([
+      { role: 'user', text: '[cwplug posted a card share-1]', display_kind: 'plugin_card', display_metadata: {} }
+    ])
+
+    expect(message).toMatchObject({ kind: 'event', role: 'system', text: '[cwplug posted a card share-1]' })
+  })
 })
 
 describe('MessageLine', () => {
@@ -126,9 +147,9 @@ describe('MessageLine', () => {
       }),
       {
         patchConsole: false,
-        stderr: stderr as NodeJS.WriteStream,
-        stdin: stdin as NodeJS.ReadStream,
-        stdout: stdout as NodeJS.WriteStream
+        stderr: stderr as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
 
@@ -163,9 +184,9 @@ describe('MessageLine', () => {
       }),
       {
         patchConsole: false,
-        stderr: stderr as NodeJS.WriteStream,
-        stdin: stdin as NodeJS.ReadStream,
-        stdout: stdout as NodeJS.WriteStream
+        stderr: stderr as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
 
@@ -200,9 +221,9 @@ describe('MessageLine', () => {
       }),
       {
         patchConsole: false,
-        stderr: stderr as NodeJS.WriteStream,
-        stdin: stdin as NodeJS.ReadStream,
-        stdout: stdout as NodeJS.WriteStream
+        stderr: stderr as unknown as NodeJS.WriteStream,
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream
       }
     )
 
@@ -213,26 +234,6 @@ describe('MessageLine', () => {
 
     expect(rendered).toContain('step one')
     expect(rendered).toContain('step two')
-  })
-})
-
-describe('upsert', () => {
-  it('appends when last role differs', () => {
-    expect(upsert([{ role: 'user', text: 'hi' }], 'assistant', 'hello')).toHaveLength(2)
-  })
-
-  it('replaces when last role matches', () => {
-    expect(upsert([{ role: 'assistant', text: 'partial' }], 'assistant', 'full')[0]!.text).toBe('full')
-  })
-
-  it('appends to empty', () => {
-    expect(upsert([], 'user', 'first')).toEqual([{ role: 'user', text: 'first' }])
-  })
-
-  it('does not mutate', () => {
-    const prev = [{ role: 'user' as const, text: 'hi' }]
-    upsert(prev, 'assistant', 'yo')
-    expect(prev).toHaveLength(1)
   })
 })
 

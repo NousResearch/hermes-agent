@@ -49,7 +49,9 @@ export const frBoot = {
       diskFull: "Le disque est plein ; Hermes n'a donc pas pu démarrer.",
       portInUse: 'Un autre programme utilise le port réseau nécessaire à Hermes.',
       installMissing:
-        "Une partie de l'installation de Hermes est manquante. Choisissez Réparer l'installation pour la restaurer."
+        "Une partie de l'installation de Hermes est manquante. Choisissez Réparer l'installation pour la restaurer.",
+      savedState:
+        "Cette version de Hermes ne peut pas lire une partie de votre travail enregistré ; elle n'a donc pas démarré."
     },
     failure: {
       title: "Hermes n'a pas pu démarrer",
@@ -66,6 +68,9 @@ export const frBoot = {
       back: 'Retour',
       openLogs: 'Ouvrir les journaux',
       repairHint: "La réparation relance l'installateur et peut prendre quelques minutes sur une machine neuve.",
+      savedStateGuide: 'Ouvrir le guide de récupération',
+      savedStateHint:
+        "Si vous êtes récemment revenu à une version plus ancienne de Hermes, réinstallez la plus récente. Sinon, suivez le guide pour restaurer vos conversations d'avant la mise à jour.",
       remoteSignInHint: signInLabel =>
         `Déconnecte la session navigateur distante enregistrée, puis ouvre ${signInLabel}. Utilisez le gateway local pour passer au backend intégré.`,
       signOutAndSignIn: 'Se déconnecter et se reconnecter',

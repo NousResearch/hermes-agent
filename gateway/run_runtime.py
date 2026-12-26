@@ -19,8 +19,9 @@ import sys
 import threading
 import uuid
 
+from hermes_cli.gateway_start_refusal import record_start_refusal
 from hermes_cli.mcp_startup import interrupt_boot_mcp_discovery
-from hermes_cli.update_downgrade_guard import ROLLBACK_DOCS_URL
+from hermes_cli.update_downgrade_guard import saved_state_way_back
 from session_rules.state_compat import IncompatibleSavedState
 
 logger = logging.getLogger(__name__)
@@ -80,12 +81,18 @@ async def _build_profile_authority(runner, name, home, *, register):
 
 
 def _warn_unreadable_saved_state(name, home, exc):
-    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back.
-    An unreadable writer stamp blocks no feature, and every build with this check refuses it: only a restore helps."""
-    back = ("Go back to the release that wrote this saved state to finish or cancel that work, or restore"
-            if exc.verdict.blocking_features else "Restore")
-    logger.warning("Profile '%s' (%s) not started: %s. %s the state from before the update: %s",
-                   name, home, exc.verdict.reason, back, ROLLBACK_DOCS_URL)
+    """The refusal holds until the store or the release changes, so a restart cannot clear it: name the way back."""
+    logger.warning("Profile '%s' (%s) not started: %s. %s",
+                   name, home, exc.verdict.reason, saved_state_way_back(exc.verdict.blocking_features))
+
+
+def _record_refused_boot(homes, exc):
+    """Leave the launch store's refusal in every home this boot held: a client of any of them saw that profile's
+    gateway starting, and asks there why it went."""
+    detail = (f"this version of Hermes cannot use {homes[0][1] / 'state.db'}: {exc.verdict.reason}. "
+              f"{saved_state_way_back(exc.verdict.blocking_features)}")
+    for _name, home in homes:
+        record_start_refusal(home, exc.reason, detail)
 
 
 def open_profile_store(runner, home):
@@ -223,8 +230,10 @@ async def initialize_gateway_runtime(runner):
         try:
             await _build_profile_authority(runner, name, home, register=index == 0)
         except Exception as exc:
-            if index == 0:
-                raise  # the launch profile's store is the process's own; nothing to park it behind
+            if index == 0:  # the launch profile's store is the process's own; nothing to park it behind
+                if isinstance(exc, IncompatibleSavedState):
+                    _record_refused_boot(homes, exc)
+                raise
             _park_reserved_profile(runner, name, home, exc)
     descriptor['authority_epoch'] = registry.launch.epoch
     descriptor['served_profiles'] = registry.served_profiles()

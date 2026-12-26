@@ -3,6 +3,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 import { createBackendJsonFetcher } from './backend-json-fetch'
+import { isSavedStateRefusedBoot } from './backend-start-failure'
 import { resolveProfileApiRequest } from './connection-config'
 import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
@@ -798,6 +799,34 @@ test('an ensure refusal names its remedy instead of only a status pointer', asyn
   await expect(ensureLocalGateway(async () => ({
     code: 3, stdout: JSON.stringify({ state: 'incompatible', reason_code: 'runtime_protocol', detail, endpoint: null })
   }))).rejects.toThrow(`Gateway incompatible (runtime_protocol). ${detail}. Use hermes gateway status for recovery.`)
+})
+
+test('only a startup refused over unreadable saved work is final; one that may clear stays retryable', async () => {
+  const failure = (reason_code: string) => ensureLocalGateway(async () => ({
+    code: 7, stdout: JSON.stringify({ state: 'inaccessible', reason_code, detail: 'why', endpoint: null })
+  })).then(() => null, (error: unknown) => error)
+
+  const refused = await failure('incompatible_saved_state')
+  expect(isSavedStateRefusedBoot(refused, { canonicalReattach: false })).toBe(true)
+  // The app is already open: its reconnect has to work once the saved work is restored.
+  expect(isSavedStateRefusedBoot(refused, { canonicalReattach: true })).toBe(false)
+  expect(isSavedStateRefusedBoot(await failure('runtime_exited'), { canonicalReattach: false })).toBe(false)
+  expect(isSavedStateRefusedBoot(await failure('deadline'), { canonicalReattach: false })).toBe(false)
+})
+
+test('a replacement refused over unreadable saved work ends the stale-owner restart poll', async () => {
+  const { createStaleGatewayRestarter } = await import('./local-gateway')
+  const endpoint = { profile_id: '/h', instance_id: 'old', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none', code_sha: 'old' }
+
+  const answers = [
+    { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint, client_code_sha: 'new' }) },
+    { code: 7, stdout: JSON.stringify({ state: 'inaccessible', reason_code: 'incompatible_saved_state', detail: 'why', endpoint: null }) }
+  ]
+
+  const restartStale = createStaleGatewayRestarter(() => new Promise<void>(() => undefined), () => undefined)
+  // A third ensure would start the refusing gateway again; there is no answer left for it.
+  await expect(ensureLocalGateway(async () => answers.shift()!, undefined, restartStale)).rejects.toMatchObject({ reasonCode: 'incompatible_saved_state' })
+  expect(answers).toEqual([])
 })
 
 test('an elevated or other-session gateway is named with its remedy, not as authorization (#139845, #140252)', async () => {

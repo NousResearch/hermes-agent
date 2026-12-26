@@ -48,7 +48,8 @@ export const esBoot = {
       permission: 'Hermes no pudo escribir en su carpeta de datos (problema de permisos).',
       diskFull: 'El disco está lleno, así que Hermes no pudo iniciarse.',
       portInUse: 'Otro programa está usando el puerto de red que necesita Hermes.',
-      installMissing: 'Falta parte de la instalación de Hermes. Elige Reparar instalación para restaurarla.'
+      installMissing: 'Falta parte de la instalación de Hermes. Elige Reparar instalación para restaurarla.',
+      savedState: 'Esta versión de Hermes no puede leer parte de tu trabajo guardado, así que no se inició.'
     },
     failure: {
       title: 'Hermes no pudo iniciarse',
@@ -65,6 +66,9 @@ export const esBoot = {
       back: 'Atrás',
       openLogs: 'Abrir registros',
       repairHint: 'La reparación vuelve a ejecutar el instalador y puede tardar unos minutos en una máquina nueva.',
+      savedStateGuide: 'Abrir la guía de recuperación',
+      savedStateHint:
+        'Si hace poco pasaste a una versión anterior de Hermes, vuelve a instalar la más reciente. Si no, sigue la guía para restaurar tus chats de antes de la actualización.',
       remoteSignInHint: signInLabel =>
         `Cierra la sesión guardada del navegador remoto y abre ${signInLabel}. Usa el gateway local para cambiar al backend incluido.`,
       signOutAndSignIn: 'Cerrar sesión e iniciar sesión',

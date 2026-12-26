@@ -50,7 +50,8 @@ export const enBoot = {
       permission: "Hermes couldn't write to its data folder (permission problem).",
       diskFull: 'The disk is full, so Hermes could not start.',
       portInUse: 'Another program is using the network port Hermes needs.',
-      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back."
+      installMissing: "Part of Hermes' installation is missing. Choose Repair install to put it back.",
+      savedState: "This version of Hermes can't read some of your saved work, so it didn't start."
     },
     failure: {
       title: "Hermes couldn't start",
@@ -72,6 +73,9 @@ export const enBoot = {
       bundledReinstallHint:
         'This bundled install can’t repair itself from inside the app — reinstall the app to restore its backend.',
       reinstallApp: 'Reinstall the app',
+      savedStateGuide: 'Open recovery guide',
+      savedStateHint:
+        'If you recently moved to an older version of Hermes, install the newer one again. Otherwise, use the guide to restore your chats from before the update.',
       remoteSignInHint: signInLabel =>
         `Signs out of the saved remote browser session, then opens ${signInLabel}. Use local gateway to switch to the bundled backend instead.`,
       signOutAndSignIn: 'Sign out & sign in',

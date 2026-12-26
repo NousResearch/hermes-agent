@@ -49,7 +49,9 @@ export const deBoot = {
       diskFull: 'Die Festplatte ist voll, deshalb konnte Hermes nicht starten.',
       portInUse: 'Ein anderes Programm verwendet den Netzwerkport, den Hermes braucht.',
       installMissing:
-        'Ein Teil der Hermes-Installation fehlt. Wählen Sie „Installation reparieren“, um sie wiederherzustellen.'
+        'Ein Teil der Hermes-Installation fehlt. Wählen Sie „Installation reparieren“, um sie wiederherzustellen.',
+      savedState:
+        'Diese Version von Hermes kann einen Teil Ihrer gespeicherten Arbeit nicht lesen und wurde deshalb nicht gestartet.'
     },
     failure: {
       title: 'Hermes konnte nicht gestartet werden',
@@ -67,6 +69,9 @@ export const deBoot = {
       openLogs: 'Logs öffnen',
       repairHint:
         'Die Reparatur führt den Installer erneut aus und kann auf einem frischen Computer ein paar Minuten dauern.',
+      savedStateGuide: 'Anleitung zur Wiederherstellung öffnen',
+      savedStateHint:
+        'Wenn Sie kürzlich zu einer älteren Version von Hermes gewechselt sind, installieren Sie die neuere wieder. Andernfalls stellen Sie Ihre Chats mit der Anleitung auf den Stand vor dem Update zurück.',
       remoteSignInHint: signInLabel =>
         `Meldet Sie von der gespeicherten Remote-Browser-Session ab und öffnet dann ${signInLabel}. Verwenden Sie das lokale Gateway, um stattdessen zum integrierten Backend zu wechseln.`,
       signOutAndSignIn: 'Abmelden & anmelden',

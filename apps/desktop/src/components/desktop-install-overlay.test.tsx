@@ -93,9 +93,11 @@ afterEach(() => {
 
 describe('DesktopInstallOverlay first-run setup', () => {
   it('offers the gateway flow on Light and links to a separate full download instead of bootstrapping', async () => {
-    const desktop = installDesktopMock(bootstrapState({
-      setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
-    }))
+    const desktop = installDesktopMock(
+      bootstrapState({
+        setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
+      })
+    )
     Object.assign(desktop, { remoteOnlyBackend: true })
     render(<DesktopInstallOverlay />)
 
@@ -115,9 +117,11 @@ describe('DesktopInstallOverlay first-run setup', () => {
   })
 
   function lightSetup() {
-    const desktop = installDesktopMock(bootstrapState({
-      setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
-    }))
+    const desktop = installDesktopMock(
+      bootstrapState({
+        setupChoice: { platform: 'linux', activeRoot: '/lab/unused', local: 'none', bundled: false }
+      })
+    )
     const cloud = {
       status: vi.fn().mockResolvedValue({ signedIn: false }),
       login: vi.fn().mockResolvedValue({ ok: true, signedIn: true }),
@@ -135,9 +139,21 @@ describe('DesktopInstallOverlay first-run setup', () => {
 
   it('opens only the selected Portal agents, in selection order, without a local gateway', async () => {
     const { desktop, cloud } = lightSetup()
-    const agent = (name: string) => ({ id: `id-${name}`, name, dashboardUrl: `https://${name}.example`, status: 'running', dashboardGatewayState: 'active' })
+    const agent = (name: string) => ({
+      id: `id-${name}`,
+      name,
+      dashboardUrl: `https://${name}.example`,
+      status: 'running',
+      dashboardGatewayState: 'active'
+    })
     cloud.discover.mockResolvedValue({
-      agents: [agent('one'), agent('two'), agent('three'), { ...agent('four'), status: 'stopped' }, { ...agent('five'), dashboardUrl: null }],
+      agents: [
+        agent('one'),
+        agent('two'),
+        agent('three'),
+        { ...agent('four'), status: 'stopped' },
+        { ...agent('five'), dashboardUrl: null }
+      ],
       org: { id: 'org-1', name: 'Research' }
     })
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
@@ -151,9 +167,16 @@ describe('DesktopInstallOverlay first-run setup', () => {
     desktop.applyConnectionConfig.mockRejectedValueOnce(new Error('offline'))
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByRole('alert')).toHaveProperty('textContent', 'Could not connect to that agent')
-    expect(cloud.agentSignIn.mock.calls).toEqual([['https://three.example', 'id-three'], ['https://one.example', 'id-one']])
+    expect(cloud.agentSignIn.mock.calls).toEqual([
+      ['https://three.example', 'id-three'],
+      ['https://one.example', 'id-one']
+    ])
     expect(desktop.applyConnectionConfig).toHaveBeenCalledWith({
-      mode: 'cloud', remoteUrl: 'https://three.example', remoteAuthMode: 'oauth', cloudOrg: 'org-1', cloudName: 'three',
+      mode: 'cloud',
+      remoteUrl: 'https://three.example',
+      remoteAuthMode: 'oauth',
+      cloudOrg: 'org-1',
+      cloudName: 'three',
       cloudSelection: [agent('three'), agent('one')]
     })
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -164,24 +187,31 @@ describe('DesktopInstallOverlay first-run setup', () => {
   it('identifies a failed Portal pick and offers recovery without printing provider errors', async () => {
     const { desktop, cloud } = lightSetup()
     const agents = ['first', 'second'].map(id => ({
-      id, name: 'Research', dashboardUrl: `https://${id}.example`, status: 'running', dashboardGatewayState: 'active'
+      id,
+      name: 'Research',
+      dashboardUrl: `https://${id}.example`,
+      status: 'running',
+      dashboardGatewayState: 'active'
     }))
     cloud.discover.mockResolvedValue({ agents })
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
     fireEvent.click(await screen.findByRole('checkbox', { name: /second/ }))
     fireEvent.click(screen.getByRole('checkbox', { name: /first/ }))
-    cloud.agentSignIn.mockResolvedValueOnce({ connected: true, baseUrl: agents[1].dashboardUrl })
+    cloud.agentSignIn
+      .mockResolvedValueOnce({ connected: true, baseUrl: agents[1].dashboardUrl })
       .mockRejectedValueOnce(new Error('private provider detail'))
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent', 'Research · first: Could not connect to that agent. Refresh agent list'
+      'textContent',
+      'Research · first: Could not connect to that agent. Refresh agent list'
     )
     expect(desktop.applyConnectionConfig).not.toHaveBeenCalled()
 
     desktop.applyConnectionConfig.mockResolvedValueOnce({ failedPick: 0 })
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(await screen.findByRole('alert')).toHaveProperty(
-      'textContent', 'Research · second: Could not connect to that agent. Refresh agent list'
+      'textContent',
+      'Research · second: Could not connect to that agent. Refresh agent list'
     )
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByRole('checkbox', { name: /first/ })).toBeTruthy()
@@ -192,7 +222,11 @@ describe('DesktopInstallOverlay first-run setup', () => {
   it('keeps selection order across searches and clears the filter when changing teams', async () => {
     const { desktop, cloud } = lightSetup()
     const agents = Array.from({ length: 11 }, (_, i) => ({
-      id: `id-${i}`, name: `Agent ${i}`, dashboardUrl: `https://a${i}.example`, status: 'running', dashboardGatewayState: 'active'
+      id: `id-${i}`,
+      name: `Agent ${i}`,
+      dashboardUrl: `https://a${i}.example`,
+      status: 'running',
+      dashboardGatewayState: 'active'
     }))
     cloud.discover.mockResolvedValue({ agents, org: { name: 'Lab' } })
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
@@ -208,7 +242,9 @@ describe('DesktopInstallOverlay first-run setup', () => {
     desktop.applyConnectionConfig.mockRejectedValueOnce(new Error('offline'))
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
     await screen.findByRole('alert')
-    expect(desktop.applyConnectionConfig).toHaveBeenCalledWith(expect.objectContaining({ cloudSelection: [agents[8], agents[2]] }))
+    expect(desktop.applyConnectionConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ cloudSelection: [agents[8], agents[2]] })
+    )
     fireEvent.keyDown(screen.getByRole('button', { name: 'Lab' }), { key: 'ArrowDown' })
     expect(screen.queryByText('Sign out')).toBeNull()
     cloud.discover.mockResolvedValue({ agents, org: { name: 'Field' } })
@@ -235,7 +271,15 @@ describe('DesktopInstallOverlay first-run setup', () => {
     await screen.findByText('No cloud machines yet')
     expect(cloud.discover).toHaveBeenCalledTimes(2)
     cloud.discover.mockResolvedValue({
-      agents: [{ id: 'a', name: 'Atlas', dashboardUrl: 'https://atlas.example', status: 'running', dashboardGatewayState: 'active' }]
+      agents: [
+        {
+          id: 'a',
+          name: 'Atlas',
+          dashboardUrl: 'https://atlas.example',
+          status: 'running',
+          dashboardGatewayState: 'active'
+        }
+      ]
     })
     fireEvent.click(screen.getByText('Refresh agent list'))
     await screen.findByRole('heading', { name: 'Choose your agents' })
@@ -314,7 +358,9 @@ describe('DesktopInstallOverlay first-run setup', () => {
     const pending = Promise.withResolvers<{ signedIn: boolean; cancelled: boolean; ok: boolean }>()
     cloud.login.mockReturnValueOnce(pending.promise)
     fireEvent.click(await screen.findByText('Sign in with Nous Portal'))
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy sign-in link' }).hasAttribute('disabled')).toBe(false))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Copy sign-in link' }).hasAttribute('disabled')).toBe(false)
+    )
     fireEvent.click(await screen.findByText('Cancel sign-in'))
     expect(cloud.cancelLogin).toHaveBeenCalledOnce()
     await act(async () => pending.resolve({ cancelled: true, signedIn: true, ok: false }))

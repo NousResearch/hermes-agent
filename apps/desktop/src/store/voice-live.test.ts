@@ -169,7 +169,15 @@ describe('voice status per chat owner (#137801)', () => {
           sent.push({ path: request.path, profile: request.profile, resolve })
         })
     )
-    const answer = (mode: string) => ({ available: true, engines: {}, mode, model: '', ok: true, selected: mode, voice: '' })
+    const answer = (mode: string) => ({
+      available: true,
+      engines: {},
+      mode,
+      model: '',
+      ok: true,
+      selected: mode,
+      voice: ''
+    })
     const reads = (profile: string) =>
       sent.filter(request => request.profile === profile && request.path?.endsWith('/status'))
     const previousWindow = (globalThis as { window?: unknown }).window
@@ -184,7 +192,9 @@ describe('voice status per chat owner (#137801)', () => {
       const again = refreshVoiceLiveStatus(alpha)
       await vi.waitFor(() => expect(reads('bot').length * reads('alpha').length).toBeGreaterThan(0))
       reads('alpha').at(-1)?.resolve(answer('grok-live'))
-      reads('alpha').slice(0, -1).forEach(request => request.resolve(answer('chained')))
+      reads('alpha')
+        .slice(0, -1)
+        .forEach(request => request.resolve(answer('chained')))
       reads('bot')[0].resolve(answer('gemini-live'))
       await Promise.all([first, other, again])
       const alphaCount = reads('alpha').length
@@ -308,7 +318,11 @@ describe('voice status per chat owner (#137801)', () => {
       const life = { on: true }
       const closed = retainVoiceAction(host(alpha, life), () => ran.push('closed'))
       let eligible = true
-      const gated = retainVoiceAction(host(alpha), () => ran.push('gated'), () => eligible)
+      const gated = retainVoiceAction(
+        host(alpha),
+        () => ran.push('gated'),
+        () => eligible
+      )
       $apiRequestScope.set({ connectionId: 'conn-z', profile: 'home' })
       life.on = false
       eligible = false

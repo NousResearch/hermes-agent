@@ -26,7 +26,12 @@ import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-u
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, resumeRetryOwner } from '@/store/session-resume-visit'
+import {
+  beginResumeVisit,
+  expireResumeVisit,
+  rememberResumeRuntime,
+  resumeRetryOwner
+} from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
@@ -235,10 +240,7 @@ function dispatchRouteResume(
  *  explicit hash route owner, or relayed peer window pinned to its URL owner so
  *  a conflicting remembered hint for the same stored id on another gateway
  *  cannot hijack the retry. */
-export function retryManualRouteResume(
-  resumeSession: RouteResumeOptions['resumeSession'],
-  sessionId: string
-): void {
+export function retryManualRouteResume(resumeSession: RouteResumeOptions['resumeSession'], sessionId: string): void {
   const hashOwner =
     typeof window !== 'undefined' && routeSessionId(window.location.hash.replace(/^#/, '')) === sessionId
       ? routeSessionOwnerFromHash()
@@ -605,7 +607,13 @@ export function useRouteResume({
 
         bootResumeRef.current = false
 
-        dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
+        dispatchRouteResume(
+          resumeSession,
+          routedSessionId,
+          sessionResumeRequest,
+          currentRouteOwner,
+          explicitlyRequested
+        )
       }
 
       return

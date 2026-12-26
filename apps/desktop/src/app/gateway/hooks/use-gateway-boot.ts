@@ -124,7 +124,12 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import {
+  isPeerInstanceWindow,
+  isRestartedWindow,
+  relayedWindowOwnerRoute,
+  windowProfileOverride
+} from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -490,7 +495,12 @@ export function useGatewayBoot({
 
     const wakeRecovery = createWakeRecovery({
       canProbe: () => !cancelled && bootCompleted && gatewayOpen() && !$gatewaySwitching.get(),
-      canReconnect: source => !cancelled && (source === 'manual' || !gateway.signedOut) && !primaryReauth.getError() && !gatewayOpen() && !$gatewaySwitching.get(),
+      canReconnect: source =>
+        !cancelled &&
+        (source === 'manual' || !gateway.signedOut) &&
+        !primaryReauth.getError() &&
+        !gatewayOpen() &&
+        !$gatewaySwitching.get(),
       getWorkingSessionCount: () => $workingSessionIds.get().length,
       onReprobeForceClose: () => {
         ownCloseReason = 'timeout'
@@ -706,7 +716,8 @@ export function useGatewayBoot({
     function scheduleReconnect(manual?: { profile: string; activationEpoch: number }) {
       if (
         cancelled ||
-        gateway.signedOut || primaryReauth.getError() ||
+        gateway.signedOut ||
+        primaryReauth.getError() ||
         wakeRecovery.isReconnecting() ||
         reconnectTimer !== null ||
         gatewayOpen() ||
@@ -1702,7 +1713,10 @@ export function useGatewayBoot({
         }
 
         if (currentProfileSelectionRevision() === selectionRevision) {
-          batch(() => { $activeGatewayProfile.set(primaryProfile); publish(conn) })
+          batch(() => {
+            $activeGatewayProfile.set(primaryProfile)
+            publish(conn)
+          })
         }
 
         recordPrimaryConnection(conn, primaryProfile)

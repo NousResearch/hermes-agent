@@ -49,7 +49,10 @@ export function payloadPackageCheck(
 }
 
 /** Light ships no Python: it reads the feed Windows registered for the package. */
-export function lightPackageCheck(app: Pick<App, 'getPath'>, identityName: string): AppInstallerStrategyDeps['checkPackage'] {
+export function lightPackageCheck(
+  app: Pick<App, 'getPath'>,
+  identityName: string
+): AppInstallerStrategyDeps['checkPackage'] {
   return () =>
     checkLightPackage({
       identityName,

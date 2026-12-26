@@ -23,6 +23,7 @@ from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
+from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, NOT_A_WAIT_ON_USER, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
 from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
@@ -2582,26 +2583,6 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 
-_ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")
-# A planning reply that explicitly waits for the user is a completed turn, not an
-# intermediate acknowledgment. Keep this separate from the future-action detector so
-# "I will check ..." continues to receive the nudge while "Give me a go ..." does not.
-_ACK_APPROVAL_REQUEST_RE = re.compile(
-    r"\b(?:give|send|provide)\s+(?:me\s+)?(?:a\s+)?(?:clear\s+)?go\b"
-    r"|\b(?:once|after)\s+(?:you\s+)?(?:approve|confirm|authorize)\b"
-    r"|\bwait(?:ing)?\s+for\s+(?:your\s+)?(?:approval|permission|go-ahead)\b",
-    re.IGNORECASE,
-)
-_ACK_ACTION_MARKERS = (
-    "look into", "look at", "inspect", "scan", "check", "analyz", "review", "explore", "read", "open",
-    "run", "test", "fix", "debug", "search", "find", "walkthrough", "report back", "summarize",
-)
-_ACK_WORKSPACE_MARKERS = (
-    "directory", "current directory", "current dir", "cwd", "repo", "repository", "codebase",
-    "project", "folder", "filesystem", "file tree", "files", "path",
-)
-
-
 def looks_like_codex_intermediate_ack(
     agent, user_message: Any, assistant_content: str, messages: list[dict[str, Any]],
     require_workspace: bool = True,
@@ -2617,7 +2598,7 @@ def looks_like_codex_intermediate_ack(
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
         return False
-    if _ACK_APPROVAL_REQUEST_RE.search(assistant_text):
+    if waits_on_user(assistant_text):
         return False
     # Some tool-using providers narrate the next action in terse log style: "Brief written. Creating the
     # session now." Bare gerunds are too ambiguous ("Reading the traceback explains the failure" is a final
@@ -2740,11 +2721,9 @@ def looks_like_codex_intermediate_ack(
                 continue
             has_pronounless_action = True
             break
-    if not (_ACK_FUTURE_RE.search(assistant_text) or has_pronounless_action):
+    if not (FUTURE_RE.search(assistant_text) or has_pronounless_action):
         return False
-    if not has_pronounless_action and not any(
-        marker in assistant_text for marker in _ACK_ACTION_MARKERS
-    ):
+    if not has_pronounless_action and not ACTION_RE.search(assistant_text):
         return False
     # Opted-in (all-api_mode) path: future-ack + action verb + no prior tool call suffices.
     if not require_workspace:
@@ -2754,10 +2733,10 @@ def looks_like_codex_intermediate_ack(
     from agent.codex_responses_adapter import _summarize_user_message_for_log
     user_text = _summarize_user_message_for_log(user_message).strip().lower()
     return (
-        any(marker in user_text for marker in _ACK_WORKSPACE_MARKERS)
+        bool(WORKSPACE_RE.search(user_text))
         or "~/" in user_text
         or "/" in user_text
-        or any(marker in assistant_text for marker in _ACK_WORKSPACE_MARKERS)
+        or bool(WORKSPACE_RE.search(assistant_text))
     )
 
 
@@ -2817,7 +2796,7 @@ def tool_results_this_turn(messages: list[dict[str, Any]]) -> int:
 # message TAIL announcing a next action, so mid-sentence "I will" never trips it.
 _TRAILING_CONTINUE_INTENT_RE = re.compile(
     r"(?:\blet me now\b|\bi(?:['\u2019])?ll now\b|\bi will now\b"
-    r"|\bnow i(?:['\u2019]ll| will)\b|\bnext[,:] i\b)"
+    r"|\bnow i(?:['\u2019]ll| will)\b|\bnext[,:] i\b)" + NOT_A_WAIT_ON_USER +
     r"[^.!?\n]{0,100}[.:\u2026]?\s*$", re.IGNORECASE,
 )
 

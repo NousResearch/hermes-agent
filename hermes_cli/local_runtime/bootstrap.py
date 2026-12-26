@@ -238,7 +238,8 @@ def _admitted_models_max(mdir: Path, configured: int, engine_tag: str | None = N
 
 
 def _generate_presets(mdir: Path, preset_path: Path, residents: int = 1, *,
-                      engine_tag: str | None = None) -> Path | None:
+                      engine_tag: str | None = None,
+                      launch_overrides: dict | None = None) -> Path | None:
     """Write the launch-policy INI for every staged model; returns the path to hand the router.
 
     Priced against CAPACITY, not live free VRAM: this runs while the outgoing server instance may
@@ -260,7 +261,8 @@ def _generate_presets(mdir: Path, preset_path: Path, residents: int = 1, *,
     try:
         capacity = probe_budget(planning=True)
         for entry in generate_presets(mdir, capacity, preset_path, live=_launch_budget(capacity),
-                                      residents=residents, engine_tag=engine_tag):
+                                      residents=residents, engine_tag=engine_tag,
+                                      launch_overrides=launch_overrides):
             if entry.refusal:
                 logger.warning("model refused by physics check: %s", entry.refusal)
         return preset_path
@@ -471,7 +473,8 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
             mdir.mkdir(parents=True, exist_ok=True)
             models_max = _admitted_models_max(mdir, int(section.get("models_max", 4)), engine.tag)
             preset_path = _generate_presets(mdir, runtimes_root() / "presets.ini", models_max,
-                                            engine_tag=engine.tag)
+                                            engine_tag=engine.tag,
+                                            launch_overrides=section.get("launch_overrides"))
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,

@@ -66,3 +66,29 @@ def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
     assert len(scans) == 1
     assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
         [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])
+
+
+def test_removal_never_leaves_the_directory_or_touches_the_routing_file(tmp_path):
+    """Session ids arrive from imported exports; ``../auth`` used to unlink ``<home>/auth.json``."""
+    directory = tmp_path / "sessions"
+    directory.mkdir()
+    outside = [tmp_path / "auth.json", tmp_path / "absolute.jsonl", directory / "sessions.json", directory / "kept.json"]
+    own = directory / "plain.json"
+    for path in [*outside, own]:
+        path.write_text("{}", encoding="utf-8")
+
+    remove_session_files(directory, ["../auth", str(tmp_path / "absolute"), "sessions", "./kept",
+                                     str(directory / "kept"), "plain"])
+
+    assert [path for path in outside if not path.exists()] == []
+    assert not own.exists()
+
+
+def test_removal_keeps_the_dumps_of_a_session_whose_id_only_starts_the_same(tmp_path):
+    names = [f"request_dump_{sid}_{stamp}.json" for sid in ("foo", "foo_bar") for stamp in ("1", "20261225_120000_123456")]
+    for name in names:
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+
+    remove_session_files(tmp_path, ["foo"])
+
+    assert sorted(path.name for path in tmp_path.glob("request_dump_*")) == sorted(names[2:])

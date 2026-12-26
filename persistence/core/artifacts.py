@@ -8,6 +8,7 @@ Layout includes ``<id>.json`` and ``<id>.jsonl`` (the transcript pair), ``sessio
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Tuple
@@ -23,13 +24,16 @@ REQUEST_DUMP_PATTERN = "request_dump_{session_id}_*.json"
 _DUMP_PREFIX, _DUMP_SUFFIX = REQUEST_DUMP_PATTERN.split("{session_id}_*")
 
 
+# What the writer puts after the id: a ``YYYYMMDD_HHMMSS_ffffff`` stamp (one part in older dumps).
+_DUMP_BODY = re.compile(r"(.+?)_(?:\d{8}_\d{6}_\d{6}|[^_]*)", re.DOTALL)
+
+
 def _is_dump_of(name: str, ids: frozenset[str]) -> bool:
-    """True when ``REQUEST_DUMP_PATTERN`` matches *name* for an id in *ids*, literally (the id is never a pattern)."""
+    """True when *name* is a request dump whose WHOLE id is in *ids*: deleting ``foo`` keeps ``foo_bar``'s dumps."""
     if not (name.startswith(_DUMP_PREFIX) and name.endswith(_DUMP_SUFFIX)):
         return False
-    body = name[len(_DUMP_PREFIX):]
-    tail_room = len(body) - len(_DUMP_SUFFIX)
-    return any(ch == "_" and i < tail_room and body[:i] in ids for i, ch in enumerate(body))
+    body = _DUMP_BODY.fullmatch(name[len(_DUMP_PREFIX):-len(_DUMP_SUFFIX)])
+    return body is not None and body[1] in ids
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,8 +43,11 @@ class SessionArtifacts:
     transcript_dir: Path
 
     def _fixed_paths(self, sid: str) -> list[Path]:
-        return [self.transcript_dir / f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [
-            self.transcript_dir / f"session_{sid}.json"]
+        """The id's own files. An id can come from an imported export, so a name that would leave the directory
+        (``../x``, an absolute path) or is the gateway's ``sessions.json`` routing file is not one of them."""
+        names = [f"{sid}{suffix}" for suffix in TRANSCRIPT_SUFFIXES] + [f"session_{sid}.json"]
+        paths = [(name, self.transcript_dir / name) for name in names if name.casefold() != "sessions.json"]
+        return [path for name, path in paths if path.name == name and path.parent == self.transcript_dir]
 
     def _request_dumps(self, ids: frozenset[str]) -> list[Path]:
         """Existing request dumps of any id in *ids*, from ONE directory listing: a bulk prune of
@@ -52,7 +59,7 @@ class SessionArtifacts:
         return sorted(self.transcript_dir / name for name in names if _is_dump_of(name, ids))
 
     def paths_for(self, session_id: SessionId) -> tuple[Path, ...]:
-        """Existing request dumps plus the three transcript and snapshot paths whether or not they exist."""
+        """Existing request dumps plus the id's transcript and snapshot paths whether or not they exist."""
         sid = str(session_id)
         return tuple(self._fixed_paths(sid) + self._request_dumps(frozenset((sid,))))
 

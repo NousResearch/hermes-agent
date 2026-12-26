@@ -234,7 +234,7 @@ def defer_for_running_prepared(
     and the request fits the model window (reusing ``request_exceeds_model_window`` and
     arming ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full
     assembled wire request via ``deferred_request_fits`` before any send side effect)."""
-    if provider_overflow:
+    if provider_overflow or inline_compaction_required(agent):
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "prepared_compaction", None)
@@ -266,6 +266,17 @@ def defer_for_running_prepared(
         return False
     agent._deferred_prepared_pass = (session_id, pending)
     return True
+
+
+def require_inline_compaction(agent: Any) -> None:
+    """A deferred request failed the wire fit check: compact inline for the rest of this turn's retry."""
+    agent._inline_compaction_turn = getattr(agent, "_current_turn_id", None) or ""
+
+
+def inline_compaction_required(agent: Any) -> bool:
+    """True between such a refusal and the next request of the same turn that passes the fit check."""
+    turn = getattr(agent, "_inline_compaction_turn", None)
+    return isinstance(turn, str) and turn == (getattr(agent, "_current_turn_id", None) or "")
 
 
 def has_deferred_prepared_guard(agent: Any) -> bool:

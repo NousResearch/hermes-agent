@@ -273,6 +273,56 @@ def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, 
     persist.assert_called()
 
 
+def test_real_agent_wire_unfit_after_deferral_compacts_inline_and_completes(tmp_path, monkeypatch):
+    """A deferred request that fails the wire fit check must not end the turn: a one-shot caller
+    (Kanban worker) has no next message. The turn joins the running pass and sends the result."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    context_length = threshold * 3
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=context_length, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    builds = 0
+
+    def _first_build_over_window(payload, **_kw):
+        nonlocal builds
+        builds += 1
+        if builds > 1:
+            return SimpleNamespace(payload=payload, original_payload=payload, trace=[])
+        allow_finish.set()
+        mutated = dict(payload)
+        mutated["extra_body"] = {"max_tokens": context_length}
+        return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
+
+    sent: list[list[dict]] = []
+
+    def _provider(**kwargs):
+        sent.append(kwargs.get("messages", []))
+        return _loop_response(prompt_tokens=1500, content="turn1-done")
+
+    agent.client.chat.completions.create.side_effect = _provider
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_first_build_over_window),
+        ):
+            res1 = agent.run_conversation("turn 1 " + ("payload " * 1200), conversation_history=res0["messages"])
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert res1["completed"] and res1["final_response"] == "turn1-done"
+    assert not res1.get("compression_deferred")
+    assert res1["api_calls"] == 1
+    assert len(sent) == 1
+    assert any("REAL-PREPARED-SUMMARY" in str(m.get("content", "")) for m in sent[0])
+    assert summaries == [True], "the running pass is joined, not summarised a second time"
+
+
 def test_real_agent_preflight_nofit_never_sends_unfit_to_provider(tmp_path, monkeypatch):
     """Real AIAgent + real PreparedCompaction worker: when Turn 1 + max_tokens reserve exceeds
     context_length, preflight does NOT bypass to the fake provider."""

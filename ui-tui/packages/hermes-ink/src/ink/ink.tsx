@@ -25,7 +25,7 @@ import { KeyboardEvent } from './events/keyboard-event.js'
 import { FocusManager } from './focus.js'
 import { emptyFrame, type Frame, type FrameEvent } from './frame.js'
 import { dispatchClick, dispatchHover, dispatchMouse } from './hit-test.js'
-import { applyHyperlinkHoverHighlight } from './hyperlinkHover.js'
+import { LinkHover } from './hyperlinkHover.js'
 import instances from './instances.js'
 import { LogUpdate } from './log-update.js'
 import { nodeCache } from './node-cache.js'
@@ -258,18 +258,8 @@ export default class Ink {
   // against this set and mutates it in place.
   private readonly hoveredNodes = new Set<dom.DOMElement>()
 
-  // The OSC 8 hyperlink URL under the pointer, or undefined when the cursor
-  // isn't on a link. Updated from dispatchHover; consumed by the render-pass
-  // overlay (applyHyperlinkHoverHighlight) to invert link cells under the
-  // pointer. This is the closest the TUI can get to the desktop's
-  // cursor-changes-on-hover affordance — terminals don't expose cursor
-  // shape control to applications.
-  private hoveredHyperlink: string | undefined = undefined
+  readonly linkHover = new LinkHover()
 
-  // Last value of hoveredHyperlink that we actually painted. Compared in
-  // onRender so we can scope full-screen damage to enter/leave/change
-  // transitions, not every steady-state hover frame.
-  private lastRenderedHoveredHyperlink: string | undefined = undefined
   // Set by <AlternateScreen> via setAltScreenActive(). Controls the
   // renderer's cursor.y clamping (keeps cursor in-viewport to avoid
   // LF-induced scroll when screen.height === terminalRows) and gates
@@ -611,6 +601,11 @@ export default class Ink {
   }
 
   private handleTerminalFocusChange(isFocused: boolean): void {
+    // No motion report follows the pointer out of the window, so a blur is the only sign it left.
+    if (!isFocused && this.linkHover.clear()) {
+      this.scheduleRender()
+    }
+
     if (!isFocused || !this.options.stdout.isTTY) {
       return
     }
@@ -936,7 +931,7 @@ export default class Ink {
 
       // Hyperlink hover overlay: inverts every cell of the link currently
       // under the pointer. Cheap-ish (linear scan of the visible buffer),
-      // only fires when hoveredHyperlink is set.
+      // only fires when a link is hovered.
       //
       // hlActive controls full-screen damage (used by selection/search to
       // make sure the previous frame's inverted cells get re-diffed when
@@ -946,11 +941,7 @@ export default class Ink {
       // ordinary per-cell diff handles the no-op. Folding the steady-state
       // case into hlActive would burn full-screen diffs every frame while
       // the pointer just sits on the link.
-      const hoverApplied = applyHyperlinkHoverHighlight(frame.screen, this.hoveredHyperlink, this.stylePool)
-      const hoverTransition = this.hoveredHyperlink !== this.lastRenderedHoveredHyperlink
-      this.lastRenderedHoveredHyperlink = this.hoveredHyperlink
-
-      if (hoverApplied && hoverTransition) {
+      if (this.linkHover.paint(frame.screen, this.stylePool)) {
         hlActive = true
       }
 
@@ -1403,8 +1394,7 @@ export default class Ink {
     // until the next mouse-move event arrived. Clear both the live value
     // and the last-rendered tracker so the next onRender sees no transition
     // and no overlay.
-    this.hoveredHyperlink = undefined
-    this.lastRenderedHoveredHyperlink = undefined
+    this.linkHover.clear()
 
     if (active) {
       this.resetFramesForAltScreen()
@@ -2029,31 +2019,7 @@ export default class Ink {
 
     dispatchHover(this.rootNode, col, row, this.hoveredNodes)
 
-    // Hover affordance for hyperlinks: read the cell at the pointer, store
-    // its URL (or clear when the pointer leaves a link), and request a
-    // repaint when the value changes. The render-pass overlay paints the
-    // highlight; we just track which URL is "hot".
-    //
-    // IMPORTANT: bypass getHyperlinkAt() here — its plain-text URL fallback
-    // (findPlainTextUrlAt) would return URLs for cells whose `cell.hyperlink`
-    // is undefined, which the overlay (applyHyperlinkHoverHighlight)
-    // wouldn't match. That'd burn re-renders without ever producing an
-    // affordance. Read the OSC 8 hyperlink directly off the cell so the
-    // hover state is a 1:1 fit for what the overlay can paint. The
-    // plain-text URL fallback still works for clicks; hover is a strictly
-    // weaker signal and OK to skip on plain-text URLs.
-    const screen = this.frontFrame.screen
-    const cell = cellAt(screen, col, row)
-    let next = cell?.hyperlink
-
-    // SpacerTail (second half of a wide-char / emoji glyph) stores the
-    // hyperlink on the head cell at col-1. Same logic as getHyperlinkAt.
-    if (!next && cell?.width === CellWidth.SpacerTail && col > 0) {
-      next = cellAt(screen, col - 1, row)?.hyperlink
-    }
-
-    if (next !== this.hoveredHyperlink) {
-      this.hoveredHyperlink = next
+    if (this.linkHover.moveTo(this.frontFrame.screen, col, row)) {
       this.scheduleRender()
     }
   }

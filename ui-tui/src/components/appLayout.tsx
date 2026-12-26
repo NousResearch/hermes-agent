@@ -1,7 +1,7 @@
 // Importing the apps barrel registers the reference widget apps at startup.
 import '../sdk/apps/index.js'
 
-import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
+import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text, useHoveredLink } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 
@@ -18,6 +18,7 @@ import { INLINE_MODE, NATIVE_MODE, SHOW_FPS, TERMUX_TUI_MODE } from '../config/e
 import { placeholder } from '../content/placeholders.js'
 import { prevRenderedMsg } from '../domain/blockLayout.js'
 import { useT } from '../i18n/useT.js'
+import { linkDestination } from '../lib/externalLink.js'
 import {
   COMPOSER_PROMPT_GAP_WIDTH,
   composerPromptWidth,
@@ -357,22 +358,34 @@ const TranscriptPane = memo(function TranscriptPane({
 /** The row above the composer: the backtrack hint (primed Esc / armed edit), else the sticky prompt,
  *  else a blank spacer that still starts an input drag. */
 function ComposerHintRow({
+  cols,
   onMouseDown,
   onMouseDrag,
   onMouseUp,
   status
 }: Pick<AppLayoutProps, 'status'> & {
+  cols: number
   onMouseDown: (e: GutterMouseEvent) => void
   onMouseDrag: (e: GutterMouseEvent) => void
   onMouseUp: () => void
 }) {
   const ui = useStore($uiState)
   const backtrackHint = useBacktrackHint()
+  const hoveredLink = useHoveredLink()
 
   if (backtrackHint) {
     return (
       <Text color={ui.theme.color.muted} wrap="truncate-end">
         {backtrackHint}
+      </Text>
+    )
+  }
+
+  // A label can say anything; the terminal has no status bubble of its own while we own the mouse.
+  if (hoveredLink) {
+    return (
+      <Text color={ui.theme.color.accent} wrap="truncate-end">
+        {linkDestination(hoveredLink, cols)}
       </Text>
     )
   }
@@ -502,6 +515,7 @@ const ComposerPane = memo(function ComposerPane({
       )}
 
       <ComposerHintRow
+        cols={Math.max(1, composer.cols - 2)}
         onMouseDown={captureInputDrag}
         onMouseDrag={dragFromSpacer}
         onMouseUp={endInputDrag}

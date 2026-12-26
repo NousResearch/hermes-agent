@@ -86,6 +86,23 @@ export function hostPathLabel(value: string): string {
   return `${host}${path}`
 }
 
+/**
+ * Where a link really goes, for a row `width` columns wide. Userinfo is dropped: it can hold a password,
+ * or pose as the host (`https://bank.com@evil.example`). A host that does not fit loses its START, since
+ * its end says who owns it; anything after the host is left for the row to cut.
+ */
+export function linkDestination(target: string, width: number): string {
+  if (!/^https?:/i.test(target) || !URL.canParse(target)) {
+    return target
+  }
+
+  // A serialized http(s) URL is ASCII (IDNs become punycode), so length is display width.
+  const { hash, host, pathname, protocol, search } = new URL(target)
+  const origin = `${protocol}//${host}`
+
+  return origin.length < width ? `${origin}${pathname}${search}${hash}` : `…${host.slice(1 - width)}`
+}
+
 function cleanSlug(segment: string): string {
   try {
     return decodeURIComponent(segment)

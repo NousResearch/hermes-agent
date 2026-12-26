@@ -5,6 +5,7 @@ import {
   fetchLinkTitle,
   hostPathLabel,
   isTitleFetchable,
+  linkDestination,
   normalizeExternalUrl,
   urlSlugTitleLabel
 } from '../lib/externalLink.js'
@@ -16,6 +17,13 @@ afterEach(() => {
 })
 
 describe('external link helpers', () => {
+  it('never lets a link destination hide who owns the host', () => {
+    expect(linkDestination('https://bank.com:pw@evil.example/a?q=1#b', 60)).toBe('https://evil.example/a?q=1#b')
+    expect(linkDestination('https://bank.com.a-very-long-subdomain.evil.example/login', 20)).toBe('…domain.evil.example')
+    expect(linkDestination('https://b\u0430nk.com/', 60)).toBe('https://xn--bnk-6cd.com/')
+    expect(linkDestination('mailto:a@b.co', 60)).toBe('mailto:a@b.co')
+  })
+
   it('formats URL fallbacks as host + path', () => {
     expect(
       hostPathLabel(

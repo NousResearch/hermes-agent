@@ -671,6 +671,13 @@ export default class App extends PureComponent<Props, State> {
     // setTerminalFocused notifies subscribers: TerminalFocusProvider (context)
     // and Clock (interval speed) — no App setState needed.
     setTerminalFocused(isFocused)
+
+    if (!isFocused) {
+      // The blur clears hover state, so the first motion back must count even on the same cell.
+      this.lastHoverCol = -1
+      this.lastHoverRow = -1
+    }
+
     this.props.onTerminalFocusChange?.(isFocused)
   }
   handleSuspend = (): void => {

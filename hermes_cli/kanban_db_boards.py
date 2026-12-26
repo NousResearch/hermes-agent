@@ -73,7 +73,7 @@ def write_board_metadata(
     board: Optional[str], *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, archived: Optional[bool] = None,
     default_workdir: Optional[str] = None, project_id: Optional[str] = None,
-    project_profile: Optional[str] = None,
+    project_profile: Optional[str] = None, completion_check: Optional[dict] = None,
 ) -> dict:
     """Create/update ``board.json``; unmentioned fields are preserved, ``created_at``
     set on first write. ``project_id``/``project_profile``/``default_workdir``: ``None`` =
@@ -96,6 +96,11 @@ def write_board_metadata(
                        ("project_profile", project_profile)):
         if value is not None:
             meta[key] = str(value) if value else None
+    if completion_check is not None:  # {} or no keys clears the rule
+        from hermes_cli.kanban_board_completion_check import normalize_rule
+
+        keys = normalize_rule(completion_check)
+        meta["completion_check"] = {"required_metadata": list(keys)} if keys else None
     if not meta.get("created_at"):
         meta["created_at"] = int(time.time())
     path = board_metadata_path(slug)

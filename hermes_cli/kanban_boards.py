@@ -160,6 +160,19 @@ def _cmd_boards_set_default_workdir(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_boards_set_completion_check(args: argparse.Namespace) -> int:
+    normed, rc = _board_slug_arg(args, "set-completion-check", must_exist=True)
+    if rc:
+        return rc
+    rule = kb.write_board_metadata(normed, completion_check={"required_metadata": args.keys})
+    keys = (rule.get("completion_check") or {}).get("required_metadata")
+    if keys:
+        print(f"Board {normed!r} completions now require metadata: {', '.join(keys)}.")
+    else:
+        print(f"Board {normed!r} completion check cleared.")
+    return 0
+
+
 def _cmd_boards_export(args: argparse.Namespace) -> int:
     from hermes_cli import kanban_transfer
     from hermes_cli.sizefmt import format_bytes
@@ -214,6 +227,7 @@ _BOARD_HANDLERS = {
     "show": _cmd_boards_show, "current": _cmd_boards_show,
     "rename": _cmd_boards_rename,
     "set-default-workdir": _cmd_boards_set_default_workdir,
+    "set-completion-check": _cmd_boards_set_completion_check,
     "export": _cmd_boards_export,
     "import": _cmd_boards_import,
 }

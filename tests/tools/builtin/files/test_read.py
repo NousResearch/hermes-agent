@@ -379,6 +379,23 @@ def test_utf16_and_binary_disclosure_and_raw_read_cap(tmp_path, monkeypatch, nat
     assert r_ok.error is None and r_ok.content == "ok\n"
 
 
+def test_video_refusal_guides_local_frame_extraction(tmp_path, monkeypatch):
+    """A suffix-less link to a clip still gets the video next step, with the real path quoted."""
+    _bind_local(monkeypatch, tmp_path)
+    clip = tmp_path / "my clip.MOV"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypqt  " + bytes(range(256)))
+    try:
+        (tmp_path / "latest").symlink_to(clip)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    error = _j(read_file_tool(str(tmp_path / "latest")))["error"]
+    assert "frames" in error and "vision_analyze" in error
+    assert f"ffmpeg -v error -i '{clip}'" in error
+    archive = tmp_path / "bundle.zip"
+    archive.write_bytes(b"PK\x03\x04" + bytes(range(64)))
+    assert "ffmpeg" not in _j(read_file_tool(str(archive)))["error"]
+
+
 def test_shell_monster_line_clamp_utf8_safe_and_past_eof_note(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
     ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))

@@ -111,7 +111,11 @@ description: "Hermes 内置工具权威参考，按工具集分组"
 
 ## `mobile_device` 工具集（Hermes Mobile 插件） [#mobile_device-toolset-hermes-mobile-plugin]
 
-这些工具来自官方 **Hermes Mobile** 插件（`hermes-mobile-app-connector`），在 Hermes 0.23.6 及更新版本中默认安装，用于访问与 Hermes Agent 移动应用配对的手机。无论是否配对手机，这些工具都会注册，但每个 agent 初始都没有设备访问权限：用户在手机上按 agent 授予每项能力，并可随时缩小或撤销。配对与隐私说明见[通过 Hermes Mobile 访问手机](../user-guide/features/tools.md#phone-access-through-hermes-mobile)。
+这些工具来自官方 **Hermes Mobile** 插件（`hermes-mobile-app-connector`），在 Hermes 0.23.6 及更新版本中默认安装，用于访问与 Hermes Agent 移动应用配对的手机。无论是否配对手机，这些工具都会注册，但只有当已配对的手机至少共享一项能力时 agent 才会看到它们，且每个 agent 初始都没有设备访问权限：用户在手机上按 agent 授予每项能力，并可随时缩小或撤销。配对与隐私说明见[通过 Hermes Mobile 访问手机](../user-guide/features/tools.md#phone-access-through-hermes-mobile)。
+
+:::note[当前移动应用中没有设备访问（Device Access）]
+公开发布的 Hermes Mobile 应用（iOS 和 Android 1.0）不包含**设备访问（Device Access）**界面，因此手机目前还无法向 agent 共享日历、提醒事项、健康、通讯录、位置或闹钟。推送通知配对照常可用。只有当已配对的手机至少共享一项能力时，agent 才会看到下列工具，因此在这些应用版本上它们保持隐藏，不会出错。
+:::
 
 | 工具 | 所需授权 | 结果 |
 |------|----------|------|

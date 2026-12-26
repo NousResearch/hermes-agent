@@ -2638,6 +2638,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "port": 0,  # Port for the managed server. 0 = pick a free port at spawn.
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
+        # Optional per-model prefill launch overrides: {<model-id>: {"batch-size": N,
+        # "ubatch-size": M}}.  Exact values (may lower or raise the policy's 2048 default),
+        # re-applied after every preset regeneration; ubatch is clamped to batch.  Raising
+        # these values costs GPU/compute-buffer memory — only set them when the loaded config
+        # has been measured to fit.
+        "launch_overrides": {},
     },
     "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }

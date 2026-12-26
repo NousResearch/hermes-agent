@@ -47,6 +47,54 @@ def _args_to_keys(args: list[str]) -> dict[str, str]:
     return keys
 
 
+def _prefill_override_int(value: object, model_id: str, key: str) -> int | None:
+    """Positive integer from local_runtime.launch_overrides.<model>.<key>, else None."""
+    if isinstance(value, bool):
+        logger.warning("ignoring invalid local_runtime.launch_overrides.%s.%s=%r",
+                       model_id, key, value)
+        return None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = 0
+    if parsed <= 0:
+        logger.warning("ignoring invalid local_runtime.launch_overrides.%s.%s=%r",
+                       model_id, key, value)
+        return None
+    return parsed
+
+
+def _apply_prefill_overrides(keys: dict[str, str], model_id: str,
+                             launch_overrides: dict | None) -> None:
+    """Apply explicit per-model batch/ubatch prefill overrides after policy generation.
+
+    Unlike a cap, these values are exact: a user may raise batch/ubatch above the
+    context policy's 2048 default (e.g. gpt-oss on a machine where the larger
+    compute buffers fit).  The values are not silently merged with policy values;
+    an override only applies when explicitly configured for this model.
+    """
+    if not isinstance(launch_overrides, dict):
+        return
+    model_overrides = launch_overrides.get(model_id)
+    if not isinstance(model_overrides, dict):
+        return
+    for key in ("batch-size", "ubatch-size"):
+        if key not in model_overrides:
+            continue
+        value = _prefill_override_int(model_overrides[key], model_id, key)
+        if value is not None:
+            keys[key] = str(value)
+    try:
+        batch = int(keys.get("batch-size", "0"))
+        ubatch = int(keys.get("ubatch-size", "0"))
+        if batch > 0 and ubatch > batch:
+            logger.warning("launch_overrides.%s: ubatch-size %d > batch-size %d; clamping ubatch",
+                           model_id, ubatch, batch)
+            keys["ubatch-size"] = str(batch)
+    except (TypeError, ValueError):
+        pass
+
+
 def _asset_path(asset) -> Path | None:
     """On-disk path of a catalog companion asset, or None when it isn't downloaded."""
     from hermes_cli.local_runtime.bootstrap import assets_dir
@@ -192,7 +240,8 @@ def _dflash_plan(entry, profile, budget: HardwareBudget, live: HardwareBudget | 
 def preset_for_model(gguf: Path, budget: HardwareBudget,
                      mtp_capable: set[str], *, requested_window: int | None = None,
                      live: HardwareBudget | None = None, residents: int = 1,
-                     engine_tag: str | None = None) -> PresetEntry | None:
+                     engine_tag: str | None = None,
+                     launch_overrides: dict | None = None) -> PresetEntry | None:
     """The launch decision for one staged model, or None when its header is unreadable.
 
     ``budget`` is the card's capacity; ``live`` (from ``hardware.launch_budget``) narrows the
@@ -292,6 +341,7 @@ def preset_for_model(gguf: Path, budget: HardwareBudget,
             keys["spec-type"] = "draft-dspark"
             # Unsloth's measured cliff: acceptance 83% at 2-3 drafts, collapses at 4.
             keys["spec-draft-n-max"] = "3"
+    _apply_prefill_overrides(keys, model_id, launch_overrides)
     return PresetEntry(model_id=model_id, window=decision.window,
                        spilled=decision.spilled, keys=keys)
 
@@ -395,12 +445,13 @@ def admitted_residency_count(models_dir: Path, budget: HardwareBudget, configure
 
 def plan_presets(models_dir: Path, budget: HardwareBudget, mtp_capable: set[str] | None = None,
                  *, live: HardwareBudget | None = None, residents: int = 1,
-                 engine_tag: str | None = None) -> list[PresetEntry]:
+                 engine_tag: str | None = None,
+                 launch_overrides: dict | None = None) -> list[PresetEntry]:
     """The launch decision for every staged model; unreadable headers are skipped."""
     from hermes_cli.local_runtime.bootstrap import staged_in
 
     entries = (preset_for_model(gguf, budget, mtp_capable or set(), live=live, residents=residents,
-                                engine_tag=engine_tag)
+                                engine_tag=engine_tag, launch_overrides=launch_overrides)
                for gguf in staged_in(models_dir))
     return [entry for entry in entries if entry is not None]
 
@@ -408,11 +459,12 @@ def plan_presets(models_dir: Path, budget: HardwareBudget, mtp_capable: set[str]
 def generate_presets(models_dir: Path, budget: HardwareBudget, preset_path: Path,
                      mtp_capable: set[str] | None = None, *,
                      live: HardwareBudget | None = None, residents: int = 1,
-                     engine_tag: str | None = None) -> list[PresetEntry]:
+                     engine_tag: str | None = None,
+                     launch_overrides: dict | None = None) -> list[PresetEntry]:
     """Plan every staged model and write one INI. Refused models get no section (the picker
     surfaces the refusal from the returned entries)."""
     entries = plan_presets(models_dir, budget, mtp_capable, live=live, residents=residents,
-                           engine_tag=engine_tag)
+                           engine_tag=engine_tag, launch_overrides=launch_overrides)
     write_presets(entries, preset_path)
     return entries
 

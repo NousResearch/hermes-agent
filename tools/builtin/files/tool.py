@@ -21,7 +21,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
+from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -31,6 +31,7 @@ from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
+from tools.builtin.files.remote_listing import remote_directory_listing
 from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
@@ -499,6 +500,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
         binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
+            return listing
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -674,6 +677,32 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _remote_directory_listing(path: str, task_id: str) -> str | None:
+    """``_denied_or_directory_listing``'s listing for a folder on a backend with its own files, else None.
+    Asked only after a read found no regular file, so an ordinary remote read costs nothing extra."""
+    file_ops = _get_file_ops(task_id)
+    if _file_ops_uses_host_paths(file_ops):
+        return None
+    cell = is_programmatic_read()
+    listing = remote_directory_listing(file_ops, path, structured=cell,
+                                       max_chars=None if cell else _get_max_read_chars())
+    return None if listing is None else json.dumps(listing, ensure_ascii=False)
+
+
+def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_id: str) -> str | None:
+    """The whole answer when the read produced no text page: a remote folder's listing, a failure or a
+    binary file. None for an ordinary page. A failed read cannot establish whole-file knowledge."""
+    if result._not_regular and (listing := _remote_directory_listing(path, task_id)):
+        return listing
+    err = result_dict.get("error") or ""
+    if isinstance(err, str) and err.startswith("File not found:"):
+        result_dict.update(expired_archive_fields(path))
+        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+    if err or result_dict.get("is_binary"):
+        return json.dumps(result_dict, ensure_ascii=False)
+    return None
+
+
 def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     """Resolve a tail before dedup; defer an ordinary page until we know it isn't cached."""
     host = _file_ops_uses_host_paths(file_ops)
@@ -751,7 +780,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # The extension is a claim, so this message names only the extension;
         # the content-sniffing path names the actual magic-byte type.
         if has_binary_extension(str(_resolved)):
-            return tool_error(
+            return _remote_directory_listing(path, task_id) or tool_error(
                 f"Cannot read binary file '{path}' ({_resolved.suffix.lower()}). "
                 "Use vision_analyze for images, or terminal to inspect binary files.")
 
@@ -766,14 +795,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return _dedup_stub_or_block(task_data, dedup_key, path)
         result_dict = result.to_dict()
 
-        # Failed reads cannot establish whole-file knowledge.
-        _err = result_dict.get("error") or ""
-        if isinstance(_err, str) and _err.startswith("File not found:"):
-            from tools.results import expired_archive_fields
-            result_dict.update(expired_archive_fields(path))
-            _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
-        if _err or result_dict.get("is_binary"):
-            return json.dumps(result_dict, ensure_ascii=False)
+        early = _unread_reply(result, result_dict, path, resolved_str, task_id)
+        if early is not None:
+            return early
 
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully

@@ -596,3 +596,33 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
     os.mkfifo(fifo)
     res = _j(read_file_tool(str(fifo), task_id="tfifo"))
     assert res.get("success") is False and "block" in res.get("note", "").lower()
+
+
+@pytest.mark.platforms("posix")
+def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
+    """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
+    the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""
+    _bind_local(monkeypatch, tmp_path)
+    folder = tmp_path / "work dir"
+    (folder / "zeta sub").mkdir(parents=True)
+    for name in ("alpha.txt", "-rf", ".hidden", "sp ace", "new\nline", "it's", "*", "$HOME"):
+        (folder / name).write_text("hello\n", encoding="utf-8")
+    (folder / "link").symlink_to("zeta sub")
+    (folder / "dangling").symlink_to("../no/such")
+    os.mkfifo(folder / "pipe")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "bundle.docx").mkdir()
+    (tmp_path / "Tool.app").mkdir()
+    denied = tmp_path / ".hermes" / "mcp-tokens"
+    denied.mkdir(parents=True)
+    folders = [folder, tmp_path / "empty", tmp_path / "bundle.docx", tmp_path / "Tool.app", denied]
+
+    local = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+    monkeypatch.setattr("tools.builtin.files.tool._file_ops_uses_host_paths", lambda _ops: False)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda _self: False)
+    remote = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
+
+    assert remote == local
+    assert local[0]["total_entries"] == 12 and "Access denied" in local[-1]["error"]
+    for special in ("pipe", "dangling"):
+        assert "not a regular file" in _j(read_file_tool(str(folder / special), task_id="tremotedir"))["error"]

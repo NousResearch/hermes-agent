@@ -868,7 +868,7 @@ class ShellFileOperations(FileOperations):
     @staticmethod
     def _not_regular_error(path: str) -> ReadResult:
         """Error for a path that exists but would block if read."""
-        return ReadResult(error=(
+        return ReadResult(_not_regular=True, error=(
             f"Cannot read '{path}': not a regular file (directory, dangling symlink, "
             "FIFO, socket, or device). Reading it could block indefinitely."))
 

@@ -51,7 +51,7 @@ def transition(tmp_path):
     )
     (root / "pm/client.py").write_text(
         "from hermes_cli.probe import event\n"
-        "ensure_tools_for_sync = lambda: event('tools')\n"
+        "ensure_tools_for_sync = lambda *, verify=False: event('tools')\n"
     )
     # A tree that already has PM facts: nothing to carry from a pre-PM venv.
     (root / "pm/extras.py").write_text("first_generation_selection = lambda root: None\n")
@@ -152,7 +152,7 @@ def transition(tmp_path):
     (package / "update_cmd.py").write_text(
         "from hermes_cli.probe import event\n"
         "_invalidate_update_cache = lambda: event('cache')\n"
-        "_sweep_bytecode_after_update = lambda branch: event('bytecode')\n"
+        "_sweep_bytecode_after_update = lambda branch, *, bytecode_ready=False: event('bytecode', bytecode_ready=bytecode_ready)\n"
         "_write_fleet_restart_pending_marker = lambda **kw: event('pending')\n"
         "_write_gateway_update_exit_code = lambda ok: event('exit_marker', ok=ok)\n"
         "_fleet_restart_skip_reason = lambda plan: None\n"
@@ -925,3 +925,126 @@ def test_only_correlated_terminal_receipt_can_acknowledge_success(transition, en
     response = run_completion(request)
     assert response["exit_code"] == (0 if correlated else 1)
     assert response["receipt"] == (receipt if correlated else None)
+
+
+@pytest.mark.parametrize("is_conflict", [False, True])
+def test_prepare_retries_sync_with_verified_tools_except_on_resolution_conflict(transition, is_conflict):
+    """C6: damaged tools under verify=False self-heal via one verify=True retry; ResolutionConflict does not."""
+    root, _git, _old, _new, request = transition
+    shutil.copy2(update_completion.__file__, root / "hermes_cli/update_completion.py")
+    (root / "pm/workspace.py").write_text("class ResolutionConflict(RuntimeError): pass\n", encoding="utf-8")
+    (root / "pm/client.py").write_text(
+        "from hermes_cli.probe import event\n"
+        "def ensure_tools_for_sync(*, verify=False):\n"
+        "    event('tools', verify=verify)\n",
+        encoding="utf-8",
+    )
+    (root / "pm/__init__.py").write_text(
+        "from hermes_cli.probe import event\n"
+        "from pm.workspace import ResolutionConflict\n"
+        "calls = 0\n"
+        "def sync_venv(extras, *, explicit, project_root, evict_incompatible_plugins):\n"
+        "    global calls\n"
+        "    calls += 1\n"
+        "    event('sync', attempt=calls)\n"
+        f"    if calls == 1:\n"
+        f"        raise {'ResolutionConflict' if is_conflict else 'RuntimeError'}('boom')\n",
+        encoding="utf-8",
+    )
+
+    response = update_completion.run_completion(request)
+
+    assert response["exit_code"] == 0
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    tool_verifies = [e["verify"] for e in events if e["name"] == "tools"]
+    sync_attempts = [e["attempt"] for e in events if e["name"] == "sync"]
+    if is_conflict:
+        assert tool_verifies == [False]
+        assert sync_attempts == [1]
+        assert any(row["step"] == "dependencies" for row in response["receipt"].get("followups", []))
+    else:
+        assert tool_verifies == [False, True]
+        assert sync_attempts == [1, 2]
+        assert not response["receipt"].get("followups")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("sweep_ok", [True, False])
+def test_prepare_precompiles_checkout_and_omits_pycache_prefix_when_sweep_succeeds(transition, sweep_ok):
+    """P1: precompiling in _prepare() lets --prepared load warm bytecode without -X pycache_prefix."""
+    root, git, _old, _new, request = transition
+    shutil.copy2(update_completion.__file__, root / "hermes_cli/update_completion.py")
+    if sweep_ok:
+        shutil.copy2(
+            Path(update_completion.__file__).with_name("_bytecode_sweep.py"),
+            root / "hermes_cli/_bytecode_sweep.py",
+        )
+    else:
+        (root / "hermes_cli/_bytecode_sweep.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    (root / "hermes_cli/source_build.py").write_text(
+        "import sys\n"
+        "from hermes_cli.probe import event\n"
+        "def build_update_products(root, *, desktop, after_dependencies=None):\n"
+        "    after_dependencies()\n"
+        "    event('build', desktop=desktop, pycache_prefix=sys.pycache_prefix)\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("-c", "commit.gpgsign=false", "commit", "-m", "wire bytecode sweep probe")
+
+    response = update_completion.run_completion(request)
+
+    assert response["exit_code"] == 0
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    build_event = next(e for e in events if e["name"] == "build")
+    bytecode_event = next(e for e in events if e["name"] == "bytecode")
+    if sweep_ok:
+        assert build_event["pycache_prefix"] is None
+        assert bytecode_event["bytecode_ready"] is True
+        assert (root / ".bytecode-compiled").is_file()
+        assert list((root / "hermes_cli" / "__pycache__").glob("probe.*.pyc"))
+    else:
+        assert build_event["pycache_prefix"] is not None
+        assert bytecode_event["bytecode_ready"] is False
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("sweep_ok", [True, False])
+def test_dirty_tree_compiles_once_when_presweep_succeeds_and_retries_on_failure(transition, sweep_ok):
+    """R2-3: dirty ``.py`` trees must not compile twice when pre-sweep succeeds, but still retry if it fails."""
+    root, git, _old, _new, request = transition
+    shutil.copy2(update_completion.__file__, root / "hermes_cli/update_completion.py")
+    if sweep_ok:
+        shutil.copy2(
+            Path(update_completion.__file__).with_name("_bytecode_sweep.py"),
+            root / "hermes_cli/_bytecode_sweep.py",
+        )
+    else:
+        (root / "hermes_cli/_bytecode_sweep.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    # Wire a real _sweep_bytecode_after_update gate that logs whether in-child refresh ran vs bootstrap scripts.
+    (root / "hermes_cli/update_cmd.py").write_text(
+        (root / "hermes_cli/update_cmd.py").read_text(encoding="utf-8").replace(
+            "_sweep_bytecode_after_update = lambda branch, *, bytecode_ready=False: event('bytecode', bytecode_ready=bytecode_ready)",
+            "def _sweep_bytecode_after_update(branch, *, bytecode_ready=False):\n"
+            "    if not bytecode_ready:\n"
+            "        event('in_child_refresh')\n"
+            "    event('bootstrap_scripts', branch=branch, bytecode_ready=bytecode_ready)",
+        ),
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("-c", "commit.gpgsign=false", "commit", "-m", "wire dirty tree probe")
+    # Introduce an uncommitted local .py edit (dirty working tree).
+    (root / "hermes_cli" / "local_patch.py").write_text("LOCAL = 1\n", encoding="utf-8")
+
+    response = update_completion.run_completion(request)
+
+    assert response["exit_code"] == 0
+    events = [json.loads(line) for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()]
+    names = [e["name"] for e in events]
+    assert "bootstrap_scripts" in names
+    if sweep_ok:
+        assert "in_child_refresh" not in names
+        assert list((root / "hermes_cli" / "__pycache__").glob("local_patch.*.pyc"))
+    else:
+        assert "in_child_refresh" in names

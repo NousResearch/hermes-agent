@@ -206,7 +206,7 @@ def completion(tmp_path, monkeypatch):
                     maint._refresh_dashboard_after_update = lambda **kwargs: None
                     gateway_migrate.maybe_auto_migrate_after_update = lambda **_: None
                     update._surviving_pre_update_serve_runtimes = lambda plan: []
-                    fleet_verify._collect_fleet_snapshot = lambda *args: []
+                    fleet_verify._collect_fleet_snapshot = lambda *args, **kwargs: []
                     def restart(plan, gateway_mode):
                         if fault == 'restart':
                             raise RuntimeError('systemctl restart timed out')

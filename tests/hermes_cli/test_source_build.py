@@ -542,3 +542,45 @@ def test_a_failed_webapp_rebuild_in_update_marks_the_served_bundle_out_of_date(t
         assert "hermes webapp" in capsys.readouterr().out
     else:
         assert sorted(root.rglob("*")) == before
+
+
+def test_update_checks_tui_and_web_freshness_in_one_node_process(tmp_path, monkeypatch, capsys):
+    """``build_update_products`` batches TUI and web receipt checks into one ``freshness.mjs``
+    invocation, rebuilding only products whose receipts are not current."""
+    from types import SimpleNamespace
+    import hermes_cli.left_core_migration as left_core
+    import hermes_cli.main_install_repair as install_repair
+    import hermes_cli.memory_provider_migration as memory_migration
+    from hermes_cli import source_build, update_stage
+    import pm
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    freshness_calls: list[list[str]] = []
+    built: list[str] = []
+
+    def fake_run(cmd, **_kwargs):
+        freshness_calls.append(list(cmd))
+        return SimpleNamespace(stdout='["tui"]\n')
+
+    monkeypatch.setattr(install_repair, "_install_configured_features_missing_deps", lambda _root: None)
+    monkeypatch.setattr(memory_migration, "migrate_all_homes", list)
+    monkeypatch.setattr(left_core, "migrate_all_homes", list)
+    monkeypatch.setattr(update_stage, "publish_stage", lambda _stage: None)
+    monkeypatch.setattr(source_build, "source_frontends", lambda _root: ("ui-tui", "web"))
+    monkeypatch.setattr(source_build, "source_build_env", lambda **_kw: {"PATH": ""})
+    monkeypatch.setattr(source_build, "prepare_source_dependencies", lambda *_a, **_kw: None)
+    monkeypatch.setattr(pm, "installed_package", lambda _name: SimpleNamespace(binary=Path("/fake/node")))
+    monkeypatch.setattr(pm, "env_for", lambda _name: {"PATH": ""})
+    monkeypatch.setattr(source_build.subprocess, "run", fake_run)
+    monkeypatch.setattr(source_build, "build_source_tui", lambda *_a, **_kw: built.append("tui"))
+    monkeypatch.setattr(source_build, "build_source_web", lambda *_a, **_kw: built.append("web"))
+
+    source_build.build_update_products(root, desktop=False)
+
+    assert len(freshness_calls) == 1
+    assert "--products" in freshness_calls[0]
+    requested = json.loads(freshness_calls[0][freshness_calls[0].index("--products") + 1])
+    assert set(requested) == {"tui", "web"}
+    assert built == ["web"]
+    assert "TUI is up to date" in capsys.readouterr().out

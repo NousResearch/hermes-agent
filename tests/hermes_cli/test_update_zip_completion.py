@@ -93,7 +93,7 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
     monkeypatch.setattr(maint, "_refresh_dashboard_after_update", lambda **kwargs: None)
     monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
-    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda *args: [])
+    monkeypatch.setattr(fleet_verify, "_collect_fleet_snapshot", lambda *args, **kwargs: [])
     monkeypatch.setattr("hermes_cli.gateway_migrate.maybe_auto_migrate_after_update", lambda **_: None)
 
     def resume(received):
@@ -300,7 +300,7 @@ def test_zip_dependency_sync_failure_after_swap_is_a_followup(zip_update, monkey
     def fail_fetch(*args, **kwargs):
         raise subprocess.CalledProcessError(1, ["git", "fetch"])
     monkeypatch.setattr(update_cmd, "_git_run", fail_fetch)
-    monkeypatch.setattr(pm.client, "ensure_tools_for_sync", lambda: None)
+    monkeypatch.setattr(pm.client, "ensure_tools_for_sync", lambda *, verify=False: None)
 
     def fail_sync(*args, **kwargs):
         assert (state.root / "payload.txt").read_text() == "new"

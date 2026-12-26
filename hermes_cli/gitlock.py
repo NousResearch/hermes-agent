@@ -760,7 +760,7 @@ _TAG_REFRESH_TIMEOUT_SECONDS = 30
 _HISTORY_FETCH_TIMEOUT_SECONDS = 900
 
 
-def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, **run_kwargs) -> bool:
+def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, tags_current: bool = False, **run_kwargs) -> bool:
     """Refresh release tags and fill shallow history before publishing identity.
 
     A full commit graph does not imply current tags, especially after a --no-tags
@@ -777,6 +777,8 @@ def fetch_full_commit_graph(repo_root: Path, *extra_refspecs: str, **run_kwargs)
     """
     shallow_path = _shallow_file_path(repo_root)
     shallow = shallow_path is not None
+    if tags_current and not shallow and not extra_refspecs:
+        return False
     # Callers already inject creationflags via no_prompt_git_kwargs(); OR the
     # hide flag into the shared kwargs instead of passing the keyword twice
     # (TypeError: got multiple values) — the config probes below inherit it.
@@ -824,6 +826,24 @@ def is_partial_clone_pack_objects_crash(stderr: str) -> bool:
     if _PACK_OBJECTS_CRASH_FINGERPRINT not in text:
         return False
     return any(terminator in text for terminator in _PACK_OBJECTS_CRASH_TERMINATORS)
+
+
+def is_shallow_checkout(repo_root: Path) -> bool:
+    """True when *repo_root* still has a shallow graft boundary."""
+    return _shallow_file_path(repo_root) is not None
+
+
+def fetch_update_target(runner, git_cmd, fetch_args, repo_root, *, include_tags: bool):
+    """Fetch a branch and version tags together, leaving pinned release requests and shallow repos untouched."""
+    # Fetching v* tags into a still-shallow checkout drags in ancient ancestry behind the boundary.
+    with_tags = include_tags and not is_shallow_checkout(repo_root)
+    args = [*fetch_args, "refs/tags/v*:refs/tags/v*"] if with_tags else fetch_args
+    result = fetch_with_partial_clone_recovery(runner, git_cmd, args, repo_root)
+    if with_tags and result.returncode == 1:
+        # A local tag pointing elsewhere must neither move nor block a branch update.
+        # Retry the branch alone and leave the best-effort tag refresh armed.
+        return fetch_with_partial_clone_recovery(runner, git_cmd, fetch_args, repo_root), False
+    return result, with_tags and result.returncode == 0
 
 
 def fetch_with_partial_clone_recovery(runner: Callable[..., subprocess.CompletedProcess],

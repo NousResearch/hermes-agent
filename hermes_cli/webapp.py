@@ -142,7 +142,7 @@ def prepare_webapp_renderer(
             print(f"✓ Hermes Webapp renderer is up to date: {dist}")
             return dist
         try:
-            build_source_webapp(project_root, env=source_build_env(explicit=explicit), explicit=explicit)
+            build_source_webapp(project_root, env=source_build_env(explicit=explicit, verify=False), explicit=explicit)
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             raise WebappBuildError(f"Browser-hosted Desktop build failed: {exc}") from exc
         _clear_stale_mark(dist)

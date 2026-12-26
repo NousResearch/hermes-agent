@@ -158,7 +158,7 @@ def _rebuild_webapp(checkout, dist):
         (dist / "index.html").write_text(INDEX.replace("WEBAPP_BUNDLE", "WEBAPP_BUNDLE rebuilt"), encoding="utf-8")
 
     source_build.source_product_current = lambda *_args: False
-    source_build.source_build_env = lambda *, explicit=False: {}
+    source_build.source_build_env = lambda *, explicit=False, verify=True: {}
     source_build.build_source_webapp = compile_bundle
     hermes_cli.webapp.prepare_webapp_renderer(checkout, explicit=True)
 

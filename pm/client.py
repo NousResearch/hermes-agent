@@ -306,6 +306,39 @@ def _request(operation, arguments, *, callbacks=None, pause_event=None, project_
     return response["result"]
 
 
+def _all_installed_and_claimed(name: str) -> bool:
+    """True when every package in *name*'s closure is installed, ABI-compatible, claimed by this
+    checkout, and has an up-to-date recorded env — so ``ensure(verify=False)`` needs no worker."""
+    from pm.install import _installed_location, _lockfile, _store_snapshot
+    from pm.lock import install_owner
+    from pm.registry import get_package, walk
+    from pm.store import Store, current_target
+
+    if isinstance(get_package(name), StatePackage):
+        return False
+    lockfile = _lockfile()
+    target = current_target()
+    owner = install_owner()
+    writable_root = Store(paths.writable_store_root()).root
+    roots, root_facts = _store_snapshot()
+    for package in walk([name]):
+        if isinstance(package, StatePackage):
+            return False
+        if package.missing_reason(target) or package.native_abi_reason(target):
+            return False
+        location = _installed_location(package, lockfile, target, verify=False, roots=roots, root_facts=root_facts)
+        if location is None:
+            return False
+        facts, store = location
+        if store.root == writable_root:
+            found = facts.get(package.name)
+            entry = store.entry(found["entry"])
+            if (owner not in (found.get("owners") or ())
+                    or facts.env_for(package.name, store.root) != package.env(entry, target)):
+                return False
+    return True
+
+
 def ensure(name, *, base_env=None, explicit=False, verify=True, progress=None, pause_event=None,
            download_progress=None) -> Runner:
     from pm.install import env_for
@@ -315,12 +348,14 @@ def ensure(name, *, base_env=None, explicit=False, verify=True, progress=None, p
         from pm.install import ensure as direct
         return direct(name, base_env=base_env, explicit=explicit, verify=verify, progress=progress,
                       pause_event=pause_event, download_progress=download_progress)
-    if not explicit and not isinstance(get_package(name), StatePackage):
-        if not _missing_or_refuse(name):
-            return Runner(name, env_for(name, base_env=base_env))
     if pause_event is not None and pause_event.is_set():
         from pm.downloader import DownloadPaused
         raise DownloadPaused("install paused")
+    if not explicit and not isinstance(get_package(name), StatePackage):
+        if not _missing_or_refuse(name):
+            return Runner(name, env_for(name, base_env=base_env))
+    if explicit and not verify and _all_installed_and_claimed(name):
+        return Runner(name, env_for(name, base_env=base_env))
     callbacks = {}
     if progress is not None:
         callbacks["progress"] = progress
@@ -383,7 +418,7 @@ def sync_venv(extras=None, *, explicit=False, plugins: PluginInput | None = None
             defer_startup_notice(note, home=notice_home)
 
 
-def ensure_tools_for_sync() -> None:
+def ensure_tools_for_sync(*, verify: bool = False) -> None:
     """Publish every required tool in this tree's lockfile, then put them on PATH.
 
     Updates call this before the venv sync: the sync only pulls uv/python in
@@ -400,8 +435,11 @@ def ensure_tools_for_sync() -> None:
     from pm.registry import tool_roots
 
     install_before_lock()
-    for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
-        ensure(name, explicit=True)
+    # The installed facts already bind the target and artifact hashes. A changed
+    # pin still takes the full verified download and publication path.
+    with one_worker():
+        for name in tool_roots(Lockfile(paths.lockfile_path()).names()):
+            ensure(name, explicit=True, verify=verify)
     problems = activate(allow_incomplete=True)
     if problems:
         raise RuntimeError(f"tools not on PATH before venv sync: {'; '.join(problems)}")

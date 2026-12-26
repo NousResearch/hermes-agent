@@ -15,6 +15,14 @@ import time as _time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli._bytecode_sweep import (
+    BYTECODE_COMPILE_SKIP_DIRS as _BYTECODE_COMPILE_SKIP_DIRS,
+    changed_python_files as _changed_python_files,
+    compile_checkout_bytecode as _compile_checkout_bytecode,
+    has_dirty_python_files as _has_dirty_python_files,
+    invalidate_changed_bytecode as _invalidate_changed_bytecode,
+    refresh_checkout_bytecode as _refresh_checkout_bytecode_impl,
+)
 from hermes_cli.update_cmd_common import _best_effort
 from datetime import UTC
 
@@ -700,10 +708,10 @@ def _report_catalog_plugin_updates() -> None:
     report_catalog_updates_after_hermes_update(home, _sibling_profile_homes(home))
 
 
-def _print_bundled_skills_sync_report() -> None:
+def _print_bundled_skills_sync_report(*, bundled_snapshot=None) -> None:
     """Run ``sync_skills`` (copies new, updates changed, respects user deletions) and print its summary."""
     from tools.skills_sync import sync_skills
-    result = sync_skills(quiet=True)
+    result = sync_skills(quiet=True, bundled_snapshot=bundled_snapshot)
     if result["copied"]:
         print(f"  + {len(result['copied'])} new: {', '.join(result['copied'])}")
     if result.get("updated"):
@@ -989,70 +997,38 @@ def _run_pre_update_backup(args) -> Optional[str]:
     return snapshot_id
 
 
-_BYTECODE_COMPILE_SKIP_DIRS = frozenset({"tests", "evals", "venv", "node_modules"})
+def _refresh_checkout_bytecode(root: Path) -> None:
+    from hermes_cli.main_web_build import _bytecode_fingerprint, _prune_dropped_directories
+    from hermes_cli.update_cmd import _m
+
+    _refresh_checkout_bytecode_impl(
+        root,
+        clear_fn=_m()._clear_bytecode_cache,
+        prune_fn=_prune_dropped_directories,
+        record_swept_fn=_m()._record_bytecode_fingerprint,
+        changed_fn=_changed_python_files,
+        compile_fn=_compile_checkout_bytecode,
+        fingerprint_fn=_bytecode_fingerprint,
+    )
 
 
-def _compile_checkout_bytecode(root: Path) -> bool:
-    """Precompile runtime Python modules in *root* with the active interpreter.
-
-    ``_clear_bytecode_cache`` wipes ``__pycache__`` after a source swap, and
-    ``update_completion.py`` runs with an ephemeral ``-X pycache_prefix`` that
-    is deleted on exit. Compiling here warms source-adjacent ``__pycache__``
-    for the selected runtime ABI before gateways and CLI children start.
-    Skipped on Windows (matching ``pm.environment._should_compile_bytecode``)
-    to avoid Defender AV overhead/locks on bulk ``.pyc`` writes. Best-effort.
-    """
-    if sys.platform == "win32":
-        return False
-    try:
-        targets = [
-            str(entry)
-            for entry in sorted(root.iterdir())
-            if not entry.name.startswith(".") and not entry.is_symlink() and (
-                (entry.is_file() and entry.suffix == ".py")
-                or (entry.is_dir() and entry.name not in _BYTECODE_COMPILE_SKIP_DIRS
-                    and (entry / "__init__.py").is_file())
-            )
-        ]
-        if not targets:
-            return False
-        result = subprocess.run(
-            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "0", *targets],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
-
-
-def _sweep_bytecode_after_update(branch: str) -> None:
+def _sweep_bytecode_after_update(branch: str, *, bytecode_ready: bool = False) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
     bytecode), re-stamp the fingerprint, precompile checkout bytecode, refresh bootstrap scripts.
+
+    When ``bytecode_ready`` is True (pre-sweep already ran in ``update_completion._prepare``),
+    only bootstrap cache scripts are refreshed so dirty trees are never compiled twice.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
     """
-    from hermes_cli.main_web_build import _prune_dropped_directories, _recorded_bytecode_fingerprint
     from hermes_cli.update_cmd import _m
     from hermes_cli.update_receipt import record_followup
-    # Timestamp-based .pyc validation can accept old bytecode after the source swap.
-    try:
-        root = _m().PROJECT_ROOT
-        recorded = _recorded_bytecode_fingerprint(root)
-        removed = _m()._clear_bytecode_cache(root)
-        if removed:
-            print(f"  ✓ Cleared {removed} stale __pycache__ director{'y' if removed == 1 else 'ies'}")
-        if pruned := _prune_dropped_directories(root, recorded):
-            print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
-        _m()._record_bytecode_fingerprint()
-        if _compile_checkout_bytecode(root):
-            print("  ✓ Precompiled checkout bytecode")
-    except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
-        record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
+    if not bytecode_ready:
+        try:
+            _refresh_checkout_bytecode(_m().PROJECT_ROOT)
+        except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
+            record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
     try:
         _m()._refresh_bootstrap_cache_scripts(branch)
     except Exception as exc:  # health: allow BLE001 -- refreshed again by the next update
@@ -1073,21 +1049,40 @@ def _profile_skill_sync_status(r) -> str:
     return ", ".join(parts) if parts else "up to date"
 
 
+def _sync_bundled_skills_to_profiles() -> None:
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.backup import _sibling_profile_homes
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_constants import get_hermes_home
+    from tools.skills_sync import prepare_bundled_snapshot, sync_skills
+
+    active = get_hermes_home().resolve()
+    bundled_snapshot = None
+    with _best_effort("Bundled skill snapshot failed: %s"):
+        bundled_snapshot = prepare_bundled_snapshot()
+
+    try:
+        print()
+        print("→ Syncing bundled skills...")
+        _print_bundled_skills_sync_report(bundled_snapshot=bundled_snapshot)
+    except (Exception, ConfigBackendUnavailable) as exc:
+        logger.debug("Skills sync during update failed: %s", exc, exc_info=True)
+        print(f"  ⚠ Skills sync during update failed: {exc}")
+
+    for name, profile_path in _sibling_profile_homes(active):
+        try:
+            with bind_profile_scope(profile_path, hydrate_secrets=False):
+                result = sync_skills(quiet=True, bundled_snapshot=bundled_snapshot)
+                print(f"  {name}: {_profile_skill_sync_status(result)}")
+        except (Exception, ConfigBackendUnavailable) as exc:
+            logger.debug("Skill sync failed for %s", name, exc_info=True)
+            print(f"  {name}: error ({exc})")
+
+
 def _sync_profiles_after_update() -> None:
     """Best-effort per-profile syncs: bundled skills, ``.env`` backfill."""
-    # All profiles incl. the active one: seed_profile_skills() subprocesses with an explicit
-    # HERMES_HOME, so sync_skills()'s module-level HERMES_HOME cache can't skew it.
-    with suppress(Exception):
-        from hermes_cli.profiles import list_profiles, seed_profile_skills
-        all_profiles = list_profiles()
-        if all_profiles:
-            print()
-            print("→ Syncing bundled skills to all profiles...")
-            for p in all_profiles:
-                try:
-                    print(f"  {p.name}: {_profile_skill_sync_status(seed_profile_skills(p.path, quiet=True))}")
-                except Exception as pe:
-                    print(f"  {p.name}: error ({pe})")
+    with _best_effort("Skills sync during update failed: %s"):
+        _sync_bundled_skills_to_profiles()
 
     # Seed the placeholder .env into any named profile lacking one (never a copy of the default's).
     with suppress(Exception):
@@ -1122,7 +1117,7 @@ def _refresh_cua_driver_after_update() -> None:
         from hermes_cli.tools_config_cua import install_cua_driver
         install_cua_driver(show_installer_progress=False)
     else:
-        pm.ensure("cua-driver", explicit=True)
+        pm.ensure("cua-driver", explicit=True, verify=False)
 
 
 def _install_default_tools_after_update() -> None:
@@ -1144,20 +1139,20 @@ def _install_default_tools_after_update() -> None:
     # Docker/test bridge) means the user asked Hermes not to fetch on its own.
     if sealed() or not lazy_installs_allowed():
         return
-    for name in default_packages(Lockfile(lockfile_path()).names()):
-        if pm.installed_package(name) is not None:
-            # The entry found may be a row another checkout recorded: claim it, or that
-            # checkout's upgrade drops the row and `pm gc` deletes this one's tool. Claiming
-            # an installed tool downloads and re-hashes nothing.
-            with suppress(pm.InstallError, OSError):
+    from pm.client import one_worker
+
+    with one_worker():
+        for name in default_packages(Lockfile(lockfile_path()).names()):
+            if pm.installed_package(name, require_owner=True) is not None:
+                continue
+            # Another checkout may own this pin. Claim it before its owner upgrades and GC runs.
+            if pm.installed_package(name) is None:
+                print(f"\n→ Installing {name} (default tool; opt out with `hermes pm install --without {name}`)...")
+            try:
                 pm.ensure(name, explicit=True, verify=False)
-            continue
-        print(f"\n→ Installing {name} (default tool; opt out with `hermes pm install --without {name}`)...")
-        try:
-            pm.ensure(name, explicit=True)
-        except (pm.InstallError, OSError) as exc:
-            print(f"  ⚠ {name} was not installed: {exc}")
-            print(f"    Retry with: hermes pm install {name}")
+            except (pm.InstallError, OSError) as exc:
+                print(f"  ⚠ {name} was not installed: {exc}")
+                print(f"    Retry with: hermes pm install {name}")
 
 
 def _print_checkpoint_footprint_notice() -> None:
@@ -1206,7 +1201,7 @@ def _migrate_relay_exporter_env() -> None:
 
 def _run_post_update_maintenance(
     *, assume_yes, gateway_mode, pre_update_snapshot_id, had_desktop_app_before_update,
-    pre_update_version, completion_message=None, followups=None,
+    pre_update_version, completion_message=None, followups=None, plugins_ready=False, version_tags_fetched=False,
 ) -> bool:
     """Post-build housekeeping and completion, returning the SQLite runtime verdict.
 
@@ -1264,7 +1259,8 @@ def _run_post_update_maintenance(
     try:
         from hermes_cli.gitlock import fetch_full_commit_graph
         from hermes_cli.update_cmd import _no_prompt_git_kwargs
-        if fetch_full_commit_graph(Path(_m().PROJECT_ROOT), **_no_prompt_git_kwargs()):
+        if fetch_full_commit_graph(Path(_m().PROJECT_ROOT), tags_current=version_tags_fetched,
+                                   **_no_prompt_git_kwargs()):
             print("  ✓ Fetched release history (commits only) for version identity")
     except (OSError, subprocess.SubprocessError) as exc:
         detail = (getattr(exc, "stderr", None) or str(exc)).strip().splitlines()[-1:] or [type(exc).__name__]
@@ -1283,17 +1279,13 @@ def _run_post_update_maintenance(
     # Drop the cached live plugin catalog under every profile: the checkout is shared, so a
     # pre-update snapshot must not out-vote the pins/entries this update just installed for the
     # rest of the cache TTL (#119340).
-    with _best_effort('Live plugin catalog cache invalidation failed: %s'):
-        _invalidate_live_plugin_catalog_caches()
+    if not plugins_ready:
+        with _best_effort('Live plugin catalog cache invalidation failed: %s'):
+            _invalidate_live_plugin_catalog_caches()
     # New catalog pins are not applied by this update: name them per profile and re-arm each
     # profile's plugin check so its gateway applies them next tick (unless plugins.auto_apply is off).
     with _best_effort('Plugin catalog update notice failed: %s'):
         _report_catalog_plugin_updates()
-
-    with _best_effort('Skills sync during update failed: %s'):
-        print()
-        print("→ Syncing bundled skills...")
-        _print_bundled_skills_sync_report()
 
     owed_step("profile_sync", _sync_profiles_after_update)
 
@@ -1302,9 +1294,10 @@ def _run_post_update_maintenance(
     ))
     # Catalog plugins marked ``default: true`` that a profile never had: a fresh install's home, or a
     # default added since the last update. A failed fetch is retried from a later boot, so nothing is owed.
-    with _best_effort('Default plugin install failed: %s'):
-        from hermes_cli.default_plugins import install_and_record
-        install_and_record()
+    if not plugins_ready:
+        with _best_effort('Default plugin install failed: %s'):
+            from hermes_cli.default_plugins import install_and_record
+            install_and_record()
 
     print()
     update_complete = _print_verified_update_completion(completion_message or _update_complete_message(pre_update_version))

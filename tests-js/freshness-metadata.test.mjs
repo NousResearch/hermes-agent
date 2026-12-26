@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -60,5 +61,33 @@ test('OS file-manager metadata landing in hashed trees never invalidates a recor
   } finally {
     rmSync(source, { recursive: true, force: true })
     rmSync(out, { recursive: true, force: true })
+  }
+})
+
+test('CLI --products checks multiple products in one process and returns only current names', async () => {
+  const { buildInputs, recordProduct } = await import('../scripts/build/freshness.mjs')
+  const source = fixture('freshness-batch-')
+  const webOut = mkdtempSync(path.join(tmpdir(), 'freshness-web-'))
+  const tuiOut = mkdtempSync(path.join(tmpdir(), 'freshness-tui-'))
+  try {
+    mkdirSync(path.join(source, 'ui-tui/src'), { recursive: true })
+    writeFileSync(path.join(source, 'ui-tui/src/index.ts'), 'export const tui = 1;')
+    mkdirSync(path.join(webOut, 'dist'), { recursive: true })
+    mkdirSync(path.join(tuiOut, 'dist'), { recursive: true })
+    recordProduct({ source, product: 'web', out: webOut, inputs: buildInputs(source, 'web') })
+    recordProduct({ source, product: 'tui', out: tuiOut, inputs: buildInputs(source, 'tui') })
+    const script = path.resolve(import.meta.dirname, '../scripts/build/freshness.mjs')
+    const query = () => JSON.parse(execFileSync(
+      process.execPath,
+      [script, '--source', source, '--products', JSON.stringify({ tui: tuiOut, web: webOut })],
+      { encoding: 'utf8' },
+    ))
+    expect(query().sort()).toEqual(['tui', 'web'])
+    writeFileSync(path.join(source, 'web/src/main.ts'), 'export const answer: string = "stale";')
+    expect(query()).toEqual(['tui'])
+  } finally {
+    rmSync(source, { recursive: true, force: true })
+    rmSync(webOut, { recursive: true, force: true })
+    rmSync(tuiOut, { recursive: true, force: true })
   }
 })

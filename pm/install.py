@@ -141,7 +141,7 @@ class InstalledPackage:
     binary: Path | None
 
 
-def installed_package(name: str, *, allow_outdated: bool = False) -> InstalledPackage | None:
+def installed_package(name: str, *, allow_outdated: bool = False, require_owner: bool = False) -> InstalledPackage | None:
     """Read the selected PM entry without installing or changing its facts."""
     package = get_package(name)
     if package.internal:
@@ -154,6 +154,10 @@ def installed_package(name: str, *, allow_outdated: bool = False) -> InstalledPa
         return None
     facts, store = location
     fact = facts.get(name)
+    if require_owner:
+        from pm.lock import install_owner
+        if install_owner() not in (fact.get("owners") or ()):
+            return None
     entry = store.entry(fact["entry"])
     binary = package.binary(entry, target)
     # Callers execute and compare these paths outside PM: the ordinary spelling, not the store's.

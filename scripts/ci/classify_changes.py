@@ -502,6 +502,7 @@ _UPDATE_DEPENDENCIES = (
     "hermes_cli/github_api.py",  # source_check's release lookup
     "hermes_cli/build_info.py",
     "hermes_cli/image_provenance.py",
+    "hermes_cli/_bytecode_sweep.py",  # update_cmd_maint invalidates and precompiles bytecode with it
     "hermes_cli/backup.py",  # pre-update backup
     "hermes_cli/backup_cron_prompts.py",  # restore_cron_prompt_fields_if_degraded (update_cmd_config)
     "hermes_cli/backup_restore.py",
@@ -563,6 +564,7 @@ _SHARED_HUBS = frozenset({
     "utils/__init__.py",
     "persistence_assembly.py",
     "agent/__init__.py",
+    "agent/runtime_scope.py",
     "cron/jobs.py",
     "tools/environments/local.py",
     # Desktop lane only (the upgrade lane owns these outright):

@@ -1709,28 +1709,33 @@ def _restart_manual_gateways(out: _GatewayRestartOutcome, _drain_budget) -> None
 
 def _force_kill_stuck_gateways(killed_pids) -> None:
     """Survivor sweep: gateways ignoring SIGTERM (stuck drain, blocked I/O, zombie) never
-    exit, so the watcher never respawns and ImportErrors persist. Give graceful paths a
-    moment, then SIGKILL remaining pre-update PIDs."""
+    exit, so the watcher never respawns and ImportErrors persist. Poll briefly for killed
+    PIDs to exit, then SIGKILL remaining pre-update PIDs."""
+    if not killed_pids:
+        return
     with _best_effort('Post-restart survivor sweep failed: %s'):
         from hermes_cli.gateway import find_gateway_pids, _get_service_pids
-        # --- Post-restart survivor sweep ----------------------------- Issue #17648: some gateways ignore
-        # SIGTERM (stuck drain, blocked I/O, PID dead but zombie). The detached profile watchers wait 120s
-        # for the old PID to exit — if it never does, no respawn happens and the user keeps hitting
-        # ImportError against a stale sys.modules.
-        _time.sleep(3.0)
-        _surviving = find_gateway_pids(exclude_pids=_get_service_pids(all_profiles=True), all_profiles=True)
-        # Only PIDs we already tried to kill; newer ones are left alone.
-        _stuck = [pid for pid in _surviving if pid in killed_pids]
-        if _stuck:
-            print()
-            print(f"  ⚠ {len(_stuck)} gateway process(es) ignored SIGTERM — force-killing")
-            from gateway.status import get_process_start_time, terminate_pid
-            for pid in _stuck:
-                with suppress(ProcessLookupError, PermissionError, OSError):
-                    # taskkill /T /F on Windows (no SIGKILL there), SIGKILL on POSIX.
-                    terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))
-            # Let the OS reap so watchers see the exit and respawn.
-            _time.sleep(1.5)
+        # Issue #17648: the detached profile watchers wait only 120s for the old PID to exit.
+        deadline = _time.monotonic() + 3.0
+        while True:
+            _surviving = find_gateway_pids(exclude_pids=_get_service_pids(all_profiles=True), all_profiles=True)
+            # Only PIDs we already tried to kill; newer ones are left alone.
+            _stuck = [pid for pid in _surviving if pid in killed_pids]
+            if not _stuck:
+                return
+            remaining = deadline - _time.monotonic()
+            if remaining <= 0:
+                break
+            _time.sleep(min(0.25, remaining))
+        print()
+        print(f"  ⚠ {len(_stuck)} gateway process(es) ignored SIGTERM — force-killing")
+        from gateway.status import get_process_start_time, terminate_pid
+        for pid in _stuck:
+            with suppress(ProcessLookupError, PermissionError, OSError):
+                # taskkill /T /F on Windows (no SIGKILL there), SIGKILL on POSIX.
+                terminate_pid(pid, force=True, expected_start_time=get_process_start_time(pid))
+        # Let the OS reap so watchers see the exit and respawn.
+        _time.sleep(1.5)
 
 
 def _recover_after_restart_phase_abort(

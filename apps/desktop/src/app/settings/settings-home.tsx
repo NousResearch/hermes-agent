@@ -20,6 +20,7 @@ import {
   Gateway,
   Info,
   Keyboard,
+  Mic,
   Palette,
   Settings2,
   Users,
@@ -222,6 +223,13 @@ export function SettingsHome() {
           description: copy.rows.appearance,
           icon: Palette,
           onSelect: () => openTab('config:appearance')
+        },
+        {
+          id: 'voice',
+          label: t.settings.sections.voice,
+          description: `${editorCopy.descriptions.voice} ${t.settings.config.desktopReadAloudTitle}`,
+          icon: Mic,
+          onSelect: () => openTab('config:voice')
         },
         {
           id: 'notifications',

@@ -10,6 +10,7 @@ export type SettingsHomeRowId =
   | 'backup'
   | 'providers'
   | 'appearance'
+  | 'voice'
   | 'notifications'
   | 'keybinds'
   | 'gateway'
@@ -43,7 +44,8 @@ export interface SettingsHomeCopy {
     help: { title: string; description: string }
   }
   modelsRowLabel: string
-  rows: Record<SettingsHomeRowId, string>
+  // Voice reuses the agent description and the app's read-aloud label.
+  rows: Record<Exclude<SettingsHomeRowId, 'voice'>, string>
 }
 
 const COPY: Record<BundledLocale, SettingsHomeCopy> = {

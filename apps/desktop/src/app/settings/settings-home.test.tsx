@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { PluginSettingsEntry } from '@/contrib/settings-pages'
-import type { HermesConnection } from '@/global'
+import type { HermesApiRequest, HermesConnection } from '@/global'
 import { I18nProvider } from '@/i18n'
 import { en } from '@/i18n/en'
 import { DOCS_URL } from '@/lib/docs'
@@ -112,6 +112,7 @@ describe('the full-page Settings home (HADESK-440)', () => {
     const collect = () => [...home().querySelectorAll('.global-settings-link-row')].map(row => row.textContent)
     const { unmount } = renderSettings('/settings')
     const advanced = collect()
+    expect(advanced).toContainEqual(expect.stringMatching(/^Voice.*agent.*this app/))
     unmount()
 
     previewInterfaceMode('simple')
@@ -139,6 +140,29 @@ describe('the full-page Settings home (HADESK-440)', () => {
     const { pathname, params } = location()
     expect(pathname).toBe('/settings')
     expect(params.get('tab')).toBe(tab)
+  })
+
+  it('reaches voice conversation, speech input and spoken replies from Settings without search', async () => {
+    window.hermesDesktop = {
+      ...window.hermesDesktop,
+      api: vi.fn(async ({ path }: HermesApiRequest) => {
+        if (path === '/api/config/schema') {
+          return { fields: { 'stt.enabled': { type: 'boolean' }, 'voice.auto_tts': { type: 'boolean' } } }
+        }
+
+        return path === '/api/config' ? { stt: { enabled: true }, voice: { auto_tts: false } } : {}
+      })
+    } as typeof window.hermesDesktop
+
+    renderSettings('/settings')
+    fireEvent.click(within(home()).getByRole('button', { name: /^Voice/ }))
+
+    expect(await screen.findByRole('tab', { name: 'Voice conversation', selected: true })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Speech to text' }))
+    expect(screen.getByRole('switch', { name: 'Speech To Text' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: 'Text to speech' }))
+    expect(screen.getByRole('switch', { name: 'Read replies aloud in this app' })).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'Read Responses Aloud' })).toBeTruthy()
   })
 
   it('opens Providers & Keys on the active agent page, preserving the active agent and connection', () => {

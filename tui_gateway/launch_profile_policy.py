@@ -156,9 +156,18 @@ def _revoke_launch_env_write(home: str, name: str) -> None:
 def activate_multi_profile_hosting() -> None:
     """This process now hosts a profile home other than its launch home: freeze the launch env
     and make unscoped credential reads fail closed (``get_secret`` raises instead of borrowing)."""
-    from agent.secret_scope import set_multiplex_active
+    from agent.secret_scope import is_process_multiplexing, set_multiplex_active
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key
+
     capture_launch_env()
+    was_active = is_process_multiplexing()
     set_multiplex_active(True)
+    # A hosted room or dashboard can switch the process before a gateway rescan.
+    # MCP lookups now use profile keys. Move the launch connections and their retry
+    # deadlines together, even when this request is already bound to another home.
+    if not was_active and "tools.mcp.models" in sys.modules:
+        from tools.mcp.models import rekey_unscoped_connections
+        rekey_unscoped_connections(hermes_home_key(get_routing_process_hermes_home()))
 
 
 def _servable_profile_homes() -> set:

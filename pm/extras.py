@@ -43,6 +43,7 @@ ANCHORS: dict[str, str | tuple[str, ...]] = {
     "telegram": "telegram",
     "discord": "discord",
     "slack": "slack_bolt",
+    "photon": ("photon_api.v2026_07_01", "socketio"),
     "matrix": ("mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks"),
     # Encryption closure, installed only when MATRIX_E2EE_MODE is on: every
     # package `mautrix[encryption]` adds, since `mautrix.crypto` (OlmMachine)

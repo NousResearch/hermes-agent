@@ -1,10 +1,14 @@
 name: photon-platform
 label: iMessage via Photon
 kind: platform
-version: 0.3.0
+version: 0.4.0
 description: >
-  Photon Spectrum gateway adapter for Hermes Agent.
-  Connects to iMessage (and other Spectrum interfaces) through Photon's
+  iMessage for Hermes Agent through Photon. New setups run on Photon 2.0: the
+  project's event stream in and Photon's REST API out, over Photon's Python SDK
+  (`v2/`). A profile set up with Photon Spectrum keeps running as described
+  below until its owner runs `hermes photon upgrade`.
+
+  Photon Spectrum: connects to iMessage (and other Spectrum interfaces) through Photon's
   managed Spectrum platform. Both directions run over the `spectrum-ts`
   SDK's long-lived gRPC stream via a small supervised Node sidecar —
   inbound messages arrive on the SDK's `app.messages` stream (no webhook,
@@ -20,9 +24,9 @@ description: >
 author: NousResearch
 requires_env:
   - name: PHOTON_PROJECT_ID
-    description: "Spectrum project id (the project's spectrumProjectId; set by `hermes photon setup`)"
-    prompt: "Photon Spectrum project id"
-    url: "https://app.photon.codes/"
+    description: "Photon project id: pho_prj_… on Photon 2.0, the Spectrum project id on Spectrum (set by `hermes photon setup`)"
+    prompt: "Photon project id"
+    url: "https://app.beta.photon.codes/"
     password: false
   - name: PHOTON_PROJECT_SECRET
     description: "Project secret paired with the Spectrum project id (set by `hermes photon setup`)"
@@ -30,6 +34,15 @@ requires_env:
     url: "https://app.photon.codes/"
     password: true
 optional_env:
+  - name: PHOTON_API_KEY
+    description: "Photon 2.0 project API key, pho_sk_… (set by `hermes photon setup` or `hermes photon upgrade`; having one puts the profile on Photon 2.0)"
+    prompt: "Photon 2.0 project API key"
+    url: "https://app.beta.photon.codes/"
+    password: true
+  - name: PHOTON_API_HOST
+    description: "Photon 2.0 API host (default https://api.photon.codes)"
+    prompt: "Photon 2.0 API host"
+    password: false
   - name: PHOTON_SIDECAR_PORT
     description: "Loopback port for the Node sidecar control + inbound channel (default 8789)"
     prompt: "Sidecar control port"

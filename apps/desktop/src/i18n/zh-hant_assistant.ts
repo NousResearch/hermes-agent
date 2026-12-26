@@ -274,6 +274,10 @@ export const zhHantAssistant = {
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',
           bodyNoRetry:
             '在 Hermes 桌面應用程式中選擇「安裝執行環境」，若已安裝，請選擇「開啟」。也可以在終端機中執行 `hermes model` 或切換模型。'
+        },
+        compression_auth_failure: {
+          title: '無法壓縮此聊天',
+          body: '壓縮模型傳回了憑證、配額或存取錯誤。請選擇其他壓縮模型，或開始新的聊天。'
         }
       },
       errorLayers: {

@@ -491,6 +491,36 @@ describe('code-keyed error card copy and actions', () => {
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 
+  it('offers Choose compression model and Start new chat for a compression auth failure', async () => {
+    const backendMessage =
+      'Could not compress the conversation for gpt-5.4 because the compression provider failed (no credentials).'
+
+    render(
+      <MemoryRouter>
+        <LocationProbe />
+        <Harness
+          assistant={failedMessage({
+            code: 'compression_auth_failure',
+            layer: 'gateway',
+            message: backendMessage,
+            model: 'gpt-5.4',
+            provider: 'openai-codex',
+            retryable: false
+          })}
+        />
+      </MemoryRouter>
+    )
+
+    expect(await screen.findByText(copy(codes.compression_auth_failure.title))).toBeTruthy()
+    expect(screen.getByText(backendMessage)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Compress conversation' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(screen.getByRole('button', { name: en.assistant.thread.errorStartNewChatLink })).toBeTruthy()
+
+    screen.getByRole('button', { name: en.assistant.thread.errorChooseCompressionModel }).click()
+    await waitFor(() => expect(screen.getByTestId('location').textContent).toMatch(/\?tab=config:model&aux=compression$/))
+  })
+
   it('names the provider and keeps Retry for a rate limit', async () => {
     render(
       <Harness

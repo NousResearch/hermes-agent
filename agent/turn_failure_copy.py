@@ -406,6 +406,11 @@ _ONE_OFF_COPY: dict[str, str] = {
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "
         "fresh, or pick a model with a bigger context window."
     ),
+    "compression_auth_failure": (
+        "This conversation exceeded {model}'s context window, and automatic compression failed on "
+        "the compression provider ({detail}). Check the provider credentials, quota, or "
+        "auxiliary.compression settings in config.yaml, then run /compress, or start fresh with /new."
+    ),
     # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
     # message in the transcript and does not auto-reset the session.
     "server_context_rejection": (

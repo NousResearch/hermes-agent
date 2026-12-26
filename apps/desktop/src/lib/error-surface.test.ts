@@ -127,6 +127,7 @@ describe('error copy never names a hidden Retry', () => {
     'format_error',
     'ssl_cert_verification',
     'context_overflow',
+    'compression_auth_failure',
     'interpreter_shutdown',
     'upstream_blocked'
   ])
@@ -533,5 +534,36 @@ describe('signed-out OAuth provider auth surfaces (HADESK-207)', () => {
     // Non-retry primary actions remain intact when toolsMayHaveRun strips only the secondary retry.
     expect(errorCardActions(parseErrorSurface(authCase)!)).toEqual({ primary: 'sign_in_again' })
     expect(errorCardActions(parseErrorSurface(windowCase)!)).toEqual({ primary: 'open_billing' })
+  })
+
+  it('routes compression_auth_failure to Choose compression model and Start new chat with backend message', () => {
+    const withMsg = parseErrorSurface({
+      code: 'compression_auth_failure',
+      layer: 'gateway',
+      message: 'Could not compress the conversation for gpt-5.4 because the compression provider failed.',
+      model: 'gpt-5.4',
+      provider: 'openai-codex',
+      retryable: false
+    })!
+
+    expect(errorCardActions(withMsg)).toEqual({
+      primary: 'choose_compression_model',
+      secondary: 'start_new_session'
+    })
+    expect(errorCardSeverity(withMsg)).toBe('blocking')
+    expect(errorCardText(en.assistant.thread, withMsg)).toEqual({
+      body: 'Could not compress the conversation for gpt-5.4 because the compression provider failed.',
+      title: en.assistant.thread.errorCodes.compression_auth_failure.title
+    })
+
+    const withoutMsg = parseErrorSurface({
+      code: 'compression_auth_failure',
+      layer: 'gateway',
+      retryable: false
+    })!
+    expect(errorCardText(en.assistant.thread, withoutMsg)).toEqual({
+      body: en.assistant.thread.errorCodes.compression_auth_failure.body,
+      title: en.assistant.thread.errorCodes.compression_auth_failure.title
+    })
   })
 })

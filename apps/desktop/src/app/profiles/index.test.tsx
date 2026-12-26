@@ -112,9 +112,9 @@ function realClick(el: HTMLElement) {
 // so the first paint is the loader and the rows commit a microtask later. Flush
 // that inside act() so the rows exist before anything queries them, and so the
 // mount setState isn't left unwrapped.
-async function renderProfilesView() {
+async function renderProfilesView(reactStrictMode = false) {
   await act(async () => {
-    render(<ProfilesView onClose={vi.fn()} />)
+    render(<ProfilesView onClose={vi.fn()} />, { reactStrictMode })
   })
 }
 
@@ -208,6 +208,39 @@ describe('ProfilesView', () => {
     } finally {
       $unfinishedProfileDeletes.set([])
     }
+  })
+
+  it('never offers an empty editor that could save over a SOUL.md it failed to read', async () => {
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    vi.mocked(getProfileSoul).mockRejectedValueOnce(new Error('Could not read SOUL.md: EACCES'))
+    vi.mocked(updateProfileSoul).mockClear()
+
+    await renderProfilesView()
+
+    expect(screen.getByText('Could not read SOUL.md: EACCES')).toBeTruthy()
+    expect(screen.queryByLabelText('SOUL.md')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Save SOUL.md' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(updateProfileSoul).not.toHaveBeenCalled()
+
+    vi.mocked(getProfileSoul).mockResolvedValueOnce({ content: '# Persona', exists: true })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Retry' })))
+    expect(screen.getByLabelText('SOUL.md')).toBeTruthy()
+    expect(screen.queryByText('Could not read SOUL.md: EACCES')).toBeNull()
+  })
+
+  it('keeps the loaded SOUL.md when an older read of it fails late', async () => {
+    vi.mocked(refreshProfiles).mockResolvedValue([makeProfile('default', true)])
+    let failOlder!: (err: Error) => void
+    vi.mocked(getProfileSoul)
+      .mockReturnValueOnce(new Promise((_, reject) => (failOlder = reject)))
+      .mockResolvedValueOnce({ content: '# Persona', exists: true })
+
+    // StrictMode starts the read twice for the same profile.
+    await renderProfilesView(true)
+    await act(async () => failOlder(new Error('late failure')))
+
+    expect(screen.getByLabelText('SOUL.md')).toBeTruthy()
+    expect(screen.queryByText('late failure')).toBeNull()
   })
 
   it('opens the shared create dialog with the SOUL.md field (parity with the rail)', async () => {

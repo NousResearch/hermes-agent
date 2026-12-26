@@ -45,7 +45,7 @@ from contextlib import suppress
 from contextvars import ContextVar
 from pathlib import Path
 
-from agent.deadline import poll_until
+from agent.deadline import poll_until, resolve_timeout
 
 _DISCOVERED: ContextVar[list[dict] | None] = ContextVar("_pause_discovered", default=None)
 _UNPAUSABLE_ISOLATED: ContextVar[list[dict] | None] = ContextVar("_pause_unpausable_isolated", default=None)
@@ -68,7 +68,21 @@ _LEFT_PENDING: dict[int, int] = {}
 _KEPT_LIVE_ISOLATED: dict = {"units": set(), "unit_pids": {}, "labels": set(), "pids": {}, "profiles": {}}
 
 _STOP_TIMEOUT_S = 120.0
-_READY_TIMEOUT_S = 30.0
+#: How long ``_relaunch_bare`` waits for a replayed bare gateway to come up. 30 s is far
+#: too short for a big gateway with two platform adapters on a slow host: on the
+#: armv8l chroot that reports it, cold start takes 5–7 minutes, so the update raised
+#: ``did not come up within 30s`` and left the gateway stopped — even though its own
+#: log showed it healthy minutes later. 600 s (10 min) is a generous but finite
+#: bound: a gateway needing longer is broken, not slow. ``HERMES_UPDATE_RESTART_TIMEOUT_S``
+#: (or ``timeouts.update.gateway_restart``, which wins) raises it for constrained hosts.
+_RESTART_TIMEOUT_KEY = "update.gateway_restart"
+_RESTART_TIMEOUT_ENV = "HERMES_UPDATE_RESTART_TIMEOUT_S"
+_READY_TIMEOUT_S = resolve_timeout(_RESTART_TIMEOUT_KEY, default=600.0, env_var=_RESTART_TIMEOUT_ENV) or 600.0
+
+
+def _gateway_restart_timeout() -> float:
+    """The restart budget, re-read each time so tests and long-lived processes see edits."""
+    return resolve_timeout(_RESTART_TIMEOUT_KEY, default=_READY_TIMEOUT_S, env_var=_RESTART_TIMEOUT_ENV) or _READY_TIMEOUT_S
 
 
 class PauseRefused(RuntimeError):
@@ -779,7 +793,8 @@ def _relaunch_bare(entry: dict) -> int:
         proc = subprocess.Popen(list(entry["argv"]), env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 # detached-spawn: ok — resumes the paused gateway after an update; it must outlive the updater
                                 stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
-    deadline = time.monotonic() + _READY_TIMEOUT_S
+    timeout = _gateway_restart_timeout()
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         poll_status, pid = _gateway_on_home(entry["home"], old_pid, old_ct)
         if poll_status == "adopt" and pid is not None:
@@ -788,7 +803,9 @@ def _relaunch_bare(entry: dict) -> int:
             raise RuntimeError(f"replayed gateway for {entry['home']} exited {proc.returncode} "
                                f"(see {logs / 'gateway-update-resume.log'})")
         time.sleep(0.5)
-    raise RuntimeError(f"replayed gateway for {entry['home']} did not come up within {int(_READY_TIMEOUT_S)}s")
+    raise RuntimeError(f"replayed gateway for {entry['home']} did not come up within {int(timeout)}s "
+                       f"(startup is slow on this host; raise {_RESTART_TIMEOUT_ENV} or "
+                       f"timeouts.{_RESTART_TIMEOUT_KEY} in config.yaml)")
 
 
 def _describe(token: dict) -> str:

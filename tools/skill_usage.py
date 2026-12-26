@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path, iter_installed_skill_mds
+from agent.runtime_scope import bind_profile_scope
+from agent.skill_utils import (
+    get_external_skills_dirs, get_skill_create_dir, is_excluded_skill_path, is_external_skill_path,
+    iter_installed_skill_mds,
+)
+from hermes_cli.profiles import _get_default_hermes_home, _iter_named_profile_dirs
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -742,16 +747,59 @@ def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
 
 
 # --- Reporting — for the curator CLI / slash command ---
+def _shared_activity() -> dict[str, str]:
+    """Newest activity per skill name recorded by the OTHER profiles that mount this profile's skills tree through
+    ``skills.external_dirs``. Each profile counts its loads in its own sidecar, so without this a skill only they
+    use looks idle to its owner's curator. Read-only and best-effort: an unreadable profile is skipped. A name the
+    other profile also has in its own skills dir or ``skills.create_dir`` is left out, because that copy loads first."""
+    own, tree = get_hermes_home().resolve(), _skills_dir().resolve()
+    newest: dict[str, str] = {}
+    try:
+        homes = [_get_default_hermes_home(), *_iter_named_profile_dirs()]
+    except OSError as e:
+        logger.debug("Could not list profiles for shared skill activity: %s", e)
+        return newest
+    for home in homes:
+        if home.resolve() == own:
+            continue
+        try:
+            with bind_profile_scope(home, hydrate_secrets=False):
+                # A profile may mount the whole tree or one category folder of it.
+                if not any(d.is_relative_to(tree) or tree.is_relative_to(d) for d in get_external_skills_dirs()):
+                    continue
+                local = {name for name, _md in _iter_skill_mds(_skills_dir(), local_only=True)}
+                if (created := get_skill_create_dir()) is not None:
+                    # A create_dir inside this tree holds this tree's own copies, so those still count.
+                    local |= {name for name, md in _iter_skill_mds(created, local_only=False)
+                              if not md.resolve().is_relative_to(tree)}
+                stamps = {n: at for n, rec in load_usage().items() if n not in local and (at := latest_activity_at(rec))}
+        except Exception as e:
+            logger.debug("Could not read shared skill activity from %s: %s", home, e, exc_info=True)
+            continue
+        for name, at in stamps.items():
+            newest[name] = _newer_stamp(newest.get(name), at) or at
+    return newest
+
+
+def _newer_stamp(a: Optional[str], b: Optional[str]) -> Optional[str]:
+    return latest_activity_at({"last_used_at": a, "last_viewed_at": b})
+
+
 def curated_report() -> list[dict[str, Any]]:
     """One backfilled row per curator-managed skill with ``provenance`` and ``_persisted`` (real record exists; fresh
-    backfills get their inactivity clock seeded instead of counting as ancient)."""
+    backfills get their inactivity clock seeded instead of counting as ancient). ``last_activity_at`` includes use by
+    other profiles that mount this tree; the counts stay this profile's own."""
     data = load_usage()
     names = set(list_agent_created_skill_names())
     # Pinned-but-unmanaged skills stay visible or their pin silently vanishes from `curator status`; the local-dir
     # guard keeps stale records for deleted dirs from rendering as ghost rows.
     names.update(name for name, rec in data.items()
                  if rec.get("pinned") and is_curation_eligible(name) and _find_skill_dir(name) is not None)
-    return [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n)) for n in sorted(names)]
+    rows = [_report_row(n, data.get(n), _persisted=n in data, provenance=provenance(n)) for n in sorted(names)]
+    shared = _shared_activity() if rows else {}
+    for row in rows:
+        row["last_activity_at"] = _newer_stamp(row["last_activity_at"], shared.get(row["name"]))
+    return rows
 
 
 def is_external_only(skill_name: str) -> bool:

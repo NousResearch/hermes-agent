@@ -342,8 +342,9 @@ async def read(connection, ref, params, *, kind):
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
             finished = _finished_delegations(target, stored) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref,
-                                     partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
+            result = locked_projection(authority, live, ref,
+                                       partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
+            return _add_ports(result) if kind == 'processes' else result
 
         return _while_live(authority, live, ref, run)
     return await to_thread(project)
@@ -853,3 +854,15 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
                  'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]
+
+
+def _add_ports(result):
+    """Listening ports for the running rows. Scanning walks the OS process table, so it runs after the
+    session's event lock is released: every streamed token takes that lock."""
+    module = sys.modules.get('terminal_backends.process_registry')
+    if module is None:
+        return result
+    for row in result['processes']:
+        if row['status'] == 'running' and (process := module.process_registry._running.get(row['session_id'])):
+            row.update(module.session_ports(module.process_registry, process))
+    return result

@@ -1,14 +1,13 @@
 """#140290: a header block the profile REMOVED from the session's own route is not a revoked credential.
 
 The route's key is still the frozen one and nothing fills a missing header, so the session keeps running
-without that header, as a new session would. A header block whose value CHANGED is still a rotated
-credential and still refuses by name. Real build_policy / bind_launch_key / recover over a real config.yaml.
+without that header, as a new session would. A header block whose value CHANGED on the same endpoint is
+a rotated credential and is adopted (a moved endpoint still refuses). Real build_policy / bind_launch_key
+/ recover over a real config.yaml.
 """
 import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
-
-import pytest
 
 from persistence_assembly import profile_scope
 
@@ -51,13 +50,10 @@ def test_a_route_header_block_the_profile_removed_keeps_the_session(tmp_path, mo
     assert not config['providers']['proxy'].get('extra_headers')  # no longer sent, never substituted
 
 
-def test_a_route_header_block_whose_value_changed_is_still_refused(tmp_path, monkeypatch):
-    from persistence.core.errors import AuthorityRefusal
+def test_a_route_header_block_whose_value_changed_is_adopted(tmp_path, monkeypatch):
     home, owner, policy = _session(tmp_path, monkeypatch)
     _edit(home, {'X-Org': 'rotated-token'})
-    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
-        policy.config(owner())
-    assert refused.value.field == 'providers.proxy.extra_headers'
+    assert policy.config(owner())['providers']['proxy']['extra_headers'] == {'X-Org': 'rotated-token'}
 
 
 # A second named route at the SAME URL: another account, its own key and account header.

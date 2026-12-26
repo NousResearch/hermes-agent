@@ -64,8 +64,9 @@ export const ERROR_CODE_KEYS = [
   // The chat's working folder was moved or deleted: nothing ran, and nothing will until it is back
   // or the chat moves to another folder.
   'workspace_unavailable',
-  // The API key this chat started with changed or was removed (gateway: a chat never switches keys
-  // on its own): Retry repeats it; a new chat runs on the current key.
+  // The API key this chat started with changed or was removed and could not be adopted (gateway:
+  // only a rotation on the same endpoint and account is): Retry repeats it; a new chat runs on the
+  // current key.
   'launch_credentials_unavailable',
   // The managed local model server is down (starting, or switched off): named as itself, not as
   // the custom-server endpoint copy, and with no Desktop-only pane (the Webapp shares this card).

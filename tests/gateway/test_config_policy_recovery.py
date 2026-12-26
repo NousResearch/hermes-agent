@@ -35,12 +35,11 @@ def test_config_credentials_recover_only_exact_source(tmp_path, monkeypatch):
     # fingerprint-gated against the live config.yaml.
     stale = replace(policy, model='other-policy')
     assert stale.config(owner())['model']['api_key'] == cfg['model']['api_key']
-    cfg['model']['api_key'] = 'changed-unrelated-token'
+    cfg['model']['api_key'] = 'rotated-token'
     (home / 'config.yaml').write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
-        stale.config(owner())
-    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable'):
-        policy.config(owner())
+    # Same endpoint, new key: the rotation is adopted instead of stranding the chat.
+    assert stale.config(owner())['model']['api_key'] == 'rotated-token'
+    assert policy.config(owner())['model']['api_key'] == 'rotated-token'
 
 
 
@@ -113,8 +112,9 @@ def test_dropped_top_level_setting_does_not_wedge_the_session(tmp_path, monkeypa
 @pytest.mark.parametrize('edit', ['change', 'remove'])
 def test_an_unrelated_secret_edit_keeps_the_route_and_a_gone_route_key_is_named(tmp_path, monkeypatch, edit):
     """CFG-1: editing ANY config secret (here an MCP server's env token) used to strand every older
-    session after a restart. Only the session's own route credential may refuse, and that refusal
-    names the credential; the unrelated secret is simply no longer supplied, never swapped."""
+    session after a restart. Only the session's own route credential matters, and a refusal names it;
+    the unrelated secret is never swapped. A ROTATED route key is adopted (same endpoint); a REMOVED
+    one is refused by name."""
     from gateway.session_policy import build_policy, bind_launch_key
     from persistence.core.errors import AuthorityRefusal
     home = tmp_path / 'profile'
@@ -143,13 +143,16 @@ def test_an_unrelated_secret_edit_keeps_the_route_and_a_gone_route_key_is_named(
 
     if edit == 'change':
         cfg['model']['api_key'] = 'another-route-token'
+        config_path.write_text(json.dumps(cfg))
+        # same endpoint: the rotated key is the one the chat runs on now
+        assert policy.config(owner())['model']['api_key'] == 'another-route-token'
     else:
         del cfg['model']['api_key']
-    config_path.write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
-        policy.config(owner())
-    assert refused.value.field == 'model.api_key'
-    assert 'route-token' not in str(refused.value.detail) and 'another' not in str(refused.value.detail)
+        config_path.write_text(json.dumps(cfg))
+        with pytest.raises(AuthorityRefusal, match='launch_credentials_unavailable') as refused:
+            policy.config(owner())
+        assert refused.value.field == 'model.api_key'
+        assert 'route-token' not in str(refused.value.detail)
 
 
 def _bound_session(tmp_path, monkeypatch, cfg):
@@ -174,8 +177,8 @@ def _bound_session(tmp_path, monkeypatch, cfg):
 
 def test_an_unchanged_custom_providers_key_survives_a_restart(tmp_path, monkeypatch):
     """A route key saved under a list (``custom_providers[0].api_key``) is found again after a
-    restart; it used to read as removed and refuse every turn of the session."""
-    from persistence.core.errors import AuthorityRefusal
+    restart; it used to read as removed and refuse every turn of the session. A rotation on the
+    same entry is adopted."""
     cfg = {'model': {'provider': 'custom:local', 'default': 'm'},
            'custom_providers': [{'name': 'Local', 'base_url': 'http://127.0.0.1:1234/v1', 'api_key': 'cp-token'}]}
     policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
@@ -183,17 +186,13 @@ def test_an_unchanged_custom_providers_key_survives_a_restart(tmp_path, monkeypa
 
     cfg['custom_providers'][0]['api_key'] = 'rotated-token'
     config_path.write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal) as refused:
-        policy.config(owner())
-    assert refused.value.field == 'custom_providers.0.api_key'
-    assert 'changed in' in refused.value.detail
+    assert policy.config(owner())['custom_providers'][0]['api_key'] == 'rotated-token'
 
 
 def test_only_the_entry_the_runtime_selects_is_the_route(tmp_path, monkeypatch):
     """Two ``custom_providers`` entries share a name: the runtime routes through the FIRST, so
     rotating the unused second key leaves the session running (that key is simply not supplied);
-    rotating the selected one refuses and names it."""
-    from persistence.core.errors import AuthorityRefusal
+    rotating the selected one is adopted for it."""
     cfg = {'model': {'provider': 'custom:shared', 'default': 'm'},
            'custom_providers': [
                {'name': 'Shared', 'base_url': 'http://127.0.0.1:1111/v1', 'api_key': 'first-token'},
@@ -208,15 +207,12 @@ def test_only_the_entry_the_runtime_selects_is_the_route(tmp_path, monkeypatch):
 
     cfg['custom_providers'][0]['api_key'] = 'rotated-first'
     config_path.write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal) as refused:
-        policy.config(owner())
-    assert refused.value.field == 'custom_providers.0.api_key'
+    assert policy.config(owner())['custom_providers'][0]['api_key'] == 'rotated-first'
 
 
 def test_a_custom_prefixed_providers_key_is_the_route(tmp_path, monkeypatch):
     """``providers['custom:foo']`` is what ``model.provider: custom:foo`` resolves to at runtime; a
-    rotated key there refuses by name instead of being silently dropped."""
-    from persistence.core.errors import AuthorityRefusal
+    rotated key there is adopted for the session's route."""
     cfg = {'model': {'provider': 'custom:foo', 'default': 'm'},
            'providers': {'custom:foo': {'base_url': 'http://127.0.0.1:1234/v1', 'api_key': 'foo-token'}}}
     policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
@@ -224,17 +220,14 @@ def test_a_custom_prefixed_providers_key_is_the_route(tmp_path, monkeypatch):
 
     cfg['providers']['custom:foo']['api_key'] = 'rotated-foo'
     config_path.write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal) as refused:
-        policy.config(owner())
-    assert refused.value.field == 'providers.custom:foo.api_key'
+    assert policy.config(owner())['providers']['custom:foo']['api_key'] == 'rotated-foo'
 
 
 def test_a_bare_custom_key_selected_by_url_is_the_route(tmp_path, monkeypatch):
     """A bare ``model.provider: custom`` with a ``base_url`` authenticates with the
     ``custom_providers`` entry owning that URL. Rotating that key and recovering cold used to skip
     the frozen value as an unrelated secret, so the pool seeded the rotated key from live config;
-    it now refuses by name, like a named route."""
-    from persistence.core.errors import AuthorityRefusal
+    the rotation is now adopted explicitly, while an entry not on the route is still never supplied."""
     url = 'http://127.0.0.1:1234/v1'
     cfg = {'model': {'provider': 'custom', 'base_url': url, 'default': 'm'},
            'custom_providers': [
@@ -249,10 +242,7 @@ def test_a_bare_custom_key_selected_by_url_is_the_route(tmp_path, monkeypatch):
 
     cfg['custom_providers'][1]['api_key'] = 'rotated-url-token'
     config_path.write_text(json.dumps(cfg))
-    with pytest.raises(AuthorityRefusal) as refused:
-        policy.config(owner())
-    assert refused.value.field == 'custom_providers.1.api_key'
-    assert 'rotated' not in str(refused.value.detail)
+    assert policy.config(owner())['custom_providers'][1]['api_key'] == 'rotated-url-token'
 
 
 def _policy_runtime(policy, owner):
@@ -355,27 +345,24 @@ def test_a_changed_auxiliary_secret_reaches_the_next_side_task_call(tmp_path, mo
 
 
 @pytest.mark.parametrize('phase', ['warm', 'cold'])
-def test_a_rotated_bare_custom_key_is_never_sent(tmp_path, monkeypatch, phase):
+def test_a_rotated_bare_custom_key_is_adopted_after_a_restart(tmp_path, monkeypatch, phase):
     """A bare ``custom`` route whose key comes from the URL-matched ``custom_providers`` entry. After
-    that key is rotated in config.yaml, neither the running owner (warm: its in-process secret cache)
-    nor a restarted one (cold) sends the rotated key: the credential pool seeds from the session's
-    frozen config, never live config, and cold recovery refuses the changed route key by name."""
-    from persistence.core.errors import AuthorityRefusal
+    that key is rotated in config.yaml, the running owner keeps the key it launched with (warm: its
+    in-process secret cache), and a restarted one (cold) adopts the rotated key for the same
+    endpoint instead of refusing the chat."""
     from tests.fakes.fake_llm_provider import FakeLLMServer
     with FakeLLMServer() as llm:
         cfg = {'model': {'provider': 'custom', 'default': 'primary-model', 'base_url': llm.base_url},
-               'custom_providers': [{'name': 'box', 'base_url': llm.base_url, 'api_key': 'sk-original-route'}]}
+               'custom_providers': [{'name': 'box', 'base_url': llm.base_url, 'api_key': 'frozen-box-token'}]}
         policy, owner, config_path = _bound_session(tmp_path, monkeypatch, cfg)
         running = owner.running  # warm: the in-process owner still running the session
         _send(*_policy_runtime(policy, lambda: running))  # before the rotation: the frozen key
-        assert [r['auth'] for r in llm.requests] == ['Bearer sk-original-route']
+        assert [r['auth'] for r in llm.requests] == ['Bearer frozen-box-token']
 
-        cfg['custom_providers'][0]['api_key'] = 'sk-rotated-route'
+        cfg['custom_providers'][0]['api_key'] = 'rotated-box-token'
         config_path.write_text(json.dumps(cfg))
         authority = running if phase == 'warm' else owner()
-        try:
-            _send(*_policy_runtime(policy, lambda: authority))
-        except AuthorityRefusal as refused:
-            assert phase == 'cold' and refused.field == 'custom_providers.0.api_key'
+        _send(*_policy_runtime(policy, lambda: authority))
         sent = [r['auth'] for r in llm.requests]
-        assert not any('sk-rotated-route' in a for a in sent), sent
+        expected = 'Bearer frozen-box-token' if phase == 'warm' else 'Bearer rotated-box-token'
+        assert sent[-1] == expected, sent

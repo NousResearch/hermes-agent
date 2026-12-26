@@ -17,7 +17,7 @@ from gateway.media_repair import tool_name_by_call_id as _tool_name_by_call_id
 from gateway.platforms.base import BasePlatformAdapter
 
 # JSON-payload producers: tool name -> path fields in priority order (``{"success": true, "image": "/abs.png"}``).
-# A remote URL in a field fails ``_TOOL_MEDIA_RE`` and still needs the model to restate it.
+# A remote URL in a field fails ``_PRODUCER_PATH_RE`` and still needs the model to restate it.
 _JSON_MEDIA_TOOL_PATH_FIELDS: dict[str, tuple[str, ...]] = {
     "image_generate": ("host_image", "image", "agent_visible_image"),
     "video_generate": ("video",),
@@ -33,8 +33,8 @@ _MEDIA_EXTENSION = (r'\.(?:png|jpe?g|gif|webp|'
                     r'txt|csv|apk|ipa)')
 # Extension-anchored MEDIA: matcher (mirrors the dispatch site); a bare ``MEDIA:`` in prose never auto-appends.
 _TOOL_MEDIA_RE = re.compile(r'MEDIA:(' + _ABS_PATH_PREFIX + r'\S+' + _MEDIA_EXTENSION + ')', re.IGNORECASE)
-# A JSON path field is already delimited, so spaces are legal there (a HERMES_HOME under "/Users/Jane Doe").
-_JSON_MEDIA_PATH_RE = re.compile(_ABS_PATH_PREFIX + r'.+' + _MEDIA_EXTENSION, re.IGNORECASE)
+# Only accept whole local paths of supported types from structured results and parsed tags.
+_PRODUCER_PATH_RE = re.compile(_ABS_PATH_PREFIX + r'.+' + _MEDIA_EXTENSION, re.IGNORECASE)
 
 
 def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[str]:
@@ -49,6 +49,18 @@ def _json_payload_media_paths(tool_name: Optional[str], content: str) -> list[st
     if not (isinstance(payload, dict) and payload.get("success")):
         return []
     return [path for path in (payload.get(field) for field in fields) if isinstance(path, str) and path]
+
+
+def _tts_media_content(content: str) -> str:
+    """Read the producer's tag field before parsing paths. Bridge calls can return plain text."""
+    if not content.lstrip().startswith("{"):
+        return content
+    try:
+        payload = json.loads(content)
+    except ValueError:
+        return ""
+    tag = payload.get("media_tag") if isinstance(payload, dict) and payload.get("success") else None
+    return tag if isinstance(tag, str) else ""
 
 
 def _collect_auto_append_media_tags(
@@ -88,15 +100,17 @@ def _collect_auto_append_media_tags(
         # prompt, so a "MEDIA:" there (even on a failed call) can neither hide nor forge an attachment.
         if tool_name in _JSON_MEDIA_TOOL_PATH_FIELDS:
             path = next((path for path in _json_payload_media_paths(tool_name, content)
-                         if _JSON_MEDIA_PATH_RE.fullmatch(path) and path not in history_media_paths), "")
+                         if _PRODUCER_PATH_RE.fullmatch(path) and path not in history_media_paths), "")
             if path:
                 media_tags.append(f"MEDIA:{path}")
             continue
+        content = _tts_media_content(content)
         if "MEDIA:" not in content:
             continue
-        for match in _TOOL_MEDIA_RE.finditer(content):
-            path = match.group(1).strip().rstrip('",}')
-            if path and path not in history_media_paths:
+        # Parse the same path as the delivery and history code, including spaces.
+        media_files, _ = BasePlatformAdapter.extract_media(content)
+        for path, _is_voice in media_files:
+            if _PRODUCER_PATH_RE.fullmatch(path) and path not in history_media_paths:
                 media_tags.append(f"MEDIA:{path}")
         if "[[audio_as_voice]]" in content:
             has_voice_directive = True
@@ -133,6 +147,8 @@ def _collect_history_media_paths(agent_history: list[dict[str, Any]]) -> set:
                 # Same structured-only rule as delivery: an echoed prompt path was never sent.
                 paths.update(_json_payload_media_paths(tool_name, content)[:1])
                 continue
+            if tool_name in _AUTO_APPEND_MEDIA_TOOL_NAMES:
+                content = _tts_media_content(content)
         if "MEDIA:" in content:
             _add_text_media_paths(content)
     return paths

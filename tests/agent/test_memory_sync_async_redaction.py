@@ -1,9 +1,11 @@
 """Contract tests for off-thread, cached memory-egress redaction (#175168)."""
 from __future__ import annotations
 
+from collections import OrderedDict, namedtuple
 import json
 import os
 import threading
+import time
 
 import pytest
 
@@ -75,7 +77,7 @@ def test_sync_all_returns_while_redaction_is_blocked_and_delivers_scrubbed_turn(
 
     def blocked_scrub(text: str, *, urls: bool = True) -> str:
         entered.set()
-        release.wait(timeout=0.5)
+        release.wait(timeout=2.0)
         return real_scrub(text, urls=urls)
 
     monkeypatch.setattr(mm, "_scrub", blocked_scrub)
@@ -107,7 +109,7 @@ def test_queue_prefetch_all_returns_while_redaction_is_blocked_and_delivers_scru
 
     def blocked_scrub(text: str, *, urls: bool = True) -> str:
         entered.set()
-        release.wait(timeout=0.5)
+        release.wait(timeout=2.0)
         return real_scrub(text, urls=urls)
 
     monkeypatch.setattr(mm, "_scrub", blocked_scrub)
@@ -134,7 +136,7 @@ def test_post_sync_nested_mutations_to_messages_and_turn_author_do_not_leak(monk
 
     def gated_scrub(text: str, *, urls: bool = True) -> str:
         entered.set()
-        release.wait(timeout=0.5)
+        release.wait(timeout=2.0)
         return real_scrub(text, urls=urls)
 
     monkeypatch.setattr(mm, "_scrub", gated_scrub)
@@ -179,7 +181,7 @@ def test_commit_session_boundary_async_isolates_nested_message_dict_mutations(mo
 
     def gated_scrub(text: str, *, urls: bool = True) -> str:
         entered.set()
-        release.wait(timeout=0.5)
+        release.wait(timeout=2.0)
         return real_scrub(text, urls=urls)
 
     monkeypatch.setattr(mm, "_scrub", gated_scrub)
@@ -290,8 +292,9 @@ def test_cache_invalidates_on_plugin_pattern_vault_and_secret_source_updates(tmp
 
 
 def test_vault_and_secret_source_cleared_before_worker_runs_are_still_masked(tmp_path, monkeypatch):
-    """Exact secrets active when sync_all/queue_prefetch_all were called stay masked even if
-    cleared before the background worker executes."""
+    """Exact secrets active when sync_all/queue_prefetch_all/commit_session_boundary_async were
+    called stay masked in full even if they contain a credential-shaped piece (which _scrub would
+    otherwise partially alter first) and are cleared before the background worker executes."""
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -301,12 +304,12 @@ def test_vault_and_secret_source_cleared_before_worker_runs_are_still_masked(tmp
 
     def gated_scrub(text: str, *, urls: bool = True) -> str:
         entered.set()
-        release.wait(timeout=0.5)
+        release.wait(timeout=2.0)
         return real_scrub(text, urls=urls)
 
     monkeypatch.setattr(mm, "_scrub", gated_scrub)
-    vault_pw = "ClearedBeforeWorkerVaultSecret77"
-    source_pw = "ClearedBeforeWorkerSourceSecret66"
+    vault_pw = f"p@ss {_SECRET} tail-Word77"
+    source_pw = "https://u:pw123456@host/x secretTail55"
     mgr, rec = _make_manager()
     try:
         register_vault_redaction_value(vault_pw)
@@ -316,15 +319,23 @@ def test_vault_and_secret_source_cleared_before_worker_runs_are_still_masked(tmp
             messages=[{"role": "tool", "content": f"dump {vault_pw} {source_pw}"}],
         )
         mgr.queue_prefetch_all(f"query {vault_pw} {source_pw}", session_id="s1")
+        mgr.commit_session_boundary_async(
+            [{"role": "tool", "content": f"end {vault_pw} {source_pw}"}],
+            new_session_id="s2",
+        )
         assert entered.wait(timeout=1.0)
-        # Clear both registries BEFORE the worker finishes
+        # Clear both registries BEFORE the worker runs _scrub
         clear_vault_redaction_values()
         publish_secret_source_values(home, {}, origin="test-cleared")
         release.set()
         assert mgr.flush_pending(timeout=5.0) is True
-        assert len(rec.synced) == 1 and len(rec.prefetched) == 1
-        assert vault_pw not in repr(rec.synced[0]) and source_pw not in repr(rec.synced[0])
-        assert vault_pw not in rec.prefetched[0] and source_pw not in rec.prefetched[0]
+        assert len(rec.synced) == 1 and len(rec.prefetched) == 1 and len(rec.ended) == 1
+        for payload in (repr(rec.synced[0]), rec.prefetched[0], repr(rec.ended[0])):
+            assert "p@ss" not in payload
+            assert "tail-Word77" not in payload
+            assert "secretTail55" not in payload
+            assert _SECRET not in payload
+            assert "pw123456" not in payload
     finally:
         release.set()
         clear_vault_redaction_values()
@@ -412,19 +423,21 @@ def test_cold_redaction_finishes_before_shutdown_drain_without_breaking_wedged_p
     assert mgr.shutdown_drain_state["abandoned_writes"] == 0
 
 
-def test_inline_session_switch_and_session_end_wait_for_queued_sync(monkeypatch):
-    """Inline on_session_switch / on_session_end must not overtake a queued sync_all redaction,
-    while commit_session_boundary_async (on the worker thread) must not deadlock."""
+def test_inline_session_switch_and_session_end_wait_for_local_redaction_only(monkeypatch):
+    """Inline on_session_switch / on_session_end wait for queued local redaction (not provider
+    I/O), while commit_session_boundary_async serializes sync -> end -> switch with no deadlock."""
     real_scrub = mm._scrub
 
     def _run_with_gated_scrub(action):
         entered = threading.Event()
         release = threading.Event()
+        order: list[str] = []
 
         def slow_first_scrub(text: str, *, urls: bool = True) -> str:
             if text == "old turn" and not entered.is_set():
                 entered.set()
-                release.wait(timeout=1.0)
+                release.wait(timeout=2.0)
+                order.append("redacted")
             return real_scrub(text, urls=urls)
 
         monkeypatch.setattr(mm, "_scrub", slow_first_scrub)
@@ -433,27 +446,61 @@ def test_inline_session_switch_and_session_end_wait_for_queued_sync(monkeypatch)
             mgr.sync_all("old turn", "reply", session_id="old", messages=[{"role": "user", "content": "old"}])
             assert entered.wait(timeout=1.0)
             threading.Timer(0.05, release.set).start()
-            action(mgr)
+            action(mgr, order)
             assert mgr.flush_pending(timeout=5.0) is True
-            return rec.events
+            return order, rec.events
         finally:
             release.set()
             mgr.shutdown_all()
 
-    # 1. Inline on_session_switch waits for queued sync_all
-    assert _run_with_gated_scrub(lambda m: m.on_session_switch("new", reset=True)) == [
-        ("sync", "old"), ("switch", "new"),
-    ]
+    # 1. Inline on_session_switch waits until queued local redaction finishes
+    order1, _ev1 = _run_with_gated_scrub(
+        lambda m, o: (m.on_session_switch("new", reset=True), o.append("switched"))
+    )
+    assert order1 == ["redacted", "switched"]
 
-    # 2. Inline on_session_end waits for queued sync_all
-    assert _run_with_gated_scrub(lambda m: m.on_session_end([{"role": "user", "content": "old"}])) == [
-        ("sync", "old"), ("end", 1),
-    ]
+    # 2. Inline on_session_end waits until queued local redaction finishes
+    order2, _ev2 = _run_with_gated_scrub(
+        lambda m, o: (m.on_session_end([{"role": "user", "content": "old"}]), o.append("ended"))
+    )
+    assert order2 == ["redacted", "ended"]
 
     # 3. Worker-thread commit_session_boundary_async preserves sync -> end -> switch with no deadlock
-    assert _run_with_gated_scrub(
-        lambda m: m.commit_session_boundary_async([{"role": "user", "content": "old"}], new_session_id="new")
-    ) == [("sync", "old"), ("end", 1), ("switch", "new")]
+    _order3, ev3 = _run_with_gated_scrub(
+        lambda m, _o: m.commit_session_boundary_async([{"role": "user", "content": "old"}], new_session_id="new")
+    )
+    assert ev3 == [("sync", "old"), ("end", 1), ("switch", "new")]
+
+
+def test_inline_session_switch_and_end_do_not_block_on_hung_provider(monkeypatch):
+    """A slow or hung provider inside sync_turn must not stall inline /undo, /resume, or
+    compression hooks (even when a second turn is queued behind it)."""
+    in_provider = threading.Event()
+    release_provider = threading.Event()
+
+    class _HungProvider(_Recorder):
+        def sync_turn(self, user_content, assistant_content, *, session_id="", messages=None, turn_author=None, **kw):
+            in_provider.set()
+            release_provider.wait(timeout=5.0)
+            super().sync_turn(user_content, assistant_content, session_id=session_id, messages=messages, turn_author=turn_author, **kw)
+
+    monkeypatch.setattr(mm, "_SYNC_DRAIN_TIMEOUT_S", 0.2)
+    mgr, provider = MemoryManager(), _HungProvider()
+    mgr.add_provider(provider)
+    try:
+        mgr.sync_all("turn-1", "reply-1", session_id="old")
+        assert in_provider.wait(timeout=1.0)
+        mgr.sync_all("turn-2", "reply-2", session_id="old")  # queued behind hung provider
+
+        t0 = time.monotonic()
+        mgr.on_session_switch("new")
+        mgr.on_session_end([{"role": "user", "content": "old"}])
+        mgr.on_session_switch("new-2")
+        elapsed = time.monotonic() - t0
+        assert elapsed < 0.5, f"Inline hooks stalled on hung provider for {elapsed:.2f}s"
+    finally:
+        release_provider.set()
+        mgr.shutdown_all()
 
 
 def test_uncopyable_objects_and_cyclic_containers_never_crash_caller_or_drop_sync():
@@ -463,7 +510,9 @@ def test_uncopyable_objects_and_cyclic_containers_never_crash_caller_or_drop_syn
     try:
         lock = threading.Lock()
         gen = (i for i in range(1))
-        weird = [{"role": "user", "content": f"key {_SECRET}", "lock": lock, "gen": gen, "mod": os}]
+        Pair = namedtuple("Pair", ["a", "b"])
+        od = OrderedDict([("k", "v")])
+        weird = [{"role": "user", "content": f"key {_SECRET}", "lock": lock, "gen": gen, "mod": os, "od": od, "pair": Pair("x", "y")}]
         mgr.sync_all("hi", "ok", session_id="s-weird", messages=weird)
         mgr.queue_prefetch_all("follow-up", session_id="s-weird")
 
@@ -476,6 +525,8 @@ def test_uncopyable_objects_and_cyclic_containers_never_crash_caller_or_drop_syn
         assert len(rec.prefetched) == 1
         assert _SECRET not in repr(rec.synced[0])
         assert rec.synced[0][3][0]["lock"] is lock
+        assert isinstance(rec.synced[0][3][0]["od"], OrderedDict)
+        assert isinstance(rec.synced[0][3][0]["pair"], Pair)
         assert rec.synced[1][3][0]["self"] == REDACTION_UNAVAILABLE
     finally:
         mgr.shutdown_all()

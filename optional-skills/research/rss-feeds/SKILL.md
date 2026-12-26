@@ -21,8 +21,8 @@ that.
 
 ## When to Use
 
-- "What's new on <blog/site>", "latest releases of <GitHub repo>", "recent posts in
-  <subreddit>", "read this feed", "does this site have an RSS feed".
+- "What's new on <blog/site>", "latest releases of <GitHub repo>", "read this feed",
+  "does this site have an RSS feed".
 - Building a recurring digest with `cronjob_manage` (feeds are cheaper and more stable than
   scraping the HTML front page every run). For a persistent read/unread database across
   many feeds install the optional `blogwatcher` skill; this skill is the zero-install read.
@@ -49,12 +49,15 @@ python3 scripts/feed.py discover https://example.com/               # list candi
 | Source | Feed URL pattern |
 |---|---|
 | GitHub releases / commits / tags | `https://github.com/OWNER/REPO/releases.atom`, `…/commits/BRANCH.atom`, `…/tags.atom` |
-| Subreddit / Reddit search | `https://www.reddit.com/r/NAME/.rss`, `https://www.reddit.com/search.rss?q=…` (1 req/min anon; see `reddit-reading`) |
 | YouTube channel | `https://www.youtube.com/feeds/videos.xml?channel_id=UC…` |
 | Hacker News | `https://hnrss.org/frontpage`, `https://hnrss.org/newest?q=TERM` |
 | arXiv category | `https://rss.arxiv.org/rss/cs.CL` |
 | Substack / Medium / WordPress / Ghost | `SITE/feed`, `medium.com/feed/@user`, `SITE/rss/` |
 | Podcasts | the show's RSS URL from its hosting page (`discover` finds it) |
+
+Reddit is not a feed source: `reddit.com/r/NAME/.rss` and `search.rss` return 404. For
+subreddits, search and threads use `reddit-reading` (`web_search` with `site:reddit.com`,
+then `web_extract`).
 
 Output fields per entry: `title`, `link`, `published` (UTC ISO 8601), `author`, `summary`
 (HTML stripped, ≤ 2000 chars). Entries are sorted newest-first.
@@ -86,9 +89,8 @@ truncated or the first paragraph only.
   to discovery automatically, but a site with no `<link rel="alternate">` and none of the
   common paths reports `no feed found` — check the site's footer or `/sitemap.xml` before
   concluding there is none.
-- Reddit feeds share Reddit's anonymous throttle (about one request per minute per IP).
-  Chain them through `reddit-reading`, which waits out the window, when you need more
-  than one Reddit call.
+- Reddit's `.rss` feeds now return 404; do not feed `reddit.com` URLs to the script. Use
+  `reddit-reading` (`web_search` with `site:reddit.com`, then `web_extract`) instead.
 - Dates: RSS `pubDate` is RFC 822 and Atom uses ISO 8601; the script normalises both to
   UTC. Feeds that omit dates sort to the bottom and are dropped by `--since`.
 - Some feeds are Cloudflare-fronted and 403 non-browser clients; `blocked-page-recovery`

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from gateway.whatsapp_identity import whatsapp_principals
 from hermes_cli.config import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,8 @@ def mirror_to_session(
         if not session_id:
             session_id = _find_session_id(platform, str(chat_id), thread_id=thread_id, user_id=user_id)
         if not session_id:
+            session_id = _find_whatsapp_alias_session_id(platform, str(chat_id), thread_id, user_id)
+        if not session_id:
             logger.warning(
                 "Mirror: no session found for %s:%s thread=%s user=%s (explicit_id=none, origin-scan bailed)",
                 platform, chat_id, thread_id, user_id,
@@ -71,6 +74,31 @@ def mirror_to_session(
         # WARNING, not debug: a silent mirror drop is the cron continuation-amnesia bug.
         logger.warning("Mirror failed for %s:%s thread=%s user=%s session=%s: %s", platform, chat_id, thread_id, user_id, session_id, e)
         return False
+
+
+def _find_whatsapp_alias_session_id(platform: str, chat_id: str, thread_id: Optional[str],
+                                    user_id: Optional[str]) -> Optional[str]:
+    """Retry a missed WhatsApp lookup with the other spellings of the same account.
+
+    A DM session row keeps the JID the contact wrote from as its chat_id (``<lid>@lid`` under LID
+    addressing), while an outbound target usually names the phone (``<phone>@s.whatsapp.net``,
+    ``+<phone>`` or bare digits).
+    :func:`whatsapp_principals` crosses the LID/phone namespace only through a ``lid-mapping`` file
+    the bridge wrote, so an unmapped LID whose digits equal the phone is never tried. LIDs first:
+    they are the spelling a phone target misses.
+    """
+    if str(platform or "").strip().lower() != "whatsapp":
+        return None
+    for namespace, identifier in sorted(whatsapp_principals(chat_id)):
+        spellings = (f"{identifier}@lid",) if namespace == "lid" else (f"{identifier}@s.whatsapp.net", identifier)
+        for candidate in spellings:
+            if candidate == chat_id:
+                continue
+            session_id = _find_session_id(platform, candidate, thread_id=thread_id, user_id=user_id)
+            if session_id:
+                logger.debug("Mirror: %s:%s resolved via WhatsApp alias %s", platform, chat_id, candidate)
+                return session_id
+    return None
 
 
 def _find_session_id(platform: str, chat_id: str, thread_id: Optional[str] = None, user_id: Optional[str] = None) -> Optional[str]:

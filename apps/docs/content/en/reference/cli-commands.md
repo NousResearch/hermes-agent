@@ -1059,6 +1059,8 @@ Exit status: `0` when the report lists no unresolved problems, `1` when at least
 
 The **API Connectivity** section includes an `IPv6 route` check: it opens one short (2 s) IPv6 TCP connection to a known dual-stack host. A route that is advertised but only times out (a blackholed IPv6 prefix) is reported as a warning naming the remedy, `network.force_ipv4: true`. Having no IPv6 route at all is healthy and reported as OK; the check is skipped when `force_ipv4` is already set.
 
+The **Configuration Files** section warns when `.env` or `auth.json` of this home or one of its profiles has a mode that allows access by group or others, and prints the `chmod 600` command. It is warn-only: the mode is not changed, also not with `--fix`, and the exit status stays the same. Windows, containers and managed installs are skipped.
+
 Custom-endpoint config checks (both warn-only; `--fix` does not rewrite them):
 
 - `custom_providers` that is not a YAML list (for example a string left by a bad `config set`) is reported as an error naming the key and the received type — the runtime ignores every custom endpoint until it is a list again.

@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any, Callable, Optional
 
 import os
+import shlex
+import stat
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -192,6 +194,29 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
         else:
             check_info("Run 'hermes setup' to create one")
             f.issues.append("Run 'hermes setup' to create .env")
+
+
+@doctor_check()
+def _check_secret_file_modes(should_fix: bool, f: Finding) -> None:
+    """Warn when the mode of .env or auth.json lets group or others in (this home and its profiles).
+
+    Hermes creates both 0600 but keeps the mode of a file that already exists, so one written by an editor or
+    restored from an archive stays readable. Warn-only: sharing with a group can be deliberate, and an issue
+    would change the exit status of an unattended ``hermes doctor``."""
+    from hermes_cli.config_backend import file_mode_manager
+    from hermes_cli.doctor import HERMES_HOME, _DHH
+    from hermes_constants import _container_or_chmod_skipped
+    if os.name == "nt" or _container_or_chmod_skipped():
+        return
+    for home in (HERMES_HOME, *sorted((HERMES_HOME / "profiles").glob("*"))):
+        for path in (home / ".env", home / "auth.json"):
+            with warn_on_error(""):  # absent, or not ours to stat
+                mode = path.stat().st_mode
+                # Asked for config.yaml, file_mode_manager answers for this home, not the active one.
+                if stat.S_ISREG(mode) and mode & 0o077 and not file_mode_manager(home / "config.yaml"):
+                    check_warn(f"{_DHH}/{path.relative_to(HERMES_HOME)} allows access by group or others",
+                               f"(mode {mode & 0o777:04o})")
+                    check_info(f"Restrict it with: chmod 600 {shlex.quote(str(path))}")
 
 
 def _known_provider_ids(cfg: dict) -> tuple[set, list, Optional[Callable[..., Any]], Optional[Callable[..., Any]], Optional[Callable[..., Any]]]:

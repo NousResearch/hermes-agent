@@ -62,8 +62,9 @@ def check_api_turn(authority, ref, payload):
         # 'browser_control' is accepted and ignored: admissions persisted while the removed
         # browser-extension control existed may carry it and must still recover.
         if (set(data) - {'history', 'settings', 'turn_author', 'media', 'run_owner_scope', 'browser_control',
-                         'relay_metadata', 'resume_unanswered', 'durable_approvals'}
+                         'relay_metadata', 'resume_unanswered', 'durable_approvals', 'wake'}
                 or data.get('resume_unanswered', True) is not True
+                or data.get('wake', True) is not True
                 or data.get('durable_approvals', True) is not True
                 or not {'history', 'settings'} <= set(data)
                 or not isinstance(data.get('relay_metadata', {}), dict)
@@ -199,6 +200,9 @@ def admit_api_steps(adapter, **kwargs):
     if kwargs.get('durable_approvals'):
         # /v1/runs admissions stay answerable through GET/POST /v1/runs/{id}/approval even across restart recovery.
         payload['api_turn_v1']['durable_approvals'] = True
+    if kwargs.get('wake'):
+        # gateway.wake's own turn (a finished process, a Kanban event): its row is stored as a notice.
+        payload['api_turn_v1']['wake'] = True
     if kwargs.get('relay_metadata'):
         # The request's Relay metadata rides the admission to the turn it describes (main passed it
         # to ``run_conversation``); it is client JSON, so it is part of the exact-retry identity.

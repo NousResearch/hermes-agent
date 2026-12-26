@@ -179,6 +179,22 @@ class TestNotificationTurnLoop:
 
         assert loop_agent.client.chat.completions.create.call_count > 1
 
+    def test_api_prompt_retries_on_empty_reply_and_a_plugin_wake_stays_quiet(self, loop_agent):
+        """Both rows persist as internal_notification with presentation="user" (#176238): an API caller waits
+        for an answer, while a plugin's wake on a chat platform may be answered with nothing."""
+        create, calls = loop_agent.client.chat.completions.create, {}
+        for platform in ("telegram", "api_server"):
+            loop_agent.platform = platform
+            create.reset_mock()
+            loop_agent.run_conversation(
+                "anything new?",
+                conversation_history=_completed_tool_round(),
+                persist_user_display_kind="internal_notification",
+                persist_user_display_metadata={"presentation": "user"},
+            )
+            calls[platform] = create.call_count
+        assert calls["telegram"] == 1 < calls["api_server"]
+
     def test_next_human_turn_is_not_merged_into_the_quiet_notice(self, loop_agent):
         notice = "[process completed] Background task finished."
         first = loop_agent.run_conversation(

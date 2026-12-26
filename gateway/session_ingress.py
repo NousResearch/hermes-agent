@@ -439,9 +439,12 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-                # Trusted execution, but the caller's own prompt: its row paints as the caller's words.
-                from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
-                event.metadata = {**(event.metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}
+                # Trusted execution, but the caller's own prompt: its row paints as the caller's words,
+                # unless gateway.wake admitted it (display only; it grants nothing).
+                from session_rules.display_kinds import NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION
+                wake = row['payload'].get('api_turn_v1', {}).get('wake')
+                event.metadata = {**(event.metadata or {}),
+                                  PRESENTATION_KEY: NOTICE_PRESENTATION if wake else USER_PRESENTATION}
             with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
                     _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)

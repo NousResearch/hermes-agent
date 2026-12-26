@@ -790,7 +790,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
                 user_message=text, conversation_history=history, session_id=resolved,
                 gateway_session_key=None, **overrides, route=route, requested_runtime={},
                 route_source="global", session_history_delivery="1",
-                notification_category=notification_category,
+                notification_category=notification_category, wake=True,
             )
             return
         raise RuntimeError(

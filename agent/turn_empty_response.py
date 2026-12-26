@@ -21,7 +21,7 @@ from agent.message_sanitization import _sanitize_surrogates
 from agent.compaction.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from agent.usage_anchor import release_discarded_reply
-from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -40,6 +40,19 @@ def _latest_user_display_kind(messages: list[dict[str, Any]]) -> str | None:
         if isinstance(msg, dict) and msg.get("role") == "user":
             return msg.get("display_kind")
     return None
+
+
+def _is_api_callers_prompt(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """True when the latest user row is what an API client asked, so an empty reply keeps the ladder.
+
+    An API prompt runs as an internal event, so its row is an ``internal_notification`` that declares
+    ``presentation: user`` (gateway.session_ingress). Only on an API turn: every other internal event with an
+    undeclared producer (a plugin's wake, a ``/loop`` tick) persists the same declaration, and an empty reply
+    there still means "nothing to add". gateway.wake's turns declare ``notice``.
+    """
+    row = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), {})
+    meta = row.get("display_metadata")
+    return isinstance(meta, dict) and meta.get(PRESENTATION_KEY) == USER_PRESENTATION and agent.platform == "api_server"
 
 
 def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> bool:
@@ -248,7 +261,8 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     did not announce a tool call: ``finish_reason="tool_calls"`` with no payload is a dropped
     action, so it keeps the ladder below, whose re-prompt recovers it.
     """
-    if finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages):
+    if (finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages)
+            or _is_api_callers_prompt(agent, messages)):
         return False
     logger.info(
         "Empty response on a machinery turn (%s): ending the turn without a reply",

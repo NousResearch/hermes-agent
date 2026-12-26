@@ -140,6 +140,7 @@ Common options:
 | `-v`, `--verbose` | Verbose output. |
 | `-Q`, `--quiet` | Programmatic mode: suppress banner/spinner/tool previews. |
 | `--format stream-json` | Emit structured JSONL for a `-q` / `--query` invocation. Implies `--quiet`; cannot be combined with `--tui`. |
+| `--input-format stream-json` | Read JSONL commands (prompts, cancels, approval answers) from stdin on one session. Implies `--format stream-json`; replaces `-q` / `--query-file`. |
 | `--image <path>` | Attach a local image to a single query. |
 | `--resume <session>` / `--continue [name]` | Resume a session directly from `chat`. |
 | `--worktree` | Create an isolated git worktree for this run. |
@@ -193,6 +194,48 @@ Every event carries `timestamp` (Unix epoch milliseconds).
 Once a conversation starts, its terminal record is always `result` — including
 `exit_code: 130` when it is interrupted with Ctrl-C. Treat that record as the
 completion signal; the process exit code matches its `exit_code`.
+
+### `--input-format stream-json` — duplex JSONL over stdin
+
+A local tool that keeps one session open and feeds it several prompts uses
+`--input-format stream-json`. Stdin is read only as JSONL commands under this
+flag; without it, piped text is never parsed as a command. Output is the
+`--format stream-json` stream above, with every per-prompt record carrying the
+`id` you gave that prompt.
+
+| Input `type` | Fields | Effect |
+|---|---|---|
+| `user` | `id` (yours, unique), `text` | Submit a prompt; answered by `ack` (with `admission_id`) |
+| `cancel` | `id` of an earlier prompt | Retire it if queued, stop it if running; answered by `cancel_ack` |
+| `approval` | `prompt_id`, `choice` (one of the request's `choices`) | Answer an `approval_request` |
+| `answer` | `prompt_id`, `answer` | Answer a `clarify_request` |
+
+Additional output records: `ack`, `cancel_ack`, `approval_request` /
+`clarify_request` (`id`, `prompt_id`, `description`, `command`, `choices`),
+`approval_settled` / `clarify_settled`, `turn_complete` (`id`, `outcome`,
+`text`) once per prompt, and `error` with the 1-based stdin `line` it refers to
+(bad JSON, unknown or non-string type, missing `id`, unknown `prompt_id`). A bad line never
+ends the stream.
+
+```bash
+printf '%s\n' '{"type":"user","id":"m1","text":"List the files"}' \
+  '{"type":"user","id":"m2","text":"Now summarize them"}' \
+  '{"type":"cancel","id":"m2"}' | hermes chat --input-format stream-json
+```
+
+At most 8 prompts are unsettled at once. A `user` line past that is refused
+with an `error` naming its `id` (`window full`); resend it after a
+`turn_complete`. `cancel`, `approval` and `answer` lines are always read, even
+while the window is full. Closing stdin ends input, not the work: Hermes waits
+for every prompt to settle and then writes the terminal `result`. If a prompt
+is waiting on an approval or question when stdin closes, nothing is granted:
+Hermes writes an `error` naming the pending `prompt_id`s and exits `3`, and the
+session keeps waiting for an answer (resume the session from any Hermes
+surface to answer it). If the gateway connection drops, Hermes writes a failed
+`result` and exits `1` even while stdin stays open.
+
+With `--resume`, resending an `id` that already finished is answered from the
+saved result: `ack` with `status: terminal`, then its `turn_complete`.
 
 #### Exit codes for one-shot runs
 

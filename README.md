@@ -263,6 +263,7 @@ for activation, daily use, dependency changes, and leaving the environment.
 - 📚 [Skills Hub](https://agentskills.io)
 - 🐛 [Issues](https://github.com/NousResearch/hermes-agent/issues)
 - 🔌 [computer-use-linux](https://github.com/avifenesh/computer-use-linux) — Linux desktop-control MCP server for Hermes and other MCP hosts, with AT-SPI accessibility trees, Wayland/X11 input, screenshots, and compositor window targeting.
+- 🔌 [OneLLM](https://www.1stdo.com/worker#mac-app-store-address) — Third-party mobile client for connecting to a running Hermes dashboard by scanning a QR code from OneLLM Office.
 - 🔌 [HermesClaw](https://github.com/AaronWong1999/hermesclaw) — Community WeChat bridge: Run Hermes Agent and OpenClaw on the same WeChat account.
 
 ---

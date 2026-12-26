@@ -11,8 +11,8 @@ import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
-import { routinePaused, routineTitle } from '@/app/routines/routine-model'
-import { useAgentLabel } from '@/app/routines/routine-parts'
+import { routinePaused, routineSpent, routineStatus, routineTitle } from '@/app/routines/routine-model'
+import { StatusChip, useAgentLabel } from '@/app/routines/routine-parts'
 import { normalizeRoutineConnectionId } from '@/app/routines/routine-source'
 import { useAgentRoutinesState } from '@/app/routines/routines-by-agent'
 import { openRoutineSheet, refOf, selectRoutine } from '@/app/routines/routines-store'
@@ -343,6 +343,27 @@ function useOverviewAgent(connectionId: string | undefined, sessionId: null | st
   return { name: agent?.label ?? fallback, orbConnectionId: agent?.connectionId ?? connectionId }
 }
 
+function preserveRoutineSwitchFocus(toggle: HTMLButtonElement | null) {
+  if (!toggle) {
+    return
+  }
+
+  return () => {
+    const doc = toggle.ownerDocument
+    if (doc.activeElement !== toggle) {
+      return
+    }
+
+    const details = toggle.parentElement?.querySelector<HTMLButtonElement>('.portal-overview-row-main')
+    // Wait for the commit so unmounting an entire row never steals focus.
+    queueMicrotask(() => {
+      if (!toggle.isConnected && details?.isConnected && doc.activeElement === doc.body) {
+        details.focus({ preventScroll: true })
+      }
+    })
+  }
+}
+
 interface OverviewRoutinesSectionProps {
   authFailed: boolean
   canCreate: boolean
@@ -437,14 +458,19 @@ function OverviewRoutinesSection({
                 <button className="portal-overview-row-main" onClick={() => onOpen(job)} type="button">
                   {routineTitle(job)}
                 </button>
-                <Switch
-                  aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
-                  checked={!paused}
-                  className="portal-overview-switch"
-                  disabled={pending.has(key)}
-                  onCheckedChange={() => void onToggle(job)}
-                  size="xs"
-                />
+                {routineSpent(job) ? (
+                  <StatusChip status={routineStatus(job, false)} />
+                ) : (
+                  <Switch
+                    aria-label={`${paused ? 'Enable' : 'Disable'} ${routineTitle(job)}`}
+                    checked={!paused}
+                    className="portal-overview-switch"
+                    disabled={pending.has(key)}
+                    onCheckedChange={() => void onToggle(job)}
+                    ref={preserveRoutineSwitchFocus}
+                    size="xs"
+                  />
+                )}
               </div>
             )
           })

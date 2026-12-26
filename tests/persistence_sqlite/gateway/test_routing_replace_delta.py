@@ -198,3 +198,19 @@ def test_save_round_trips_do_not_grow_with_the_index(open_store):
         return len(seen)
 
     assert trips(3_000) == trips(50)
+
+
+def test_slow_save_log_reports_write_phases_and_counts(open_store, monkeypatch, caplog):
+    from persistence.sqlite.gateway import routing
+
+    monkeypatch.setattr(routing, "_SLOW_ROUTING_SAVE_SECONDS", 0)
+    store = open_store()
+    entries = {f"key-{i}": json.dumps({"session_id": f"s{i}"}) for i in range(3)}
+
+    assert store.routing.replace_routing_entries(entries, routing_scope=SCOPE) == set()
+
+    record = next(r for r in caplog.records if r.name == "hermes_state" and r.message.startswith("Slow routing save"))
+    assert "retirement=" in record.message and "delete=" in record.message and "upsert=" in record.message
+    assert "mutex_wait_and_begin=" in record.message and "commit_and_writer=" in record.message
+    assert "routes=3" in record.message
+    assert "batches=1" in record.message and "retired=0" in record.message and "changed=3" in record.message

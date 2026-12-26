@@ -505,6 +505,7 @@ def _run_job(job: _ForkJob) -> None:
 
 
 def _run_bound_job(job: _ForkJob) -> None:
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import (
         _bg_review_auto_deny, _bg_review_skip_secret, _digest_history, _interrupt_background_review, _review_input_token_budget,
         _set_thread_approval_callback, build_cache_parity_fork, finish_background_review_run, release_cache_parity_fork,
@@ -535,9 +536,10 @@ def _run_bound_job(job: _ForkJob) -> None:
             if refusal is not None:
                 outcome = f"refused:{refusal}"
                 return
+            fork.session_id = capture.session_id
             if not routed:
                 _pin_capture(fork, capture)
-            fork.session_id = capture.session_id
+                inherit_rejected_thinking(fork, parent)
             # The ceiling is the user's own review bound (auxiliary.background_review), never the
             # fork's routing block: that is {} without ``task`` and the plugin's own defaults with one.
             bounds = [b for b in (fork._review_input_token_budget, _review_input_token_budget(None, fork),

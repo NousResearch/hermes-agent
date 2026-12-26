@@ -1086,6 +1086,10 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # the upstream cannot open). Not gated on provider — OpenRouter proxies Anthropic errors.
     if status == 400 and _is_anthropic_thinking_rejection(msg):
         return _v(_R.thinking_signature)
+    # OpenRouter (404): the replayed encrypted reasoning belongs to an endpoint this request can no longer
+    # reach (/model switch, openrouter/auto, changed routing). Every resend of that history is refused.
+    if "encrypted payloads can only be replayed to the endpoint" in msg:
+        return _v(_R.thinking_signature)
     # Anthropic long-context tier gate (429 "extra usage" + "long context").
     if status == 429 and "extra usage" in msg and "long context" in msg:
         return _v(_R.long_context_tier, should_compress=True)

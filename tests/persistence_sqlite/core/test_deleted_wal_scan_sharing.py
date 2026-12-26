@@ -5,13 +5,13 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
 from persistence.sqlite._state import dbfile
 from persistence.sqlite._state.dbfile import iter_deleted_sqlite_sidecar_holders
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")  # the /proc walk is Linux-only
 
@@ -28,13 +28,6 @@ def _in_threads(count, target):
     for thread in threads:
         thread.start()
     return threads
-
-
-def _wait_until(condition):
-    deadline = time.monotonic() + 10
-    while not condition():
-        assert time.monotonic() < deadline
-        time.sleep(0.005)
 
 
 def test_late_callers_share_the_next_walk_and_see_a_holder_the_running_walk_missed(tmp_path, scan, monkeypatch):
@@ -69,7 +62,7 @@ def test_late_callers_share_the_next_walk_and_see_a_holder_the_running_walk_miss
         late = [threading.Thread(target=scan_one, args=(index,)) for index in range(1, 9)]
         for thread in late:
             thread.start()
-        _wait_until(lambda: len(arrived) >= 8)
+        wait_until(lambda: len(arrived) >= 8, what="eight late callers waiting for the next walk")
         release.set()
         for thread in first + late:
             thread.join(10)

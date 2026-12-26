@@ -391,6 +391,29 @@ def test_walk_that_cannot_start_does_not_disable_the_guard(monkeypatch, tmp_path
     assert walks == [True], "the next caller must walk normally"
 
 
+def test_walk_keeps_its_own_thread_when_thread_is_faked_inline(monkeypatch, tmp_path):
+    """#169444: the walk is started under the scan's lock and takes it again to finish, so a test whose
+    fake ``threading.Thread`` runs its target inline used to block on the first database open."""
+
+    class _InlineThread:
+        def __init__(self, target, **_options):
+            self.start = target
+
+    walkers, outcome = [], []
+    # Past the guard, so the empty answer below is the walk's verdict and never a budget that ran out.
+    monkeypatch.setattr(darwinfds, "_DARWIN_FD_SCAN_TIMEOUT_SECONDS", 2 * HANG_GUARD)
+    monkeypatch.setattr(
+        darwinfds, "iter_darwin_fd_targets", lambda: walkers.append(threading.current_thread()) or iter(()))
+    caller = threading.Thread(
+        target=lambda: outcome.append(_iter_darwin_sidecar_holders(tmp_path / "state.db")), daemon=True)
+    monkeypatch.setattr(threading, "Thread", _InlineThread)
+    caller.start()
+    caller.join(HANG_GUARD)
+    assert not caller.is_alive(), "the walk ran on the caller's thread, which holds the scan's lock"
+    assert outcome == [[]]
+    assert len(walkers) == 1 and walkers[0] is not caller
+
+
 def test_caller_timing_out_behind_a_slow_walk_does_not_disable_the_fresh_one():
     """A caller that gives up while its walk is younger than the budget (it spent its budget queued behind a
     slow walk) leaves without marking that walk overrun; one that gives up on a walk older than the budget

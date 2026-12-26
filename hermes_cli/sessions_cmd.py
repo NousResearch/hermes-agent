@@ -593,6 +593,10 @@ def _export_trace(store, args, filters):
                 return 1
             args.output = _output_file_in_dir(args.output, f"{ids[0]}.trace.jsonl")
             _write_output(args.output, jsonl, f"Exported 1 session trace to {args.output}")
+        elif args.output == "-":
+            for sid in ids:
+                if jsonl := _render_trace(sid):
+                    sys.stdout.write(jsonl)
         else:
             out_dir = _export_dir(args.output)
             out_dir.mkdir(parents=True, exist_ok=True)

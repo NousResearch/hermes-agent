@@ -161,7 +161,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                         row["name"] or pid,
                         _legacy_value(row, "description"), _legacy_value(row, "icon"),
                         _legacy_value(row, "color"), _legacy_value(row, "board_slug"),
-                        _legacy_value(row, "primary_path"),
+                        _expand_stored_path(_legacy_value(row, "primary_path")),
                         int(_legacy_value(row, "created_at") or now),
                         int(_legacy_value(row, "archived") or 0),
                     ),
@@ -177,7 +177,7 @@ def _import_legacy_profile(conn: sqlite3.Connection, legacy: Path, profile: str,
                     "INSERT OR IGNORE INTO project_folders (project_id, path, label, is_primary, added_at) "
                     "VALUES (?, ?, ?, ?, ?)",
                     (
-                        pid, folder["path"], _legacy_value(folder, "label"),
+                        pid, _expand_stored_path(folder["path"]), _legacy_value(folder, "label"),
                         int(_legacy_value(folder, "is_primary") or 0),
                         int(_legacy_value(folder, "added_at") or now),
                     ),
@@ -320,6 +320,18 @@ def _normalize_path(path: str) -> str:
     return p.rstrip("/\\") or p
 
 
+def _expand_stored_path(path: Optional[str]) -> Optional[str]:
+    """Expand a stored home-relative ``~`` path without altering other stored spellings."""
+    if not isinstance(path, str):
+        return path
+    stripped = path.strip()
+    if stripped.startswith("~"):
+        expanded = os.path.expanduser(stripped)
+        if os.path.isabs(expanded):
+            return expanded.rstrip("/\\") or expanded
+    return path
+
+
 def connect(
     db_path: Optional[Path] = None, *, profile: Optional[str] = None, migrate: bool = True,
 ) -> sqlite3.Connection:
@@ -429,12 +441,18 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
         "SELECT path, label, is_primary, added_at FROM project_folders WHERE project_id = ? ORDER BY is_primary DESC, added_at ASC",
         (row["id"],),
     ).fetchall()
+    extra = {f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys}
+    if "primary_path" in extra:
+        extra["primary_path"] = _expand_stored_path(extra["primary_path"])
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
-        folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
+        folders=[
+            ProjectFolder(_expand_stored_path(r["path"]) or r["path"], r["label"], bool(r["is_primary"]), r["added_at"])
+            for r in folders
+        ],
         agents=_project_agents(conn, row["id"]),
-        **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
+        **extra,
     )
 
 
@@ -620,7 +638,7 @@ def active_project_primary_path(home: Path | str, project_id: str) -> Optional[s
     if not isinstance(project_id, str) or not project_id.strip():
         return None
     row = _open_project_row(home, project_id, "primary_path, archived")
-    path = row[0] if row is not None and not bool(row[1]) else None
+    path = _expand_stored_path(row[0]) if row is not None and not bool(row[1]) else None
     return path if isinstance(path, str) and path and os.path.isdir(path) else None
 
 
@@ -697,7 +715,7 @@ def _profile_project_rows(profile: str, where: str, params: tuple) -> list[sqlit
 
 def _profile_project(row: sqlite3.Row) -> Project:
     return Project(id=row["id"], slug=row["slug"], name=row["name"], created_at=0,
-                   primary_path=row["primary_path"] or None)
+                   primary_path=_expand_stored_path(row["primary_path"]) or None)
 
 
 def list_profile_projects(profile: str) -> list[Project]:
@@ -1196,7 +1214,8 @@ def project_for_path(
         "WHERE pa.project_id = pf.project_id AND pa.profile = ?)",
         (name,),
     ).fetchall()
-    folders = [(r["folder"], r["pid"]) for r in rows if include_archived or not r["archived"]]
+    expanded_rows = [(_expand_stored_path(r["folder"]) or r["folder"], r["pid"], r["archived"]) for r in rows]
+    folders = [(folder, pid) for folder, pid, archived in expanded_rows if include_archived or not archived]
 
     def owner(target: str, candidates: Iterable[tuple[str, str]]) -> Optional[str]:
         matches = ((folder, pid) for folder, pid in candidates
@@ -1207,7 +1226,7 @@ def project_for_path(
     pid = owner(target, folders)
     if not pid and folders:
         # Archived checkout pointers still identify the repo, but cannot win the lookup.
-        main_path = _main_clone_path(target, (r["folder"] for r in rows))
+        main_path = _main_clone_path(target, (folder for folder, _pid, _archived in expanded_rows))
         if main_path:
             pid = owner(main_path, ((os.path.realpath(folder), pid) for folder, pid in folders))
     return get_project(conn, pid, profile=profile) if pid else None

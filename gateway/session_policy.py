@@ -6,6 +6,7 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -472,6 +473,11 @@ def present_sections(config):
     return config
 
 
+def _expand_tilde_cwd(value: str) -> str:
+    """Expand a leading ``~`` against this host's home without turning a relative path absolute."""
+    return os.path.expanduser(value) if value.startswith('~') else value
+
+
 def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
                  client_local=False, inferred_provider=None):
     from agent.runtime_cwd import resolve_agent_cwd
@@ -498,6 +504,8 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         _refuse('model', 'must be a non-empty string')
     cwd_named = 'cwd' in params
     cwd = params['cwd'] if cwd_named else str(resolve_agent_cwd())
+    if isinstance(cwd, str):
+        cwd = _expand_tilde_cwd(cwd)
     if params.get('cwd_explicit') is False and cwd_named:
         if not isinstance(cwd, str) or not _stored_cwd_is_absolute(cwd):
             _refuse('cwd', 'must be an absolute path to an existing directory')
@@ -577,7 +585,6 @@ def terminal_uses_host_cwd(terminal):
 def _profile_workspace_cwd(home):
     """A NAMED profile's configured ``terminal.cwd``, which beats a client cwd the Desktop only inherited
     (``cwd_explicit: false``; main's ``_completion_cwd``). Placeholders and missing dirs are unset."""
-    import os
     from hermes_constants import profile_name_for_home
     if profile_name_for_home(home) in {None, 'default'}:
         return None

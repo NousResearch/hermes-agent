@@ -81,6 +81,12 @@ class ConfigBackend(Protocol):
         """``version`` (just taken) plus whatever a cache needs to tell apart writes it cannot see."""
         ...
 
+    def published_version(self, home: Path) -> Optional[tuple[Any, ...]]:
+        """The rotation-comparable version without initializing anything: bounded on a local
+        backend, and a cold remote raises ConfigBackendUnavailable instead of booting, so a
+        foreground read can defer the boot to its background warm."""
+        ...
+
     def exists(self, home: Path) -> bool: ...
 
     def probe_readable(self, home: Path) -> None:
@@ -346,6 +352,16 @@ class FileBackend:
             return (*version, "")
         return (*version, racy_content_digest(self.config_path(home), self.version(home)))
 
+    def published_version(self, home: Path) -> Optional[tuple[Any, ...]]:
+        """``cache_version`` — already bounded here: one stat plus its conditional racy content
+        digest (the bytes are read only while the signature is still racily fresh), never a
+        network read. An absent config answers None, the same token
+        :func:`config_cache_version_or_none` stores, so rotation compares like with like."""
+        try:
+            return self.cache_version(home, self.version(home))
+        except OSError:
+            return None
+
     def exists(self, home: Path) -> bool:
         return self.config_path(home).exists()
 
@@ -563,6 +579,19 @@ def config_cache_version_or_none(config_path: PathLike) -> Optional[tuple[Any, .
         return config_cache_version(config_path)
     except OSError:
         return None
+
+
+def config_published_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:
+    """The rotation-comparable version without initializing anything: the file backend answers
+    from its stat signature and conditional digest, the remote backend from its already-published
+    profile state. ``None`` means an absent config; ConfigBackendUnavailable means the version is
+    unknown (a cold remote state, or a backend without the seam) and the caller should defer the
+    boot to its background warm instead of a foreground read."""
+    backend, home = _route(config_path)
+    published = getattr(backend, "published_version", None)
+    if published is None:
+        raise ConfigBackendUnavailable("the selected config backend provides no published-version seam")
+    return published(home)
 
 
 def config_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:

@@ -56,7 +56,9 @@ def parse_openrouter_reasoning_capabilities(item: Any) -> Optional[dict[str, Any
     raw_efforts = reasoning.get("supported_efforts")
     efforts: Optional[list[str]] = None
     if isinstance(raw_efforts, list):
-        efforts = list(dict.fromkeys(str(e).strip().lower() for e in raw_efforts if str(e).strip()))
+        # Only actual strings normalize: JSON null must not become the string "none", and a
+        # number is not an effort name.
+        efforts = list(dict.fromkeys(e.strip().lower() for e in raw_efforts if isinstance(e, str) and e.strip()))
     return {"supports_reasoning": True, "supported_efforts": efforts, "mandatory": reasoning.get("mandatory") is True}
 
 

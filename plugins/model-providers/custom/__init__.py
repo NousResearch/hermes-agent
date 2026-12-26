@@ -36,16 +36,10 @@ class CustomProfile(ProviderProfile):
     """Custom/Ollama local provider — think=false and num_ctx support."""
 
     def supported_reasoning_efforts(self, model: str | None) -> tuple[str, ...]:
-        """The OpenAI-compat wire set, mirroring this profile's own chat-completions clamp.
-
-        Without this declaration the Responses transport clamps onto the OpenAI
-        per-model ladder (``codex_supported_efforts``), where ``max`` is gpt-5.6-only —
-        so a custom relay's model had a configured ``max`` silently demoted to
-        ``xhigh`` while the same provider over chat-completions forwarded ``max``
-        unchanged (#114249). A custom endpoint's vocabulary is undiscoverable, so
-        the widest OpenAI-compat set is the honest ceiling; ``ultra`` still clamps
-        to ``max`` via the shared ``clamp_effort`` policy.
-        """
+        """The OpenAI-compat wire set, mirroring this profile's own chat-completions clamp (#114249:
+        without it the Responses transport demoted a custom relay's configured ``max``). The
+        request-path clamps narrow further before this hook runs — the user's declaration, the
+        managed local catalog, or the endpoint's own ``reasoning.supported_efforts`` publication."""
         return OPENAI_COMPAT_WIRE_EFFORTS
 
     def default_reasoning_config(self, model: str | None = None) -> dict | None:

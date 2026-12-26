@@ -24,6 +24,7 @@ from agent.model_metadata_cache import (
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
+from agent.model_metadata_reasoning import advertised_reasoning_efforts
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
@@ -376,34 +377,6 @@ DEFAULT_CONTEXT_LENGTHS = {
     "mimo-v2-pro": 1048576, "mimo-v2.5-pro": 1048576, "mimo-v2.5": 1048576, "mimo-v2-omni": 262144, "mimo-v2-flash": 262144,
     "zai-org/GLM-5": 202752,
 }
-# xAI Grok models that ACCEPT `reasoning.effort` (verified live against
-# /v1/responses). Unlisted Grok models still reason natively but 400 on the
-# parameter, so callers must send no `reasoning` key rather than a default `medium`.
-# grok-4.5/4.6 accept low/medium/high (default high) but REJECT "none", unlike grok-4.3.
-_GROK_EFFORT_CAPABLE_PREFIXES = ("grok-3-mini", "grok-4.20-multi-agent", "grok-4.3", "grok-4.5", "grok-4.6")
-
-
-def grok_supports_reasoning_effort(model: str) -> bool:
-    """Allowlist check (aggregator prefixes like ``x-ai/`` stripped); unknown Grok models get no effort dial."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(name) and any(name.startswith(prefix) for prefix in _GROK_EFFORT_CAPABLE_PREFIXES)
-
-
-# OpenAI chat-era families served on api.openai.com that 400 on ANY ``reasoning`` field
-# ("Unsupported parameter: 'reasoning.effort' is not supported with this model"): gpt-3.5,
-# gpt-4 / gpt-4-turbo / gpt-4o / gpt-4.1 / gpt-4.5 and the chatgpt-* snapshots. A denylist so
-# an unknown future OpenAI model keeps its effort dial (fail-open); ``ft:`` fine-tune ids are
-# ``ft:<base>:<org>::<id>`` and inherit the base model's contract.
-_OPENAI_NON_REASONING_RE = re.compile(r"^(?:ft:)?(?:gpt-3\.5|gpt-4(?![0-9])|chatgpt-)")
-
-
-def openai_model_rejects_reasoning(model: str) -> bool:
-    """True for an OpenAI model id (aggregator ``openai/`` prefix stripped) that rejects the
-    Responses ``reasoning`` parameter outright, so callers send no ``reasoning`` key at all."""
-    name = (model or "").strip().lower().rsplit("/", 1)[-1]
-    return bool(_OPENAI_NON_REASONING_RE.match(name))
-
-
 def is_grok_46_family(model: str) -> bool:
     """Whether *model* is a Grok 4.6 family identifier."""
     name = (model or "").strip().lower().replace("_", "-").rsplit("/", 1)[-1]
@@ -955,8 +928,10 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
 
 
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:
-    """Cache entry for one ``/models`` item; optional keys are set only when known."""
-    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None))
+    """Cache entry for one ``/models`` item; optional keys are set only when known.
+    ``reasoning_efforts`` is the OpenRouter-shaped ``reasoning.supported_efforts`` the entry itself
+    publishes, absent when it publishes none."""
+    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None), ("reasoning_efforts", advertised_reasoning_efforts(model)))
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 

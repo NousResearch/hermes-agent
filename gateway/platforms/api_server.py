@@ -870,9 +870,8 @@ def _notify_cron_provider_jobs_changed() -> None:
         _notify_provider_jobs_changed()
 
 
-# Defense-in-depth parity with the cronjob tool's prompt injection scan (the REST
-# endpoints are authenticated, so this is not the trust boundary). Optional import:
-# a missing scanner must not disable the cron REST API.
+# Defense-in-depth parity with the cronjob tool's prompt injection scan (REST endpoints are authenticated,
+# so this is not the trust boundary). Optional import: a missing scanner must not disable the cron REST API.
 try:
     from tools.cronjob_tools import _scan_cron_prompt
 except Exception:  # pragma: no cover - scanner is optional hardening
@@ -1016,13 +1015,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             extra.get("model_name", _get_scoped_secret("API_SERVER_MODEL_NAME", "")))
         # alias (client "model") -> {model, provider?, api_key? (UPSTREAM, never logged), base_url?}
         self._model_routes: dict[str, dict[str, Any]] = self._parse_model_routes(extra.get("model_routes"))
-        # Opt-in bare ``model`` passthrough on OpenAI-compatible surfaces (generic clients
-        # hardcode "gpt-4o" etc., hence off by default).
-        # Off by default: generic OpenAI clients routinely hardcode model names ("gpt-4o", ...), and
-        # existing deployments rely on those falling back to the gateway default rather than switching the
-        # executing model. Requests that send an explicit ``provider`` — and the Hermes-native session-chat
-        # and /v1/runs endpoints — are always honored regardless of this flag. (Idea credit: PR #22825 by
-        # @mssteuer.)
+        # Opt-in bare ``model`` passthrough on OpenAI-compatible surfaces. Off by default: generic clients
+        # hardcode model names ("gpt-4o", ...) and existing deployments rely on those falling back to the
+        # gateway default. Requests sending an explicit ``provider`` — and the Hermes-native session-chat and
+        # /v1/runs endpoints — are always honored regardless. (Idea credit: PR #22825 by @mssteuer.)
         self._direct_model_requests: bool = _coerce_request_bool(
             extra.get("direct_model_requests"), default=False)
         # ``platforms.api_server.tool_progress_events: false`` drops the custom
@@ -1051,11 +1047,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._max_concurrent_runs: int = self._resolve_max_concurrent_runs()  # 0 disables
         self._history_tool_output_max_chars = self._resolve_api_server_int(
             "history_tool_output_max_chars", default=0)
-        # In-flight _run_agent() turns (/v1/runs tracks its own via _active_run_tasks).
-        # Concurrency cap shared across all agent-serving endpoints (/v1/chat/completions, /v1/responses,
-        # /v1/runs, /api/sessions/{id}/chat[/stream]). Read from config.yaml
-        # gateway.api_server.max_concurrent_runs; 0 disables the cap.
-        # Bounds CPU / memory / upstream-LLM-quota exhaustion from a request flood (#7483).
+        # In-flight _run_agent() turns. Concurrency cap shared across all agent-serving endpoints
+        # (/v1/chat/completions, /v1/responses, /v1/runs, /api/sessions/{id}/chat[/stream]); read from
+        # gateway.api_server.max_concurrent_runs, 0 disables. Bounds exhaustion from a request flood (#7483).
         self._inflight_agent_runs: int = 0
         # Every agent inside _run_agent() for shutdown interrupt, keyed by id() (the strong ref
         # keeps the id() from recycling); distinct from the run_id-keyed _active_run_agents.
@@ -2760,7 +2754,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # #98619: the client addresses this session by construction — the id is in the
             # request path (/api/sessions/{session_id}/chat) — so a wake self-post lands where
             # the client will read it. The audited native-session opt-in.
-            session_history_delivery="1", **agent_overrides)
+            session_history_delivery="1",
+            session_source=getattr(session, "source", "") or "", **agent_overrides)
         return {
             "gateway_session_key": gateway_session_key, "session_id": session_id, "body": body,
             "user_message": user_message, "runtime_request": runtime_request,
@@ -3432,7 +3427,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _bind_api_server_session(
         *, chat_id: str = "", session_key: str = "", session_id: str = "", profile: str = "",
-        session_history_delivery: str = "") -> list:
+        session_history_delivery: str = "", session_source: str = "") -> list:
         """Bind an API turn with push disabled and history delivery default-denied.
 
         Only routes whose continuation reads SessionDB may pass "1". An omitted
@@ -3440,11 +3435,15 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
 
         ``profile`` is the ``/p/<profile>/`` prefix serving the request (``""`` = default). It must
         reach ``HERMES_SESSION_PROFILE``: the persistent-Docker container key is derived from it, so an
-        unbound profile collapses every profile's turns onto the default sandbox (#96370)."""
+        unbound profile collapses every profile's turns onto the default sandbox (#96370).
+
+        ``session_source`` (client-declared) reaches ``HERMES_SESSION_SOURCE`` so approval can tell an interactive
+        viewer session from a headless API session."""
         from gateway.session_context import set_session_vars
         return set_session_vars(
             platform="api_server", chat_id=chat_id, session_key=session_key, session_id=session_id,
-            profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery)
+            profile=profile, async_delivery=False, cron_session="", session_history_delivery=session_history_delivery,
+            source=session_source)
 
     def _turn_runtime_metadata(
         self, agent: Any, *, route: Optional[dict[str, Any]], requested_runtime: Optional[dict[str, Any]],
@@ -3530,7 +3529,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session_history_delivery: str = "", turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None, notification_category: str = "result",
         resume_unanswered_turn: bool = False, approval_notify_callback=None,
-        approval_session_key: Optional[str] = None, walked_from: Optional[str] = None, stop_on_cancel=False) -> tuple:
+        approval_session_key: Optional[str] = None, walked_from: Optional[str] = None, stop_on_cancel=False,
+        session_source: str = "") -> tuple:
         """Create an agent and run one turn in a thread executor -> ``(result, usage)``.
         ``approval_notify_callback`` (with ``approval_session_key``) routes dangerous-command
         approval requests to the caller's stream, keyed like ``/v1/runs`` approvals (#51871).
@@ -3571,7 +3571,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 tokens = self._bind_api_server_session(
                     chat_id=session_id or "", session_key=gateway_session_key or session_id or "",
                     session_id=session_id or "", profile=request_profile or "",
-                    session_history_delivery=session_history_delivery)
+                    session_history_delivery=session_history_delivery, session_source=session_source)
                 agent = None
                 from agent.notification_presentation import notification_turn
                 from gateway.warning_notifications import diagnostic_turn_muted

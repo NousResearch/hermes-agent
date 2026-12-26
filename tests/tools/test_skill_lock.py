@@ -81,6 +81,32 @@ def test_terminal_refuses_writes_into_a_locked_skill_but_not_reads(locked_home, 
     assert (reason is not None) is blocked, reason
 
 
+def test_terminal_pwd_tracks_cd_for_a_locked_skill_write(locked_home, monkeypatch):
+    from tools.skill_lock import command_refusal
+
+    lock_dir = locked_home / "skills/ops/locked-skill"
+    monkeypatch.setenv("PWD", "/tmp")
+
+    reason = command_refusal(f'cd {lock_dir} && touch "$PWD/SKILL.md"', str(locked_home))
+
+    assert reason is not None and "locked" in reason
+
+
+def test_terminal_pwd_tracks_cd_for_an_unrelated_repo_commit(locked_home, monkeypatch, tmp_path):
+    from tools.skill_lock import command_refusal
+
+    repo = tmp_path / "unrelated-repo"
+    repo.mkdir()
+    lock_dir = locked_home / "skills/ops/locked-skill"
+    monkeypatch.setenv("PWD", str(locked_home))
+
+    reason = command_refusal(f'cd {repo} && (cd {lock_dir}) ; '
+                             'git -C "$PWD" commit --only -F /tmp/msg.txt -- notes.md',
+                             str(locked_home))
+
+    assert reason is None, reason
+
+
 def test_lock_resolves_by_display_name_as_well_as_directory(locked_home):
     """Locks are keyed by directory; the curator's rows carry the frontmatter name."""
     from tools import skill_usage

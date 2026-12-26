@@ -1092,8 +1092,25 @@ def posix_is_zombie(pid: int) -> bool:
     return False
 
 
+def _win32_pid_listed(kernel32, pid: int) -> bool:
+    """Whether *pid* is on the system process list (EnumProcesses); True when it cannot be read."""
+    import ctypes
+    from ctypes import wintypes
+
+    size = 1024
+    while True:
+        pids, needed = (wintypes.DWORD * size)(), wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(needed)):
+            return True  # unknown is not dead: keep the ACCESS_DENIED verdict
+        count = needed.value // ctypes.sizeof(wintypes.DWORD)
+        if count < size:
+            return pid in pids[:count]
+        size *= 2  # a full buffer may be truncated: retry with a larger one
+
+
 def win32_pid_exists(pid: int) -> bool:
-    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject."""
+    """psutil-free Windows liveness probe via OpenProcess/WaitForSingleObject (EnumProcesses when
+    OpenProcess is denied)."""
     try:
         import ctypes
         kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
@@ -1105,9 +1122,12 @@ def win32_pid_exists(pid: int) -> bool:
         WAIT_TIMEOUT, ERROR_ACCESS_DENIED = 0x00000102, 5
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if not handle:
-            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: exists
-            # but owned by another user/session. Any other error: conservative False.
-            return kernel32.GetLastError() == ERROR_ACCESS_DENIED
+            # ERROR_INVALID_PARAMETER (87): PID definitely gone. ACCESS_DENIED: a process we may
+            # not open -- one running under another user/session, or an exited one that another
+            # process still holds a handle to (its PID stays taken, so a stale gateway record can
+            # name it after a reboot, #159631). Only a running one is on the process list. Any
+            # other error: conservative False.
+            return kernel32.GetLastError() == ERROR_ACCESS_DENIED and _win32_pid_listed(kernel32, pid)
         try:
             # WAIT_TIMEOUT = still running; anything else = gone.
             return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT

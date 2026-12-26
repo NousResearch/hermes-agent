@@ -265,6 +265,196 @@ def _openai_config_api_key() -> str:
         return ""
 
 
+_WAV_MAX_HEADER_BYTES = 64 * 1024
+_WAV_FORMAT_PCM = 1
+_WAV_FORMAT_EXTENSIBLE = 0xFFFE
+_WAV_SUBTYPE_PCM_GUID = b"\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71"
+_WAV_UNKNOWN_DATA_SIZE = 0xFFFFFFFF
+
+
+def _parse_wav_fmt(fmt: bytes) -> tuple[int, int]:
+    """Validate a WAV ``fmt `` chunk and return ``(sample_rate, channels)`` for 16-bit PCM."""
+    import struct
+
+    if len(fmt) < 16:
+        raise ValueError(f"Unsupported WAV response: truncated fmt chunk ({len(fmt)} bytes)")
+    audio_format, channels, sample_rate, _byte_rate, _block_align, bits_per_sample = struct.unpack_from(
+        "<HHIIHH", fmt, 0
+    )
+    if audio_format == _WAV_FORMAT_EXTENSIBLE:
+        if len(fmt) < 40 or fmt[24:40] != _WAV_SUBTYPE_PCM_GUID:
+            raise ValueError("Unsupported WAV response: extensible format is not PCM")
+        audio_format = _WAV_FORMAT_PCM
+    if audio_format != _WAV_FORMAT_PCM or bits_per_sample != 16:
+        raise ValueError(
+            f"Unsupported WAV response: expected 16-bit PCM (got format={audio_format}, bits={bits_per_sample})"
+        )
+    if channels < 1 or sample_rate <= 0:
+        raise ValueError(
+            f"Unsupported WAV response: invalid channels={channels} or sample_rate={sample_rate}"
+        )
+    return sample_rate, channels
+
+
+def _downmix_int16_to_mono(data: bytes, channels: int) -> bytes:
+    """Average interleaved signed 16-bit LE frames into mono signed 16-bit LE."""
+    import array
+    import sys
+
+    samples = array.array("h")
+    samples.frombytes(data)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    mono = array.array(
+        "h",
+        (sum(samples[i : i + channels]) // channels for i in range(0, len(samples), channels)),
+    )
+    if sys.byteorder != "little":
+        mono.byteswap()
+    return mono.tobytes()
+
+
+def _unwrap_wav_pcm_stream(
+    chunks: Iterator[bytes],
+    on_sample_rate: Callable[[int], None],
+    *,
+    max_header_bytes: int = _WAV_MAX_HEADER_BYTES,
+) -> Iterator[bytes]:
+    """Pass raw PCM through unchanged; unwrap RIFF/WAVE containers to 16-bit mono PCM.
+
+    Some OpenAI-compatible servers ignore ``response_format=pcm`` and answer with a WAV
+    container (e.g. LocalAI returns 22050 Hz ``audio/wav``). Sniffing the first 12 bytes
+    avoids playing the RIFF header as samples and invokes ``on_sample_rate`` with the
+    container's real rate before yielding the first PCM byte.
+    """
+    import struct
+
+    it = iter(chunks)
+    buf = bytearray()
+    while len(buf) < 12:
+        try:
+            chunk = next(it)
+        except StopIteration:
+            if buf:
+                yield bytes(buf)
+            return
+        if chunk:
+            buf.extend(chunk)
+
+    if buf[:4] != b"RIFF" or buf[8:12] != b"WAVE":
+        yield bytes(buf)
+        yield from it
+        return
+
+    del buf[:12]
+    header_bytes = 12
+    fmt_info: Optional[tuple[int, int]] = None
+    data_remaining: Optional[int] = None
+
+    def _fill(need: int) -> bool:
+        while len(buf) < need:
+            if header_bytes + (need - len(buf)) > max_header_bytes:
+                raise ValueError("Unsupported WAV response: header exceeds size limit")
+            try:
+                chunk = next(it)
+            except StopIteration:
+                return False
+            if chunk:
+                buf.extend(chunk)
+        return True
+
+    while data_remaining is None:
+        if header_bytes > max_header_bytes:
+            raise ValueError("Unsupported WAV response: header exceeds size limit")
+        if not _fill(8):
+            raise ValueError("Unsupported WAV response: truncated before data chunk")
+        chunk_id = bytes(buf[:4])
+        chunk_size = struct.unpack_from("<I", buf, 4)[0]
+        del buf[:8]
+        header_bytes += 8
+        if chunk_id == b"data":
+            if fmt_info is None:
+                raise ValueError("Unsupported WAV response: data chunk before fmt chunk")
+            if chunk_size != _WAV_UNKNOWN_DATA_SIZE:
+                data_remaining = chunk_size
+            break
+        padded_size = chunk_size + (chunk_size & 1)
+        if header_bytes + padded_size > max_header_bytes:
+            raise ValueError("Unsupported WAV response: header exceeds size limit")
+        if chunk_id == b"fmt ":
+            if not _fill(padded_size):
+                raise ValueError("Unsupported WAV response: truncated fmt chunk")
+            fmt_info = _parse_wav_fmt(bytes(buf[:chunk_size]))
+            del buf[:padded_size]
+            header_bytes += padded_size
+        else:
+            skip = padded_size
+            while skip > 0:
+                if buf:
+                    take = min(skip, len(buf))
+                    del buf[:take]
+                    skip -= take
+                    header_bytes += take
+                else:
+                    try:
+                        nxt = next(it)
+                    except StopIteration:
+                        raise ValueError("Unsupported WAV response: truncated chunk before data")
+                    if nxt:
+                        buf.extend(nxt)
+
+    sample_rate, channels = fmt_info
+    on_sample_rate(sample_rate)
+
+    frame_bytes = channels * 2
+    carry = bytearray()
+
+    def _emit(payload: bytes) -> Optional[bytes]:
+        if not payload:
+            return None
+        if channels == 1:
+            return payload
+        carry.extend(payload)
+        usable = len(carry) - (len(carry) % frame_bytes)
+        if usable == 0:
+            return None
+        out = _downmix_int16_to_mono(bytes(carry[:usable]), channels)
+        del carry[:usable]
+        return out
+
+    def _take(chunk: bytes) -> Optional[bytes]:
+        nonlocal data_remaining
+        if not chunk:
+            return None
+        if data_remaining is None:
+            return chunk
+        if data_remaining <= 0:
+            return None
+        take = min(len(chunk), data_remaining)
+        data_remaining -= take
+        return chunk[:take]
+
+    if buf:
+        first = _emit(_take(bytes(buf)) or b"")
+        del buf[:]
+        if first:
+            yield first
+        if data_remaining == 0:
+            return
+
+    for chunk in it:
+        if not chunk:
+            continue
+        piece = _take(chunk)
+        if piece is None:
+            return
+        out = _emit(piece)
+        if out:
+            yield out
+        if data_remaining == 0:
+            return
+
+
 def _sample_rate_from_headers(headers) -> Optional[int]:
     """Rate an OpenAI-compatible TTS endpoint advertises: ``X-Audio-Sample-Rate`` (the convention
     local servers use) or ``rate=`` in ``Content-Type`` (``audio/pcm; rate=44100``); None if absent."""
@@ -340,7 +530,18 @@ class OpenAIStreamer(StreamingTTSProvider):
             if rate is not None and rate != self.sample_rate:
                 logger.info("TTS endpoint reports %d Hz PCM (expected %d Hz); honoring it", rate, self.sample_rate)
                 self.sample_rate = rate
-            yield from _capped(response.iter_bytes(), "OpenAI streaming TTS")
+            def _set_rate(wav_rate: int) -> None:
+                if wav_rate != self.sample_rate:
+                    logger.info(
+                        "TTS endpoint returned %d Hz WAV for response_format=pcm (expected %d Hz); unwrapping it",
+                        wav_rate, self.sample_rate,
+                    )
+                    self.sample_rate = wav_rate
+
+            yield from _capped(
+                _unwrap_wav_pcm_stream(response.iter_bytes(), _set_rate),
+                "OpenAI streaming TTS",
+            )
 
 
 @register("gemini")

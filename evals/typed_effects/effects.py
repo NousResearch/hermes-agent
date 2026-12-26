@@ -15,13 +15,31 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass
 
 _URL_HOST = re.compile(r"https?://([^/\s'\"]+)", re.IGNORECASE)
-_CURL_HOST = re.compile(
-    r"\b(?:curl|wget)\b[^|;&]*?\b([a-z0-9][a-z0-9.-]*\.[a-z]{2,})\b",
-    re.IGNORECASE,
-)
+# curl/wget options whose value is a file/header/body, never a host:
+# ``curl -o out.json https://api.example.com`` must not read ``out.json``
+# as a destination host.  ``-O`` takes a value only for wget; for curl it
+# is the no-argument remote-name flag.
+_CURL_VALUE_OPTS = {
+    "-o", "--output", "-d", "--data", "--data-raw", "--data-binary",
+    "--data-urlencode", "--json", "-F", "--form", "-H", "--header",
+    "-u", "--user", "-A", "--user-agent", "-e", "--referer", "-x",
+    "--proxy", "-b", "--cookie", "-c", "--cookie-jar", "-K", "--config",
+    "--cacert", "--cert", "--key", "-T", "--upload-file", "--resolve",
+    "--connect-to",
+}
+_WGET_VALUE_OPTS = {
+    "-O", "--output-document", "-o", "--output-file", "--post-data",
+    "--post-file", "--header", "--user", "--password", "-U",
+    "--user-agent", "--referer", "-e", "--execute", "-P",
+    "--directory-prefix", "--ca-certificate", "--certificate",
+    "--private-key",
+}
+_BARE_HOST = re.compile(r"^([a-z0-9][a-z0-9.-]*\.[a-z]{2,})(?:[/:?#]|$)",
+                        re.IGNORECASE)
 _REDIRECT = re.compile(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;|&'\"]+)")
 _OPEN_WRITE = re.compile(r"open\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"][wa]")
 
@@ -83,10 +101,55 @@ def _first(args: dict, *keys: str) -> str:
     return ""
 
 
+def _curl_wget_hosts(text: str) -> list:
+    """Hosts from bare (scheme-less) curl/wget URL arguments only.
+
+    Option values are skipped, so output/data filenames never become
+    destination hosts; scheme URLs are handled by ``_URL_HOST``.
+    """
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        return []
+    hosts = []
+    program = None
+    skip_next = False
+    for token in tokens:
+        if token in (";", "|", "||", "&", "&&"):
+            program = None
+            continue
+        base = token.rsplit("/", 1)[-1]
+        if base in ("curl", "wget"):
+            program = base
+            skip_next = False
+            continue
+        if program is None:
+            continue
+        if skip_next:
+            skip_next = False
+            continue
+        value_opts = _CURL_VALUE_OPTS if program == "curl" else _WGET_VALUE_OPTS
+        if token in value_opts:
+            skip_next = True
+            continue
+        if token.startswith("-"):
+            # Combined short flags ending in a value option (-so out.json)
+            # take the next token as that option's value.
+            singles = {o[1] for o in value_opts if len(o) == 2}
+            if re.fullmatch(r"-[a-zA-Z]+", token) and token[-1] in singles:
+                skip_next = True
+            continue
+        match = _BARE_HOST.match(token.split("@")[-1])
+        if match and "://" not in token:
+            hosts.append(match.group(1).split(":")[0])
+    return hosts
+
+
 def _hosts(text: str) -> str:
     found = []
-    for match in list(_URL_HOST.finditer(text)) + list(_CURL_HOST.finditer(text)):
-        host = match.group(1).split("@")[-1].split(":")[0]
+    url_hosts = [m.group(1) for m in _URL_HOST.finditer(text)]
+    for host in url_hosts + _curl_wget_hosts(text):
+        host = host.split("@")[-1].split(":")[0]
         if host not in found:
             found.append(host)
     return ",".join(found)

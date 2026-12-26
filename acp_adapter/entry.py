@@ -181,6 +181,9 @@ def main(argv: list[str] | None = None) -> None:
 
     logger = logging.getLogger(__name__)
     logger.info("Starting hermes-agent ACP adapter")
+    from gateway.systemd_scope import drop_inherited_oom_preference
+
+    drop_inherited_oom_preference()
 
     # Ensure the project root is on sys.path so ``from run_agent import AIAgent`` works
     project_root = project_root_str()

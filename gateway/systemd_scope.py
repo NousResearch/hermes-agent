@@ -13,6 +13,8 @@ import uuid
 from pathlib import Path
 from typing import Literal, NamedTuple, Optional
 
+from hermes_platform.resolver import LookupContext, locate_command
+
 logger = logging.getLogger(__name__)
 
 # systemd transient scopes exist only on Linux; gate every scope-path branch on this
@@ -55,12 +57,21 @@ _SERVER_OOM_SCORE_ADJ = 200
 # systemd has no property for this on scopes (``OOMScoreAdjust=`` is refused), and a ``sh -c``
 # prefix is not transparent: dash drops variables such as exported bash functions.
 _OOM_PREFERENCE_PREFIX: list[str] = []
+# The same prefix for a command that gets no scope; None until ``unscoped_oom_prefix`` has an answer.
+_unscoped_oom_prefix: Optional[list[str]] = None
+_UNSCOPED_OOM_LOCK = threading.Lock()
+_UNSCOPED_OOM_CHECK_SECONDS = 3
+_UNSCOPED_OOM_RETRY_SECONDS = 60
+_unscoped_oom_retry_at = 0.0
+_OOM_DEGRADED_CONSEQUENCE = ("if memory runs out, the kernel may kill Hermes instead of the command "
+                             "that used it up")
 
 
 def drop_inherited_oom_preference() -> None:
-    """A gateway or dashboard backend started from a scoped command (a kanban worker's client,
-    ``hermes update`` in a terminal) serves everyone and outlives that command: go back to a
-    service's score, so it is not killed first in the command's place. Best effort."""
+    """A long-lived Hermes process (gateway, dashboard backend, ACP server, model proxy, a Kanban
+    dispatcher for its workers) started from an agent's command (a kanban worker's client,
+    ``hermes update`` in a terminal) outlives that command: go back to a service's score, so it is
+    not killed first in the command's place. Best effort."""
     if not _IS_LINUX:
         return
     score = Path("/proc/self/oom_score_adj")
@@ -69,6 +80,52 @@ def drop_inherited_oom_preference() -> None:
             score.write_text(str(_SERVER_OOM_SCORE_ADJ), encoding="utf-8")
     except (OSError, ValueError) as exc:
         logger.debug("Could not reset the inherited OOM score: %s", exc)
+
+
+def unscoped_oom_prefix() -> list[str]:
+    """argv prefix that raises a command's OOM score where it gets no scope of its own (container,
+    s6, CLI): the kernel then kills the command, not the larger gateway. Set before the command
+    starts, so it cannot allocate first. Empty off Linux and where ``choom`` is missing or refused:
+    it would exit without running the command."""
+    global _unscoped_oom_prefix
+    if not _IS_LINUX:
+        return []
+    with _UNSCOPED_OOM_LOCK:
+        if _unscoped_oom_prefix is None and time.monotonic() >= _unscoped_oom_retry_at:
+            _unscoped_oom_prefix = _check_unscoped_oom_prefix()
+        return _unscoped_oom_prefix or []
+
+
+def _check_unscoped_oom_prefix() -> Optional[list[str]]:
+    """The ``choom`` prefix, [] where it does not work, None when the check ended without an answer."""
+    global _unscoped_oom_retry_at
+    # Absolute PATH entries only: a relative one would find a ``choom`` in the command's own folder.
+    path = os.pathsep.join(entry for entry in os.get_exec_path() if os.path.isabs(entry))
+    choom = locate_command("choom", LookupContext(path=path)).command
+    problem = "is missing"
+    if choom:
+        prefix = [*choom, "-n", str(_CHILD_OOM_SCORE_ADJ), "--"]
+        try:
+            code = subprocess.run([*prefix, *choom, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
+                                  timeout=_UNSCOPED_OOM_CHECK_SECONDS, check=False).returncode
+        except subprocess.TimeoutExpired:  # a busy host: do not make each command wait for the next check
+            _unscoped_oom_retry_at = time.monotonic() + _UNSCOPED_OOM_RETRY_SECONDS
+            logger.info("choom did not answer in %ss; commands start with a normal OOM score for %ss",
+                        _UNSCOPED_OOM_CHECK_SECONDS, _UNSCOPED_OOM_RETRY_SECONDS)
+            return None
+        except OSError as exc:  # a broken choom, or no memory to start it: wait, as for a timeout
+            _unscoped_oom_retry_at = time.monotonic() + _UNSCOPED_OOM_RETRY_SECONDS
+            _warn_scope_degraded_once(f"could not raise the OOM score of commands: choom (util-linux) did not start ({exc})",
+                                      consequence=_OOM_DEGRADED_CONSEQUENCE)
+            return None
+        if code < 0:  # killed, for example by the kernel: the check itself has the highest score
+            return None
+        if code == 0:
+            return prefix
+        problem = "was refused"
+    _warn_scope_degraded_once(f"could not raise the OOM score of commands: choom (util-linux) {problem}",
+                              consequence=_OOM_DEGRADED_CONSEQUENCE)
+    return []
 
 
 def _memory_overrides() -> list[int]:
@@ -269,8 +326,7 @@ def _systemd_run_user_scope_available() -> bool:
                     if available and not raised:
                         _warn_scope_degraded_once(
                             "could not raise the OOM score of gateway children (choom from util-linux)",
-                            consequence="if this host runs out of memory, the kernel may kill the gateway "
-                                        "instead of the command that used it up")
+                            consequence=_OOM_DEGRADED_CONSEQUENCE)
                     if not available:
                         logger.debug(
                             "systemd-run --user --scope probe failed (rc=%s): %s",

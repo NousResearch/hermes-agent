@@ -461,6 +461,8 @@ lower limit applies. Foreground commands have no limit of their own.
 The limit is per worker, so several at once can still fill the machine. For that case every
 command and worker started in its own scope is marked as the first thing the kernel should
 kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+On Linux, commands the agent runs without a scope (in a container, or from the CLI) get the same mark.
+A command that itself runs a Hermes server command, such as `hermes gateway run`, does not get it.
 If `choom` is missing or refused, commands run normally and the gateway logs one warning.
 Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
 clear it for one of them, run `choom -n 200 -p <pid>`.

@@ -268,14 +268,11 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     if live is None or is_history_mount(live):
         source = adapter.kept_source(source)
         with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
-            if current is not None and current.session_id != target:
-                if not stray:
-                    raise AuthorityRefusal('admission_conflict')
-                current = None
-            # The receipt is the creation copy; a persisted entry for the same target keeps the
-            # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
-            # cold restore). An untoggled entry stays None and keeps following the launch policy.
-            if current is not None:
+            if current is not None and current.session_id not in receipt.get('lineage', [sid]) and not stray:
+                raise AuthorityRefusal('admission_conflict')
+            # The receipt supplies the validated tip even if the cached route still names an
+            # ancestor. Only an entry for that exact tip can supply a newer ``/yolo`` toggle.
+            if current is not None and current.session_id == target:
                 entry.yolo = current.yolo
             entry.origin = source
             _publish_local_route_locked(store, entry)

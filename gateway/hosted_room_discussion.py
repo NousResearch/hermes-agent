@@ -823,6 +823,44 @@ class _LeadRound:
     routing_task_id: str
 
 
+def _recent_routing_context(
+    validated: Sequence[_ValidatedEvent], discussion: _ValidatedEvent, room: DiscussionRoom,
+    *, limit: int = 5, max_chars: int = 240, max_bytes: int | None = None,
+) -> list[str]:
+    del room
+    committed_member_message_ids = {
+        str(event.payload["message_event_id"]) for event in validated
+        if event.kind == "turn.settled" and event.payload.get("message_event_id") is not None}
+    remaining = max_bytes
+    selected: list[str] = []
+    for event in reversed(validated):
+        if event.seq >= discussion.seq:
+            continue
+        if event.kind == "message.user":
+            if scheduled_post_kind(event.actor) == "notice":
+                continue
+        elif event.kind != "message.member" or event.event_id not in committed_member_message_ids:
+            continue
+        if not str(event.payload.get("text") or "").strip():
+            continue
+        formatted = " ".join(_format_message(event).split())
+        if not formatted:
+            continue
+        if len(formatted) > max_chars:
+            formatted = formatted[: max_chars - 1].rstrip() + "…"
+        line = f"  - #{event.seq} {formatted}"
+        if remaining is not None:
+            line_bytes = len(line.encode("utf-8")) + 1
+            if line_bytes > remaining:
+                break
+            remaining -= line_bytes
+        selected.append(line)
+        if len(selected) >= limit:
+            break
+    selected.reverse()
+    return selected
+
+
 def _lead_round(
     room: DiscussionRoom, discussion: _ValidatedEvent, validated: Sequence[_ValidatedEvent],
     context: Mapping[str, str]) -> _LeadRound | None:
@@ -830,8 +868,14 @@ def _lead_round(
     lead = lead_routing.lead_member(room, context)
     if lead is None or not lead_routing.routes_through_lead(discussion, room, validated):
         return None
+    context_lines = _context_lines(context)
+    base_bytes = len(lead_routing.routing_prompt(
+        room=room, lead=lead, discussion=discussion, context_lines=context_lines).encode("utf-8"))
+    header_bytes = len(b"Recent room messages (most recent last):\n\n")
+    recent_budget = max(0, driver.MAX_PROMPT_BYTES - base_bytes - header_bytes - 16)
     prompt = lead_routing.routing_prompt(
-        room=room, lead=lead, discussion=discussion, context_lines=_context_lines(context))
+        room=room, lead=lead, discussion=discussion, context_lines=context_lines,
+        recent_lines=_recent_routing_context(validated, discussion, room, max_bytes=recent_budget))
     task = _make_task_plan(room=room, discussion_event=discussion, member=lead, member_index=0, round_index=0,
                            seen_through_seq=discussion.seq - 1, prompt=prompt, lead_routing=True)
     chosen = lead_routing.first_round_members(room, lead, validated, discussion.event_id, task.identity.task_id)

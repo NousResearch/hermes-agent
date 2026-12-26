@@ -130,6 +130,7 @@ def _make_provider(
     scopes: str | None = None,
     client_secret: str | None = None,
     auth_methods: Any = "__unset__",
+    allowed_emails: Any = None,
 ):
     """Construct a provider with discovery + JWKS stubbed (no network).
 
@@ -137,12 +138,15 @@ def _make_provider(
     overrides ``token_endpoint_auth_methods_supported`` in the seeded discovery
     doc (pass a list, or ``None`` to omit the key entirely); left unset, the
     discovery doc carries no auth-methods key (the absent-key default).
+    ``allowed_emails`` is the raw allowlist surface (list or comma-separated string).
     """
     kwargs: dict[str, Any] = {"issuer": _ISSUER, "client_id": _CLIENT_ID}
     if scopes is not None:
         kwargs["scopes"] = scopes
     if client_secret is not None:
         kwargs["client_secret"] = client_secret
+    if allowed_emails is not None:
+        kwargs["allowed_emails"] = allowed_emails
     p = oidc_plugin.SelfHostedOIDCProvider(**kwargs)
     # Pre-seed discovery so nothing hits the network.
     disco = dict(_DISCOVERY_DOC)
@@ -437,6 +441,43 @@ class TestStartLogin:
         assert parts["state"] == params["state"]
 
 
+    def test_google_issuer_requests_offline_access(self, rsa_keypair):
+        # Google issues a refresh token only with access_type=offline (#117510), and
+        # only on EVERY sign-in with prompt=consent (repeat consents otherwise return
+        # none) — without both the mobile app gets an empty RT and 400s on refresh.
+        p = oidc_plugin.SelfHostedOIDCProvider(
+            issuer="https://accounts.google.com", client_id=_CLIENT_ID
+        )
+        p._discovery = {
+            "issuer": "https://accounts.google.com",
+            "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token_endpoint": "https://oauth2.googleapis.com/token",
+            "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+        }
+        p._discovery_fetched_at = time.time()
+        result = p.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert params["access_type"] == "offline"
+        assert params["prompt"] == "consent"
+        # PKCE params still present alongside the Google extras.
+        assert params["code_challenge_method"] == "S256"
+
+
+    def test_non_google_issuer_url_unchanged(self, provider):
+        result = provider.start_login(
+            redirect_uri="https://hermes.example/auth/callback"
+        )
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(result.redirect_url).query))
+        assert "access_type" not in params
+        assert "prompt" not in params
+        assert set(params) == {
+            "response_type", "client_id", "redirect_uri", "scope", "state",
+            "code_challenge", "code_challenge_method",
+        }
+
+
 # ---------------------------------------------------------------------------
 # complete_login
 # ---------------------------------------------------------------------------
@@ -707,6 +748,97 @@ class TestVerifySession:
             provider.verify_session(access_token=token)
 
 
+# ---------------------------------------------------------------------------
+# Sign-in allowlist (allowed_emails)
+# ---------------------------------------------------------------------------
+
+
+class TestSigninAllowlist:
+    """``allowed_emails`` restricts which verified ``email`` claims may mint a Session.
+    With a Google consent app switched to 'In production', ANY Google account could
+    otherwise sign in and — one owner per Hermes — own the agent."""
+
+    def _login(self, provider, rsa_keypair, *, email="alice@example.org"):
+        id_token = _mint_id_token(rsa_keypair, email=email)
+        mock_resp = _mock_post(
+            200,
+            {
+                "id_token": id_token,
+                "token_type": "Bearer",
+                "refresh_token": "rt_initial",
+            },
+        )
+        with patch(
+            "plugins.dashboard_auth.self_hosted.httpx.post", return_value=mock_resp
+        ):
+            return provider.complete_login(
+                code="abc",
+                state="s",
+                code_verifier="vfy",
+                redirect_uri="https://hermes.example/auth/callback",
+            )
+
+    def test_allowed_email_mints_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        session = self._login(provider, rsa_keypair, email="alice@example.org")
+        assert isinstance(session, Session)
+        assert session.user_id == "usr_abc"
+
+    def test_disallowed_email_rejected_without_session(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email="bob@example.org")
+
+    def test_empty_list_admits_every_account(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=[])
+        session = self._login(provider, rsa_keypair, email="bob@example.org")
+        assert isinstance(session, Session)
+
+    def test_gmail_dots_and_case_normalize(self, rsa_keypair):
+        # Google canonicalises dot-less gmail and folds case, so the allowlist
+        # entry and the IdP's claim compare equal after normalization.
+        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@gmail.com"])
+        session = self._login(provider, rsa_keypair, email="a.l.i.c.e@GMAIL.COM")
+        assert isinstance(session, Session)
+
+    def test_non_gmail_dots_are_not_stripped(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email="a.l.i.c.e@example.org")
+
+    def test_case_insensitive_for_any_domain(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["Alice@Example.ORG"])
+        session = self._login(provider, rsa_keypair, email="ALICE@example.org")
+        assert isinstance(session, Session)
+
+    def test_missing_email_claim_fails_closed(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        with pytest.raises(InvalidCodeError, match="sign-in rejected"):
+            self._login(provider, rsa_keypair, email=None)
+
+    def test_verify_session_returns_none_never_raises(self, rsa_keypair):
+        # The per-request mint point must reject cleanly (None -> middleware 401 ->
+        # refresh -> re-login), never raise through the provider scan as a 500.
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        token = _mint_id_token(rsa_keypair, email="bob@example.org")
+        assert provider.verify_session(access_token=token) is None
+        # ...while an allowed account still verifies.
+        ok = _mint_id_token(rsa_keypair, email="alice@example.org")
+        assert provider.verify_session(access_token=ok) is not None
+
+    def test_refresh_rejection_maps_to_refresh_expired(self, rsa_keypair):
+        provider = _make_provider(rsa_keypair, allowed_emails=["alice@example.org"])
+        id_token = _mint_id_token(rsa_keypair, email="bob@example.org")
+        mock_resp = _mock_post(
+            200, {"id_token": id_token, "token_type": "Bearer", "refresh_token": "***"}
+        )
+        with patch(
+            "plugins.dashboard_auth.self_hosted.httpx.post", return_value=mock_resp
+        ):
+            with pytest.raises(RefreshExpiredError):
+                provider.refresh_session(refresh_token="rt_old")
+
+
 
 # ---------------------------------------------------------------------------
 # refresh_session + revoke_session
@@ -728,6 +860,7 @@ class TestPluginRegister:
             "HERMES_DASHBOARD_OIDC_CLIENT_ID",
             "HERMES_DASHBOARD_OIDC_SCOPES",
             "HERMES_DASHBOARD_OIDC_CLIENT_SECRET",
+            "HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS",
         ):
             monkeypatch.delenv(var, raising=False)
 
@@ -827,6 +960,60 @@ class TestPluginRegister:
         oidc_plugin.register(ctx)
         registered = ctx.register_dashboard_auth_provider.call_args.args[0]
         assert registered._client_secret == "cfg-secret"
+
+    # -- allowed_emails wiring ----------------------------------------------
+
+    def test_allowed_emails_from_env(self, patch_config, monkeypatch):
+        patch_config(None)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ISSUER", _ISSUER)
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_CLIENT_ID", _CLIENT_ID)
+        monkeypatch.setenv(
+            "HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", "alice@example.org, bob@example.org"
+        )
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == {"alice@example.org", "bob@example.org"}
+
+    def test_allowed_emails_from_config_list(self, patch_config, monkeypatch):
+        patch_config(
+            {
+                "self_hosted": {
+                    "issuer": _ISSUER,
+                    "client_id": _CLIENT_ID,
+                    "allowed_emails": ["Alice@Example.ORG"],
+                }
+            }
+        )
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == {"alice@example.org"}
+
+    def test_env_allowed_emails_overrides_config(self, patch_config, monkeypatch):
+        patch_config(
+            {
+                "self_hosted": {
+                    "issuer": _ISSUER,
+                    "client_id": _CLIENT_ID,
+                    "allowed_emails": ["cfg@example.org"],
+                }
+            }
+        )
+        monkeypatch.setenv("HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS", "env@example.org")
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == {"env@example.org"}
+
+    def test_absent_allowed_emails_keeps_allow_all(self, patch_config, monkeypatch):
+        patch_config(
+            {"self_hosted": {"issuer": _ISSUER, "client_id": _CLIENT_ID}}
+        )
+        ctx = MagicMock()
+        oidc_plugin.register(ctx)
+        registered = ctx.register_dashboard_auth_provider.call_args.args[0]
+        assert registered._allowed_emails == frozenset()
 
 
 

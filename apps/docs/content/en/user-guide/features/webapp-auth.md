@@ -309,6 +309,7 @@ dashboard:
       scopes: "openid profile email"                             # optional (default)
       # client_secret: ""                                        # optional; prefer HERMES_DASHBOARD_OIDC_CLIENT_SECRET in .env
       id_token_leeway: 60                                        # optional; seconds of clock-skew tolerance
+      allowed_emails: []                                         # optional; sign-in allowlist of email addresses (empty = any account)
 ```
 
 **Environment overrides** (non-empty env wins over `config.yaml`):
@@ -318,13 +319,14 @@ dashboard:
 | `HERMES_DASHBOARD_OIDC_ISSUER` | `dashboard.oauth.self_hosted.issuer` | OIDC issuer URL (required) |
 | `HERMES_DASHBOARD_OIDC_CLIENT_ID` | `dashboard.oauth.self_hosted.client_id` | OIDC client ID (required) |
 | `HERMES_DASHBOARD_OIDC_CLIENT_SECRET` | `dashboard.oauth.self_hosted.client_secret` | Optional secret for confidential clients (always layered on top of PKCE; keep in `.env` or secret store rather than `config.yaml`) |
-| `HERMES_DASHBOARD_OIDC_SCOPES` | `dashboard.oauth.self_hosted.scopes` | Default: `openid profile email` |
+| `HERMES_DASHBOARD_OIDC_SCOPES` | `dashboard.oauth.self_hosted.scopes` | Default: `openid profile email`. Google issuers automatically add `access_type=offline&prompt=consent` on authorize requests; non-Google IdPs that require `offline_access` for refresh tokens need `offline_access` added to `scopes` (for example `openid profile email offline_access`). |
+| `HERMES_DASHBOARD_OIDC_ALLOWED_EMAILS` | `dashboard.oauth.self_hosted.allowed_emails` | Comma-separated sign-in allowlist (config.yaml takes a YAML list) |
 
 In your IdP, register an Authorization Code + PKCE (`S256`) client and add `<webapp.public_url>/auth/callback` (or `http://<host>:<port>/auth/callback`) as an allowed redirect URI. Leave `client_secret` blank for a public client; when set, Hermes authenticates at the token endpoint using `client_secret_post` if the IdP advertises it exclusively, otherwise HTTP Basic (RFC 6749 §2.3.1), while still sending PKCE.
 
 ### Claims verification
 
-Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment). Hermes warns at startup and in `hermes doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
+Every account your IdP admits acts as the machine owner ([one owner per Hermes](#one-owner-per-hermes)). Restrict the application to your own account in the IdP (for example Okta app assignment, Microsoft Entra "Assignment required", or a single-user Google Workspace assignment), or set the optional `dashboard.oauth.self_hosted.allowed_emails` sign-in allowlist: when non-empty, a verified `email` claim that is not on it is rejected before a session is minted (case-insensitive; `@gmail.com` addresses compare with dots stripped from the local part, matching Google's canonicalisation). Hermes warns at startup and in `hermes doctor` whenever `self-hosted` is configured because it cannot inspect your IdP's assignment rules.
 
 The plugin verifies the OIDC **ID token** (`RS256` / `ES256`) against the discovered `jwks_uri`, pinning `iss` and `aud` to your configured `issuer` and `client_id`. Time claims (`exp`/`nbf`/`iat`) allow `id_token_leeway` seconds of clock skew (default `60`; `0` for strict verification; invalid values fail closed to `0`). Claims map onto the session as:
 

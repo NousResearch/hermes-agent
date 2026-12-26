@@ -186,7 +186,8 @@ class GatewayStartupMixin:
 
     async def _drain_startup_restore_queue(self) -> int:
         """Replay inbound messages queued while startup auto-resume ran."""
-        drained = 0
+        from gateway.ingress_retry import replay_input, replay_window_end
+        drained, until = 0, replay_window_end()
         queue = getattr(self, "_startup_restore_queue", None) or []
         while queue:
             event = queue.pop(0)
@@ -202,7 +203,7 @@ class GatewayStartupMixin:
                 # Mark the replay so _handle_message does not re-queue it while the restore gate is closed.
                 with suppress(Exception):
                     event._hermes_startup_restore_replay = True
-                await adapter.handle_message(event)
+                await replay_input(adapter, event, until)
             except Exception:
                 # One bad replay must not abort the drain: the remaining queued
                 # events still deserve their turn, and a raise here used to skip

@@ -126,6 +126,19 @@ async def abandon_capture(scope):
     await release_abandoned_capture(scope)
 
 
+async def with_captured_media(authority, admit):
+    """One try of an admission, with the bytes it captures held until its commit or refusal."""
+    with capture_lease(authority) as scope:
+        try:
+            return await admit()
+        except BaseException:
+            # Before the shielded write starts, no row can own these bytes. A cancelled copy
+            # arranges its own completion cleanup in prepare_native; other failures clean here.
+            if not scope.write_started:
+                await abandon_capture(scope)
+            raise
+
+
 async def release_abandoned_capture(scope):
     """Collect every path published by an abandoned worker, including after its caller left."""
     if scope.authority is None:

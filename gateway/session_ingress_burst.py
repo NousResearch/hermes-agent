@@ -175,12 +175,41 @@ def _settle(burst, task):
 
 
 def _undurable(adapter):
-    """Inputs the reader already returned on that are not committed yet: held bursts, burst commits
-    and busy inputs released before their commit (``session_ingress._hold_until_committed``)."""
+    """Inputs the reader already returned on that are not committed yet: held bursts, burst commits,
+    busy inputs released before their commit (``session_ingress._hold_until_committed``) and idle
+    chats' inputs whose turn has started (``start_held``)."""
     pending = [burst.done for burst in adapter.__dict__.get('_shared_bursts', {}).values()]
     pending += [*adapter.__dict__.get('_shared_burst_commits', {}).values(),
-                *adapter.__dict__.get('_uncommitted_inputs', ())]
+                *adapter.__dict__.get('_uncommitted_inputs', ()),
+                *adapter.__dict__.get('_starting_inputs', ())]
     return [future for future in pending if not future.done()]
+
+
+def start_held(adapter, event, turn):
+    """Start an idle chat's ``turn`` as a task. A serial reader returns on the input at once, while its
+    admission may still be failing and tried again (``ingress_retry``), so the saved cursor stays behind
+    it until the row commits or the turn ends without one (given up, refused, consumed). Not in
+    ``_uncommitted_inputs``: a command waits for those, and a /stop must reach this input between tries."""
+    if not _serial(adapter) or event.internal or not adapter._shared_runtime_owns_input(event):
+        return asyncio.create_task(turn)
+    from gateway.session_ingress import busy_commit
+    runner = getattr(adapter._message_handler, '__self__', None)
+    committed = asyncio.get_running_loop().create_future()
+    token = busy_commit.set(committed)
+    try:
+        task = asyncio.create_task(turn)
+    finally:
+        busy_commit.reset(token)
+    held = adapter.__dict__.setdefault('_starting_inputs', set())
+    held.add(committed)
+    committed.add_done_callback(held.discard)
+
+    def ended(_):
+        cut_off = task.cancelled() and getattr(runner, '_draining', False)  # a shutdown: still owed
+        if not committed.done() and not cut_off:
+            committed.set_result(None)
+    task.add_done_callback(ended)
+    return task
 
 
 async def when_returned_inputs_durable(adapter, persist):

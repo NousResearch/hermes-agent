@@ -159,7 +159,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("review", "Spawn an independent subagent to review the work just discussed (PR, code, docs)", "Session",
                args_hint="[review instructions]"),
     CommandDef("loop", "Re-run a prompt on a recurring interval in this session", "Session",
-               args_hint="[interval] <prompt> [--times N] [--forever] [--later] [--until <condition>]"
+               args_hint="[interval] <prompt> [--times N] [--for DURATION] [--forever] [--later] [--until <condition>]"
                          " | status | pause | resume | stop",
                argument_mode="mixed", busy_policy="dispatch", busy_handler="loop"),
     CommandDef("plan", "Write a markdown implementation plan to .hermes/plans/ without executing anything", "Session",

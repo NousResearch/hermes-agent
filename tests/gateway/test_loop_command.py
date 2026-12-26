@@ -289,7 +289,7 @@ async def test_goal_hook_failure_does_not_block_loop_completion(loop_env, caplog
 @pytest.mark.asyncio
 async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loop_env):
     """Full wakeup path (slash-command loop, adapter present): list_active_loops,
-    fire_tick and complete_tick must each execute on an executor thread, never
+    claim_tick and complete_tick must each execute on an executor thread, never
     on the event-loop thread (#92413)."""
     runner = _make_runner()
     runner._running = True
@@ -327,16 +327,16 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
             on_loop_calls.append(name)
 
     real_list = loops.list_active_loops
-    real_fire = loops.LoopManager.fire_tick
+    real_claim = loops.LoopManager.claim_tick
     real_complete = loops.LoopManager.complete_tick
 
     def _list_active_loops(*a, **k):
         _record("list_active_loops")
         return real_list(*a, **k)
 
-    def _fire_tick(self):
-        _record("fire_tick")
-        return real_fire(self)
+    def _claim_tick(self):
+        _record("claim_tick")
+        return real_claim(self)
 
     def _complete_tick(self, last_response):
         _record("complete_tick")
@@ -353,13 +353,13 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
 
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(loops, "list_active_loops", _list_active_loops)
-        mp.setattr(loops.LoopManager, "fire_tick", _fire_tick)
+        mp.setattr(loops.LoopManager, "claim_tick", _claim_tick)
         mp.setattr(loops.LoopManager, "complete_tick", _complete_tick)
         mp.setattr(asyncio, "sleep", _one_pass_sleep)
         await GatewayRunner._loop_wakeup_watcher(runner, interval=0)
 
     assert _Adapter.handled == ["/status"], _Adapter.handled
-    assert seen_calls == ["list_active_loops", "fire_tick", "complete_tick"], seen_calls
+    assert seen_calls == ["list_active_loops", "claim_tick", "complete_tick"], seen_calls
     assert on_loop_calls == [], f"SessionDB calls ran on the event-loop thread: {on_loop_calls}"
     # complete_tick ran (slash-command loops complete immediately).
     assert loops.load_loop("sid-gateway-loop").ticks_fired == 1

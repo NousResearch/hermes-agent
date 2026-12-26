@@ -128,6 +128,15 @@ def _image_covers_selection(root: Path, missing: list[str]) -> bool:
     if not isinstance(image, dict) or not image.get("stamp"):
         return False
     fact = Facts(runtime_facts_path(root), strict=True).get("venv") or {}
+    # Older images wrote platform-ineligible extras into the fallback record. Compare
+    # only what can install here, without losing opt-ins or changing a rebuild's inputs.
+    if fact.get("stamp") == "stale":
+        from pm.extras import extra_supported
+        from pm.features import opt_in_extras
+
+        opt_in = set(opt_in_extras(root))
+        fact = {**fact, "extras": [extra for extra in fact["extras"]
+                                   if extra in opt_in or extra_supported(extra, importable=lambda _: False)]}
     _, stamp, _ = _target_selection(Venv(root), fact, extras=missing, inputs={}, repair=False,
                                     shipped=None, frozen=None)
     return stamp == image["stamp"]

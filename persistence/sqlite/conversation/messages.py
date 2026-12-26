@@ -50,10 +50,12 @@ from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_displa
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
 from ._store.uid_projection import recall_visible_sql
 from ._store.search import SUPERSEDED_ORIGINAL_SQL, get_anchored_view
+from ._store.sql_common import _in_one_read
 from ._store.todo import get_latest_todo_result
 from ._store.tool_preview import get_display_message
 from ._store.transcript_paging import get_messages_page
 from ._store.transcript_repair import _active_logical_message_row, transcript_row_snapshot
+from ._store.uid_projection import active_ids_in_display_order
 from ._errors import refusals
 from ._store import stored_reads, timeline
 
@@ -606,10 +608,14 @@ class SQLiteMessageRepository:
             next_cursor=next_cursor,
         )
 
-    def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
+    def active_message_ids(self, session_id: SessionId, *, display_order: bool = False) -> tuple[MessageId, ...]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            return tuple(MessageId(i) for i in get_active_message_ids(holder, session_id))
+            if display_order:
+                ids = _in_one_read(holder, lambda conn: active_ids_in_display_order(conn, session_id))
+            else:
+                ids = get_active_message_ids(holder, session_id)
+            return tuple(MessageId(i) for i in ids)
 
     def active_watermark(self, session_id: SessionId) -> Watermark:
         holder = self._store.holder()

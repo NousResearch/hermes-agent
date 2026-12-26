@@ -1306,8 +1306,8 @@ class MessageRepository(Protocol):
         """One chronological page selected by ``request``, plus ``has_more`` and (for ``latest`` reads with older rows remaining) a backward ``next_cursor``."""
         ...
 
-    def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
-        """The session's active row ids in order."""
+    def active_message_ids(self, session_id: SessionId, *, display_order: bool = False) -> tuple[MessageId, ...]:
+        """Active row ids in stored order, or in their segment's display slots when requested. No archived rows."""
         ...
 
     def active_watermark(self, session_id: SessionId) -> Watermark:

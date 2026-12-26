@@ -403,7 +403,10 @@ def display_rows(store, target):
     try:
         store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
     except ResumeTooLarge:
-        return live, [], False
+        # Page order can differ even among the live rows. Read their slots only, without the archive.
+        by_id = {row['_row_id']: row for row in live_rows}
+        ordered = store.messages.active_message_ids(target, display_order=True)
+        return live, [by_id[row_id] for row_id in ordered if row_id in by_id], False
     kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
         target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
     return live, kept, truncated
@@ -476,7 +479,12 @@ def _merge_live_in_stored_order(display, live):
 
 
 def local_history(authority, ref, prepared=None, *, target=None):
-    """Display history of logical *ref*: every stored row the user saw, in display order.
+    """Resume rows with the live transcript in stored order for undo, retry and replay."""
+    return local_history_views(authority, ref, prepared, target=target)[0]
+
+
+def local_history_views(authority, ref, prepared=None, *, target=None):
+    """Resume rows and the display order of the same snapshot, before the live rows are reordered.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
     carries ``archived: true``: it is shown, never live, so no undo, retry or rewind may target it.
@@ -509,7 +517,7 @@ def local_history(authority, ref, prepared=None, *, target=None):
             for row in _merge_live_in_stored_order(display, live)]
     if truncated and rows:
         rows[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
-    return rows
+    return rows, tuple(row['_row_id'] for row in display)
 
 
 def reopen_local_session(authority, ref):

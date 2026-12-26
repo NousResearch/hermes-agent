@@ -379,6 +379,19 @@ def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True,
     return groups
 
 
+def active_ids_in_display_order(conn, session_id: str) -> list[int]:
+    """Place live copies at their first visible occurrence without materializing the archived transcript."""
+    rows = conn.execute(
+        f"SELECT id, message_uid, {slot_sql('messages')} FROM messages WHERE session_id = ? AND active = 1",
+        (session_id,)).fetchall()
+    groups = _groups_of(conn, session_id, [uid for _, uid, _ in rows if uid])
+    positions = {}
+    for row_id, uid, slot in rows:
+        group = groups.get(uid)
+        positions[row_id] = group.first_id if group and group.live_ids == {row_id} else slot
+    return sorted(positions, key=lambda row_id: (positions[row_id], row_id))
+
+
 def with_earliest_timestamps(conn, session_id: str, rows: list[Any], *, users_only: bool = False) -> list[Any]:
     """*rows* (rows a slot shows, by ``id``) at their uid's earliest timestamp; several live rows keep theirs."""
     groups = _groups_of(conn, session_id, [row["message_uid"] for row in rows if is_occurrence(row)], users_only=users_only)

@@ -77,6 +77,16 @@ def test_active_message_ids_are_the_live_rows_in_order(backend, scope_a):
     assert repo.active_message_ids(SessionId("nobody")) == ()
 
 
+def test_active_ids_in_display_order_keep_the_carried_tail_in_its_old_slot(backend, scope_a):
+    dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    tail = repo.read_conversation(S)[-2:]
+    repo.compact(S, [msg("new prefix", 8), *(NewMessage.from_live(row.as_openai_message()) for row in tail)],
+                 carried_tail_count=0)
+    prefix, user, assistant = repo.active_message_ids(S)
+    assert repo.active_message_ids(S, display_order=True) == (user, assistant, prefix)
+
+
 def test_append_completion_note_is_once_per_admission_over_the_lineage(backend, scope_a):
     store_a = backend.open(scope_a)
     dialogue(backend, scope_a)

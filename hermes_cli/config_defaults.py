@@ -30,9 +30,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "model": "",
     "providers": {},
     "fallback_providers": [],
-    # min_switch_reset_seconds: opt-in (0 = off). When a rate-limited primary declares a reset
-    # sooner than this many seconds, stay on it (the retry backoff rides out the window) instead
-    # of switching the turn to a fallback model.
+    # min_switch_reset_seconds: stay on a rate-limited primary if its reset is sooner
+    # than this threshold (0 = off), letting retry backoff ride out the window.
+    # on_usage_window: opt in to fallback until a usage-window plan limit resets.
     "fallback": FallbackSection.defaults(),
     "credential_pool_strategies": {},
     "toolsets": ["hermes-cli"],
@@ -648,7 +648,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
         # auto: official Codex subscription only. True also opts in on other eligible
-        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        # Responses routes. False keeps Hermes summaries; see agent.compaction.native_compaction.
         "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.

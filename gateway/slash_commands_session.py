@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
 from approval import preapproved
-from agent.prepared_compaction import hand_over
+from agent.compaction.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -347,7 +347,7 @@ class GatewaySessionCommandsMixin:
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-        from agent.prepared_compaction import forget_for_agent, forget_saved
+        from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
         forget_for_agent(_cached_agent_for_hygiene(self, session_key))
         stores = getattr(self, "session_store", None)
@@ -869,7 +869,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
         the summariser what to preserve. Flags/positional forms are parsed by the shared core."""
-        from agent.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
+        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
 
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
@@ -902,7 +902,7 @@ class GatewaySessionCommandsMixin:
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import compress_now, render_compress_result
+        from agent.compaction.conversation_compression_manual import compress_now, render_compress_result
         from gateway.run import _platform_config_key
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

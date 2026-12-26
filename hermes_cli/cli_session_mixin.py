@@ -604,7 +604,7 @@ class CLISessionMixin:
         _boundary_snapshot = None
         if self.agent:
             # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
-            from agent.prepared_compaction import forget_for_agent
+            from agent.compaction.prepared_compaction import forget_for_agent
             forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
@@ -807,7 +807,7 @@ class CLISessionMixin:
         if agent is None:
             return
         # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
-        from agent.prepared_compaction import revalidate_for_agent
+        from agent.compaction.prepared_compaction import revalidate_for_agent
         revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
@@ -1030,7 +1030,7 @@ class CLISessionMixin:
         the context-overflow error path directs users here when it is off.
         """
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import (
+        from agent.compaction.conversation_compression_manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:

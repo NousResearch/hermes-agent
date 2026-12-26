@@ -47,6 +47,10 @@ export const jaApproval: Partial<ApprovalCopy> = {
     deny: '許可しない',
     askFailed: '回答を保存できませんでした'
   },
+  fileEdit: {
+    title: 'このファイル変更を許可しますか？',
+    partial: 'この変更は長すぎるため全体を表示できません。中間部分は省略されています。'
+  },
   schedule: {
     title: 'このジョブをスケジュールしますか？',
     allowSession: 'このチャットで許可',

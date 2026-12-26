@@ -74,11 +74,11 @@ _CLOUD_BROWSER_SENTINEL = "_HERMES_BU_CLOUD_BROWSER"
 # Prepended to the model's code for named sessions on SHARED browsers (a /browser connect CDP override): the
 # harness daemon attaches to the first existing page at startup, so two fresh named daemons can land on the
 # SAME tab. Steering each onto a tab it created prevents clobbering. Runs once per daemon (marker keyed by
-# BU_NAME + daemon pid).
+# BU_NAME + daemon identity).
 _OWN_TAB_PREAMBLE = """\
 # hermes: pin this named session to its own tab (once per daemon process)
 def _hermes_ensure_own_tab():
-    import os as _os, tempfile as _tf
+    import hashlib as _hashlib, os as _os, tempfile as _tf
     _name = _os.environ.get("BU_NAME", "default")
     try:
         # Key the marker by the daemon's pid so a daemon restart (which
@@ -86,6 +86,10 @@ def _hermes_ensure_own_tab():
         # while agent-driven tab switches mid-session are left alone.
         from browser_harness import _ipc as _bipc
         _dpid = _bipc.pid_path(_name).read_text().strip() or "0"
+        # New harnesses write JSON. Keep the start fingerprint (PIDs can
+        # be reused) without putting quotes or colons in a Windows path.
+        if not _dpid.isdecimal():
+            _dpid = _hashlib.blake2s(_dpid.encode(), digest_size=16).hexdigest()
     except Exception:
         _dpid = "0"
     _uid = _os.getuid() if hasattr(_os, "getuid") else 0

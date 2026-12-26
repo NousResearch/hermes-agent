@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _sum_clarify,
     _is_summary_access_or_quota_error,
 )
-from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+from agent.compaction.compression_marker import _COMPRESSION_MARKER_PREFIX
 from tests.fakes.fake_llm_provider import Error, Hang, Raw, Text
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle

@@ -96,7 +96,7 @@ Publish these as a **standalone plugin repo** instead:
 - Implement the relevant ABC and use the existing plugin discovery path (`~/.hermes/plugins/`, project `.hermes/plugins/`, or a pip entry point) — see [Build a Hermes Plugin](https://hermesagent.com/docs/developer-guide/plugins)
 - Register lifecycle hooks (`pre_tool_call`, `post_tool_call`, `pre_llm_call`, `post_llm_call`, `on_session_start`, `on_session_end`), tools (`ctx.register_tool`), and CLI subcommands (`ctx.register_cli_command`) through the surface we already expose — no core changes needed
 - If your plugin needs a capability the framework doesn't expose, that's a feature request to **widen the generic plugin surface** (a new hook or `ctx` method) — never special-case your plugin in core
-- Promote it in the [Nous Research Discord](https://discord.gg/NousResearch) `#plugins-skills-and-skins` channel so users can find and install it
+- List it in the [plugin catalog](#submitting-a-plugin-to-the-catalog) so users can find and install it
 
 A well-built third-party-product plugin can clear automated review and still be closed for this reason — it's a placement decision, not a verdict on the code. PRs that add such a directory under `plugins/` will be closed with a pointer to publish it as its own repo.
 
@@ -1015,37 +1015,32 @@ After the [litellm supply chain compromise](https://github.com/BerriAI/litellm/i
 
 | Source type | Required treatment | Rationale |
 |---|---|---|
-| **PyPI package** | `>=floor,<next_major` | PyPI versions are immutable once published, but new versions can be pushed into your range. A `<next_major` ceiling stops a 1.x install from upgrading to a malicious 2.0.0. |
+| **PyPI package** | `==X.Y.Z` | PyPI versions are immutable once published, but new versions can be pushed into a range. With an exact pin, a new version reaches users only when we change the pin. |
 | **Git URL** (atroposlib, tinker, yc-bench, Baileys) | Full commit SHA | Branches and tags are mutable refs; SHA is content-addressed. |
 | **GitHub Actions** | Full commit SHA + version comment | Action tags are mutable refs (e.g. tj-actions/changed-files March 2025). Pin as `uses: owner/action@<sha>  # vX.Y.Z` |
 | **CI-only pip installs** | `==exact` | Hermetic CI builds; churn is acceptable. |
 
-**Every new PyPI dependency in a PR must have a `<next_major` upper bound.** PRs adding unbounded `>=X.Y.Z` specs will be rejected by reviewers. The supply-chain steps of the `repo-guards.yml` CI workflow also flag dependency manifest changes for manual review.
+**Pin every new direct PyPI dependency exactly** in `pyproject.toml`, then run `hermes pm lock` and commit `uv.lock`. A range needs a written reason in a comment beside it, and always an upper bound: PRs adding unbounded `>=X.Y.Z` specs will be rejected by reviewers. This covers Hermes itself; plugins declare ranges, because Hermes's own pins have to fit inside them. The supply-chain steps of the `repo-guards.yml` CI workflow also flag dependency manifest changes for manual review.
 
-**How to determine the ceiling:**
+**How to determine the ceiling of a justified range:**
 - If the package is at version `1.x.y`, use `<2`.
 - If the package is at version `0.x.y` (pre-1.0), use `<0.(current_minor + 2)` — e.g. if current is `0.29.x`, use `<0.32`. This gives ~2 minor versions of headroom while keeping the window small enough that a hostile takeover version is unlikely to land inside it.
 - Exception: packages with very stable APIs (e.g. `aiohttp-socks`) can use `<1` at reviewer discretion.
 
 **Examples:**
 ```toml
-# ✅ Correct — post-1.0
-"openai>=2.21.0,<3"
-"pydantic>=2.12.5,<3"
+# ✅ Correct — exact pin
+"openai==2.54.0"
 
-# ✅ Correct — pre-1.0 (tight minor window)
-"asyncpg>=0.29,<0.32"
-"aiosqlite>=0.20,<0.23"
-"hindsight-client>=0.4.22,<0.5"
+# ✅ Correct — a range with its reason and an upper bound
+# range: <why an exact pin does not work here>
+"urllib3>=2.8.0,<3"
 
 # ❌ Rejected — no upper bound
 "some-package>=1.2.3"
 
-# ❌ Rejected — too tight (blocks legitimate patches)
-"some-package==1.2.3"
-
-# ❌ Rejected — too loose for pre-1.0 (allows 80 minor versions)
-"some-package>=0.20,<1"
+# ❌ Rejected — a range with no reason given
+"some-package>=1.2.3,<2"
 ```
 
 **Reference PRs:** #2796 (litellm removal), #2810 (upper bounds pass), #9801 (SHA pinning + supply-chain audit CI, now steps of `repo-guards.yml`).

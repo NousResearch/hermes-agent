@@ -128,6 +128,17 @@ class TestConfigYamlRouting:
         assert "model" not in _read_env(_isolated_hermes_home)
 
 
+    def test_gateway_room_link_url_is_recognized(self, _isolated_hermes_home, capsys):
+        """``hermes config set gateway.room_link_url …`` is the documented RoomLink setup step
+        (bot-mode docs); it must not tell the user the gateway may not read the key."""
+        set_config_value("gateway.room_link_url", "https://peer.example.test:18642")
+
+        captured = capsys.readouterr()
+        assert "not a recognized config key" not in captured.out
+        assert "not a recognized config key" not in captured.err
+        config = yaml.safe_load(_read_config(_isolated_hermes_home))
+        assert config["gateway"]["room_link_url"] == "https://peer.example.test:18642"
+
     def test_tool_search_defer_is_recognized(self, _isolated_hermes_home, capsys):
         """tools.tool_search.defer is read by ToolSearchConfig.from_raw, so it must be a
         registered config key (not flagged as unrecognized) and coerce to a real list."""

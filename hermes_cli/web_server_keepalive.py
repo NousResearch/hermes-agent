@@ -380,7 +380,8 @@ def _large_message(message: Mapping[str, Any]) -> tuple[Any, bytes] | None:
     from websockets.frames import Opcode
     binary, text = message.get("bytes"), message.get("text")
     data = message.get(WS_UTF8_TEXT) if binary is None else binary
-    if data is None and text is not None and len(text) >= WS_DEFLATE_OFFLOAD_BYTES:
+    # The limit is in UTF-8 bytes, up to four per character unless the text is ASCII.
+    if data is None and text is not None and len(text) * (1 if text.isascii() else 4) >= WS_DEFLATE_OFFLOAD_BYTES:
         data = text.encode()
     if data is None or len(data) < WS_DEFLATE_OFFLOAD_BYTES:
         return None

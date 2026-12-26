@@ -79,6 +79,27 @@ async def test_the_loop_answers_pings_while_a_message_compresses_and_a_tiny_one_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text, offloaded", [
+    ("a" * (WS_DEFLATE_OFFLOAD_BYTES - 1), False), ("é" * (WS_DEFLATE_OFFLOAD_BYTES // 2 - 1), False),
+    ("a" * WS_DEFLATE_OFFLOAD_BYTES, True), ("界" * 12000, True), ("🚀" * (WS_DEFLATE_OFFLOAD_BYTES // 4), True),
+], ids=["ascii-below", "two-byte-below", "ascii-at", "three-byte-above", "four-byte-at"])
+async def test_the_worker_cutoff_counts_utf8_bytes_not_characters(held, text, offloaded):
+    started, release = held
+    release.set()
+
+    async def endpoint(ws: WebSocket):
+        await ws.accept()
+        await ws.send_text(text)
+        await ws.receive_text()
+
+    async with _listener(endpoint, compressed=True) as url:
+        async with connect(url, proxy=None, max_size=None) as client:
+            assert await asyncio.wait_for(client.recv(), 20) == text
+            assert started.is_set() is offloaded
+            await client.send("done")
+
+
+@pytest.mark.asyncio
 async def test_a_sender_cancelled_mid_compression_leaves_the_stream_decodable(held):
     started, release = held
 

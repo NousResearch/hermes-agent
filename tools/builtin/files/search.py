@@ -5,6 +5,7 @@ helpers are pure (no I/O).
 """
 
 import base64
+import math
 import os
 import posixpath
 import re
@@ -945,6 +946,7 @@ class Searcher:
                 merged.counts.update(sub.counts)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
+                merged.probes_cut_off = merged.probes_cut_off or sub.probes_cut_off
             merged.matches = merged.matches[:limit]
             merged.files = merged.files[:limit]
         note = f"path contained {len(parts)} entries; searched {len(existing)} that exist"
@@ -988,19 +990,28 @@ class Searcher:
                "(or pass a simpler substring)."),
     )
 
-    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[str]:
-        """Steering hint for a 0-match content search, or None: a bare zero gives the
-        model nothing to act on, so run cheap count-only rg probes (case-insensitive,
-        hidden/ignored, fixed-string) and report the first that hits."""
+    # Seconds all zero-match probes of one search share. Each probe walks the whole tree again, so on a
+    # tree that takes longer than this to read they would cost up to three more searches for one hint.
+    _ZERO_MATCH_PROBE_BUDGET_S = 5
+
+    def _zero_match_probe(self, pattern: str, path: str, file_glob: Optional[str]) -> tuple[Optional[str], bool]:
+        """``(hint, cut_off)`` for a 0-match content search: a bare zero gives the
+        model nothing to act on, so run count-only rg probes (case-insensitive,
+        hidden/ignored, fixed-string) within one shared time budget and report the first that hits.
+        ``cut_off``: the budget ended before every probe had read the tree."""
         rg_executable = self.shell.resolve_command('rg')
         if not rg_executable:
-            return None
+            return None, False
         rg = self._quote_executable(rg_executable)
         has_meta = bool(re.search(r"[.\[\](){}?*+^$\\|]", pattern))
         glob_expr = f" --glob {self.shell.quote(file_glob)}" if file_glob else ""
+        deadline = time.monotonic() + self._ZERO_MATCH_PROBE_BUDGET_S
         for flags, template in self._ZERO_MATCH_PROBES:
             if flags == "-F" and not has_meta:
                 continue
+            remaining = math.ceil(deadline - time.monotonic())
+            if remaining <= 0:
+                return None, True
             # The hidden/ignored probe keeps --no-ignore so project-local ignored
             # files stay diagnosable, but prunes heavyweight trees before rg recurses.
             if flags.startswith("--hidden"):
@@ -1009,7 +1020,7 @@ class Searcher:
                 glob_expr_probe = glob_expr
             probe_words = [rg, flags, "--count-matches", glob_expr_probe,
                            "-e", self.shell.quote(pattern, translate_path=False), "--", self.shell.quote_native(path)]
-            probe = self._run_rg_bounded(probe_words, 50, timeout=30)
+            probe = self._run_rg_bounded(probe_words, 50, timeout=remaining)
             total, per_file = 0, []
             for line in (probe.stdout or "").strip().splitlines():
                 p, _sep, n = line.rpartition(":")
@@ -1019,8 +1030,11 @@ class Searcher:
             if total > 0:
                 extra = len(per_file) - 5
                 paths = ", ".join(per_file[:5]) + (f" (+{extra} more)" if extra > 0 else "")
-                return template.format(total=total, n=len(per_file), paths=paths)
-        return None
+                counted = f"at least {total}" if probe.exit_code == 124 else total  # 124: cut off by the budget
+                return template.format(total=counted, n=len(per_file), paths=paths), probe.exit_code == 124
+            if probe.exit_code == 124:
+                return None, True
+        return None, False
 
     def hidden_match_counts(self, pattern: str, path: str, file_glob: Optional[str]) -> Optional[dict[str, int]]:
         """Matching-line count per file with hidden and gitignored files included (heavyweight
@@ -1431,7 +1445,7 @@ class Searcher:
         if (not result.error and result.total_count == 0
                 and not result.matches and not result.files and not result.counts):
             try:
-                hint = self._zero_match_probe(pattern, path, file_glob)
+                hint, result.probes_cut_off = self._zero_match_probe(pattern, path, file_glob)
             except Exception:  # health: allow BLE001 -- advisory hint probe must never fail a completed search
                 hint = None
             if hint:

@@ -128,6 +128,8 @@ class SearchResult:
     # one sentence from this data instead of parsing the text. Never serialized.
     skipped_paths: list[str] = field(default_factory=list)
     skipped_omitted: int = 0
+    # The zero-match hint probes ran out of time, so another whole-tree check would too. Never serialized.
+    probes_cut_off: bool = False
 
     # Below this many matches the verbose array is already compact enough that
     # a path-grouping header would cost more tokens than it saves.

@@ -1250,7 +1250,7 @@ interface PreviewOverlayOptions {
   ownerKey?: SessionOwnerKey
   removed?: ReadonlySet<string>
   /** The active sort key as an id order; recency when empty. */
-  rankIds?: string[]
+  rankIds?: readonly string[]
 }
 
 /** Merge live sessions into per-project overview previews, keyed by project id. */

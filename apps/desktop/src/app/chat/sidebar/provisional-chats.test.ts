@@ -241,6 +241,28 @@ describe('deleting a provisional row', () => {
   })
 })
 
+describe('the subscribed rows and the open tabs', () => {
+  it("follow a draft's own tab through open, bind and close, and keep their array for any other tab", () => {
+    setFreshDraftReady(false)
+    setUnlistedSessionOwnerRows([makeSessionInfo({ cwd: '/fallback', id: 'draft-1', profile: 'default' })])
+    noteDraftTabFolder('rt-1', '/work/atlas')
+    const { result } = renderHook(() => useProvisionalChats())
+    const cwds = () => result.current.map(row => row.cwd)
+    expect(cwds()).toEqual([])
+
+    act(() => $sessionTiles.set([{ storedSessionId: 'draft-1' }]))
+    expect(cwds()).toEqual(['/fallback'])
+    act(() => $sessionTiles.set([{ runtimeId: 'rt-1', storedSessionId: 'draft-1' }]))
+    expect(cwds()).toEqual(['/work/atlas'])
+
+    const rows = result.current
+    act(() => $sessionTiles.set([{ storedSessionId: 'other' }, { runtimeId: 'rt-1', storedSessionId: 'draft-1' }]))
+    expect(result.current).toBe(rows)
+    act(() => $sessionTiles.set([{ storedSessionId: 'other' }]))
+    expect(cwds()).toEqual([])
+  })
+})
+
 describe('a draft tab row is filed by the folder the tab was asked to use (HADESK-705)', () => {
   it("does not take the gateway's fallback folder for a Home tab", () => {
     const opened = (id: string, cwd: string) => {

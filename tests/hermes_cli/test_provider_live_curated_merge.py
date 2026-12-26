@@ -72,8 +72,7 @@ class TestGenericProviderLiveCuratedMerge:
             zai_result = set(provider_model_ids("zai"))
         assert {"a", "b", "c"} <= zai_result
 
-        # opencode-zen = live-first: live is authoritative, so the result is exactly the live
-        # rows (curated-only "c" is not resurrected — it would 400/403 on selection).
+        # opencode-zen = live-first: live leads, curated-only appended (nothing dropped)
         with (
             patch("providers.get_provider_profile", return_value=self._make_profile(live)),
             patch(
@@ -83,7 +82,7 @@ class TestGenericProviderLiveCuratedMerge:
             patch.dict("hermes_cli.models._PROVIDER_MODELS", {"opencode-zen": ["c", "b"]}),
         ):
             zen_result = set(provider_model_ids("opencode-zen"))
-        assert zen_result == {"a", "b"}
+        assert {"a", "b", "c"} <= zen_result
 
     def test_opencode_go_merge_does_not_resurrect_delisted_model(self):
         """#95914 bug class, end-to-end through provider_model_ids with the REAL curated floor:
@@ -145,7 +144,7 @@ class TestGenericProviderLiveCuratedMerge:
     def test_opencode_zen_merge_does_not_resurrect_cat_jam_free(self):
         """cat-jam-free is listed by models.dev but the Zen relay does not serve it (chat returns
         400 'Model is unavailable'). The live-first merge must drop it via
-        _DELILISTED_LIVE_FIRST_MODELS, or the picker keeps offering a slug that routes nowhere."""
+        _DELISTED_LIVE_FIRST_MODELS, or the picker keeps offering a slug that routes nowhere."""
         assert "opencode-zen" in _LIVE_FIRST_PICKER_PROVIDERS
         live = ["kimi-k3", "gpt-5.6-sol", "cat-jam-free"]
 

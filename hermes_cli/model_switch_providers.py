@@ -519,6 +519,9 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
         model_ids = [mid for mid, _ in fetch_openrouter_models(cache_only=non_blocking)]
     else:
         model_ids = cached_provider_model_ids(slug, non_blocking=non_blocking)
+        # Scrub delisted slugs unconditionally: a pre-fix cache entry (1h TTL / 7d SWR window)
+        # still surfaces via cached_provider_model_ids, so filter the returned rows too.
+        model_ids = _drop_delisted_live_first_models(slug, model_ids)
     if not model_ids:
         if incomplete is not None:
             incomplete.add(slug)

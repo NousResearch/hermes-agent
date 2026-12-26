@@ -42,6 +42,8 @@ from hermes_cli.models_catalog_static import (
     _AGGREGATOR_PROVIDERS,
     _AZURE_FOUNDRY_RESPONSES_PREFIXES,
     _BORROWED_MODEL_PROVIDERS,
+    _DELISTED_LIVE_FIRST_MODELS,
+    _drop_delisted_live_first_models,
     _LIVE_FIRST_PICKER_PROVIDERS,
     _MODELS_DEV_PREFERRED,
     _OPENAI_FAST_MODE_PREFIXES,
@@ -1519,17 +1521,6 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "azure-foundry": _azure_foundry_catalog}
 
 
-# ``-free`` slugs a live-first relay (or models.dev) still LISTS but no longer serves: the Go-only
-# twin (``ox-alpha-free``), promos delisted without removal from ``/models``
-# (``deepseek-v4-flash-free``, ``x-preview-f-free``), and ``cat-jam-free`` (models.dev-only; the Zen
-# relay answers 400 'Model is unavailable'). Live-first pickers filter through this at every merge
-# point so a stale listing can never route into a 400/403 (#111749).
-_DELILISTED_LIVE_FIRST_MODELS = frozenset({
-    "ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free",
-    "cat-jam-free", "mimo-v2-flash-free",
-})
-
-
 def _catalog_fetcher(normalized: str):
     """The built-in fetcher for *normalized*, else its profile's ``picker_catalog`` hook, else None."""
     fetcher = _PROVIDER_CATALOG_FETCHERS.get(normalized)
@@ -1594,28 +1585,14 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
     picker will later show. Empty live → ``fallback_models`` (None when the profile has none)."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
-    elif normalized in _LIVE_FIRST_PICKER_PROVIDERS:
-        # Live is authoritative: curated extras the relay does not currently list return
-        # 400 'Model is unavailable' / 403 'Model access is disabled' when selected
-        # (verified against Zen's live catalog). Offer exactly the live rows.
-        rows = live
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
             rows = live
         else:
-            rows = _merge_unique(curated, live, key=_model_dedup_key)
+            primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
+            rows = _merge_unique(primary, secondary, key=_model_dedup_key)
     return _drop_delisted_live_first_models(normalized, rows)
-
-
-def _drop_delisted_live_first_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
-    """A live-first relay (or models.dev) still LISTS delisted ids it no longer serves, and the
-    curated floor (merged back in as the secondary half, or served alone when there is no key)
-    carries retired ids too. Filter the FINAL rows for every live-first picker (Zen/Go/meta-ai)
-    at each merge point so no path can offer a slug that 401s (#111749, #115496)."""
-    if rows and normalized in _LIVE_FIRST_PICKER_PROVIDERS:
-        return type(rows)(m for m in rows if str(m).lower() not in _DELILISTED_LIVE_FIRST_MODELS)
-    return rows
 
 
 def _chat_catalog_rows(models):

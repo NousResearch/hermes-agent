@@ -145,4 +145,18 @@ def test_setup_menu_merge_leads_with_curated_in_full():
     from hermes_cli.model_setup_flows_common import _models_dev_merged
     with patch("agent.models_dev.list_agentic_models", return_value=["a/x", "b/Y", "c/z"]):
         assert _models_dev_merged("nvidia", ["B/y", "d/w"]) == ["b/Y", "d/w", "a/x", "c/z"]
-        assert _models_dev_merged("opencode-zen", ["B/y", "d/w"]) == ["a/x", "b/Y", "c/z", "d/w"]
+        # Live-first providers skip models.dev entirely (it carries ids the relay does not
+        # serve) and get the curated floor minus delisted slugs.
+        assert _models_dev_merged("opencode-zen", ["B/y", "d/w"]) == ["B/y", "d/w"]
+
+
+def test_setup_menu_merge_skips_models_dev_for_live_first():
+    """Setup wizard must not show models.dev-only phantoms (glm-4.6, kimi-k3, cat-jam-free)
+    for live-first providers: the merged list is the curated floor minus delisted slugs."""
+    from hermes_cli.model_setup_flows_common import _models_dev_merged
+    with patch(
+        "agent.models_dev.list_agentic_models",
+        return_value=["cat-jam-free", "mimo-v2-flash-free", "glm-4.6", "kimi-k3"],
+    ):
+        result = _models_dev_merged("opencode-zen", ["kimi-k4", "cat-jam-free"])
+    assert result == ["kimi-k4"]

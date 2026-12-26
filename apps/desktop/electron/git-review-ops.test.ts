@@ -1548,3 +1548,84 @@ test('reviewRevert moves untracked files to the Trash instead of deleting them',
   assert.deepEqual(refused.trashed, [])
   assert.equal(fs.existsSync(path.join(dir, 'other.txt')), false)
 })
+
+test('reviewRevert removes nothing it did not list: hidden files, files written meanwhile, a failed listing', async () => {
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+
+  tempDirs.push(trash)
+
+  const scaffold = () => {
+    const dir = makeRepo()
+
+    fs.mkdirSync(path.join(dir, 'newdir'))
+
+    for (const folder of [dir, path.join(dir, 'newdir')]) {
+      fs.writeFileSync(path.join(folder, '.gitignore'), '.env\n')
+      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=1\n')
+      fs.writeFileSync(path.join(folder, 'draft.txt'), 'v1\n')
+    }
+
+    return dir
+  }
+
+  const kept = (dir: string) =>
+    fs.readdirSync(dir, { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => !/^\.git(\/|$)/.test(name)).sort()
+
+  for (const refuse of [false, true]) {
+    const dir = scaffold()
+
+    const trashItem = async (target: string) => {
+      // The agent is still writing while the Trash works.
+      fs.writeFileSync(path.join(dir, 'agent.txt'), 'v2\n')
+
+      if (refuse) {
+        throw new Error('no trash')
+      }
+
+      fs.renameSync(target, path.join(fs.mkdtempSync(path.join(trash, 'item-')), path.basename(target)))
+    }
+
+    const { trashed } = await reviewRevert(dir, null, 'git', { trashItem })
+
+    assert.deepEqual([...trashed].sort(), refuse ? [] : ['.gitignore', 'draft.txt', 'newdir/.gitignore', 'newdir/draft.txt'])
+    assert.deepEqual(kept(dir), ['.env', 'agent.txt', 'newdir', 'newdir/.env', 'tracked.txt'])
+  }
+
+  // A listing git could not finish (a stand-in git that fails only `clean -n`).
+  if (process.platform === 'win32') {
+    return
+  }
+
+  const dir = scaffold()
+  const before = kept(dir)
+  const git = path.join(trash, 'git-without-listing')
+
+  fs.writeFileSync(git, '#!/bin/sh\ncase " $* " in *" clean -n "*) exit 1 ;; esac\nexec git "$@"\n', { mode: 0o755 })
+  await assert.rejects(reviewRevert(dir, null, git, { trashItem: async () => assert.fail('nothing was listed') }), /none were removed/)
+  assert.deepEqual(kept(dir), before)
+})
+
+// A staged new file is unstaged first, so it reaches the Trash too, even one a .gitignore
+// rule covers (`git add -f`). An ignored file nobody staged stays.
+test('reviewRevert moves staged new files to the Trash, force-added ignored ones included', async () => {
+  const dir = makeRepo()
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+
+  tempDirs.push(trash)
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n')
+  execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'ignore'], { cwd: dir })
+
+  for (const name of ['staged.txt', 'forced.log', 'kept.log']) {
+    fs.writeFileSync(path.join(dir, name), 'new\n')
+  }
+
+  execFileSync('git', ['add', '-f', 'staged.txt', 'forced.log'], { cwd: dir })
+
+  const trashItem = async (target: string) => fs.renameSync(target, path.join(trash, path.basename(target)))
+  const { trashed } = await reviewRevert(dir, null, 'git', { trashItem })
+
+  assert.deepEqual([...trashed].sort(), ['forced.log', 'staged.txt'])
+  assert.deepEqual(fs.readdirSync(trash).sort(), ['forced.log', 'staged.txt'])
+  assert.equal(fs.existsSync(path.join(dir, 'kept.log')), true)
+})

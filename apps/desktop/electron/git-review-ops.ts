@@ -764,27 +764,36 @@ function unquoteGitPath(raw: string): string {
   return Buffer.from(bytes).toString('utf8')
 }
 
-// Move what `git clean -fd` would delete to the OS Trash first, so a Discard
-// of new files can be undone from Finder/Explorer/Files. Inspired by Claude
-// Cowork (desktop v18.57950.1, 2026-12-08: "Changed Discard ... to move new
-// files to the Trash instead of deleting them"). An entry the Trash refuses
-// (no trash on this volume, permissions) is left for the clean that follows,
-// which is the old behaviour; nested repositories are never listed by -n.
-// Git translates `Would remove`, so the listing runs in the C locale.
-async function trashUntracked(gitBin: string, cwd: string, cleanTarget: string[], trashItem): Promise<string[]> {
+// Move what `git clean -fd` would delete to the OS Trash, so a Discard of new
+// files can be undone from Finder/Explorer/Files. Inspired by Claude Cowork
+// (desktop v18.57950.1, 2026-12-08: "Changed Discard ... to move new files to
+// the Trash instead of deleting them").
+//
+// Only listed entries are ever touched. A second full clean would rescan the
+// tree: trashing an untracked .gitignore exposes the files it hid, and an agent
+// may still be writing. An entry the Trash refuses (no trash on this volume,
+// permissions) is deleted on the spot, by its literal path. Without a complete
+// listing nothing is removed. Nested repositories are never listed by -n.
+async function trashUntracked(
+  git: SimpleGit,
+  gitBin: string,
+  cwd: string,
+  flags: string[],
+  pathspecs: string[],
+  trashItem: (target: string) => Promise<void>
+): Promise<string[]> {
   const config = [...GIT_CONFIG, 'core.quotePath=true'].flatMap(entry => ['-c', entry])
+  // Git translates `Would remove`, so the listing runs in the C locale.
+  const options = { cwd, env: { ...simpleGitHostEnv(process.env, gitBin), LC_ALL: 'C' } }
+  const listing = await execGit(gitBin, [...config, 'clean', '-n', ...flags, ...pathspecs], options)
 
-  const listing = await execGit(gitBin, [...config, 'clean', '-nd', ...cleanTarget], {
-    cwd,
-    env: { ...simpleGitHostEnv(process.env, gitBin), LC_ALL: 'C' }
-  }).then(
-    result => result.stdout,
-    () => ''
-  )
+  if (listing.code !== 0) {
+    throw new Error(`Could not list the new files, so none were removed. ${listing.stderr.trim()}`.trim())
+  }
 
   const trashed: string[] = []
 
-  for (const line of listing.split('\n')) {
+  for (const line of listing.stdout.split('\n')) {
     if (!line.startsWith('Would remove ')) {
       continue
     }
@@ -795,7 +804,7 @@ async function trashUntracked(gitBin: string, cwd: string, cleanTarget: string[]
       await trashItem(path.join(cwd, rel))
       trashed.push(rel)
     } catch {
-      // Left in place: the permanent clean below removes it as before.
+      await git.raw(['clean', '-f', ...flags, '--', literalPathspec(rel)])
     }
   }
 
@@ -838,9 +847,18 @@ async function reviewRevert(repoPath, filePath, gitBin, deps: { trashItem?: (tar
     await git.raw(['checkout', 'HEAD', ...target])
   }
 
+  const removeNew = async (flags: string[], pathspecs: string[]): Promise<string[]> => {
+    if (deps.trashItem) {
+      return trashUntracked(git, bin || 'git', cwd, flags, pathspecs, deps.trashItem)
+    }
+
+    await git.raw(['clean', '-f', ...flags, ...pathspecs])
+
+    return []
+  }
+
   // After the checkout: restoring an edited .gitignore changes what the clean removes.
-  const trashed = deps.trashItem ? await trashUntracked(bin || 'git', cwd, target, deps.trashItem) : []
-  await git.raw(['clean', '-fd', ...target])
+  const trashed = await removeNew(['-d'], target)
 
   // A force-added (`git add -f`) staged new file matches `.gitignore`, so plain
   // `clean -fd` leaves it on disk after reset. Remove only those exact staged
@@ -866,7 +884,7 @@ async function reviewRevert(repoPath, filePath, gitBin, deps: { trashItem?: (tar
   }
 
   for (const batch of batchPathspecs(remainingAdditions)) {
-    await git.raw(['clean', '-fdx', '--', ...batch])
+    trashed.push(...(await removeNew(['-d', '-x'], ['--', ...batch])))
   }
 
   // Restore the source end of any staged rename pair so reverting the renamed

@@ -1222,6 +1222,12 @@ export const en: Translations = {
     memoryLayers: enMemoryLayers,
     personalities: enPersonalities,
     customEndpoints: {
+      importTitle: 'Import model endpoints?',
+      importHint: 'Only continue if you trust this gateway. Hermes will send the included API key to its model catalog and save compatible endpoints locally. Your default model stays unchanged.',
+      importProfile: 'Local profile',
+      importButton: 'Import endpoints',
+      importSuccess: 'Imported endpoints',
+      importFailed: 'Could not import endpoints. Check the link, local profile, model access and existing endpoints.',
       active: 'Active',
       apiKeySet: 'API key set',
       use: 'Use',

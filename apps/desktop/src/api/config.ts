@@ -1,3 +1,4 @@
+import type { ProviderImport } from '@/lib/provider-import'
 import type {
   AppHandoffStatus,
   CliLoginAccount,
@@ -280,6 +281,18 @@ export function validateProviderCredential(
     path: '/api/providers/validate',
     method: 'POST',
     body: { key, value, api_key: apiKey ?? '' }
+  })
+}
+
+export function importCustomEndpoints(
+  draft: ProviderImport,
+  owner: { connectionId: string; profile: string }
+): Promise<{ names: string[] }> {
+  return hermesApi<{ names: string[] }>({
+    ...capabilityScoped(owner),
+    path: '/api/providers/custom-endpoints/import',
+    method: 'POST',
+    body: { base_url: draft.baseUrl, api_key: draft.apiKey, protocols: draft.protocols }
   })
 }
 

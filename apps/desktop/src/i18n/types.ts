@@ -1033,6 +1033,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     memoryLayers: MemoryLayersTranslations
     personalities: PersonalitiesTranslations
     customEndpoints: {
+      importTitle: string
+      importHint: string
+      importProfile: string
+      importButton: string
+      importSuccess: string
+      importFailed: string
       active: string
       apiKeySet: string
       use: string

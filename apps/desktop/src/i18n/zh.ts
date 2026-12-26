@@ -1359,6 +1359,12 @@ export const zhOverrides = {
       }
     },
     customEndpoints: {
+      importTitle: '导入模型端点？',
+      importHint: '请确认你信任此网关。Hermes 将使用链接中的密钥查询模型列表，并在本地保存兼容的端点。默认模型保持不变。',
+      importProfile: '本地配置',
+      importButton: '导入端点',
+      importSuccess: '已导入端点',
+      importFailed: '无法导入端点。请检查链接、本地配置、模型权限以及是否已有同名端点。',
       active: '已启用',
       apiKeySet: '已设置 API 密钥',
       use: '使用',

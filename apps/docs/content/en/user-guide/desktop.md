@@ -354,6 +354,33 @@ The **microphone** is dictation; hover it and the other voice toggles fan out ab
 - **Favorite models.** Click the star on the left of a model row (or shift-click the row, the same gesture that pins a chat in the sidebar; Shift+Enter from the search box) to lift it into a **Favorites** section at the top of the picker. Starring never selects the model or closes the menu, so the same gesture undoes it. The section only appears once something is starred. Favorites show in the composer, in session tiles, and anywhere else a model is picked, because they are one stored preference. They persist per device, keep the order you starred them, and ignore the **Edit models** shortlist (a star IS an explicit "always show me this one"); a favorite for a provider that is not connected is kept and reappears when it reconnects. Searching is unaffected — a query lists every match in its provider's place.
 - **Mid-chat switches reset the prompt cache.** Switching the model inside a live chat means the next message re-reads the whole conversation at full input price (provider prompt caches are keyed to the model). Fine occasionally; on a long chat, a fresh chat on the new model is often cheaper than bouncing back and forth.
 
+#### Import a gateway from a desktop link
+
+Open a provider import link from a trusted gateway with a local Desktop profile active. Review the full HTTPS address, profile and protocols, then choose **Import endpoints**. Cancel to leave the profile untouched. The app never changes the default model or replaces an existing endpoint. Select the imported endpoint in the model picker.
+
+The gateway sends `hermes://provider/import?v=1#DATA`. Treat the **entire link as a secret**. The fragment contains a reusable API key. Encoding does not encrypt it. Do not paste it into support tickets or logs. Only open it on a device where you trust the registered handler. The browser or operating system may retain the link.
+
+`DATA` is unpadded base64url of a UTF-8 JSON object like this example:
+
+```json
+{
+  "baseUrl": "https://example.org/proxy",
+  "apiKey": "sk-example-only",
+  "protocols": ["openai-chat", "openai-responses", "anthropic-messages", "gemini-generate-content"]
+}
+```
+
+Use the HTTPS gateway root without a trailing slash or API version. On approval, Desktop requests `GET /v1/models` with the supplied bearer key. Each `data` entry needs an `id` and a `supported_endpoint_types` array. Desktop imports only requested protocols with matching models. A model may appear in several endpoints.
+
+| Protocol | Catalog value | Request path |
+| --- | --- | --- |
+| `openai-chat` | `openai` | `/v1/chat/completions` |
+| `openai-responses` | `openai-response` | `/v1/responses` |
+| `anthropic-messages` | `anthropic` | `/v1/messages` |
+| `gemini-generate-content` | `gemini` | `/v1beta/models/{model}:generateContent` |
+
+Gemini requires the official Google plugin. The gateway must accept the same key on all selected protocols. Discovery sends no inference requests.
+
 #### Subagent models and limits
 
 Open **Settings → Model → Subagents** to choose a delegated agent's provider and model and adjust its turn limit, concurrency, timeout, and reasoning effort. Provider and model dropdowns have separate labeled rows, with controls aligned to the right on wide windows and stacked below their labels on narrow windows. The catalog and saved changes belong to the agent selected under **Applies to**.

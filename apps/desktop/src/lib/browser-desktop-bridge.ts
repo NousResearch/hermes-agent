@@ -92,6 +92,18 @@ export function installBrowserDesktopBridge(): boolean {
   })
 
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
+
+  // A relayed session can be messaged, opened or staged to before this tab has listed its saved
+  // connections; warm the registry so the first such operation works from a cold deep link.
+  // Undefined when there is nothing to warm: a warm caller does not pay an extra await tick.
+  const ensureRelay = (connectionId: null | string): Promise<void> | undefined => {
+    if (relays && connectionId && connectionId !== LOCAL_CONNECTION_ID && !relays.gateway(connectionId)) {
+      return relays.gateways().then(() => undefined)
+    }
+
+    return undefined
+  }
+
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
   // A request names its connection; untagged, it goes to the one this window is on.
@@ -138,9 +150,10 @@ export function installBrowserDesktopBridge(): boolean {
 
     const owner = request.connectionId || LOCAL_CONNECTION_ID
 
-    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
-    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
-      await relays.gateways()
+    const warming = ensureRelay(owner)
+
+    if (warming) {
+      await warming
     }
 
     const response = await browserApi<T>(bootstrapFor(owner), request)
@@ -213,7 +226,15 @@ export function installBrowserDesktopBridge(): boolean {
     assetsBasePath: bootstrap.basePath,
     currentTarget: () => ({ bootstrap: bootstrapFor(activeConnectionId()), profile: currentProfile() }),
     objectUrls,
-    previewUrls
+    previewUrls,
+    // A staged attachment rides its target's saved connection, not the window's.
+    stageBootstrapFor: async connectionId => {
+      const id = connectionId?.trim() || null
+
+      await ensureRelay(id)
+
+      return bootstrapFor(id)
+    }
   })
 
   const files = createBrowserFilesBridge({

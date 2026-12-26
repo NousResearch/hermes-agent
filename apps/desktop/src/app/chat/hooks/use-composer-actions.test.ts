@@ -1134,6 +1134,7 @@ describe('useComposerActions pickContextPaths', () => {
       defaultPath: '/workspace',
       directories: false,
       multiple: true,
+      promoteImages: true,
       title: 'Add files as context'
     })
     expect(readFileDataUrl).toHaveBeenCalledTimes(1)

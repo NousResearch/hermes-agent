@@ -10,11 +10,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
-from pm.filesystem import native
+from pm.filesystem import copy_file2, native
 
 REQUIRES_SAVE = "ERR_PNPM_STRICT_MIN_RELEASE_AGE_REQUIRES_SAVE"
 NO_MATURE = "ERR_PNPM_NO_MATURE_MATCHING_VERSION"
@@ -40,10 +39,10 @@ def _stage_inputs(pnpm: str, root: Path, scratch: Path, env: dict[str, str]) -> 
     for project in json.loads(listed.stdout):
         relative = Path(project["path"]).resolve().relative_to(root.resolve())
         (scratch / relative).mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / relative / "package.json", scratch / relative / "package.json")
+        copy_file2(root / relative / "package.json", scratch / relative / "package.json")
     for name in _ROOT_INPUTS:
         if (root / name).is_file():
-            shutil.copy2(root / name, scratch / name)
+            copy_file2(root / name, scratch / name)
 
 
 def immature_picks(pnpm: str, root: Path, env: dict[str, str], *, timeout: int = 3600) -> list[str]:

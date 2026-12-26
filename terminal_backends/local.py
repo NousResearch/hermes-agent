@@ -49,6 +49,7 @@ from terminal_backends.local_pythonpath import (
 from terminal_backends.environment_session_env import (
     _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
+from terminal_backends.remote_common import COMMAND_ENV_VAR, bash_argv, bash_env_argv
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
 
@@ -1692,8 +1693,14 @@ class LocalEnvironment(HostEnvShell):
             if _IS_WINDOWS and len(cmd_string) > 8_000:
                 command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
             spawn_cwd = self._spawn_cwd()
-            launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
-            args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]
+            sandbox = self._launch_prefix(HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0))
+            shell = [bash, *bash_argv(cmd_string, login)[1:]]
+            # Off argv: a `pkill -f`/`pgrep -f` in the command would match (and kill) this shell. Git Bash ships
+            # neither, and a plugin sandbox may start the shell with a cleared environment: both keep argv.
+            if not _IS_WINDOWS and not sandbox:
+                shell = [bash, *bash_env_argv(login)[1:]]
+                run_env[COMMAND_ENV_VAR] = cmd_string
+            args = [*agent_job_prefix(cmd_string), *sandbox, *shell]
             # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
             # its group to the owner-death supervisor and _wait_for_process releases it.
             # Foreground parity with the background scope: an OOM/limit breach inside the

@@ -221,4 +221,11 @@ describe('HADESK-322 one focus ring for every redesign control', () => {
     expect(agentCss).toContain('.agent-directory-settings-link {')
     expect(agentCss).not.toMatch(/\.agent-directory-settings-link:focus-visible/)
   })
+
+  it("insets the ring on a reply's actions, whose buttons fill the row the message root clips", () => {
+    const threadCss = read('components/assistant-ui/thread/redesign.css')
+    const footer = declarations(threadCss, ":root[data-shell='portal'] [data-slot='aui_msg-footer']")
+
+    expect(footer.get('--portal-focus-ring-offset')).toBe('var(--portal-focus-ring-inset)')
+  })
 })

@@ -47,7 +47,8 @@ def _update(chat_id, message_id, fields: dict) -> bool:
             if len(data) > _MAX_ENTRIES:  # trim oldest by timestamp
                 for k, _ in sorted(data.items(), key=lambda kv: kv[1].get("ts", 0))[: len(data) - _MAX_ENTRIES]:
                     data.pop(k, None)
-            atomic_json_write(path, data, indent=None)  # see _LOCK
+            # Owner-only: the index holds message text; also narrows a file an older release wrote at umask.
+            atomic_json_write(path, data, indent=None, mode=0o600)  # see _LOCK
         except Exception:
             return False
     return True

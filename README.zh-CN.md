@@ -65,19 +65,27 @@ Hermes 会记住你的偏好，检索过去的对话，并将复杂任务的处�
 
 ### Hermes CLI
 
+#### Linux、macOS、WSL2
+
 ```bash
 curl -fsSL https://hermesagent.com/install.sh | bash
 ```
 
-支持 Linux、macOS 和 WSL2。安装程序会自动处理平台特定的配置。
+#### Windows（原生，PowerShell）
+
+无需 WSL 即可在 Windows 上运行 Hermes 的 CLI、网关、TUI 和工具。如果你使用 WSL2，请改用上面的 Linux 安装命令。
+
+在 PowerShell 中运行：
+
+```powershell
+iex (irm https://hermesagent.com/install.ps1)
+```
+
+源码安装程序通过 PM 管理 Python 3.14、Node.js、npm、pnpm、ripgrep、FFmpeg 和 Python 依赖。如果尚未安装 Git，它会在 Hermes 的工具目录中准备经过验证的 Git for Windows，不会替换系统的 Git。MSIX/App Installer 是另一种安装方式；详见[安装方式与更新说明](https://hermesagent.com/docs/getting-started/installation)。
 
 > **Android / Termux：** aarch64 设备可使用预发布的 APT 软件包，其中包含 Python、Node.js 和 TUI。请按照 [Termux 指南](https://hermesagent.com/docs/getting-started/termux)安装，不要使用桌面和服务器的安装脚本。
 >
-> **Windows：** 在 PowerShell 中运行：
-> ```powershell
-> iex (irm https://hermesagent.com/install.ps1)
-> ```
-> 安装完成后，可能需要重启终端，然后运行 `hermes` 开始对话。
+> **Windows：** 原生安装目录为 `%LOCALAPPDATA%\hermes`；WSL2 的安装目录和 Linux 一样，为 `~/.hermes`。安装完成后，如果当前终端找不到 `hermes`，请重新打开终端。
 
 安装后：
 
@@ -85,6 +93,20 @@ curl -fsSL https://hermesagent.com/install.sh | bash
 source ~/.bashrc    # 重新加载 shell（或: source ~/.zshrc）
 hermes              # 开始对话！
 ```
+
+### 故障排查
+
+#### Windows Defender 或其他杀毒软件提示 `uv.exe` 存在风险
+
+Hermes 使用 Astral 的 `uv` 管理 Python 环境。遇到告警时，不要仅凭文件名判断为误报，也不要先运行被隔离的文件。先确认 Hermes 安装的 `uv` 版本和架构，再从 [Astral 官方发布页](https://github.com/astral-sh/uv/releases)获取对应的压缩包。
+
+使用 GitHub CLI 核验压缩包的发布证明（将路径替换为实际下载位置）：
+
+```powershell
+gh attestation verify .\uv-x86_64-pc-windows-msvc.zip --repo astral-sh/uv
+```
+
+核验成功后，解压并用 PowerShell 的 `Get-FileHash` 比对官方 `uv.exe` 与本地文件的 SHA-256。只有版本、架构和哈希都一致，才能确认两者是相同的二进制文件。无法核验或哈希不同时，不要运行本地文件。相关背景见 [Astral 的问题记录](https://github.com/astral-sh/uv/issues/13553)。
 
 ---
 

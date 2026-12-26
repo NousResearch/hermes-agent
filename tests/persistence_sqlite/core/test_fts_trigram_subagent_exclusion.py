@@ -115,7 +115,8 @@ def test_v29_install_purges_child_rows_on_upgrade(tmp_path):
         DROP TRIGGER messages_fts_trigram_insert;
         DROP TRIGGER messages_fts_trigram_delete;
         DROP TRIGGER messages_fts_trigram_update;
-        DROP VIEW messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src;
+        DROP VIEW IF EXISTS messages_fts_trigram_src_v4;
         CREATE VIEW messages_fts_trigram_src AS
             SELECT m.id, m.role, m.content, m.tool_name
             FROM messages AS m JOIN sessions AS s ON s.id = m.session_id

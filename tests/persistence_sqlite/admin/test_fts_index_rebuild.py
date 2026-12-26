@@ -146,7 +146,7 @@ def test_an_older_layout_index_is_rebuilt_from_the_messages_in_the_current_layou
 
     assert result["ok"] is True
     assert quick_check(path) == ["ok"]
-    assert "content='messages_fts_trigram_src'" in table_sql(path, "messages_fts_trigram")
+    assert "content='messages_fts_trigram_src_v4'" in table_sql(path, "messages_fts_trigram")
     assert hits(path, "zebra") == (29, 29)
     assert leftovers(path) == []
     assert SQLiteStoreAdmin(path).fts_rebuild_interrupted() is False

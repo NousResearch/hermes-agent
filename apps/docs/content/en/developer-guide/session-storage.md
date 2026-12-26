@@ -332,8 +332,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
 
 The FTS5 table is kept in sync via three triggers that fire on INSERT, UPDATE,
 and DELETE of the `messages` table. The current triggers are gated on the
-`fts_rebuild_high_water` / `fts_rebuild_progress` markers in `state_meta` (so a
-background FTS rebuild can proceed without double-indexing) and cover all three
+`fts_v4_rebuild_high_water` / `fts_v4_rebuild_progress` markers in `state_meta` (so a
+background FTS rebuild can proceed without double-indexing; an index still on
+storage v3 keeps the older `fts_rebuild_*` pair) and cover all three
 indexed columns — see `SCHEMA_SQL` in `persistence/sqlite/_schema_ddl.py` for the exact SQL.
 
 
@@ -546,6 +547,10 @@ next_title = store.sessions.next_title_in_lineage("Fix Docker Build")
 ## Full-Text Search
 
 The `search` repository's `search_messages()` supports FTS5 query syntax with automatic sanitization of user input.
+
+Arabic harakat (vowel marks and shadda) are ignored: a query typed without them finds text written with them, as
+Arabic normally is typed. Both FTS indexes read mark-free content (FTS storage version 4); messages keep what was
+written. A store created by an earlier release keeps its indexes until `hermes sessions optimize-storage` rebuilds them.
 
 ### Basic Search
 

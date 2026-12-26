@@ -3,13 +3,16 @@
 import logging
 import re
 import sqlite3
-from typing import Sequence
+from typing import Callable, Sequence
 
 from persistence.housekeeping.maintenance import (
     SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
     SESSIONS_LIST_REVISION_TRIGGERS,
 )
+from persistence.sqlite._arabic_marks import mark_free_sql
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
+
+_Reader = sqlite3.Connection | sqlite3.Cursor  # what the layout checks read through
 
 # Pre-split logger identity so log filtering/capture is unchanged.
 logger = logging.getLogger("hermes_state")
@@ -140,7 +143,24 @@ SCHEMA_VERSION = 35
 #       back EXACTLY what the triggers indexed, so the rank=1
 #       'integrity-check' probe cannot drift from the stored index (the
 #       recurring fts5 "checksum mismatch" / leaked-token failures).
-FTS_STORAGE_VERSION = 3
+#   4 = both indexes read mark-free content, so Arabic harakat no longer split
+#       words (see _arabic_marks). New stores are born here; an existing one
+#       keeps v3 and its v3 triggers until ``optimize-storage`` rebuilds it.
+FTS_STORAGE_VERSION = 4
+
+# The resume markers of a chunked FTS backfill, which the sync triggers read too. Storage v4 has its own pair: a
+# release before it reads the older one, and would resume a v4 backfill with unstripped inserts.
+FTS_REBUILD_HIGH_WATER_KEY = "fts_v4_rebuild_high_water"
+FTS_REBUILD_PROGRESS_KEY = "fts_v4_rebuild_progress"
+FTS_V3_REBUILD_HIGH_WATER_KEY = "fts_rebuild_high_water"
+FTS_V3_REBUILD_PROGRESS_KEY = "fts_rebuild_progress"
+_CLEAR_REBUILD_MARKERS_SQL = (
+    f"DELETE FROM state_meta WHERE key IN ('{FTS_REBUILD_HIGH_WATER_KEY}', '{FTS_REBUILD_PROGRESS_KEY}', "
+    f"'{FTS_V3_REBUILD_HIGH_WATER_KEY}', '{FTS_V3_REBUILD_PROGRESS_KEY}')"
+)
+# FTS_STORAGE_VERSION < 3 truncated tool rows only above a moving state_meta mark; the aligned
+# projection truncates by role alone, so the retired marker is dropped with the realign.
+_DROP_RETIRED_TOOL_HIGH_WATER_SQL = "DELETE FROM state_meta WHERE key = 'fts_tool_full_content_high_water'"
 
 # Tool results are often multi-megabyte machine payloads. The base FTS index
 # stores only a bounded prefix of every tool row; tool rows are skipped by
@@ -161,6 +181,10 @@ def _fts_indexed_content_sql(alias: str) -> str:
 
 _FTS_NEW_INDEXED_CONTENT_SQL = _fts_indexed_content_sql("new")
 _FTS_OLD_INDEXED_CONTENT_SQL = _fts_indexed_content_sql("old")
+
+
+# every view a release has given the FTS tables to read through; a rebuild from scratch drops them all
+FTS_SOURCE_VIEWS = ("messages_fts_src", "messages_fts_src_v4", "messages_fts_trigram_src", "messages_fts_trigram_src_v4")
 
 
 _FTS_TRIGGERS = ("messages_fts_insert", "messages_fts_delete", "messages_fts_update",
@@ -801,54 +825,71 @@ CREATE INDEX IF NOT EXISTS idx_sessions_model_config_key_live
 # moving state_meta high-water key). The view/trigger/backfill all share the
 # one expression in `_fts_indexed_content_sql` — a fixed per-row function
 # with no marker lookups — so the boundary can never move again.
-FTS_SQL = f"""
+# The v3 view's text, unqualified: a store built by v3 compares its view against it.
+_FTS_VIEW_CONTENT_SQL = f"""CASE WHEN role = 'tool'
+                THEN substr(COALESCE(content, ''), 1, {FTS_TOOL_CONTENT_PREFIX_CHARS})
+                ELSE content END"""
+
+
+def _as_stored(sql: str) -> str:
+    return sql
+
+
+def _view_column(project: Callable[[str], str], expression: str, name: str) -> str:
+    projected = project(expression)
+    return expression if projected == expression else f"{projected} AS {name}"
+
+
+def _base_fts_sql(view: str, project: Callable[[str], str], markers: tuple[str, str]) -> str:
+    """The word index over *view*; *project* wraps every indexed column in the view and the triggers, identically.
+    *markers* are the backfill resume keys the triggers gate on."""
+    high_water, progress = markers
+    return f"""
 -- Stable projection the base word index reads and writes through: the view
 -- computes EXACTLY what the triggers/backfill insert, so 'rebuild' and the
 -- integrity checker always agree with the stored index.
-CREATE VIEW IF NOT EXISTS messages_fts_src AS
+CREATE VIEW IF NOT EXISTS {view} AS
     SELECT id,
-           CASE WHEN role = 'tool'
-                THEN substr(COALESCE(content, ''), 1, {FTS_TOOL_CONTENT_PREFIX_CHARS})
-                ELSE content END AS content,
-           tool_name, tool_calls
+           {project(_FTS_VIEW_CONTENT_SQL)} AS content,
+           {_view_column(project, "tool_name", "tool_name")}, {_view_column(project, "tool_calls", "tool_calls")}
     FROM messages;
 
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content,
     tool_name,
     tool_calls,
-    content='messages_fts_src',
+    content='{view}',
     content_rowid='id'
 );
 
 CREATE TRIGGER IF NOT EXISTS messages_fts_insert AFTER INSERT ON messages
 WHEN (new.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                         WHERE key = 'fts_rebuild_high_water'), -1)
+                         WHERE key = '{high_water}'), -1)
    OR new.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                          WHERE key = 'fts_rebuild_progress'), -1))
+                          WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts(rowid, content, tool_name, tool_calls)
     VALUES (
         new.id,
-        {_FTS_NEW_INDEXED_CONTENT_SQL},
-        new.tool_name,
-        new.tool_calls
+        {project(_FTS_NEW_INDEXED_CONTENT_SQL)},
+        {project("new.tool_name")},
+        {project("new.tool_calls")}
     );
 END;
 
 CREATE TRIGGER IF NOT EXISTS messages_fts_delete AFTER DELETE ON messages
 WHEN (old.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                         WHERE key = 'fts_rebuild_high_water'), -1)
+                         WHERE key = '{high_water}'), -1)
    OR old.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                          WHERE key = 'fts_rebuild_progress'), -1))
+                          WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, content, tool_name, tool_calls)
     VALUES (
         'delete',
         old.id,
-        {_FTS_OLD_INDEXED_CONTENT_SQL},
-        old.tool_name,
-        old.tool_calls
+        {project(_FTS_OLD_INDEXED_CONTENT_SQL)},
+        {project("old.tool_name")},
+        {project("old.tool_calls")}
     );
 END;
 
@@ -862,27 +903,33 @@ WHEN (old.content IS NOT new.content
     OR old.tool_calls IS NOT new.tool_calls
     OR old.role IS NOT new.role)
    AND (old.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                           WHERE key = 'fts_rebuild_high_water'), -1)
+                           WHERE key = '{high_water}'), -1)
      OR old.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                            WHERE key = 'fts_rebuild_progress'), -1))
+                            WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, content, tool_name, tool_calls)
     VALUES (
         'delete',
         old.id,
-        {_FTS_OLD_INDEXED_CONTENT_SQL},
-        old.tool_name,
-        old.tool_calls
+        {project(_FTS_OLD_INDEXED_CONTENT_SQL)},
+        {project("old.tool_name")},
+        {project("old.tool_calls")}
     );
     INSERT INTO messages_fts(rowid, content, tool_name, tool_calls)
     VALUES (
         new.id,
-        {_FTS_NEW_INDEXED_CONTENT_SQL},
-        new.tool_name,
-        new.tool_calls
+        {project(_FTS_NEW_INDEXED_CONTENT_SQL)},
+        {project("new.tool_name")},
+        {project("new.tool_calls")}
     );
 END;
 """
+
+
+FTS_SQL = _base_fts_sql(
+    "messages_fts_src_v4", mark_free_sql, (FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY))
+FTS_SQL_V3 = _base_fts_sql(
+    "messages_fts_src", _as_stored, (FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY))
 
 
 # Trigram FTS5 table for CJK substring search.  The default unicode61
@@ -926,9 +973,12 @@ def fts_trigram_session_sql(alias: str = "") -> str:
 FTS_TRIGRAM_SESSION_SQL = fts_trigram_session_sql()
 
 
-FTS_TRIGRAM_SQL = f"""
-CREATE VIEW IF NOT EXISTS messages_fts_trigram_src AS
-    SELECT m.id, m.role, m.content, m.tool_name
+def _trigram_fts_sql(view: str, project: Callable[[str], str], markers: tuple[str, str]) -> str:
+    """The substring index over *view*; *project* and *markers* as in :func:`_base_fts_sql`."""
+    high_water, progress = markers
+    return f"""
+CREATE VIEW IF NOT EXISTS {view} AS
+    SELECT m.id, m.role, {_view_column(project, "m.content", "content")}, {_view_column(project, "m.tool_name", "tool_name")}
     FROM messages AS m
     JOIN sessions AS s ON s.id = m.session_id
     WHERE m.role <> 'tool' AND {fts_trigram_session_sql('s')};
@@ -936,7 +986,7 @@ CREATE VIEW IF NOT EXISTS messages_fts_trigram_src AS
 CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts_trigram USING fts5(
     content,
     tool_name,
-    content='messages_fts_trigram_src',
+    content='{view}',
     content_rowid='id',
     tokenize='trigram'
 );
@@ -946,12 +996,12 @@ WHEN new.role <> 'tool'
    AND EXISTS (SELECT 1 FROM sessions
                WHERE id = new.session_id AND {FTS_TRIGRAM_SESSION_SQL})
    AND (new.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                           WHERE key = 'fts_rebuild_high_water'), -1)
+                           WHERE key = '{high_water}'), -1)
      OR new.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                            WHERE key = 'fts_rebuild_progress'), -1))
+                            WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts_trigram(rowid, content, tool_name)
-    VALUES (new.id, new.content, new.tool_name);
+    VALUES (new.id, {project("new.content")}, {project("new.tool_name")});
 END;
 
 CREATE TRIGGER IF NOT EXISTS messages_fts_trigram_delete AFTER DELETE ON messages
@@ -959,12 +1009,12 @@ WHEN old.role <> 'tool'
    AND EXISTS (SELECT 1 FROM sessions
                WHERE id = old.session_id AND {FTS_TRIGRAM_SESSION_SQL})
    AND (old.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                           WHERE key = 'fts_rebuild_high_water'), -1)
+                           WHERE key = '{high_water}'), -1)
      OR old.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                            WHERE key = 'fts_rebuild_progress'), -1))
+                            WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts_trigram(messages_fts_trigram, rowid, content, tool_name)
-    VALUES ('delete', old.id, old.content, old.tool_name);
+    VALUES ('delete', old.id, {project("old.content")}, {project("old.tool_name")});
 END;
 
 CREATE TRIGGER IF NOT EXISTS messages_fts_trigram_update
@@ -973,22 +1023,28 @@ WHEN (old.content IS NOT new.content
     OR old.tool_name IS NOT new.tool_name
     OR old.role IS NOT new.role)
    AND (old.id > COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                           WHERE key = 'fts_rebuild_high_water'), -1)
+                           WHERE key = '{high_water}'), -1)
      OR old.id <= COALESCE((SELECT CAST(value AS INTEGER) FROM state_meta
-                            WHERE key = 'fts_rebuild_progress'), -1))
+                            WHERE key = '{progress}'), -1))
 BEGIN
     INSERT INTO messages_fts_trigram(messages_fts_trigram, rowid, content, tool_name)
-    SELECT 'delete', old.id, old.content, old.tool_name
+    SELECT 'delete', old.id, {project("old.content")}, {project("old.tool_name")}
     WHERE old.role <> 'tool'
       AND EXISTS (SELECT 1 FROM sessions
                   WHERE id = old.session_id AND {FTS_TRIGRAM_SESSION_SQL});
     INSERT INTO messages_fts_trigram(rowid, content, tool_name)
-    SELECT new.id, new.content, new.tool_name
+    SELECT new.id, {project("new.content")}, {project("new.tool_name")}
     WHERE new.role <> 'tool'
       AND EXISTS (SELECT 1 FROM sessions
                   WHERE id = new.session_id AND {FTS_TRIGRAM_SESSION_SQL});
 END;
 """
+
+
+FTS_TRIGRAM_SQL = _trigram_fts_sql(
+    "messages_fts_trigram_src_v4", mark_free_sql, (FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY))
+FTS_TRIGRAM_SQL_V3 = _trigram_fts_sql(
+    "messages_fts_trigram_src", _as_stored, (FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY))
 
 # Set when a base/trigram FTS index was detached after runtime corruption; startup must rebuild the complete
 # index before reinstalling sync triggers (rows written while they were absent leave an unknown gap).
@@ -1104,6 +1160,8 @@ FTS_VTABLE_LAYOUTS: dict[str, tuple[str, ...]] = {
         "content_rowid='id')",
         "CREATE VIRTUAL TABLE messages_fts USING fts5(content,tool_name,tool_calls,"
         "content='messages_fts_src',content_rowid='id')",
+        "CREATE VIRTUAL TABLE messages_fts USING fts5(content,tool_name,tool_calls,"
+        "content='messages_fts_src_v4',content_rowid='id')",
     ),
     "messages_fts_trigram": (
         "CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(content,content=messages,content_rowid=id,"
@@ -1113,11 +1171,13 @@ FTS_VTABLE_LAYOUTS: dict[str, tuple[str, ...]] = {
         "content='messages_fts_trigram_src',content_rowid='id',tokenize='trigram')",
         "CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(content,tool_name,"
         "content='messages_fts_trigram_src',content_rowid='id',tokenize='trigram')",
+        "CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(content,tool_name,"
+        "content='messages_fts_trigram_src_v4',content_rowid='id',tokenize='trigram')",
     ),
 }
 
 
-def _stored_vtables(cursor: sqlite3.Cursor) -> dict[str, str]:
+def _stored_vtables(cursor: _Reader) -> dict[str, str]:
     rows = cursor.execute(
         "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name IN (?, ?)", _FTS_DDL_TABLES).fetchall()
     return {name: _stored_form(sql) for name, sql in rows}
@@ -1139,10 +1199,22 @@ def base_index_recognised(cursor: sqlite3.Cursor) -> bool:
     return _stored_vtables(cursor).get("messages_fts") in FTS_VTABLE_LAYOUTS["messages_fts"]
 
 
+def _content_table(stored: str) -> str:
+    """The view an external-content definition reads; ``messages`` when it names none in quotes."""
+    match = re.search(r"content='(\w+)'", stored)
+    return match.group(1) if match else "messages"
+
+
+def fts_droppable_view(cursor: _Reader, table: str) -> str:
+    """The view to drop before *table*'s is recreated. A pre-v23 definition reads ``messages``, a table."""
+    view = fts_source_view(cursor, table)
+    return view if view in FTS_SOURCE_VIEWS else f"{table}_src"
+
+
 def base_index_realigned_on_open(stored: str) -> bool:
     """External-content base index not reading ``messages_fts_src``: the next read-write open rebuilds it from
     the current DDL (``_migrate_misaligned_fts_source``), so it is never opt-in work."""
-    return "tool_name" in stored and "messages_fts_src" not in stored
+    return "tool_name" in stored and _content_table(stored) == "messages"
 
 
 def fts_layout_drift(cursor: sqlite3.Cursor) -> list[str]:
@@ -1158,22 +1230,90 @@ def fts_layout_drift(cursor: sqlite3.Cursor) -> list[str]:
 
 
 def fts_layout_current(cursor: sqlite3.Cursor) -> bool:
-    """True when every present FTS table, and the base index's source view, is exactly what this code creates:
+    """True when every present FTS table, and its source view, is exactly what this code creates:
     the only state the ``fts_storage_version`` stamp may be written over."""
     stored = _stored_vtables(cursor)
     if any(sql != FTS_VTABLE_LAYOUTS[table][-1] for table, sql in stored.items()):
         return False
-    if "messages_fts" not in stored:
-        return True
-    row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'messages_fts_src'").fetchone()
-    return row is not None and _stored_form(row[0]) == _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
+    for table, ddl in (("messages_fts", FTS_SQL), ("messages_fts_trigram", FTS_TRIGRAM_SQL)):
+        if table not in stored:
+            continue
+        view = fts_source_view(cursor, table)
+        row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?", (view,)).fetchone()
+        if row is None or _stored_form(row[0]) != _expected_stored_sql(ddl, "VIEW", view):
+            return False
+    return True
+
+
+def fts_source_view(cursor: _Reader, table: str) -> str:
+    """The view *table* reads its content through: what a backfill inserts must come from the same one."""
+    return _content_table(_stored_vtables(cursor).get(table, FTS_VTABLE_LAYOUTS[table][-1]))
+
+
+def fts_table_is_mark_free(cursor: _Reader, table: str) -> bool:
+    """*table* indexes text without Arabic marks, so a query against it must drop its own to match."""
+    return _stored_vtables(cursor).get(table) == FTS_VTABLE_LAYOUTS[table][-1]
+
+
+def fts_rebuild_keys(cursor: _Reader, table: str) -> tuple[str, str]:
+    """The backfill markers *table*'s triggers gate on."""
+    if fts_table_is_mark_free(cursor, table):
+        return FTS_REBUILD_HIGH_WATER_KEY, FTS_REBUILD_PROGRESS_KEY
+    return FTS_V3_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_PROGRESS_KEY
+
+
+def fts_backfill_pending(cursor: _Reader) -> bool:
+    """A chunked backfill, of this release or an older one, has not finished: the indexes are incomplete."""
+    return cursor.execute("SELECT 1 FROM state_meta WHERE key IN (?, ?) LIMIT 1",
+                          (FTS_REBUILD_HIGH_WATER_KEY, FTS_V3_REBUILD_HIGH_WATER_KEY)).fetchone() is not None
+
+
+def _declared_triggers(ddl: str) -> dict[str, str]:
+    """{name: stored form of the CREATE TRIGGER} for every trigger *ddl* declares."""
+    declared, statement = {}, ""
+    for line in ddl.splitlines():
+        statement += line + "\n"
+        if not sqlite3.complete_statement(statement):
+            continue
+        start = statement.find("CREATE TRIGGER IF NOT EXISTS ")
+        if start >= 0:
+            create = statement[start:].strip().rstrip(";").replace(" IF NOT EXISTS", "", 1)
+            declared[create.split(None, 3)[2]] = _stored_form(create)
+        statement = ""
+    return declared
+
+
+def fts_ddl_for_store(cursor: sqlite3.Cursor, *, legacy: bool = False) -> tuple[str, str]:
+    """(base, trigram) DDL matching what this store holds. A table that exists keeps the projection it was built
+    with (triggers added to a v3 index must not strip what its view still returns); one created now is current."""
+    if legacy:  # pre-v23 inline indexes
+        return LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL
+    stored = _stored_vtables(cursor)
+    older = {table for table, sql in stored.items() if sql != FTS_VTABLE_LAYOUTS[table][-1]}
+    return (FTS_SQL_V3 if "messages_fts" in older else FTS_SQL,
+            FTS_TRIGRAM_SQL_V3 if "messages_fts_trigram" in older else FTS_TRIGRAM_SQL)
+
+
+def fts_mismatched_triggers(cursor: sqlite3.Cursor, ddls: tuple[str, str]) -> set[str]:
+    """Sync triggers whose projection is not their index's. A release before storage v4 recreates a missing trigger
+    unstripped, and v3 triggers survive an index table recreated as v4 (``sqlite3 .recover``): either way the index
+    would receive text its source view does not return. *ddls* is what :func:`fts_ddl_for_store` chose."""
+    stored = dict(cursor.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'").fetchall())
+    return {
+        name
+        for chosen, current in zip(ddls, (FTS_SQL, FTS_TRIGRAM_SQL))
+        for name, declared in _declared_triggers(current).items()
+        if name in stored and (_stored_form(stored[name]) == declared) != (chosen == current)
+    }
 
 
 def base_source_view_is_stale(cursor: sqlite3.Cursor) -> bool:
-    """``messages_fts_src`` exists but differs from what this code creates (``CREATE VIEW IF NOT EXISTS`` never
-    replaces it)."""
-    row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = 'messages_fts_src'").fetchone()
-    return row is not None and _stored_form(row[0]) != _expected_stored_sql(FTS_SQL, "VIEW", "messages_fts_src")
+    """The view ``messages_fts`` reads differs from what this code creates for that layout (``CREATE VIEW IF NOT
+    EXISTS`` never replaces it)."""
+    ddl = fts_ddl_for_store(cursor)[0]
+    view = "messages_fts_src_v4" if ddl == FTS_SQL else "messages_fts_src"
+    row = cursor.execute("SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?", (view,)).fetchone()
+    return row is not None and _stored_form(row[0]) != _expected_stored_sql(ddl, "VIEW", view)
 
 
 # FTS5 shadow tables the virtual-table engine owns. `sqlite3 .recover` re-emits them

@@ -1169,6 +1169,19 @@ class TestBomToleranceInMemoryFiles:
         assert read_ok is False
         assert raw == ""
 
+    def test_legacy_section_sign_format_parses_as_separate_entries(self, store):
+        """Legacy files end each entry with '§' at end of line, not the '\n§\n' delimiter.
+        Parsing them as ONE entry made a replace/remove rewrite or drop every fact."""
+        path = store._path_for("memory")
+        path.write_text("fact one§\nfact two§\nfact three\n", encoding="utf-8")
+        assert store._parse_entries(path.read_text(encoding="utf-8")) == [
+            "fact one", "fact two", "fact three"]
+        result = store.replace("memory", "fact two", "FACT TWO")
+        assert result["success"] is True
+        assert store.memory_entries == ["fact one", "FACT TWO", "fact three"]
+        text = path.read_text(encoding="utf-8")
+        assert "fact one" in text and "fact three" in text
+
 
 # =========================================================================
 # Batch must not silently empty a non-empty store (#103419)

@@ -94,8 +94,9 @@ def test_warning_opt_out_preserves_other_delivery(tmp_path, monkeypatch, platfor
     emitter._emit_pending_fallback_notice()
     assert emitter._pending_fallback_notice is None
     emitter._emit_notice(AgentNotice("Credit access paused", level="error", key="credits.depleted"))
+    emitter._emit_notice(AgentNotice("✓ Migrated plugin", level="success", key="startup-warning.12345678"))
     turn.progress_callback("subagent.complete", status="failed", goal="research", summary="provider unavailable")
-    warning_count = len(diagnostics) + 3
+    warning_count = len(diagnostics) + 4
     assert len(adapter.sent) == (warning_count if enabled else 0)
 
     emitter._emit_status("still on it")
@@ -127,3 +128,28 @@ def test_direct_warning_delivery_keeps_failure_state(tmp_path, monkeypatch, enab
     assert len(adapter.sent) == (2 if enabled else 0)
     assert gateway._send_home_channel_message.await_count == int(enabled)
     assert gateway._session_db_init_error == "database is locked"
+
+
+@pytest.mark.parametrize("level", ["info", "success", "warn", "error"])
+def test_startup_warning_notices_are_always_diagnostics(level):
+    """Startup housekeeping receipts (e.g. ``✓`` migration/plugin auto-apply notices) carry
+    ``startup-warning.*`` keys with ``level="success"``; they must still count as diagnostics
+    so ``display.suppress_warning_notifications`` silences them."""
+    from gateway.warning_notifications import is_diagnostic_notice
+
+    notice = AgentNotice(
+        text="✓ Migrated bundled plugin.",
+        level=level,
+        kind="sticky",
+        key="startup-warning.deadbeef",
+        id="startup-warning.deadbeef",
+    )
+    assert is_diagnostic_notice(notice) is True
+
+
+def test_non_diagnostic_success_notice_is_not_suppressed():
+    """Ordinary non-credit, non-startup-warning success/info notices stay non-diagnostic."""
+    from gateway.warning_notifications import is_diagnostic_notice
+
+    notice = AgentNotice(text="Saved.", level="success", key="user.saved", id="user.saved")
+    assert is_diagnostic_notice(notice) is False

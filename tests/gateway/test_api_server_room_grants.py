@@ -88,3 +88,47 @@ def test_superseded_room_authority_cannot_reuse_its_grant(tmp_path, monkeypatch)
 
     with pytest.raises(ValueError, match="no longer current"):
         adapter._room_grant_claims(request, permission="status")
+
+
+def test_a_revoked_older_grant_stays_revoked_after_the_scope_is_invited_again(tmp_path, monkeypatch):
+    """The revocation is made with a short-lived grant; an older grant of the same scope lives longer."""
+    from gateway import hosted_rooms
+    from gateway.hosted_room_peer import gateway_room_grant_secret, issue_room_grant
+    from gateway.platforms.api_server_room_grants import RoomGrantReauthorizationRequired
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    clock = {"now": 100.0}
+    monkeypatch.setattr("gateway.hosted_rooms_common.time.time", lambda: clock["now"])
+    store = storage_handle(get_hermes_home())
+    adapter = api_server.APIServerAdapter.__new__(api_server.APIServerAdapter)
+
+    def claims_of(grant):
+        request = MagicMock(headers={"Authorization": f"HermesRoom {grant}"})
+        return adapter._room_grant_claims(request, permission="status")
+
+    def invite(grant_id, status_ttl_seconds):
+        scope = {
+            "room_id": "room-1", "home_install_id": "install-home", "authority_gateway_id": "gateway-home",
+            "authority_epoch": 1, "member_id": "member-reviewer",
+            "target_install_id": hosted_rooms.local_authority_gateway_id(), "target_profile": "reviewer"}
+        grant = issue_room_grant(
+            gateway_room_grant_secret(), grant_id=grant_id, **scope, execution_policy_digest="d" * 64,
+            issued_at=clock["now"], ttl_seconds=60, status_ttl_seconds=status_ttl_seconds)
+        hosted_rooms.reserve_peer_room(
+            store, placement="shared", claims=scope, expires_at=clock["now"] + status_ttl_seconds)
+        return grant
+
+    old = invite("grant-old-long", 1000)
+    clock["now"] = 150.0
+    short = invite("grant-short", 100)
+    assert claims_of(old)["grant_id"] == "grant-old-long"
+
+    clock["now"] = 200.0
+    hosted_rooms.revoke_room_grant_scope(store, placement="shared", claims=claims_of(short), expires_at=250.0)
+    clock["now"] = 201.0
+    new = invite("grant-new", 1000)
+
+    clock["now"] = 251.0  # past the short grant's own horizon
+    assert claims_of(new)["grant_id"] == "grant-new"
+    with pytest.raises(RoomGrantReauthorizationRequired, match="revoked"):
+        claims_of(old)

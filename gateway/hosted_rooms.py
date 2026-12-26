@@ -16,6 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
+from gateway.hosted_room_peer import MAX_STATUS_GRANT_TTL_SECONDS
 from gateway.hosted_rooms_common import (
     bounded_int, canonical_json, clock as _now, compact_json, identifier)
 from hermes_constants import get_hermes_home, profile_layout_root
@@ -295,14 +296,19 @@ def _grant_claims(claims: Mapping[str, Any]) -> RoomGrantClaims:
 def revoke_room_grant_scope(
     store: Persistence, *, placement: HostedPlacement, claims: Mapping[str, Any], expires_at: float,
     now: float | None = None) -> None:
-    """Revoke every grant issued at or before now for one exact room scope."""
+    """Revoke every grant issued at or before now for one exact room scope.
+
+    The record outlives the grant it was made with: an older grant of the scope may live longer, and
+    a new invitation makes the scope's reservation live again. No grant issued by now outlives the
+    longest status horizon, so the record is kept that long."""
     _room_grant_scope_key(claims)
     timestamp = _now(now)
     expiry = float(expires_at)
     if expiry <= timestamp:
         return
     store.hosted_room_peers.revoke_room_grant_scope(
-        placement=placement, claims=_grant_claims(claims), expires_at=expiry, now=timestamp)
+        placement=placement, claims=_grant_claims(claims),
+        expires_at=max(expiry, timestamp + MAX_STATUS_GRANT_TTL_SECONDS), now=timestamp)
 
 
 def _reservation_claims(claims: Mapping[str, Any]) -> tuple[str, str, str, str, int]:

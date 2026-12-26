@@ -247,7 +247,7 @@ function QuickComposer() {
             placeholder={state.connected ? copy.ask : copy.disconnected}
             readOnly={state.submitting || state.unknownSubmitId !== null}
             ref={inputRef}
-            spellCheck={false}
+            spellCheck
             style={{
               background: 'transparent',
               border: 'none',

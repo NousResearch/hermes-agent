@@ -1429,7 +1429,9 @@ class SessionStore(
         return new_entry, self._routing_save_locked(session_key)
 
     def rekey_profile_routing(self, old_name: str, new_name: str) -> int:
-        """Rekey the live routing index and reject target collisions before mutation."""
+        """Rekey the live routing index and reject target collisions before mutation. Entries keyed in
+        another profile's namespace keep their key but follow the rename of the bot that received
+        them (``transport_profile``). Returns the number of entries moved out of the old namespace."""
         from dataclasses import replace as _dc_replace
         old, new = (old_name or "").strip(), (new_name or "").strip()
         if not old or not new or old == new:
@@ -1460,8 +1462,22 @@ class SessionStore(
                 origin = data["origin"]
                 held[new_key] = {**data, "session_key": new_key,
                                  "origin": {**origin, "profile": new} if origin.get("profile") == old else origin}
+            repinned = [key for key, entry in self._entries.items() if entry.transport_profile == old]
+            for key in repinned:
+                entry = self._entries[key]
+                # A plain copy of the origin: the old one can carry the identity pinned to the old bot,
+                # which ``restore_identity`` returns as is, ignoring the new pin.
+                origin = _dc_replace(entry.origin) if entry.origin is not None else None
+                self._entries[key] = _dc_replace(entry, transport_profile=new, origin=origin)
+            # A held row is written back by the next full save too, so its pin follows as well.
+            repinned_held = [key for key, data in held.items() if data.get("transport_profile") == old]
+            for key in repinned_held:
+                held[key] = {**held[key], "transport_profile": new}
             self._state.drop_routes_locked([*moving, *moving_held])
-            save = self._routing_save_locked(*(new_ns + key[len(old_ns):] for key in moving)) if moving or moving_held else None
+            changed = moving or moving_held or repinned or repinned_held
+            save = self._routing_save_locked(
+                *(new_ns + key[len(old_ns):] for key in moving), *(key for key in repinned if key not in moving)
+            ) if changed else None
         if save is not None:
             self._persist_routing_data(*save)
         return len(moving) + len(moving_held)

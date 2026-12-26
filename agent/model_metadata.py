@@ -19,7 +19,7 @@ import hermes_yaml as yaml
 
 from agent import model_metadata_http
 from agent.model_metadata_cache import (
-    _write_context_cache, locked_context_cache, parse_context_limit_from_error, validate_cached_context_length,
+    _write_context_cache, locked_context_cache, parse_context_limit_from_error, read_persisted_context_length, validate_cached_context_length,
 )
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
@@ -30,7 +30,7 @@ from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
-from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
+from hermes_constants import OPENROUTER_MODELS_URL, openrouter_catalog_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
@@ -519,11 +519,11 @@ def _strip_openrouter_routing_variant(
     )
     if not is_openrouter:
         return model
-    base = openrouter_variant_base(model)
+    base = openrouter_catalog_base(model)
     if base is None:
         return model
     logger.debug(
-        "Resolving context length for OpenRouter routing variant %r via base id %r",
+        "Resolving context length for OpenRouter model %r via base id %r",
         model, base,
     )
     return base
@@ -2165,7 +2165,7 @@ def get_model_context_length(
     # cache/catalog lookup below so the base's real window is found instead of
     # a generic family default. Mirrors the validation path's base/suffix split
     # in hermes_cli.models.validate_requested_model.
-    model = _strip_openrouter_routing_variant(model, base_url=base_url, provider=provider)
+    requested, model = model, _strip_openrouter_routing_variant(model, base_url=base_url, provider=provider)
     # Endpoint-scoped metadata goes AHEAD of the persistent cache so a value learned on a
     # multiplexed provider's other endpoint cannot override it.
     endpoint_context = _endpoint_scoped_context_length(model, base_url)
@@ -2184,8 +2184,8 @@ def get_model_context_length(
     # generic while the window is still the Codex OAuth one (#116191).
     codex_route = _is_codex_route(provider, base_url, custom_providers)
     # 1. Persistent cache (LM Studio / Codex routes excluded — see _skip_persistent_context_cache).
-    cached = get_cached_context_length(model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else None
-    validated = validate_cached_context_length(model, base_url, cached, api_key=api_key) if cached is not None else None
+    cache_id, cached = read_persisted_context_length(requested, model, base_url) if base_url and not is_bedrock_context and not codex_route and not _skip_persistent_context_cache(base_url, provider) else (model, None)
+    validated = validate_cached_context_length(cache_id, base_url, cached, api_key=api_key) if cached is not None else None
     if validated is not None:
         return validated
     # 1b. AWS Bedrock. Must run BEFORE the custom-endpoint step: bedrock-runtime.* is not in

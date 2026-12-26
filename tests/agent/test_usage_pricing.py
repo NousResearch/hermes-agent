@@ -887,3 +887,95 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+def test_openrouter_preset_resolves_base_catalog_pricing_and_estimates_cost(monkeypatch):
+    """#167670: explicit ``<model>@preset/<slug>`` ids inherit pricing from their base
+    OpenRouter catalog entry (preserving real SKUs like ``:batch``), while bare presets,
+    malformed presets, and routing variants (``:nitro``/``:floor``/``:exacto``/``:online``)
+    intentionally fail closed."""
+    monkeypatch.setattr(
+        "agent.usage_pricing.fetch_model_metadata",
+        lambda: {
+            "anthropic/claude-fable-5.2": {
+                "pricing": {
+                    "prompt": "0.000005",
+                    "completion": "0.000025",
+                    "input_cache_read": "0.0000005",
+                    "input_cache_write": "0.00000625",
+                }
+            },
+            "anthropic/claude-fable-5.2:batch": {
+                "pricing": {
+                    "prompt": "0.0000025",
+                    "completion": "0.0000125",
+                    "input_cache_read": "0.00000025",
+                    "input_cache_write": "0.000003125",
+                }
+            },
+        },
+    )
+
+    usage = CanonicalUsage(
+        input_tokens=10_000,
+        output_tokens=1_000,
+        cache_read_tokens=100_000,
+        cache_write_tokens=20_000,
+    )
+
+    base = get_pricing_entry("anthropic/claude-fable-5.2", provider="openrouter")
+    assert base is not None
+    base_cost = estimate_usage_cost("anthropic/claude-fable-5.2", usage, provider="openrouter")
+    assert base_cost.status == "estimated" and base_cost.amount_usd is not None
+
+    # Explicit `<model>@preset/<slug>` resolves on both provider="openrouter" and
+    # custom provider routed to openrouter.ai.
+    for provider, base_url in (
+        ("openrouter", None),
+        ("custom", "https://openrouter.ai/api/v1"),
+    ):
+        preset = get_pricing_entry(
+            "anthropic/claude-fable-5.2@preset/fable-google",
+            provider=provider,
+            base_url=base_url,
+        )
+        assert preset is not None, (provider, base_url)
+        assert preset.input_cost_per_million == base.input_cost_per_million
+        assert preset.output_cost_per_million == base.output_cost_per_million
+        assert preset.cache_read_cost_per_million == base.cache_read_cost_per_million
+        assert preset.cache_write_cost_per_million == base.cache_write_cost_per_million
+
+        preset_cost = estimate_usage_cost(
+            "anthropic/claude-fable-5.2@preset/fable-google",
+            usage,
+            provider=provider,
+            base_url=base_url,
+        )
+        assert preset_cost.status == "estimated"
+        assert preset_cost.amount_usd == base_cost.amount_usd
+
+    # Real catalog SKU + preset keeps the SKU's own pricing (not stripped to base).
+    batch_preset = get_pricing_entry(
+        "anthropic/claude-fable-5.2:batch@preset/fable-google",
+        provider="openrouter",
+    )
+    assert batch_preset is not None
+    assert batch_preset.input_cost_per_million == Decimal("2.5")
+    assert batch_preset.cache_read_cost_per_million == Decimal("0.25")
+
+    # Bare presets, malformed presets, and routing variants fail closed for pricing.
+    for unpriced_id in (
+        "@preset/fable-google",
+        "anthropic/claude-fable-5.2@PRESET/fable-google",
+        "anthropic/claude-fable-5.2@preset/",
+        "anthropic/claude-fable-5.2@preset/a/b",
+        "anthropic/claude-fable-5.2@preset/a@preset/b",
+        "anthropic/claude-fable-5.2:nitro",
+        "anthropic/claude-fable-5.2:floor",
+        "anthropic/claude-fable-5.2:exacto",
+        "anthropic/claude-fable-5.2:online",
+        "anthropic/claude-fable-5.2:nitro@preset/fable-google",
+    ):
+        assert get_pricing_entry(unpriced_id, provider="openrouter") is None, unpriced_id
+        cost = estimate_usage_cost(unpriced_id, usage, provider="openrouter")
+        assert cost.status == "unknown" and cost.amount_usd is None, unpriced_id

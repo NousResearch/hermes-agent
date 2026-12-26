@@ -233,9 +233,11 @@ export function createDirector(app, cfg) {
       }
       if (built !== cur.i) {
         built = cur.i;
-        const words = (cur.text || '').split(/\s+/).filter(Boolean);
-        storyEl.innerHTML = `<div class="cap ${cur.kind || 'hero'}">
-          ${cur.tag ? `<div class="cap-tag">${cur.tag}</div>` : ''}
+        // story can come from ?config= in the URL, so nothing from it goes into the markup unescaped
+        const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        const words = String(cur.text || '').split(/\s+/).filter(Boolean);
+        storyEl.innerHTML = `<div class="cap ${cur.kind === 'num' ? 'num' : 'hero'}">
+          ${cur.tag ? `<div class="cap-tag">${esc(cur.tag)}</div>` : ''}
           <div class="cap-main">${
             cur.kind === 'num'
               ? `<span class="w"><span class="n"></span></span>`
@@ -249,7 +251,7 @@ export function createDirector(app, cfg) {
                       if (open) on = true;
                       const hl = on;
                       if (close) on = false;
-                      return `<span class="w${hl ? ' hl' : ''}">${w.replace(/^\*|\*$/g, '')}</span>`;
+                      return `<span class="w${hl ? ' hl' : ''}">${esc(w.replace(/^\*|\*$/g, ''))}</span>`;
                     })
                     .join(' ');
                 })()

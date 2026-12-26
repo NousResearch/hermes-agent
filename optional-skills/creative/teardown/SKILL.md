@@ -27,9 +27,10 @@ The skill ships its pinned `package.json` and `package-lock.json`, but never ins
 SKILL_DIR="${HERMES_SKILL_DIR}"
 DEPS="$HOME/.local/share/teardown"
 mkdir -p "$DEPS" && cp "$SKILL_DIR/package.json" "$SKILL_DIR/package-lock.json" "$DEPS/" && cd "$DEPS" && npm ci --no-audit --no-fund
+cd "$DEPS" && npx playwright install chromium
 ```
 
-Every later `node` command needs `TEARDOWN_DEPS="$HOME/.local/share/teardown/node_modules"` in front of it. The pages need nothing else. The video needs `ffmpeg` on PATH and the score needs Python 3 (standard library only). Set `FFMPEG`, `PYTHON` or `CHROMIUM` to point at other binaries.
+Run the browser install from `$DEPS`, so `npx` uses the pinned Playwright and fetches the Chromium build it expects; where Playwright can't install one, skip that line and set `CHROMIUM` (see "Browser" below). Every later `node` command needs `TEARDOWN_DEPS="$HOME/.local/share/teardown/node_modules"` in front of it. The pages need nothing else. The video needs `ffmpeg` on PATH and the score needs Python 3 (standard library only). Set `FFMPEG`, `PYTHON` or `CHROMIUM` to point at other binaries.
 
 ## Running it in Hermes
 

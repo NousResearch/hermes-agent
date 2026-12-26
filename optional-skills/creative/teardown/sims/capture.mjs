@@ -70,6 +70,8 @@ fs.mkdirSync(path.dirname(out), {recursive: true});
 const exe = CHROMIUM;
 const browser = await chromium.launch({
   executablePath: exe,
+  // Playwright's default headless shell sometimes draws every metal part black on a software GPU; full Chromium does not.
+  channel: exe ? undefined : 'chromium',
   args: CHROMIUM_ARGS,
 });
 const dpr = Number(opt('dpr', 4 / 3));

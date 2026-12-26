@@ -59,6 +59,10 @@ def _is_ephemeral_event(event_type: object) -> bool:
 class Overtaken(Exception):
     """Durable frames kept landing during every ``read_then_lock`` read."""
 
+#: Missed bytes past which ``since`` asks the reader to reload the transcript instead.
+#: Whole tool results are far larger in the ring than in the transcript, whose previews are cut.
+REPLAY_MAX_BYTES = 256 * 1024
+
 
 class SessionEvents:
     def __init__(self):
@@ -259,22 +263,37 @@ class SessionEvents:
         ``session.resume``; whatever the session published in between went to no live peer of this
         socket, and the replay was already over, so a reply's tail and ``message.complete`` were lost
         and the view stayed on its first chunk. Under the lock nothing can publish ahead of them."""
-        replay = self.since(epoch, sequence)
+        replay = self.since(epoch, sequence, reload_over=None)
         if replay['snapshot_required']:
             return
         for frame in replay['events']:
             transport.write({'jsonrpc': '2.0', 'method': 'event', 'params': frame})
 
-    def since(self, epoch, sequence):
+    def since(self, epoch, sequence, *, max_bytes=None, reload_over=REPLAY_MAX_BYTES):
+        """The frames after the cursor. *max_bytes*: at most about that much, with ``more`` telling the
+        reader to ask again from the last seq it got (a big window must not travel as one frame).
+        When the caller opts into paging (``max_bytes`` is set) and the unseen window exceeds
+        *reload_over* (default ``REPLAY_MAX_BYTES``) without open text deltas or terminal output, the
+        reader is told to reload instead. Callers omitting ``max_bytes`` keep full replay up to the
+        ring's normal retention caps."""
         with self.lock:
             current_epoch, latest = self.watermark()
-            frames = event_replay.events_since(self._key, sequence)
-            missing = (epoch != current_epoch or sequence > latest
-                       or event_replay.is_truncated(self._key, sequence)
-                       or event_replay.latest_seq(self._key) != latest)
+            over_reload_cap = False
+            effective_reload = reload_over if max_bytes is not None else None
+            if epoch == current_epoch and sequence <= latest and effective_reload is not None:
+                pending_bytes, has_unrestorable = event_replay.reload_state(self._key, sequence)
+                over_reload_cap = pending_bytes > effective_reload and not has_unrestorable
+            missing = epoch != current_epoch or sequence > latest or over_reload_cap
+            frames, more = [], False
+            if not missing:
+                # Read first, judge after: the shared ring can evict this session in between.
+                frames, more = event_replay.read_since(self._key, sequence, max_bytes)
+                missing = (event_replay.is_truncated(self._key, sequence)
+                           or event_replay.latest_seq(self._key) != latest)
             events = [] if missing else [
                 {**frame, 'session_id': self._public_id} if frame.get('session_id') != self._public_id else frame
                 for frame in frames]
             return {'events': events, 'latest_seq': latest, 'last_sequence': latest,
                     'epoch': current_epoch, 'replay_epoch': current_epoch,
-                    'truncated': missing, 'snapshot_required': missing, 'count': len(events)}
+                    'truncated': missing, 'snapshot_required': missing, 'count': len(events),
+                    **({} if max_bytes is None else {'more': more and not missing})}

@@ -1204,6 +1204,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         _dash_cfg = load_config().get("dashboard") or {}
     except Exception:
         _dash_cfg = {}
+    from tui_gateway import event_replay
+    event_replay.configure(coalesce_deltas=_dash_cfg.get("replay_coalesce_deltas") is not False)
 
     # A Desktop-owned SSH-isolated backend is loopback on the SERVER, but the client sits at the far
     # end of a tunnel: the local socket stays healthy while the laptop sleeps, so only a slow WS ping

@@ -50,6 +50,11 @@ class ClientHelloParams(Params):
     #: profile; a profile-bound connection naming another profile gets ``profile_mismatch`` for
     #: that entry only.
     session_profiles: dict[str, str] = Field(default_factory=dict, max_length=MAX_HELLO_SESSIONS)
+    #: About how many bytes of events the whole answer may carry, spent in the order of ``watermarks``
+    #: (a client names the chat on screen first). A session whose window did not fit says ``more``, and
+    #: the client reads the rest with ``session.events.since``; every ``open_requests`` entry still
+    #: comes in this answer. Only for a connection that advertised ``replay_paging``.
+    replay_budget_bytes: int | None = Field(default=None, ge=0)
 
 
 class SessionReplaySnapshot(CanonicalEventsResult):

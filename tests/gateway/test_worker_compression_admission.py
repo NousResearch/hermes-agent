@@ -146,6 +146,7 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                         owner.kill()
                         await asyncio.to_thread(owner.wait, 10)
                         return
+                    before_follower = (await call('session.events.since', session_id=sid))['latest_seq']
                     peer.release.set()
                     # Follower turn = a fresh worker process + one inference; on a loaded runner
                     # (40 parallel test files) that has taken >45 s.
@@ -155,8 +156,9 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     assert rows("SELECT status FROM worker_executions WHERE status!='terminal'") == []
                     snapshot = await call('session.resume', session_id=sid)
                     assert 'FOLLOWER' in json.dumps(snapshot['messages'])
+                    # Replay from before the follower ran; from 0 exceeds REPLAY_MAX_BYTES (256 KiB).
                     replay = await call('session.events.since', session_id=sid,
-                                        replay_epoch=snapshot['replay_epoch'], last_sequence=0)
+                                        replay_epoch=snapshot['replay_epoch'], last_sequence=before_follower)
                     completed = [e for e in replay['events'] if e['type'] == 'message.complete']
                     assert any(e['admission_id'] == follower['admission_id'] for e in completed)
                     assert (await call('prompt.submit', **params))['admission_id'] == accepted['admission_id']

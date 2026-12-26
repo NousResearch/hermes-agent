@@ -73,6 +73,8 @@ def _connect_failure_summary(error: BaseException) -> Optional[str]:
     """Name a connect failure the SDK flattened to "Connection error." from its cause chain."""
     current: Optional[BaseException] = error
     seen: set[int] = set()
+    # A gateway that ANSWERED was reached: its "connection refused to upstream" is about another host.
+    answered = getattr(error, "status_code", None) is not None
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         text = str(current)
@@ -80,6 +82,9 @@ def _connect_failure_summary(error: BaseException) -> Optional[str]:
         if any(marker in lowered for marker in _NETWORK_RESOLUTION_MARKERS):
             return ("Hermes can't reach the model provider. You may be offline. "
                     "Check your internet connection and try again.")
+        if answered:
+            current = current.__cause__ or current.__context__
+            continue
         if any(marker in lowered for marker in _TLS_VERIFY_MARKERS):
             detail = _TLS_DETAIL_RE.search(text)
             return (f"TLS certificate verification failed for {_request_host(error)}"

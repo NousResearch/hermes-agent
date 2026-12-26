@@ -51,19 +51,19 @@ description: "通过 OpenStreetMap/OSRM 进行地理编码、POI、路线、时�
 
 Python 3.8+（仅标准库，无需 pip 安装）。
 
-脚本路径：`~/.hermes/skills/maps/scripts/maps_client.py`
+脚本路径：`${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py`
 
 ## 命令
 
 ```bash
-MAPS=~/.hermes/skills/maps/scripts/maps_client.py
+MAPS="${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py"
 ```
 
 ### search — 地理编码地名
 
 ```bash
-python3 $MAPS search "Eiffel Tower"
-python3 $MAPS search "1600 Pennsylvania Ave, Washington DC"
+python3 "$MAPS" search "Eiffel Tower"
+python3 "$MAPS" search "1600 Pennsylvania Ave, Washington DC"
 ```
 
 返回：纬度、经度、显示名称、类型、边界框、重要性评分。
@@ -71,7 +71,7 @@ python3 $MAPS search "1600 Pennsylvania Ave, Washington DC"
 ### reverse — 坐标转地址
 
 ```bash
-python3 $MAPS reverse 48.8584 2.2945
+python3 "$MAPS" reverse 48.8584 2.2945
 ```
 
 返回：完整地址分解（街道、城市、州/省、国家、邮政编码）。
@@ -80,15 +80,15 @@ python3 $MAPS reverse 48.8584 2.2945
 
 ```bash
 # 按坐标（例如来自 Telegram 位置图钉）
-python3 $MAPS nearby 48.8584 2.2945 restaurant --limit 10
-python3 $MAPS nearby 40.7128 -74.0060 hospital --radius 2000
+python3 "$MAPS" nearby 48.8584 2.2945 restaurant --limit 10
+python3 "$MAPS" nearby 40.7128 -74.0060 hospital --radius 2000
 
 # 按地址/城市/邮编/地标 —— --near 自动进行地理编码
-python3 $MAPS nearby --near "Times Square, New York" --category cafe
-python3 $MAPS nearby --near "90210" --category pharmacy
+python3 "$MAPS" nearby --near "Times Square, New York" --category cafe
+python3 "$MAPS" nearby --near "90210" --category pharmacy
 
 # 多个分类合并为一次查询
-python3 $MAPS nearby --near "downtown austin" --category restaurant --category bar --limit 10
+python3 "$MAPS" nearby --near "downtown austin" --category restaurant --category bar --limit 10
 ```
 
 46 个分类：restaurant、cafe、bar、hospital、pharmacy、hotel、guest_house、
@@ -106,9 +106,9 @@ stadium、nightclub。
 ### distance — 行程距离与时间
 
 ```bash
-python3 $MAPS distance "Paris" --to "Lyon"
-python3 $MAPS distance "New York" --to "Boston" --mode driving
-python3 $MAPS distance "Big Ben" --to "Tower Bridge" --mode walking
+python3 "$MAPS" distance "Paris" --to "Lyon"
+python3 "$MAPS" distance "New York" --to "Boston" --mode driving
+python3 "$MAPS" distance "Big Ben" --to "Tower Bridge" --mode walking
 ```
 
 模式：driving（驾车，默认）、walking（步行）、cycling（骑行）。返回道路距离、行程时长及直线距离以供对比。
@@ -116,8 +116,8 @@ python3 $MAPS distance "Big Ben" --to "Tower Bridge" --mode walking
 ### directions — 逐步导航
 
 ```bash
-python3 $MAPS directions "Eiffel Tower" --to "Louvre Museum" --mode walking
-python3 $MAPS directions "JFK Airport" --to "Times Square" --mode driving
+python3 "$MAPS" directions "Eiffel Tower" --to "Louvre Museum" --mode walking
+python3 "$MAPS" directions "JFK Airport" --to "Times Square" --mode driving
 ```
 
 返回带编号的步骤，包含指令、距离、时长、道路名称及操作类型（转弯、出发、到达等）。
@@ -125,8 +125,8 @@ python3 $MAPS directions "JFK Airport" --to "Times Square" --mode driving
 ### timezone — 坐标对应时区
 
 ```bash
-python3 $MAPS timezone 48.8584 2.2945
-python3 $MAPS timezone 35.6762 139.6503
+python3 "$MAPS" timezone 48.8584 2.2945
+python3 "$MAPS" timezone 35.6762 139.6503
 ```
 
 返回时区名称、UTC 偏移量及当前本地时间。
@@ -134,8 +134,8 @@ python3 $MAPS timezone 35.6762 139.6503
 ### area — 地点的边界框与面积
 
 ```bash
-python3 $MAPS area "Manhattan, New York"
-python3 $MAPS area "London"
+python3 "$MAPS" area "Manhattan, New York"
+python3 "$MAPS" area "London"
 ```
 
 返回边界框坐标、宽度/高度（千米）及近似面积。可作为 bbox 命令的输入使用。
@@ -143,7 +143,7 @@ python3 $MAPS area "London"
 ### bbox — 在边界框内搜索
 
 ```bash
-python3 $MAPS bbox 40.75 -74.00 40.77 -73.98 restaurant --limit 20
+python3 "$MAPS" bbox 40.75 -74.00 40.77 -73.98 restaurant --limit 20
 ```
 
 在地理矩形区域内查找 POI。可先使用 `area` 命令获取命名地点的边界框坐标。
@@ -154,7 +154,7 @@ python3 $MAPS bbox 40.75 -74.00 40.77 -73.98 restaurant --limit 20
 
 ```bash
 # 用户在 36.17, -115.14 发送了图钉并询问"附近有哪些咖啡馆"
-python3 $MAPS nearby 36.17 -115.14 cafe --radius 1500
+python3 "$MAPS" nearby 36.17 -115.14 cafe --radius 1500
 ```
 
 以编号列表形式呈现结果，包含名称、距离及 `maps_url` 字段，使用户在聊天中获得可点击链接。对于"现在是否营业？"的问题，检查 `hours` 字段；若缺失或不明确，请通过 `web_search` 核实，因为 OSM 营业时间由社区维护，不一定是最新的。
@@ -188,9 +188,9 @@ python3 $MAPS nearby 36.17 -115.14 cafe --radius 1500
 ## 验证
 
 ```bash
-python3 ~/.hermes/skills/maps/scripts/maps_client.py search "Statue of Liberty"
+python3 "${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py" search "Statue of Liberty"
 # 应返回纬度约 40.689，经度约 -74.044
 
-python3 ~/.hermes/skills/maps/scripts/maps_client.py nearby --near "Times Square" --category restaurant --limit 3
+python3 "${HERMES_HOME:-$HOME/.hermes}/skills/productivity/maps/scripts/maps_client.py" nearby --near "Times Square" --category restaurant --limit 3
 # 应返回 Times Square 约 500 米范围内的餐厅列表
 ```

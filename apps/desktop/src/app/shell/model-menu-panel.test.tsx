@@ -149,6 +149,28 @@ describe('ModelMenuPanel current selection', () => {
     expect(currentRow?.querySelector('.codicon-check')).not.toBeNull()
     expect(staleRow?.querySelector('.codicon-check')).toBeNull()
   })
+
+  // The checked row is ignored only while the chat really runs on it: with a backup answering during a
+  // cooldown, clicking either model is a pick (#174389).
+  it.each([
+    { model: 'gemini-3.1-pro', name: /Gemini 3\.1 Pro/i, provider: 'google' },
+    { model: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek' }
+  ])('honours a click on $model while a fallback is answering', async ({ model, name, provider }) => {
+    $currentProvider.set('deepseek')
+    $currentModel.set('deepseek-chat')
+    getGlobalModelOptions.mockResolvedValue({
+      model: 'gemini-3.1-pro',
+      provider: 'google',
+      providers: MOCK_PROVIDERS,
+      serving_fallback: { model: 'deepseek-chat', provider: 'deepseek' }
+    })
+    const { content, onSelectModel } = renderPanel()
+    const chosen = (await content.findByText(/Gemini 3\.1 Pro/i)).closest('[role="menuitem"]')
+
+    expect(chosen?.querySelector('.codicon-check')).not.toBeNull()
+    fireEvent.click(content.getByText(name).closest('[role="menuitem"]')!)
+    await vi.waitFor(() => expect(onSelectModel).toHaveBeenCalledWith({ model, provider, sessionId: 'runtime-1' }))
+  })
 })
 
 describe('ModelMenuPanel search', () => {

@@ -40,33 +40,30 @@ from openpyxl.formatting.formatting import ConditionalFormattingList
 from openpyxl.utils import (column_index_from_string, get_column_letter,
                             range_boundaries)
 
-# A1-style reference, optionally sheet-qualified, optionally a range.
-# Guards: not preceded by a word char/$/. (avoids ABC123 identifiers) and
-# not followed by a word char or "(" (avoids function names like LOG10().
-SHEET_PATTERN = r"(?:'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*)!"
-REF_RE = re.compile(
-    r"(?<![\w$.:])"
-    rf"(?P<sheet>{SHEET_PATTERN})?"
-    r"(?P<start>\$?[A-Za-z]{1,3}\$?[0-9]{1,7})"
-    r"(?::(?P<end>\$?[A-Za-z]{1,3}\$?[0-9]{1,7}))?"
-    r"(?![\w(])")
-WHOLE_COL_RE = re.compile(
-    r"(?<![\w$.:])"
-    rf"(?P<sheet>{SHEET_PATTERN})?"
-    r"(?P<start>\$?[A-Za-z]{1,3}):(?P<end>\$?[A-Za-z]{1,3})"
-    r"(?![\w(])")
-WHOLE_ROW_RE = re.compile(
-    r"(?<![\w$.:])"
-    rf"(?P<sheet>{SHEET_PATTERN})?"
-    r"(?P<start>\$?[0-9]{1,7}):(?P<end>\$?[0-9]{1,7})"
-    r"(?![\w(])")
-# String literals and innermost [...] groups (table column names in structured
-# references such as Table1[[A:B]]) are copied through unrewritten.
-LITERAL_RE = re.compile(r'"(?:[^"]|"")*"|\[[^\[\]]*\]')
+# Excel worksheet limits. Read tokens once so qualifiers and literals cannot
+# be split into apparent cell or whole-row/column references.
+LAST = {"rows": 1048576, "cols": 16384}
+CELL = r"\$?[A-Za-z]{1,3}\$?[0-9]{1,7}"
+NAME = r"[^\W\d][\w.]*"
+TOKEN_RE = re.compile(rf"""
+    "(?:[^"]|"")*"
+  | (?: '(?:[^']|'')*[\[\]:](?:[^']|'')*'
+      | \[[^\[\]]*\](?:{NAME}(?::{NAME})?)?
+      | (?<![\w$.!])(?!{CELL}:){NAME}:{NAME}
+    )![$\w.:]*
+  | \[[^\[\]]*\]
+  | (?<![\w$.!])
+    (?P<sheet>(?:'(?:[^']|'')+'|{NAME})!)?
+    (?: (?P<start>{CELL})(?::(?P<end>{CELL}))?
+      | (?P<col1>\$?[A-Za-z]{{1,3}}):(?P<col2>\$?[A-Za-z]{{1,3}})
+      | (?P<row1>\$?[0-9]{{1,7}}):(?P<row2>\$?[0-9]{{1,7}})
+    )(?![\w(!])
+  | '(?:[^']|'')+'
+""", re.VERBOSE)
 COORD_RE = re.compile(r"^(\$?)([A-Za-z]{1,3})(\$?)([0-9]+)$")
 
 
-def shift_point(v, idx, n, delete):
+def shift_point(v, idx, n, delete, last):
     """New 1-based index for a single row/col, or None if deleted."""
     if delete:
         if v < idx:
@@ -74,28 +71,32 @@ def shift_point(v, idx, n, delete):
         if v >= idx + n:
             return v - n
         return None
-    return v + n if v >= idx else v
+    new = v + n if v >= idx else v
+    return new if new <= last else None
 
 
-def shift_span(a, b, idx, n, delete):
+def shift_span(a, b, idx, n, delete, last):
     """New (start, end) for an inclusive span, or None if fully deleted."""
+    if (a, b) == (1, last):
+        return a, b
     if delete:
         na = a if a < idx else (a - n if a >= idx + n else idx)
         nb = b if b < idx else (b - n if b >= idx + n else idx - 1)
         return None if na > nb else (na, nb)
-    return (a + n if a >= idx else a, b + n if b >= idx else b)
+    a, b = a + n if a >= idx else a, b + n if b >= idx else b
+    return None if a > last else (a, min(b, last))
 
 
 def shift_range(rng, axis, idx, n, delete):
     """Shift an A1 range string (no sheet prefix). None = fully deleted."""
     min_col, min_row, max_col, max_row = range_boundaries(rng)
     if axis == "rows":
-        span = shift_span(min_row, max_row, idx, n, delete)
+        span = shift_span(min_row, max_row, idx, n, delete, LAST[axis])
         if span is None:
             return None
         min_row, max_row = span
     else:
-        span = shift_span(min_col, max_col, idx, n, delete)
+        span = shift_span(min_col, max_col, idx, n, delete, LAST[axis])
         if span is None:
             return None
         min_col, max_col = span
@@ -116,11 +117,11 @@ class RefRewriter:
         col_abs, col, row_abs, row = m.groups()
         ci, ri = column_index_from_string(col.upper()), int(row)
         if self.axis == "rows":
-            ri = shift_point(ri, self.idx, self.n, self.delete)
+            ri = shift_point(ri, self.idx, self.n, self.delete, LAST[self.axis])
             if ri is None:
                 return None
         else:
-            ci = shift_point(ci, self.idx, self.n, self.delete)
+            ci = shift_point(ci, self.idx, self.n, self.delete, LAST[self.axis])
             if ci is None:
                 return None
         return f"{col_abs}{get_column_letter(ci)}{row_abs}{ri}"
@@ -134,7 +135,7 @@ class RefRewriter:
             s, e = COORD_RE.match(start), COORD_RE.match(end)
             if self.axis == "rows":
                 span = shift_span(int(s.group(4)), int(e.group(4)),
-                                  self.idx, self.n, self.delete)
+                                  self.idx, self.n, self.delete, LAST[self.axis])
                 if span is None:
                     return None
                 new_start = f"{s.group(1)}{s.group(2)}{s.group(3)}{span[0]}"
@@ -142,7 +143,7 @@ class RefRewriter:
             else:
                 span = shift_span(column_index_from_string(s.group(2).upper()),
                                   column_index_from_string(e.group(2).upper()),
-                                  self.idx, self.n, self.delete)
+                                  self.idx, self.n, self.delete, LAST[self.axis])
                 if span is None:
                     return None
                 new_start = (f"{s.group(1)}{get_column_letter(span[0])}"
@@ -156,6 +157,8 @@ class RefRewriter:
             name = prefix[:-1]
             if name.startswith("'"):
                 name = name[1:-1].replace("''", "'")
+            if "[" in name or ":" in name:
+                return False
             ref_sheet = name
         else:
             ref_sheet = home_sheet
@@ -177,14 +180,14 @@ class RefRewriter:
         prefix = match.group("sheet") or ""
         if axis != self.axis or not self._targets_sheet(prefix, home_sheet):
             return match.group(0)
-        start, end = match.group("start"), match.group("end")
+        start, end = match.group(axis[:-1] + "1"), match.group(axis[:-1] + "2")
         start_abs, end_abs = start.startswith("$"), end.startswith("$")
         if axis == "cols":
             a = column_index_from_string(start.lstrip("$").upper())
             b = column_index_from_string(end.lstrip("$").upper())
         else:
             a, b = int(start.lstrip("$")), int(end.lstrip("$"))
-        span = shift_span(a, b, self.idx, self.n, self.delete)
+        span = shift_span(a, b, self.idx, self.n, self.delete, LAST[axis])
         if span is None:
             return prefix + "#REF!"
         if axis == "cols":
@@ -194,56 +197,74 @@ class RefRewriter:
         return (f"{prefix}{'$' if start_abs else ''}{new_start}:"
                 f"{'$' if end_abs else ''}{new_end}")
 
-    def _rewrite_segment(self, text, home_sheet):
-        text = WHOLE_COL_RE.sub(
-            lambda m: self._sub_whole(m, home_sheet, "cols"), text)
-        text = WHOLE_ROW_RE.sub(
-            lambda m: self._sub_whole(m, home_sheet, "rows"), text)
-        return REF_RE.sub(lambda m: self._sub(m, home_sheet), text)
-
     def rewrite(self, text, home_sheet):
-        """Rewrite refs outside quoted string literals. Returns new text."""
-        out, pos = [], 0
-        for lit in LITERAL_RE.finditer(text):
-            out.append(self._rewrite_segment(text[pos:lit.start()], home_sheet))
-            out.append(lit.group(0))
-            pos = lit.end()
-        out.append(self._rewrite_segment(text[pos:], home_sheet))
-        return "".join(out)
+        """Rewrite references in formula-like text, preserving other tokens."""
+        def one(match):
+            for axis in ("cols", "rows"):
+                if match[axis[:-1] + "1"]:
+                    return self._sub_whole(match, home_sheet, axis)
+            return self._sub(match, home_sheet) if match["start"] else match[0]
+        return TOKEN_RE.sub(one, text)
 
 
 def shift_dimensions(dims, idx, n, delete, is_row):
     """Rebuild a row/column dimensions map with shifted keys."""
-    items = list(dims.items())
-    saved = {}
-    for key, dim in items:
-        pos = key if is_row else column_index_from_string(key)
-        new = shift_point(pos, idx, n, delete)
-        if new is None:
+    saved = []
+    last = LAST["rows" if is_row else "cols"]
+    for key, dim in list(dims.items()):
+        first = key if is_row else dim.min or column_index_from_string(key)
+        end = first if is_row else dim.max or first
+        span = shift_span(first, end, idx, n, delete, last)
+        if span != (first, end):
             del dims[key]
-        elif new != pos:
-            saved[new if is_row else get_column_letter(new)] = dim
-            del dims[key]
-    for key, dim in saved.items():
-        if is_row:
-            dim.index = key
-        else:
-            dim.index = column_index_from_string(key)
+            if span:
+                saved.append((span, dim))
+    for (first, end), dim in saved:
+        key = first if is_row else get_column_letter(first)
+        dim.index = key
+        if not is_row:
+            dim.min, dim.max = first, end
         dims[key] = dim
     return len(saved)
 
 
 def _rewrite_formulas(wb, rewriter, report):
     for sheet in wb.worksheets:
-        for row in sheet.iter_rows():
-            for cell in row:
-                if isinstance(cell.value, str) and cell.value.startswith("="):
-                    new = rewriter.rewrite(cell.value, sheet.title)
-                    if new != cell.value:
-                        report["formulas"].append(
-                            {"sheet": sheet.title, "cell": cell.coordinate,
-                             "from": cell.value, "to": new})
-                        cell.value = new
+        for cell in sheet._cells.values():
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                new = rewriter.rewrite(cell.value, sheet.title)
+                if new != cell.value:
+                    report["formulas"].append(
+                        {"sheet": sheet.title, "cell": cell.coordinate,
+                         "from": cell.value, "to": new})
+                    cell.value = new
+
+
+def _rewrite_defined_names(wb, rewriter, sheet, report):
+    for name, dn in wb.defined_names.items():
+        if dn.attr_text and "!" in dn.attr_text:
+            new = rewriter.rewrite(dn.attr_text, sheet)
+            if new != dn.attr_text:
+                report["defined_names"][name] = {"from": dn.attr_text, "to": new}
+                dn.attr_text = new
+
+
+def _check_insert_grid(ws, axis, idx, n):
+    """Reject before unmerging or saving if any physical cell would overflow."""
+    coordinate = 0 if axis == "rows" else 1
+    last = LAST[axis]
+    if any(pos[coordinate] >= idx and pos[coordinate] + n > last
+           for pos in ws._cells):
+        raise ValueError(f"Insertion would move cells beyond the Excel {axis} limit ({last})")
+
+
+def _insert_sparse(ws, axis, idx, n):
+    """Move existing cells only, avoiding expansion of sparse full-grid sheets."""
+    coordinate = 0 if axis == "rows" else 1
+    for row, col in sorted(ws._cells, key=lambda pos: pos[coordinate], reverse=True):
+        if (row, col)[coordinate] >= idx:
+            ws._move_cell(row, col, n if axis == "rows" else 0,
+                          n if axis == "cols" else 0)
 
 
 def _shift_freeze_panes(ws, axis, idx, n, delete, report):
@@ -251,13 +272,27 @@ def _shift_freeze_panes(ws, axis, idx, n, delete, report):
     ci = column_index_from_string(m.group(2).upper())
     ri = int(m.group(4))
     if axis == "rows":
-        ri = shift_point(ri, idx, n, delete) or max(idx, 2)
+        ri = shift_point(ri, idx, n, delete, LAST[axis]) or max(idx, 2)
     else:
-        ci = shift_point(ci, idx, n, delete) or max(idx, 2)
+        ci = shift_point(ci, idx, n, delete, LAST[axis]) or max(idx, 2)
     new = f"{get_column_letter(ci)}{ri}"
     if new != ws.freeze_panes:
         report["freeze_panes"] = {"from": ws.freeze_panes, "to": new}
         ws.freeze_panes = new
+
+
+def _parse_operation(args):
+    raw = (args.insert_rows or args.delete_rows
+           or args.insert_cols or args.delete_cols)
+    idx_s, _, n_s = raw.partition(":")
+    n = int(n_s) if n_s else 1
+    axis = "rows" if (args.insert_rows or args.delete_rows) else "cols"
+    delete = bool(args.delete_rows or args.delete_cols)
+    idx = (column_index_from_string(idx_s.upper())
+           if axis == "cols" and idx_s.isalpha() else int(idx_s))
+    if n < 1 or idx < 1 or idx + n - 1 > LAST[axis]:
+        raise ValueError(f"Operation must fall within Excel {axis} limits")
+    return axis, idx, n, delete
 
 
 def main(argv=None):
@@ -278,19 +313,11 @@ def main(argv=None):
     op.add_argument("--delete-cols", metavar="COL[:N]")
     args = ap.parse_args(argv)
 
-    raw = (args.insert_rows or args.delete_rows
-           or args.insert_cols or args.delete_cols)
-    idx_s, _, n_s = raw.partition(":")
-    n = int(n_s) if n_s else 1
-    axis = "rows" if (args.insert_rows or args.delete_rows) else "cols"
-    delete = bool(args.delete_rows or args.delete_cols)
-    if axis == "cols" and idx_s.isalpha():
-        idx = column_index_from_string(idx_s.upper())
-    else:
-        idx = int(idx_s)
-
+    axis, idx, n, delete = _parse_operation(args)
     wb = load_workbook(args.file)
     ws = wb[args.sheet] if args.sheet else wb.active
+    if not delete:
+        _check_insert_grid(ws, axis, idx, n)
     rewriter = RefRewriter(ws.title, axis, idx, n, delete)
     report = {"ok": True, "sheet": ws.title, "axis": axis,
               "op": "delete" if delete else "insert", "index": idx, "count": n,
@@ -305,7 +332,10 @@ def main(argv=None):
         ws.unmerge_cells(rng)
 
     # 2. structural move of cell values/styles/comments
-    getattr(ws, f"{report['op']}_{axis}")(idx, n)
+    if delete:
+        getattr(ws, f"delete_{axis}")(idx, n)
+    else:
+        _insert_sparse(ws, axis, idx, n)
 
     # 3. formulas everywhere
     _rewrite_formulas(wb, rewriter, report)
@@ -368,13 +398,7 @@ def main(argv=None):
                 table.ref = new
 
     # 8. workbook-scope defined names
-    for name, dn in wb.defined_names.items():
-        if dn.attr_text and "!" in dn.attr_text:
-            new = rewriter.rewrite(dn.attr_text, ws.title)
-            if new != dn.attr_text:
-                report["defined_names"][name] = {"from": dn.attr_text,
-                                                 "to": new}
-                dn.attr_text = new
+    _rewrite_defined_names(wb, rewriter, ws.title, report)
 
     # 9. row heights / column widths
     if axis == "rows":

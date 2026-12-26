@@ -82,6 +82,7 @@ _THRESHOLD_SOURCES: dict[str, tuple[str, str]] = {
     "exact_failure_warn_after": ("warn_after", "exact_failure"),
     "same_tool_failure_warn_after": ("warn_after", "same_tool_failure"),
     "no_progress_warn_after": ("warn_after", "idempotent_no_progress"),
+    "turn_volume_warn_after": ("warn_after", "turn_volume"),
     "exact_failure_block_after": ("hard_stop_after", "exact_failure"),
     "same_tool_failure_halt_after": ("hard_stop_after", "same_tool_failure"),
     "no_progress_block_after": ("hard_stop_after", "idempotent_no_progress"),
@@ -140,6 +141,7 @@ class ToolCallGuardrailConfig:
     same_tool_failure_halt_after: int = 8
     no_progress_warn_after: int = 2
     no_progress_block_after: int = 5
+    turn_volume_warn_after: int = 25
     idempotent_tools: frozenset[str] = field(default_factory=lambda: IDEMPOTENT_TOOL_NAMES)
     loop_caps: LoopCapConfig = field(default_factory=LoopCapConfig)
 
@@ -291,6 +293,10 @@ _DECISION_MESSAGES: dict[str, str] = {
         "{tool_name} returned the same result {count} times. Use the result already provided "
         "or change the query instead of repeating it unchanged."
     ),
+    "turn_volume_warning": (
+        "This turn has already made {count} tool calls. Step back and check whether the remaining "
+        "work can be finished more directly instead of continuing to iterate call by call."
+    ),
     "identical_call_streak_steer": (
         "This is the {ordinal} consecutive identical call to {tool_name}: you have now made it {count} "
         "times in a row with identical arguments and it returned the same result each time. " + _STEER_CHANGE_COURSE
@@ -337,7 +343,11 @@ _LOOP_CAPS: dict[str, tuple[str, str, str]] = {
 
 
 class ToolCallGuardrailController:
-    """Per-turn controller for repeated failed/non-progressing tool calls."""
+    """Per-turn controller for repeated failed/non-progressing tool calls.
+
+    Also emits one warn-only ``turn_volume_warning`` when completed tool calls in a
+    turn reach ``warn_after.turn_volume``; it never blocks or halts execution.
+    """
 
     def __init__(self, config: ToolCallGuardrailConfig | None = None):
         self.config = config or ToolCallGuardrailConfig()
@@ -378,6 +388,10 @@ class ToolCallGuardrailController:
         self._persisted_result_paths: dict[str, str] = {}
         self._turn_web_search_count = 0
         self._turn_subagent_count = 0
+        # Completed tool calls this turn (successes and failures), and whether the once-per-turn
+        # volume warning already fired; both reset at the turn boundary.
+        self._calls_this_turn = 0
+        self._turn_volume_warned = False
 
     @property
     def halt_decision(self) -> ToolGuardrailDecision | None:
@@ -437,6 +451,7 @@ class ToolCallGuardrailController:
         if failed is None:
             failed, _ = classify_tool_failure(tool_name, result)
         warnings = self.config.warnings_enabled
+        self._calls_this_turn += 1
 
         if failed:
             self._successful_streak_sig = None
@@ -477,6 +492,11 @@ class ToolCallGuardrailController:
                     "warn", "same_tool_failure_warning", tool_name, same_count, signature,
                     message=_tool_failure_recovery_hint(tool_name, same_count),
                 )
+            # Volume counts every completed call, failures included, so the
+            # once-per-turn nudge still lands on a turn that ends in a failed call.
+            volume_decision = self._turn_volume_decision(tool_name, signature)
+            if volume_decision is not None:
+                return volume_decision
             return ToolGuardrailDecision(tool_name=tool_name, count=exact_count, signature=signature)
 
         self._exact_failure_counts.pop(signature, None)
@@ -499,6 +519,9 @@ class ToolCallGuardrailController:
             self._successful_streak_count = 1
         if not self._is_idempotent(tool_name):
             self._no_progress.pop(signature, None)
+            volume_decision = self._turn_volume_decision(tool_name, signature)
+            if volume_decision is not None:
+                return volume_decision
             return ToolGuardrailDecision(tool_name=tool_name, signature=signature)
 
         result_hash = _result_hash(result, tool_name)
@@ -507,7 +530,27 @@ class ToolCallGuardrailController:
         self._no_progress[signature] = (result_hash, repeat_count)
         if warnings and repeat_count >= self.config.no_progress_warn_after:
             return self._decide("warn", "idempotent_no_progress_warning", tool_name, repeat_count, signature)
+        volume_decision = self._turn_volume_decision(tool_name, signature)
+        if volume_decision is not None:
+            return volume_decision
         return ToolGuardrailDecision(tool_name=tool_name, count=repeat_count, signature=signature)
+
+    def _turn_volume_decision(
+        self, tool_name: str, signature: ToolCallSignature,
+    ) -> ToolGuardrailDecision | None:
+        """Warn once per turn when completed tool-call volume gets high.
+
+        Emitted at most once per turn so a legitimately busy turn is nudged a single
+        time instead of decorating every later result with the same warning.
+        """
+        if not self.config.warnings_enabled or self._turn_volume_warned:
+            return None
+        if self._calls_this_turn < self.config.turn_volume_warn_after:
+            return None
+        self._turn_volume_warned = True
+        return self._decide(
+            "warn", "turn_volume_warning", tool_name, self._calls_this_turn, signature,
+        )
 
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools

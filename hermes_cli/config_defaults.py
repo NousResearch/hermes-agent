@@ -536,7 +536,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Unattended gateway/cron platforms halt on same_tool_failure by default (nobody can /stop a
         # model that ignores warnings); interactive cli/tui/desktop/acp stay warning-only there.
         "non_interactive_hard_stop_enabled": True,
-        "warn_after": {"exact_failure": 2, "same_tool_failure": 3, "idempotent_no_progress": 2},
+        # warn_after.turn_volume is warn-only: one nudge per turn when completed calls reach it.
+        "warn_after": {"exact_failure": 2, "same_tool_failure": 3, "idempotent_no_progress": 2, "turn_volume": 25},
         "hard_stop_after": {
             "exact_failure": 5, "same_tool_failure": 8, "idempotent_no_progress": 5
         },

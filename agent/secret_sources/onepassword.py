@@ -11,11 +11,13 @@ material is fingerprinted, never stored).
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import shutil
 import subprocess  # tests monkeypatch ``op.subprocess.run``; production goes through run_cli
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -30,6 +32,9 @@ from hermes_constants import is_launch_only_env_key
 logger = logging.getLogger(__name__)
 
 _OP_RUN_TIMEOUT = 30
+# Each read is a ~1s API round trip; 8 in flight keeps startup near one round trip
+# while staying well inside 1Password's rate limits.
+_OP_MAX_CONCURRENT_READS = 8
 
 # `op` itself reads OP_SERVICE_ACCOUNT_TOKEN; `service_account_token_env` lets
 # the user source it from another name, and _op_child_env normalizes it back.
@@ -192,11 +197,20 @@ def fetch_onepassword_secrets(
                            "(https://developer.1password.com/docs/cli/get-started/) or set "
                            "secrets.onepassword.binary_path to its absolute location.")
 
+    # One context copy per read: the per-fetch source environment is a contextvar, and a bare
+    # pool thread would fall back to os.environ (the launch profile's under multiplex).
+    with ThreadPoolExecutor(max_workers=_OP_MAX_CONCURRENT_READS) as pool:
+        reads = {
+            name: pool.submit(contextvars.copy_context().run, _run_op_read, op, valid[name],
+                              account=account, token_value=token_value)
+            for name in sorted(valid)
+        }
+
     secrets: dict[str, str] = {}
     read_errors = 0
-    for name in sorted(valid):
+    for name, read in reads.items():
         try:
-            secrets[name] = _run_op_read(op, valid[name], account=account, token_value=token_value)
+            secrets[name] = read.result()
         except RuntimeError as exc:
             warnings.append(str(exc))
             read_errors += 1

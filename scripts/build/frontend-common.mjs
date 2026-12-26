@@ -84,7 +84,7 @@ export function productOutput(source, out, inputs) {
 // an antivirus scanner opens every freshly written exe. Node reports that as
 // EPERM/EACCES/EBUSY; it clears in moments, so ride it out (~3s) rather than
 // throw away a build that took minutes. Other codes never clear by waiting.
-const heldCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
+export const heldCodes = new Set(['EPERM', 'EACCES', 'EBUSY'])
 const heldRetryDelays = [100, 200, 400, 800, 1600]
 
 export function retryHeld(operation) {

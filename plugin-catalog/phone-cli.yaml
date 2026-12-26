@@ -1,0 +1,35 @@
+name: phone-cli
+title: phone-cli
+repo: https://github.com/lusor-ai/phone-cli
+sha: 244c80c446db5490a0c7bcb2cdd7f8c4c2e4e500
+subdir: integrations/hermes
+description: >-
+  Control real iPhones (iOS 27+ over USB, Wi-Fi, or Tailscale with zero Xcode) and Android phones
+  (USB adb, Wireless Debugging over Wi-Fi, or Android Emulators) from Hermes over local stdio MCP
+  using `phone mcp`. Portable Agent Plugins v1 package (plugin.json + mcp.json), configuration only.
+  Exposes local tools for listing devices, checking setup (`phone_doctor`), reading accessibility
+  trees (`phone_snapshot`), taking screenshots (`phone_screenshot`), tapping, typing, swiping,
+  scrolling, pressing keys, launching apps, and Chrome DevTools Protocol (`phone_cdp`).
+  Disclosure: local-first stdio MCP server with zero LLM API keys and zero Lusor account required.
+  Users install the `phone-cli` CLI separately (`npm install -g phone-cli`, Apache-2.0/MIT source
+  at https://github.com/lusor-ai/phone-cli); this package contains only JSON configuration and never
+  downloads or self-updates binaries. Local mode sends nothing to Lusor servers; screenshots and
+  accessibility text enter the Hermes session context and therefore reach the user's configured model
+  provider. Optional `--cloud` mode (opt-in by changing args to `["mcp", "--cloud"]` and setting
+  `LUSOR_API_KEY`) connects to hosted Lusor Cloud Phones. The package sets `trust: untrusted` under
+  `com.nousresearch.hermes` so Hermes prompts for approval before invoking tools on a real device
+  (approval-off modes can bypass this).
+maintainer: Lusor
+tier: community
+category: automation
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/lusor-ai/phone-cli/blob/244c80c446db5490a0c7bcb2cdd7f8c4c2e4e500/integrations/hermes/README.md
+version: "0.1.0"
+platforms: []
+known_issues:
+  - "Install the CLI separately before use: npm install -g phone-cli"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

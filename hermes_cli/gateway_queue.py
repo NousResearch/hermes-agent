@@ -131,13 +131,15 @@ def local_input_waits(cli) -> bool:
 def join_queued_prompts(cli, item):
     """``item`` plus the plain prompts queued right behind it, as one message (the owner joins its own
     FIFO the same way, ``gateway.session_queue_batch``). Commands, images and dropped files end the run."""
-    from cli import _detect_file_drop, _looks_like_slash_command
+    from cli import _detect_file_drop
     from hermes_cli.cli_loops_mixin import SubmittedPrompt
 
     def plain(entry):
-        return (isinstance(entry, SubmittedPrompt) and not _looks_like_slash_command(entry)
-                and not entry.startswith("!") and not _detect_file_drop(entry))
-    if not plain(item) or cli._pending_resume_sessions:  # a bare number may answer the /resume list
+        # A leading ``/`` always runs alone, as in the owner's FIFO (which reads its own commands there).
+        return isinstance(entry, SubmittedPrompt) and not entry.lstrip().startswith("/") and (entry.literal or not (
+            cli._pending_resume_sessions  # a typed bare number may answer the /resume list
+            or entry.startswith("!") or _detect_file_drop(entry)))
+    if not plain(item):
         return item
     parts = [item]
 
@@ -146,7 +148,9 @@ def join_queued_prompts(cli, item):
             parts.append(items.pop(0))
         return items
     cli._mutate_pending_input(take)
-    return item if len(parts) == 1 else SubmittedPrompt("\n\n".join(parts), submitted_at=item.submitted_at)
+    if len(parts) == 1:
+        return item
+    return SubmittedPrompt("\n\n".join(parts), submitted_at=item.submitted_at, literal=True)
 
 
 # How long the input loop holds a local input behind this viewer's own ``/queue`` admission at most.

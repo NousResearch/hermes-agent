@@ -700,6 +700,26 @@ def test_plain_prompts_waiting_here_run_as_one_message_up_to_the_next_command():
             ran.append(join_queued_prompts(cli, item))
             item = None if cli._pending_input.empty() else cli._pending_input.get_nowait()
         assert ran == ["one\n\ntwo", "/help", "three", ("look", ["a.png"]), "four"]
+
+        # Text queued as a prompt stays text here too, as in the gateway's queue; what was typed as a command runs.
+        sent, shell, slash = [], [], []
+        for attr, value in {"_typed_voice_stop": lambda t: False, "_turn_summary_begin": lambda: None,
+                            "_tui_after_turn": lambda **kw: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "handle_bang_shell": lambda t: t.startswith("!") and not shell.append(t),
+                            "_tui_run_slash_input": slash.append, "chat": lambda m, **kw: sent.append(m)}.items():
+            setattr(cli, attr, value)
+        cli._agent_running = True
+        cli._pending_input.put(SubmittedPrompt("/clear now"))
+        for text in ("!echo CELL\n# two", "Explain this cell"):
+            _queue_command(cli, cli._queue_enqueue, text)
+        cli._pending_input.put(SubmittedPrompt("!echo TYPED"))
+        for command in ("/queue add /help LITERAL", "/queue edit 5 /help EDITED", "/queue add last"):
+            _queue_command(cli, cli._cmd_queue, command)
+        cli._agent_running = False
+        while not cli._pending_input.empty():
+            cli._tui_process_one_input(cli._pending_input.get_nowait())
+        assert sent == ["!echo CELL\n# two\n\nExplain this cell", "/help EDITED", "last"]
+        assert (slash, shell) == (["/clear now"], ["!echo TYPED"])
     finally:
         conn.close()
 

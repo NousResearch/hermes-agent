@@ -429,12 +429,14 @@ def probe_connect_timeout(config: dict) -> float:
 
 
 def _probe_single_server(
-    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None
+    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
+    inventory: bool = True,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
-    out-param filled with ``schema_chars``/``prompts``/``resources`` so the return shape stays stable.
+    out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
+    so the return shape stays stable.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -480,7 +482,7 @@ def _probe_single_server(
                 if len(desc) > 80:
                     desc = desc[:77] + "..."
                 tools_found.append((t.name, desc))
-            if details is not None:
+            if details is not None and inventory:
                 try:
                     import json as _json
                     from tools.mcp.schema import _convert_mcp_schema
@@ -1269,7 +1271,7 @@ def _probe_signing_in(name: str, config: dict, *, staged: bool) -> tuple[list[tu
     with staged_sign_in(name) if staged else contextlib.nullcontext(lambda: None) as publish, interactive_login():
         try:
             tools = _probe_single_server(
-                name, config, connect_timeout=login_connect_timeout(config), details=details)
+                name, config, connect_timeout=login_connect_timeout(config), details=details, inventory=False)
         except Exception:
             if _oauth_tokens_present(name) and (details.get("initialized") or not had_sign_in):
                 publish()

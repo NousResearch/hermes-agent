@@ -99,6 +99,36 @@ def test_failed_sign_in_leaves_the_stored_one_in_use(hermes_home, servers, monke
     assert [p.name for p in token_dir.iterdir() if p.is_dir()] == []
 
 
+def test_cli_sign_in_asks_for_no_prompts_or_resources(hermes_home, servers, monkeypatch) -> None:
+    """The login does not show them, so a server where one of those lists stalls must not fail it."""
+    mcp_srv, _ = servers
+    assert _cli_sign_in(hermes_home.path, mcp_srv.url, _open, monkeypatch)
+    assert "tools/list" in mcp_srv.faults.methods_seen
+    assert not {"prompts/list", "resources/list"} & set(mcp_srv.faults.methods_seen)
+
+
+def test_file_error_while_replacing_the_sign_in_puts_every_file_back(hermes_home) -> None:
+    storage = HermesTokenStorage("srv", hermes_home=hermes_home.path)
+    staged = HermesTokenStorage("srv", hermes_home=hermes_home.path / "staged")
+
+    def paths(of: HermesTokenStorage) -> list:
+        return [of._client_binding_path(), of._client_info_path(), of._meta_path(), of._tokens_path()]
+
+    for of, client in ((storage, "old"), (staged, "new")):
+        of._tokens_path().parent.mkdir(parents=True, exist_ok=True)
+        for path in paths(of):
+            path.write_text(json.dumps({"client_id": client, "issuer": f"https://{client}.test"}), encoding="utf-8")
+    storage._cimd_rejected_path().write_text("{}", encoding="utf-8")
+    before = [path.read_bytes() for path in paths(storage)]
+
+    staged._tokens_path().unlink()
+    staged._tokens_path().mkdir()  # the last move fails: a directory cannot replace a file
+    with pytest.raises(OSError):
+        storage.adopt_sign_in(staged)
+    assert [path.read_bytes() for path in paths(storage)] == before
+    assert storage.cimd_rejected()
+
+
 @pytest.mark.parametrize("command", ["login", "test"])
 def test_registration_refused_with_a_web_page_prints_a_sentence(servers, monkeypatch, capsys, command) -> None:
     """The status, the page title and what to check; never the markup. A JSON body keeps its text."""

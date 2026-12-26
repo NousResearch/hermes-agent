@@ -572,7 +572,8 @@ def _format_connect_error(exc: BaseException) -> str:
     def _flatten_messages() -> list[str]:
         messages: list[str] = []
         # A failed connect cancels its sibling tasks; those leaves only bury the reason.
-        reasons = [n for n in nodes if not isinstance(n, asyncio.CancelledError) and type(n).__name__ != "WouldBlock"]
+        reasons = [n for n in nodes if not getattr(n, "exceptions", None)
+                   and not isinstance(n, asyncio.CancelledError) and type(n).__name__ != "WouldBlock"]
         for current in reasons or nodes:
             # A group's own str() is opaque — only its children speak; a message-less leaf still names its type.
             text = "" if getattr(current, "exceptions", None) else str(current).strip()

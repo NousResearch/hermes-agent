@@ -39,3 +39,22 @@ def test_cache_write_tokens_are_read_and_not_double_counted(monkeypatch):
     window = cache_window(agent)
     assert (window.confidence, window.reason) == ("unknown", "codex_app_server")
     assert "runtime sets its own cache options" in render_prompt_cache_line(window.__dict__)
+
+
+def test_turn_totals_do_not_inflate_the_compressor_prompt():
+    from agent.codex_runtime import _record_codex_app_server_usage
+
+    agent = run_agent.AIAgent(api_key="stub", base_url="https://stub.invalid", provider="openai",
+                              api_mode="codex_app_server", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    turn = TurnResult(
+        token_usage_last={"inputTokens": 100, "outputTokens": 30},
+        token_usage_turn={"inputTokens": 160, "cachedInputTokens": 20, "cacheWriteInputTokens": 50,
+                          "outputTokens": 40, "reasoningOutputTokens": 5},
+    )
+    with patch.object(agent.context_compressor, "update_from_response") as update:
+        usage = _record_codex_app_server_usage(agent, turn)
+    assert (usage["prompt_tokens"], usage["completion_tokens"], usage["last_prompt_tokens"]) == (160, 40, 100)
+    assert (agent.session_prompt_tokens, agent.session_completion_tokens, agent.session_api_calls) == (160, 40, 1)
+    assert (agent.session_input_tokens, agent.session_reasoning_tokens) == (90, 5)
+    assert update.call_args.args[0]["prompt_tokens"] == 100
+    assert update.call_args.args[0]["completion_tokens"] == 30

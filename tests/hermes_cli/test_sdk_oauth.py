@@ -37,6 +37,7 @@ class Network:
         self.rejected: set[str] = set()
         self.token_posts: list[dict[str, str]] = []
         self.api_tokens: list[str] = []
+        self.refuses_early = False  # as hh.ru: no refresh before the access token expires
         self.issued = 0
         self.logins: list[pkce.OAuthPKCEConfig] = []
         self.together: threading.Barrier | None = None
@@ -56,6 +57,8 @@ class Network:
         fields = {key: values[0] for key, values in form.items()}
         self.token_posts.append(fields)
         if fields["grant_type"] == "refresh_token":
+            if self.refuses_early:
+                return httpx.Response(400, json={"error": "invalid_grant", "error_description": "token not expired"})
             if fields["refresh_token"] not in self.refresh_tokens:
                 return httpx.Response(400, json={"error": "invalid_grant"})
             self.refresh_tokens.discard(fields["refresh_token"])
@@ -229,6 +232,23 @@ def test_concurrent_rejections_refresh_once_and_a_revoked_grant_stops_the_networ
     assert (len(network.token_posts), len(network.api_tokens)) == (posts + 1, sent + 1)
     quarantined = _auth_json()["plugin_oauth"]["tunes:tunes"]
     assert quarantined["dead"] == "invalid_grant" and set(quarantined) == {"dead", "fingerprint"}
+
+
+def test_a_401_at_an_idp_that_refuses_early_refresh_keeps_the_sign_in(tunes):
+    """The API refuses a token the IdP still calls valid. The plugin gets the API's 401, not a lost sign-in."""
+    network, cli, pid = tunes()
+    cli("login")
+    grant = _auth_json()["plugin_oauth"]["tunes:tunes"]
+    network.rejected.add("at-1")
+    network.refuses_early = True
+
+    played = _play()
+    assert (played.get("status"), played["state"], played["pid"]) == (401, "signed_in", pid)
+    assert network.api_tokens == ["at-1", "at-1"]  # one retry, then the API's answer
+    assert _auth_json()["plugin_oauth"]["tunes:tunes"] == grant
+
+    network.rejected.clear()  # the refusal was the API's own hiccup
+    assert _play()["status"] == 200
 
 
 def test_one_sign_in_can_use_the_users_redirect_and_fewer_scopes(tunes, capsys):

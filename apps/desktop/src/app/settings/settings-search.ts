@@ -1,4 +1,5 @@
 import type { IconComponent } from '@/lib/icons'
+import { normalizeSearchQuery, scoreSearchDocument, type SearchQuery } from '@/lib/search-match'
 import { normalize } from '@/lib/text'
 import type { ConfigFieldSchema, EnvVarInfo, HermesConfigRecord } from '@/types/hermes'
 
@@ -6,6 +7,7 @@ import { FIELD_LABELS, SECTIONS } from './constants'
 import { credentialRowLabel } from './credential-key-ui'
 import { fieldCopyForSchemaKey } from './field-copy'
 import { prettyName, sectionFieldEntries, voiceFieldVisible } from './helpers'
+import { configFieldAliases } from './settings-search-keywords'
 import { settingsSubpageForTarget } from './subpages'
 import type { DesktopConfigSection, SettingsView } from './types'
 
@@ -22,6 +24,7 @@ export interface SettingsSearchTarget {
 }
 
 export interface SettingsSearchEntry {
+  aliases?: readonly string[]
   context: string
   description?: string
   icon: IconComponent
@@ -93,6 +96,7 @@ export function buildConfigSearchEntries(
     const visibleFields = section.id === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
 
     return visibleFields.map(([key, field]) => ({
+      aliases: configFieldAliases(key),
       context,
       description: configFieldDescription(key, field, copy),
       icon: section.icon,
@@ -143,48 +147,67 @@ export function buildCredentialSearchEntries(
     })
 }
 
-function searchScore(entry: SettingsSearchEntry, query: string): number {
-  const needle = normalize(query)
+/** The page a row opens, whether the row names it directly or through its field/setting. */
+const entrySubpage = (entry: SettingsSearchEntry): string | undefined =>
+  entry.target.subpage ?? settingsSubpageForTarget(entry.target.view, entry.target.field, entry.target.setting)
 
-  if (!needle) {
-    return 0
-  }
+const entryKey = (entry: SettingsSearchEntry): string =>
+  `${entry.target.view}\u0000${entrySubpage(entry) ?? ''}\u0000${normalize(entry.label)}`
 
-  const label = normalize(entry.label)
-  const context = normalize(entry.context)
-  const haystack = normalize([entry.label, entry.context, entry.description ?? '', ...entry.keywords].join(' '))
-  const terms = needle.split(/\s+/).filter(Boolean)
+export interface DedupedPageEntries {
+  fieldEntries: SettingsSearchEntry[]
+  pageEntries: SettingsSearchEntry[]
+}
 
-  if (!terms.every(term => haystack.includes(term))) {
-    return 0
-  }
+/**
+ * A page row and the field/setting that opens the same place are one hit, not two. The deeper
+ * row wins and inherits the page row's aliases and keywords, so "dark mode" still finds Theme.
+ */
+export function mergeDuplicatePageEntries(
+  pageEntries: SettingsSearchEntry[],
+  fieldEntries: SettingsSearchEntry[]
+): DedupedPageEntries {
+  const merged = [...fieldEntries]
+  const winners = new Map<string, number>()
 
-  if (label === needle) {
-    return 100
-  }
+  merged.forEach((entry, index) => {
+    const key = entryKey(entry)
 
-  if (label.startsWith(needle)) {
-    return 90
-  }
+    if (!winners.has(key)) {
+      winners.set(key, index)
+    }
+  })
 
-  if (label.includes(needle)) {
-    return 80
-  }
+  const keptPages = pageEntries.filter(page => {
+    const index = winners.get(entryKey(page))
 
-  if (context.includes(needle)) {
-    return 70
-  }
+    if (index === undefined) {
+      return true
+    }
 
-  if (terms.every(term => label.includes(term) || context.includes(term))) {
-    return 60
-  }
+    const winner = merged[index]
 
-  return 50
+    merged[index] = {
+      ...winner,
+      aliases: [...new Set([...(winner.aliases ?? []), ...(page.aliases ?? [])])],
+      keywords: [...new Set([...winner.keywords, ...page.keywords])]
+    }
+
+    return false
+  })
+
+  return { fieldEntries: merged, pageEntries: keptPages }
 }
 
 export function filterSettingsSearchEntries(entries: SettingsSearchEntry[], query: string): SettingsSearchEntry[] {
+  const parsed: SearchQuery = normalizeSearchQuery(query)
+
+  if (!parsed.needle) {
+    return []
+  }
+
   return entries
-    .map((entry, index) => ({ entry, index, score: searchScore(entry, query) }))
+    .map((entry, index) => ({ entry, index, score: scoreSearchDocument(entry, parsed) }))
     .filter(result => result.score > 0)
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .map(result => result.entry)

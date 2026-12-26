@@ -2,7 +2,9 @@ import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { TRANSLATIONS } from '@/i18n'
 import { en } from '@/i18n/en'
+import { normalizeSearchQuery, scoreSearchDocument } from '@/lib/search-match'
 import {
   bindDesktopMetrics,
   captureDesktopMetricsGate,
@@ -13,7 +15,10 @@ import {
 import { immediateMetricsLocks, setMetricsGate } from '@/store/desktop-metrics-test-locks'
 import { $shellChoice } from '@/store/shell-variant'
 
+import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
+
 import { useOldNameRows } from './old-name-rows'
+import { settingsDestinationItems } from './settings-destinations'
 
 const go = (path: string) => () => void path
 
@@ -46,6 +51,28 @@ it('offers the renamed place for a classic word, named as the rail names it', ()
   expect(result.current[0]?.items.map(({ description, label }) => [label, description])).toEqual([
     [en.simplifiedAgents.chats, 'Formerly Sessions']
   ])
+  expect(result.current[0]?.items[0].aliases).toEqual(expect.arrayContaining(['sessions', 'session']))
+})
+
+it('answers for the classic word ahead of the destination it was renamed from', () => {
+  const settings = settingsDestinationItems({
+    copy: redesignNavigationCopy('en'),
+    gatewayKeywords: ['machine', 'machines'],
+    idPrefix: 'set',
+    portal: true,
+    t: TRANSLATIONS.en
+  })
+  const archived = settings.find(row => row.tab === 'sessions')!
+  const machines = settings.find(row => row.tab === 'gateway')!
+  const sessions = renderHook(() => useOldNameRows('sessions', true, go)).result.current[0]?.items[0]!
+  const gateways = renderHook(() => useOldNameRows('gateways', true, go)).result.current[0]?.items[0]!
+
+  expect(scoreSearchDocument(sessions, normalizeSearchQuery('sessions'))).toBeGreaterThan(
+    scoreSearchDocument(archived, normalizeSearchQuery('sessions'))
+  )
+  expect(scoreSearchDocument(gateways, normalizeSearchQuery('gateways'))).toBeGreaterThanOrEqual(
+    scoreSearchDocument(machines, normalizeSearchQuery('gateways'))
+  )
 })
 
 it('offers nothing outside the redesign or for an ordinary query', () => {

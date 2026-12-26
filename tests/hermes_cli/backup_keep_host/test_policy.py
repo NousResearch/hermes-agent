@@ -263,7 +263,7 @@ def test_full_backup_excludes_portal_recovery_and_lost_and_found_at_the_hermes_r
 
     out_zip = home / "backups" / "pre-transfer-test.zip"
     out_zip.parent.mkdir(parents=True)
-    assert _write_full_zip_backup(out_zip, home) == out_zip
+    assert _write_full_zip_backup(out_zip, home).path == out_zip
     with zipfile.ZipFile(out_zip) as zf:
         names = set(zf.namelist())
     assert {"config.yaml", *kept} <= names

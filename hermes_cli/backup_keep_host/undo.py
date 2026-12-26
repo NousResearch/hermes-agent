@@ -56,7 +56,7 @@ def create_undo_point(root: Path, external_targets: Mapping[str, Path], before: 
     entries[_PROFILES_MANIFEST] = manifest
     out = backups / f"{_UNDO_PREFIX}{datetime.now():%Y-%m-%d-%H%M%S}-{secrets.token_hex(3)}.zip"
     try:
-        return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()])
+        return _write_full_zip_backup(out, root, [(path, Path(arc)) for arc, path in entries.items()]).complete_path
     finally:
         manifest.unlink(missing_ok=True)
 

@@ -40,13 +40,18 @@ def owner_for_home(home):
     return None
 
 
-async def _admit_local_delivery(authority, chat_id, text, metadata):
+async def _admit_local_delivery(authority, chat_id, text, metadata) -> str | None:
     from gateway.config import Platform
     from gateway.session_authorities import owner_scope
     from gateway.session_automation import admit_route_wake
     from gateway.session_local_recovery import local_adapter_map, restore_local_session
     from gateway.session_route_recovery import mountable, restore_routed_session
     with owner_scope(authority):
+        # A restart also leaves chats unmounted. Only skip recovery when the store
+        # confirms retirement, since deletion removes the local receipt (#155582).
+        if (chat_id not in authority.sessions
+                and await authority_persistence(authority).aio.runtime.retired_session(chat_id)):
+            return f"local chat {chat_id}: destination no longer exists. Update the cron job's delivery target."
         live = authority.sessions.get(chat_id)
         if live is None and mountable(authority, chat_id):
             # A messaging conversation a reminder set from the app names (gateway/session_detached.py),
@@ -59,7 +64,8 @@ async def _admit_local_delivery(authority, chat_id, text, metadata):
         # conversation's own turn there.
         adapter = (local_adapter_map(authority)[Platform.LOCAL] if source.platform == Platform.LOCAL
                    else authority.runner._adapter_for_source(source))
-        return await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        admitted = await admit_route_wake(authority.runner, adapter, source, text, 'cron', metadata)
+        return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
@@ -73,11 +79,10 @@ def deliver_to_local_chat(home, chat_id, text, *, diagnostic=False):
     authority, loop = owner
     metadata = {'notification_category': 'diagnostic'} if diagnostic else {}
     try:
-        admitted = asyncio.run_coroutine_threadsafe(
+        return asyncio.run_coroutine_threadsafe(
             _admit_local_delivery(authority, chat_id, text, metadata), loop).result(timeout=60)
     except (AuthorityRefusal, KeyError, TimeoutError) as exc:  # unknown chat, refused admission, stalled owner
         return f"local chat {chat_id}: delivery not confirmed: {exc!r}"
-    return None if admitted else f"local chat {chat_id}: delivery refused: the chat has no committed route"
 
 
 def current_execution():

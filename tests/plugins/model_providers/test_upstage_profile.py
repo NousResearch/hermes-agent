@@ -93,6 +93,20 @@ class TestUpstageReasoning:
         assert extra_body == {}
         assert top_level == {}
 
+    @pytest.mark.parametrize(
+        "model",
+        ["solar-mini-4-5", "solar-mini-4-5-261203", "solar-mini-4", "upstage/solar-mini-4-5"],
+    )
+    def test_hyphenated_mini_generations_send_reasoning(self, upstage_profile, model):
+        # Upstage writes the generation with a hyphen since Solar Mini 4.5. A one- or two-digit
+        # generation is not a legacy dated id (solar-mini-250422), so the setting must be sent.
+        _, unset = upstage_profile.build_api_kwargs_extras(model=model)
+        assert unset == {"reasoning_effort": "medium"}
+        _, high = upstage_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": "high"}, model=model
+        )
+        assert high == {"reasoning_effort": "high"}
+
     def test_none_model_defaults_to_reasoning(self, upstage_profile):
         # No model in context → treated as reasoning-capable, consistent with
         # the provider default (fallback_models[0] == "solar-pro3").

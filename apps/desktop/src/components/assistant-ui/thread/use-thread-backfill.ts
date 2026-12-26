@@ -37,10 +37,17 @@ interface PrependRestoreOptions {
   restoreFromBottomRef: RefObject<number | null>
 }
 
+// Where the reader was when a prepend first landed under a held press. Lives until that press ends.
+const deferredRestoreSnapshots = new WeakMap<
+  HTMLElement,
+  { anchor: number | null; scrollHeight: number; scrollTop: number }
+>()
+
 /** Apply a prepend scroll-anchor immediately, or defer until thumb release if
- *  the user is dragging (applying only when the reader stayed at the original
- *  anchor and scrollTop stayed still, while always clearing the pending ref on
- *  release so automatic edge paging cannot stay blocked). */
+ *  the user is dragging (keeping the first deferral's scrollHeight and scrollTop
+ *  for the same anchor so streamed growth or a second layout-effect run during
+ *  the hold cannot shift the reader on release, while always clearing the pending
+ *  ref so automatic edge paging cannot stay blocked). */
 export function applyOrDeferPrependRestore({
   applyRestoreRef,
   capturedAnchor,
@@ -50,16 +57,25 @@ export function applyOrDeferPrependRestore({
   restoreFromBottomRef
 }: PrependRestoreOptions): (() => void) | undefined {
   const anchor = capturedAnchor === undefined ? restoreFromBottomRef.current : capturedAnchor
-  const apply = () => {
+  const apply = (scrollHeight: number) => {
     if (applyRestoreRef.current) {
       applyRestoreRef.current()
     } else {
-      el.scrollTop = el.scrollHeight - restoreFromBottom
+      el.scrollTop = scrollHeight - restoreFromBottom
     }
   }
 
   if (isScrollbarThumbDragging(el)) {
-    const scrollTopAtPrepend = el.scrollTop
+    let snapshot = deferredRestoreSnapshots.get(el)
+
+    if (!snapshot || snapshot.anchor !== anchor) {
+      snapshot = { anchor, scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
+      deferredRestoreSnapshots.set(el, snapshot)
+      // Dropped with the press itself: a session switch can end this deferral without a release.
+      onceScrollbarThumbDragEnd(el, () => deferredRestoreSnapshots.delete(el))
+    }
+
+    const { scrollHeight, scrollTop } = snapshot
 
     return onceScrollbarThumbDragEnd(el, () => {
       try {
@@ -67,9 +83,9 @@ export function applyOrDeferPrependRestore({
           anchor !== null &&
           restoreFromBottomRef.current === anchor &&
           Math.abs(restoreFromBottom - anchor) <= 1 &&
-          el.scrollTop === scrollTopAtPrepend
+          el.scrollTop === scrollTop
         ) {
-          apply()
+          apply(scrollHeight)
         }
       } finally {
         restoreFromBottomRef.current = null
@@ -79,7 +95,7 @@ export function applyOrDeferPrependRestore({
   }
 
   try {
-    apply()
+    apply(el.scrollHeight)
   } finally {
     restoreFromBottomRef.current = null
     loadSettledRef.current = true

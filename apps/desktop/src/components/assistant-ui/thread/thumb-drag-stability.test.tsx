@@ -748,4 +748,106 @@ describe('scrollbar thumb drag stability', () => {
     scrollEl.remove()
   })
 
+  it('keeps the first deferred scrollHeight across streamed growth and a second deferral in the same hold', () => {
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    setBox(scrollEl, { clientHeight: 500, scrollHeight: 1000, scrollTop: 0 })
+    window.document.body.appendChild(scrollEl)
+    const hold = { active: true, set: vi.fn() }
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function PinHarness() {
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(false)
+      const liveScrollStateRef = useRef<ThreadScrollState>({ fromBottom: 200, kind: 'offset' })
+      const loadSettledRef = useRef(false)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical: false,
+        isRunningRef,
+        isSelecting: () => false,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      return null
+    }
+    const { unmount } = render(<PinHarness />)
+
+    const applyRestoreRef = { current: null as (() => void) | null }
+    const loadSettledRef = { current: false }
+    const restoreFromBottomRef = { current: 200 as number | null }
+
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    })
+
+    // First prepend commits at scrollHeight=1000 while thumb is held still.
+    const stop1 = applyOrDeferPrependRestore({
+      applyRestoreRef,
+      capturedAnchor: 200,
+      el: scrollEl,
+      loadSettledRef,
+      restoreFromBottom: 200,
+      restoreFromBottomRef
+    })
+
+    // +300px streams in below during the hold; a second transcript change re-runs the effect.
+    setBox(scrollEl, { clientHeight: 500, scrollHeight: 1300, scrollTop: 0 })
+    stop1?.()
+    const stop2 = applyOrDeferPrependRestore({
+      applyRestoreRef,
+      capturedAnchor: 200,
+      el: scrollEl,
+      loadSettledRef,
+      restoreFromBottom: 200,
+      restoreFromBottomRef
+    })
+
+    // Another +200px streams in before release.
+    setBox(scrollEl, { clientHeight: 500, scrollHeight: 1500, scrollTop: 0 })
+    act(() => {
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+
+    expect(scrollEl.scrollTop).toBe(800)
+    expect(restoreFromBottomRef.current).toBeNull()
+    expect(loadSettledRef.current).toBe(true)
+    stop2?.()
+
+    // A deferral dropped mid-press (session switch) leaves nothing for a later press with the same anchor.
+    const press = (scrollHeight: number, midPress: (stop?: () => void) => void) => {
+      restoreFromBottomRef.current = 200
+      setBox(scrollEl, { clientHeight: 500, scrollHeight, scrollTop: 0 })
+      act(() => {
+        scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+        midPress(
+          applyOrDeferPrependRestore({
+            applyRestoreRef,
+            capturedAnchor: 200,
+            el: scrollEl,
+            loadSettledRef,
+            restoreFromBottom: 200,
+            restoreFromBottomRef
+          })
+        )
+        window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      })
+    }
+    press(1000, stop => stop?.())
+    expect(scrollEl.scrollTop).toBe(0)
+    press(2000, () => undefined)
+    expect(scrollEl.scrollTop).toBe(1800)
+
+    unmount()
+    scrollEl.remove()
+  })
 })

@@ -18,6 +18,16 @@ export const zhHantSettings = {
   },
 
   settings: {
+    nativeRemoval: {
+      nix: '從 Nix flake 或設定檔移除 hermes-agent，然後重新建置。',
+      external: '請使用安裝時的套件管理員解除安裝 Hermes。',
+      windows: '開啟 Windows 設定 → 應用程式 → 已安裝的應用程式。',
+      macDefault: '結束 Hermes，將它從「應用程式」移到垃圾桶。',
+      linuxDefault: '刪除已儲存的 Hermes AppImage 檔案或應用程式目錄。',
+      mac: (bundle: string, folder: string) => `結束應用程式，將 ${bundle} 從 ${folder} 移到垃圾桶。`,
+      appImage: (path: string) => `刪除位於 ${path} 的 AppImage 檔案。`,
+      directory: (path: string) => `刪除位於 ${path} 的應用程式目錄。`
+    },
     connections: {
       updateAllConfirmTitle: '要在所有地方更新 Hermes 嗎？',
       updateAllConfirmDesc: 'Hermes 會在以下每一項上更新並重新啟動。正在執行的回合會停止，直到它恢復。',

@@ -1,0 +1,25 @@
+name: eu-pii
+version: "0.1.0"
+description: "Beta (v0.1): Local zero-egress EU PII and secret privacy gate (INT8 ONNX + deterministic checksums, fail-closed policy, privacy-safe JSONL receipts). Disclosure — writes receipts.jsonl, receipts.jsonl.1, receipt_hmac.key, manifest.verified.json and model files under <HERMES_HOME>/plugin-data/eu-pii/; downloads pinned model files from huggingface.co only on `hermes eu-pii fetch-model` or explicit Desktop click; on a route_local verdict POSTs the original conversation to the operator's local_base_url (loopback or RFC1918 only). Optional persist_vault adds encrypted vault.db and vault.key in that directory (the at-rest PII store; receipts stay zero-PII). `hermes eu-pii ui` serves a local UI on 127.0.0.1 only."
+requires_hermes: ">=0.22.0"
+repo: "https://github.com/vgenev/hermes-eu-pii"
+readme: true
+image: "https://raw.githubusercontent.com/vgenev/hermes-eu-pii/b74975f2c3b59316c3633b800a9f3d4a4cf24397/docs/cover.png"
+docs_url: "https://github.com/vgenev/hermes-eu-pii/blob/main/docs/EXAMPLES.md"
+sha: "b74975f2c3b59316c3633b800a9f3d4a4cf24397"
+maintainer: "vgenev"
+tier: community
+category: tools
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - pre_auxiliary_call
+    - transform_llm_output
+    - on_session_end
+    - on_session_reset
+    - on_session_delete
+  provides_middleware:
+    - llm_request
+    - llm_execution
+  requires_env: []

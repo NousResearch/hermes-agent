@@ -12471,8 +12471,16 @@
         "additionalProperties": false,
         "properties": {
           "session_id": {
-            "title": "Session Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
           },
           "command": {
             "title": "Command",
@@ -12492,7 +12500,6 @@
           }
         },
         "required": [
-          "session_id",
           "command"
         ],
         "title": "CanonicalShellExecParams",
@@ -57978,7 +57985,7 @@
     },
     {
       "name": "shell.exec",
-      "summary": "Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``).",
+      "summary": "Ink ``!cmd`` / ``{!cmd}``, or a plugin's command with no session, on the shared owner: one safe command for a local session in its frozen launch cwd, else in the owner's cwd (``gateway/session_shell.py``).",
       "params": [
         {
           "name": "params",

@@ -1668,8 +1668,11 @@ def build_turn_context(
     # user turn is user-initiated; tool-loop follow-ups are agent-initiated.
     agent._is_user_initiated_turn = True
 
-    # Preserve the original user message (no nudge injection).
+    # Preserve the original user message (no nudge injection). A multimodal turn's context is appended to its
+    # live parts below, so the ask is copied first: memory providers sync it and the job tool quotes it.
     original_user_message = persist_user_message if persist_user_message is not None else user_message
+    if isinstance(original_user_message, list):
+        original_user_message = list(original_user_message)
     # What the person typed, for the job tool's "you asked for this" tier (tools/cronjob_consent.py);
     # None on a synthesized turn (background result, relayed or bot-authored message).
     agent._turn_user_request = (

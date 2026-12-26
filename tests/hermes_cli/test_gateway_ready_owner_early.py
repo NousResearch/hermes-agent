@@ -17,7 +17,7 @@ import pytest
 
 from gateway.control_socket import GatewayControlServer
 from gateway.runtime_bootstrap import TicketStore
-from hermes_cli import gateway_runtime_cli as cli, version_info
+from hermes_cli import default_plugins, gateway_runtime_cli as cli, plugin_catalog, version_info
 from pm.environments import install_state_dir
 
 REPO = Path(__file__).resolve().parents[2]
@@ -119,6 +119,36 @@ def test_an_owner_that_is_not_plainly_ready_and_current_is_left_to_the_full_comm
     assert _early(capsys, verb, "--json") is None
 
 
+def _default_plugins_settled(home, monkeypatch):
+    """*home* may fetch, and recorded every default plugin its catalog copy names."""
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)  # the suite's kill switch: every home denied
+    (home / "cache").mkdir(exist_ok=True)
+    (home / "cache" / "plugin-catalog.json").write_text("{}", encoding="utf-8")
+    (home / "config.yaml").write_text("_default_plugins_installed: [google]\n", encoding="utf-8")
+    default_plugins._write_settled(default_plugins._state(home, "settled"), default_plugins._identity(), "h",
+                                   default_names=["google"], live_cache_sig=plugin_catalog.live_cache_signature())
+
+
+def _new_catalog(home):
+    (home / "cache" / "plugin-catalog.json").write_text('{"entries": []}', encoding="utf-8")
+
+
+def _expired_catalog(home):
+    os.utime(home / "cache" / "plugin-catalog.json", (1, 1))
+
+
+@pytest.mark.parametrize("arrange", [
+    _new_catalog, _expired_catalog, lambda home: (home / "config.yaml").write_text("a: [\n", encoding="utf-8"),
+    lambda home: (home / "config.yaml").write_text("{}\n", encoding="utf-8"),
+], ids=["new-catalog", "expired-catalog", "unreadable-config", "unrecorded-default"])
+@pytest.mark.parametrize("argv", [("ensure", "--json"), ("attach", "--json")])
+def test_a_default_plugin_the_startup_would_install_is_left_to_the_full_command(owner, capsys, monkeypatch, arrange, argv):
+    _default_plugins_settled(owner.home, monkeypatch)
+    assert _early(capsys, *argv) is not None  # answered until arranged
+    arrange(owner.home)
+    assert _early(capsys, *argv) is None
+
+
 def _unfinished_maintenance(home):
     _settle(SHA, install_default_plugins={"ok": False, "owed": True})
 
@@ -133,9 +163,12 @@ def _live_update(home):
     lambda home: (install_state_dir(REPO) / "bootstrap" / "default.json").unlink(),
     lambda home: (home / ".container-mode").write_text("backend=docker\n", encoding="utf-8"),
     lambda home: (home / ".env").write_text("HERMES_CONFIG_BACKEND=remote\n", encoding="utf-8"),
+    lambda home: (home / ".env").write_text("HERMES_CONFIG_BACKEND=remote\n", encoding="utf-16"),
+    lambda home: (home / ".op.env").write_text("HERMES_CONFIG_BACKEND=remote\n", encoding="utf-8"),
     lambda home: (home / "gateway.sock").chmod(0o666),
     lambda home: home.chmod(0o777),
-], ids=["new-revision", "owed-step", "update", "no-record", "container", "remote-config", "open-socket", "open-home"])
+], ids=["new-revision", "owed-step", "update", "no-record", "container", "remote-config",
+        "remote-config-utf16", "remote-config-op-env", "open-socket", "open-home"])
 def test_a_home_the_startup_still_has_work_or_a_say_in_is_left_to_the_full_command(owner, capsys, arrange):
     assert _early(capsys) is not None  # answered until arranged
     arrange(owner.home)

@@ -541,7 +541,8 @@ function buildPayloadStateCompatChecker(
         hermesHome: deps.hermesHome
       }))
 
-  return payloadRoot => withStateCompatNotice(deps, () => check(payloadRoot))
+  // On macOS a box without a parent window blocks the app and ignores its close signal.
+  return process.platform === 'darwin' ? check : payloadRoot => withStateCompatNotice(deps, () => check(payloadRoot))
 }
 
 function createMacGuardOptions(

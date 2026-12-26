@@ -185,4 +185,68 @@ describe('the saved-state check at launch', () => {
       }
     }
   )
+
+  it.skipIf(process.platform === 'win32')(
+    'opens no notice on macOS, where a box without a parent window cannot be closed again',
+    async () => {
+      const home = makeTempDir()
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const exe = path.join(home, 'Downloads', 'Hermes.app', 'Contents', 'MacOS', 'Hermes')
+      vi.stubEnv('HOME', home)
+
+      for (const name of ['CI', 'GITHUB_ACTIONS', 'HERMES_DESKTOP_SKIP_QUIT_CONFIRM', 'HERMES_DESKTOP_USER_DATA_DIR']) {
+        vi.stubEnv(name, undefined)
+      }
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+      try {
+        Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' })
+        const shown: string[] = []
+        const checkStateCompat = vi.fn(async () => {
+          await vi.advanceTimersByTimeAsync(10_000)
+
+          return {
+            ok: false as const,
+            stopClass: 'incompatible_saved_state' as const,
+            status: 'incompatible_upgrade',
+            reason: 'blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }
+        })
+        const { macGuardResult } = await runBundleLaunchGuards({
+          app: {
+            getPath: (name: string) => (name === 'exe' ? exe : home),
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => false,
+            moveToApplicationsFolder: () => false,
+            exit: () => undefined
+          } as never,
+          dialog: {
+            showMessageBox: async (box: { message: string }) => {
+              shown.push(box.message)
+
+              return { response: 0, checkboxChecked: false }
+            }
+          } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: STABLE_STAMP,
+          hermesHome: path.join(home, '.hermes'),
+          resourcesPath: path.join(home, 'resources'),
+          checkStateCompat,
+          log: () => undefined
+        })
+
+        expect(macGuardResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        expect(checkStateCompat).toHaveBeenCalledOnce()
+        expect(shown).toEqual(['Hermes kept your install'])
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+        vi.useRealTimers()
+        vi.unstubAllEnvs()
+      }
+    }
+  )
 })

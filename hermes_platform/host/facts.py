@@ -31,6 +31,18 @@ def normalize_arch(raw: str | None) -> str:
     return _ARCH_NAMES.get((raw or "").strip().lower(), "unknown")
 
 
+def has_interface_address(host: str) -> bool:
+    """Does an interface currently own this numeric IP (not just its network or broadcast)?"""
+    import ipaddress
+    import socket
+    import psutil
+
+    wanted = ipaddress.ip_address(host)
+    return any(ipaddress.ip_address(row.address.partition("%")[0]) == wanted
+               for rows in psutil.net_if_addrs().values() for row in rows
+               if row.family in (socket.AF_INET, socket.AF_INET6))
+
+
 @functools.cache
 def os_family() -> str:
     """Return the current platform identifier."""
@@ -38,11 +50,17 @@ def os_family() -> str:
 
 
 @functools.cache
+def machine_name() -> str:
+    """Return the lowercased machine architecture reported by the OS (e.g. ``aarch64``, ``x86_64``, ``riscv64``)."""
+    return platform.machine().strip().lower()
+
+
+@functools.cache
 def process_arch() -> str:
     """Return the architecture of this Python process."""
     if sys.platform == "win32":
         return _WINDOWS_BUILD_ARCH.get(sysconfig.get_platform(), "unknown")
-    return normalize_arch(platform.machine())
+    return normalize_arch(machine_name())
 
 
 def windows_native_arch(*, wow64_native: int | None, machine: str) -> str:
@@ -444,6 +462,6 @@ def interactive_session() -> bool:
 
 def clear_caches() -> None:
     """Clear every cached host fact."""
-    for fact in (os_family, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
+    for fact in (os_family, machine_name, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
                  nvidia_gpus, _windows_display_adapters):
         fact.cache_clear()

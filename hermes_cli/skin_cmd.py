@@ -6,6 +6,7 @@ bumps its mtime; the gateway's skin watcher repaints every live surface within ~
 """
 
 from __future__ import annotations
+from typing import Any
 
 import argparse
 import re
@@ -52,9 +53,9 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
         resolved = load_skin(name)
         target = f"{name}-custom"
         path = _skins_dir() / f"{target}.yaml"
-        data = {"name": target, "description": f"{name} + custom {key}",
-                "colors": dict(resolved.colors), "branding": dict(resolved.branding),
-                "tool_prefix": resolved.tool_prefix}
+        data: dict[str, Any] = {"name": target, "description": f"{name} + custom {key}",
+                                "colors": dict(resolved.colors), "branding": dict(resolved.branding),
+                                "tool_prefix": resolved.tool_prefix}
     if not isinstance(data.get("colors"), dict):
         data["colors"] = {}
     data["colors"][key] = value

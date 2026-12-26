@@ -1,4 +1,5 @@
-"""Startup gate for the Chronos fire webhook (``POST /api/cron/fire``).
+"""Startup gate for the Chronos fire webhook (``POST /api/cron/fire``) and the gateway's ``cron-fire``
+control-socket verb (``gateway/cron_fire.py``), which share :func:`startup_verdict` and its budget.
 
 A backend that stops the guest on sleep wakes the agent FOR the fire, so the fire reaches the webhook in
 the first second of a cold boot. The api_server adapter listens before the gateway has published any
@@ -27,9 +28,18 @@ def runner_is_draining(runner: Any) -> bool:
     return bool(getattr(runner, "_draining", False) or getattr(runner, "_external_drain_active", False))
 
 
+def startup_verdict(runner: Any) -> Optional[bool]:
+    """True once ``runner`` finished starting (``_running``: every platform connect attempted and its
+    adapters published), False while it drains (refuse; a restart keeps ``_running`` True and a stop
+    mid-boot never sets it), None while it is still starting."""
+    if runner_is_draining(runner):
+        return False
+    return True if getattr(runner, "_running", True) else None
+
+
 async def refuse_until_started(runner: Any, job_id: str, *, received_at: float) -> Optional[web.Response]:
-    """None once ``runner`` has finished starting (``_running``: every platform connect attempted and its
-    adapters published), or when there is no runner to ask (a self-hosted api_server, a test double).
+    """None once ``runner`` has finished starting (:func:`startup_verdict`), or when there is no runner to
+    ask (a self-hosted api_server, a test double).
     Otherwise the retryable 503, worded like the dashboard's own "gateway unreachable" so NAS classifies
     it the same, with the dashboard's 60s Retry-After (``_CRON_FIRE_RETRY_AFTER_SECONDS``).
 
@@ -41,12 +51,11 @@ async def refuse_until_started(runner: Any, job_id: str, *, received_at: float) 
     deadline = received_at + FIRE_STARTUP_WAIT_SECONDS
     while True:
         # Re-checked after every poll: the handler's drain check ran before this wait, and a gateway that
-        # starts draining meanwhile (a restart keeps _running True; a stop mid-boot never sets it) must not
-        # claim the fire.
-        draining = runner_is_draining(runner)
-        if not draining and getattr(runner, "_running", True):
+        # starts draining meanwhile must not claim the fire.
+        verdict = startup_verdict(runner)
+        if verdict:
             return None
-        if draining or loop.time() >= deadline:
+        if verdict is False or loop.time() >= deadline:
             return web.json_response(
                 {"error": "gateway unreachable; retry", "job_id": job_id}, status=503, headers={"Retry-After": "60"})
         await asyncio.sleep(_POLL_SECONDS)

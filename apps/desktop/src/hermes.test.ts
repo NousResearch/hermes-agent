@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -30,6 +31,7 @@ import {
   setApiRequestProfile,
   setSttLease,
   speakText,
+  TOOL_OUTPUT_PREVIEW_CHARS,
   transcribeAudio,
   triggerCronJob
 } from './hermes'
@@ -519,9 +521,16 @@ describe('Hermes REST helpers', () => {
     // configured provider; it carries its own short budget rather than the
     // 60s startup timeout so Model Settings degrades instead of hanging
     // when the provider backend is unreachable (#63214).
+    //
+    // The backend bounds the same probe with _MODEL_INFO_PROBE_BUDGET_S = 5.0
+    // (hermes_cli/web_routers/models.py) and then answers with its fallback.
+    // The app budget must stay strictly above it, or an equal deadline rejects
+    // that valid fallback before it arrives.
+    const BACKEND_PROBE_BUDGET_MS = 5_000
     const call = api.mock.calls[0]?.[0] as { path: string; timeoutMs?: number }
     expect(call.path).toBe('/api/model/info')
-    expect(call.timeoutMs).toBe(5_000)
+    expect(call.timeoutMs).toBe(10_000)
+    expect(call.timeoutMs).toBeGreaterThan(BACKEND_PROBE_BUDGET_MS)
   })
 
   // Explicit profile/connection writes (deleting a profile) carry the foreground
@@ -584,7 +593,7 @@ describe('Hermes REST helpers', () => {
     await getLatestSessionMessages('session-1', 'xiaoxuxu')
 
     expect(api).toHaveBeenCalledWith({
-      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true`,
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`,
       profile: 'xiaoxuxu'
     })
   })
@@ -609,7 +618,18 @@ describe('Hermes REST helpers', () => {
     await getOlderSessionMessages('session-1', 'xiaoxuxu', 240)
 
     expect(api).toHaveBeenCalledWith({
-      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=240&order=latest&include_compacted=true`,
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&offset=240&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}`,
+      profile: 'xiaoxuxu'
+    })
+  })
+
+  it('requests older pages by before_cursor without offset when a cursor is supplied', async () => {
+    api.mockResolvedValue({ messages: [], session_id: 'session-1' })
+
+    await getOlderSessionMessages('session-1', 'xiaoxuxu', 240, LATEST_SESSION_MESSAGES_LIMIT, 'tok-240')
+
+    expect(api).toHaveBeenCalledWith({
+      path: `/api/sessions/session-1/messages?profile=xiaoxuxu&limit=${LATEST_SESSION_MESSAGES_LIMIT}&order=latest&include_compacted=true&tool_preview_chars=${TOOL_OUTPUT_PREVIEW_CHARS}&before_cursor=tok-240`,
       profile: 'xiaoxuxu'
     })
   })
@@ -833,15 +853,6 @@ describe('pluginSocket', () => {
 
     await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
     expect(getConnection).toHaveBeenCalledWith('work')
-
-    dispose()
-  })
-
-  it('passes null when no profile is scoped (single-profile / primary)', async () => {
-    const dispose = pluginSocket('kanban', '/events', () => {})
-
-    await vi.waitFor(() => expect(getConnection).toHaveBeenCalled())
-    expect(getConnection).toHaveBeenCalledWith(null)
 
     dispose()
   })

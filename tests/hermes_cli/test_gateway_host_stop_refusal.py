@@ -147,3 +147,50 @@ def test_only_the_hosts_pid_dials_its_control_socket(homes, monkeypatch):
     monkeypatch.setattr(status, 'get_running_pid', lambda **kw: HOST_PID)
     assert gw.find_gateway_pids() == []
     assert dials == []
+
+
+@pytest.mark.parametrize("record_target", ["launch", "served"])
+def test_launch_record_owns_host_even_if_host_record_names_served_profile(
+    homes, tmp_path, monkeypatch, record_target,
+):
+    """#164491: a launch profile whose own ``gateway.pid`` matches the live host's exact
+    incarnation must still own (and be able to stop) its host even if ``host-gateway.json``
+    was rewritten to a served profile's home; the served profile itself still must not own it."""
+    import subprocess
+    import sys
+
+    from hermes_cli.gateway_profile_lifecycle import _launch_record_owns, _pid_owned_by_home
+
+    root, secondary = homes
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        pid = child.pid
+        (root / "gateway.pid").write_text(json.dumps({
+            "pid": pid,
+            "kind": status._GATEWAY_KIND,
+            "argv": ["hermes", "gateway", "run"],
+            "start_time": status._get_process_start_time(pid),
+            "hermes_home": str(root),
+        }))
+        record_home = root if record_target == "launch" else secondary
+        record = SimpleNamespace(pid=pid, home=str(record_home), role=hr.ROLE_GATEWAY)
+        monkeypatch.setattr(hr, "read_record", lambda role, **kw: record)
+        monkeypatch.setattr(hr, "record_names_live_owner", lambda rec: True)
+        monkeypatch.setattr(status, "get_running_pid", lambda **kw: pid)
+
+        # Launch profile owns its own host in both cases.
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        assert _launch_record_owns(pid, root) is True
+        assert _pid_owned_by_home(pid, root) is True
+        assert gw._owned_gateway_pid() == pid
+
+        # Served profile has no gateway.pid for this host and still refuses it when record names launch.
+        monkeypatch.setenv("HERMES_HOME", str(secondary))
+        assert _launch_record_owns(pid, secondary) is False
+        if record_target == "launch":
+            assert _pid_owned_by_home(pid, secondary) is False
+            assert gw._owned_gateway_pid() is None
+    finally:
+        child.kill()
+        child.wait(timeout=10)

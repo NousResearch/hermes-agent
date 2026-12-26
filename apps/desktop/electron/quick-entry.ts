@@ -43,6 +43,41 @@ export interface QuickEntrySubmitRelay {
   reconcilableCount: () => number
 }
 
+export interface QuickEntryWindowImage {
+  label: string
+  path: string
+}
+
+/**
+ * Validate a quick-window submit into what the primary renderer receives. A
+ * window capture is resolved through `claimImage` (owner-bound, single-use),
+ * so only the image this Quick Entry captured and showed can travel, and only
+ * to the chat in front.
+ */
+export async function parseQuickEntrySubmit(
+  payload: unknown,
+  claimImage: (attachmentId: unknown) => Promise<null | QuickEntryWindowImage>
+): Promise<
+  { image: null | QuickEntryWindowImage; target: string; text: string } | { refusal: QuickEntrySubmitRelayResult }
+> {
+  const record = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : {}
+  const raw = typeof payload === 'string' ? payload : record.text
+  const text = typeof raw === 'string' ? raw.trim() : ''
+
+  if (!text) {
+    return { refusal: { code: 'empty', message: 'Enter a prompt before submitting.', ok: false, retryable: false } }
+  }
+
+  const target = typeof record.target === 'string' && record.target ? record.target : 'current'
+  const image = record.windowAttachment && target === 'current' ? await claimImage(record.windowAttachment) : null
+
+  if ('windowAttachment' in record && !image) {
+    return { refusal: { code: 'window-expired', message: 'That window capture expired.', ok: false, retryable: false } }
+  }
+
+  return { image, target, text }
+}
+
 export function createQuickEntrySubmitRelay(options: {
   onLateResult?: (correlationId: string, result: QuickEntrySubmitRelayResult) => void
   onSuccess: () => void
@@ -89,6 +124,7 @@ export function createQuickEntrySubmitRelay(options: {
           reconcilable.add(correlationId)
           resolve({
             code: 'timeout',
+            correlationId,
             message: 'Hermes has not confirmed the prompt yet — it may still be delivered.',
             ok: false,
             retryable: false

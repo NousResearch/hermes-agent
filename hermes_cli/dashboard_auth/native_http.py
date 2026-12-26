@@ -64,7 +64,8 @@ async def _check_profile_scope(request, profile_id):
     # including repeated query keys, rather than normalizing away a disagreement.
     path = request.url.path.rstrip('/')
     current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/sessions',
-                                   '/api/fs/download', '/api/fs/read-data-url'))
+                                   '/api/fs/download', '/api/fs/read-data-url', '/api/fs/stat',
+                                   '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):
         _own_profile(value, profile_id, current=current)
     content_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()

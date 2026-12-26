@@ -3,15 +3,13 @@ import { queryClient } from '@/lib/query-client'
 import { readJson, writeJson } from '@/lib/storage'
 import { $freeTierStatus } from '@/store/free-tier'
 
-import { MCP_CATALOG_KEY } from '../../mcp/mcp-status'
 import type { LocalServerInput } from '../types'
 
 import { CONNECTOR_LIFETIMES, type ConnectorRead, CONNECTORS_QUERY_ROOT } from './keys'
 
-export type PersistedRead = 'bundled' | 'servers' | ConnectorRead
+export type PersistedRead = 'servers' | ConnectorRead
 
-const persists = (read: PersistedRead): boolean =>
-  read === 'bundled' || read === 'servers' || CONNECTOR_LIFETIMES[read].persist
+const persists = (read: PersistedRead): boolean => read === 'servers' || CONNECTOR_LIFETIMES[read].persist
 
 const STORAGE_PREFIX = 'hermes.connectors.v4.'
 
@@ -29,7 +27,6 @@ interface PersistedEntry {
 type PersistedValue = PersistedEntry['data']
 
 interface PersistedBlob {
-  bundled?: PersistedEntry
   catalog?: PersistedEntry
   identity: PersistedIdentity
   list?: PersistedEntry
@@ -68,7 +65,6 @@ function readBlob(scopeKey: string): PersistedBlob | null {
 }
 
 const SLOTS = {
-  bundled: 'bundled',
   catalog: 'catalog',
   list: 'list',
   servers: 'servers'
@@ -161,16 +157,11 @@ interface ReadTarget {
   slug: string | undefined
 }
 
-/* oxlint-disable anti-slop/no-runtime-typeof -- SAFETY: a react-query key is typed `readonly unknown[]`; this function is the one boundary that parses one into a ReadTarget. */
 function targetOf(queryKey: readonly unknown[]): null | ReadTarget {
   const [root, scopeKey, read, slug] = queryKey
 
   if (typeof scopeKey !== 'string') {
     return null
-  }
-
-  if (root === MCP_CATALOG_KEY[0]) {
-    return { read: 'bundled', scopeKey, slug: undefined }
   }
 
   if (root !== CONNECTORS_QUERY_ROOT || !READS.has(read)) {
@@ -180,7 +171,6 @@ function targetOf(queryKey: readonly unknown[]): null | ReadTarget {
   // SAFETY: READS holds exactly the CONNECTOR_LIFETIMES keys, and `read` is one of them by the check above.
   return { read: read as ConnectorRead, scopeKey, slug: typeof slug === 'string' ? slug : undefined }
 }
-/* oxlint-enable anti-slop/no-runtime-typeof */
 
 const WRITE_DELAY_MS = 500
 
@@ -258,7 +248,6 @@ function isSeed(value: PersistedValue): value is ServerSeed {
   // SAFETY: an object here; the two field checks below are what make it a ServerSeed.
   const seed = value as Partial<ServerSeed>
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `seed` is a value read back from localStorage; this line is where it becomes a ServerSeed.
   return typeof seed.name === 'string' && typeof seed.enabled === 'boolean'
 }
 

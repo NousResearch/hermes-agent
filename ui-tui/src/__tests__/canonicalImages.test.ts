@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -123,4 +123,23 @@ it('journals canonical attachment payload before sending and replays it unchange
     expect(wires[0]).toEqual(wires[1])
     expect(wires[0].attachments).toEqual(attachments)
   } finally { resetUiState(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }) }
+})
+
+it('does not recreate a deleted or renamed profile home to stage an image', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ink-retired-')))
+  const home = join(root, 'profiles', 'coder')
+  mkdirSync(join(root, 'profiles', '.deleted', 'coder'), { recursive: true })
+  const source = join(root, 'shot.png')
+  writeFileSync(source, png)
+  vi.stubEnv('HERMES_HOME', home)
+  vi.stubEnv('HERMES_TUI_GATEWAY_URL', '')
+  resetUiState()
+  patchUiState({ sid: 'owner' })
+
+  try {
+    await expect(
+      stageImagePath(source, { isCanonical: true, request: vi.fn() } as any, captureDestination())
+    ).rejects.toThrow(/deleted or renamed/)
+    expect(existsSync(home)).toBe(false)
+  } finally { resetUiState(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }) }
 })

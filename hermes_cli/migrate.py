@@ -94,6 +94,8 @@ def cmd_migrate_xai(args: Any) -> int:
     except Exception as exc:
         return _fail(f"Migration failed: {exc}")
 
+    for note in result.notes:
+        print(f"  {color('⚠', Colors.YELLOW)} Left as-is: {note}")
     if not result.config_changed:
         print(f"  {color('⚠', Colors.YELLOW)} No changes written.")
         return 0

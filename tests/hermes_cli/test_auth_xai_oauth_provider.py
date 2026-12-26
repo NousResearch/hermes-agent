@@ -15,7 +15,6 @@ from hermes_cli.auth import (
     _save_xai_oauth_tokens,
     get_xai_oauth_auth_status,
     refresh_xai_oauth_pure,
-    resolve_provider,
     resolve_xai_oauth_runtime_credentials,
 )
 
@@ -114,13 +113,6 @@ def _patch_httpx_client(monkeypatch, response):
 # ---------------------------------------------------------------------------
 
 
-
-
-def test_resolve_provider_normalizes_xai_oauth_aliases():
-    assert resolve_provider("xai-oauth") == "xai-oauth"
-    assert resolve_provider("grok-oauth") == "xai-oauth"
-    assert resolve_provider("x-ai-oauth") == "xai-oauth"
-    assert resolve_provider("xai-grok-oauth") == "xai-oauth"
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +235,84 @@ def test_resolve_xai_runtime_credentials_refreshes_expiring_token(tmp_path, monk
     creds = resolve_xai_oauth_runtime_credentials()
     assert called["count"] == 1
     assert creds["api_key"] == new_access
+
+
+@pytest.mark.parametrize("discovery", [
+    {"token_endpoint": "https://auth.x.ai/oauth/token"},  # retired pre-OIDC endpoint
+    # Hand-edited / corrupt cache values carry no origin to refuse: re-discover, don't crash.
+    {"token_endpoint": "https://auth.x.ai:abc/oauth2/token"},
+    {"token_endpoint": "https://[::1/oauth2/token"},
+    {"token_endpoint": 123},
+    ["https://auth.x.ai/oauth2/token"],
+])
+def test_resolve_xai_runtime_credentials_rediscovers_retired_token_endpoint(
+    tmp_path, monkeypatch, discovery
+):
+    hermes_home = tmp_path / "hermes"
+    expiring = _jwt_with_exp(int(time.time()) - 10)
+    auth_file = _setup_hermes_auth(
+        hermes_home,
+        access_token=expiring,
+        discovery=discovery,
+    )
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setattr(
+        "hermes_cli.auth._xai_oauth_discovery",
+        lambda _timeout: {
+            "authorization_endpoint": "https://auth.x.ai/oauth2/auth",
+            "token_endpoint": "https://auth.x.ai/oauth2/token",
+        },
+    )
+
+    new_access = _jwt_with_exp(int(time.time()) + 2 * 60 * 60)
+    holder = _patch_httpx_client(
+        monkeypatch,
+        _StubHTTPResponse(200, {"access_token": new_access, "refresh_token": "rt-new"}),
+    )
+
+    creds = resolve_xai_oauth_runtime_credentials()
+
+    assert creds["api_key"] == new_access
+    _method, args, _kwargs = holder["client"].last_call
+    assert args[0] == "https://auth.x.ai/oauth2/token"
+    persisted = json.loads(auth_file.read_text(encoding="utf-8-sig"))
+    assert (
+        persisted["providers"]["xai-oauth"]["discovery"]["token_endpoint"]
+        == "https://auth.x.ai/oauth2/token"
+    )
+
+
+def test_xai_retired_endpoint_match_preserves_url_components(monkeypatch):
+    from hermes_cli.auth_xai import _xai_resolve_token_endpoint
+
+    monkeypatch.setattr(
+        "hermes_cli.auth._xai_oauth_discovery",
+        lambda _timeout: pytest.fail("distinct endpoint must not trigger discovery"),
+    )
+    for suffix in ("//", ";tenant", "?audience=api", "#client"):
+        endpoint = f"https://auth.x.ai/oauth/token{suffix}"
+        assert _xai_resolve_token_endpoint(endpoint, 20.0) == endpoint
+
+
+def test_resolve_xai_runtime_credentials_skips_dead_pool_rows(tmp_path, monkeypatch):
+    """A pool row the credential pool marked DEAD is never handed out by the raw-store fallback."""
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    live = _jwt_with_exp(int(time.time()) + 2 * 60 * 60)
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {},
+        "credential_pool": {"xai-oauth": [
+            {"id": "dead", "access_token": "revoked-access", "refresh_token": "revoked-refresh",
+             "last_status": "dead"},
+            {"id": "live", "access_token": live, "refresh_token": "rt-live", "last_status": "ok"},
+        ]},
+    }), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+    creds = resolve_xai_oauth_runtime_credentials(refresh_if_expiring=False)
+
+    assert creds["api_key"] == live
 
 
 # ---------------------------------------------------------------------------

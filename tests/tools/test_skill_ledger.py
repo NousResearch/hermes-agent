@@ -32,7 +32,7 @@ Original body.
 def ledger_env(tmp_path, monkeypatch):
     """Isolated HERMES_HOME + skills dir for skill_manage and the ledger."""
     from agent import skill_utils
-    from tools import skill_ledger, skill_manager_tool, skill_usage
+    from tools import skill_ledger, skill_usage
 
     home = tmp_path / "home"
     skills_dir = home / "skills"
@@ -40,7 +40,7 @@ def ledger_env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(skill_ledger, "get_hermes_home", lambda: home)
     monkeypatch.setattr(skill_usage, "get_hermes_home", lambda: home)
-    monkeypatch.setattr(skill_manager_tool, "SKILLS_DIR", skills_dir)
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", skills_dir)
     monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [skills_dir])
     return {"home": home, "skills": skills_dir}
 
@@ -122,6 +122,53 @@ def test_foreground_patch_is_ledgered_as_agent(ledger_env):
     rows = [r for r in skill_ledger.list_entries(skill="my-skill") if r["action"] == "patch"]
     assert len(rows) == 1
     assert rows[0]["actor"] == "agent"
+
+
+def test_rollback_restores_only_digest_verified_blobs(ledger_env):
+    """A truncated backup blob must refuse the rollback (not restore zero bytes), a
+    valid empty file still rolls back, and the pre-rollback safety capture must
+    repair a corrupt blob for the current content rather than reuse it."""
+    from tools import skill_ledger
+
+    skill_md = ledger_env["skills"] / "my-skill" / "SKILL.md"
+    skill_md.parent.mkdir()
+
+    def entry_for(data: bytes) -> str:
+        entry = skill_ledger.append_entry("patch", "my-skill", before=[
+            {"path": str(skill_md), "sha256": skill_ledger._store_blob(data)}], after=[])
+        assert entry
+        return entry
+
+    truncated = entry_for(b"backup")
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"backup").hexdigest()).write_bytes(b"")
+    skill_md.write_bytes(b"current")
+    ok, msg = skill_ledger.rollback_entry(truncated)
+    assert not ok and "missing blob" in msg
+    assert skill_md.read_bytes() == b"current"
+
+    (skill_ledger.blobs_dir() / hashlib.sha256(b"current").hexdigest()).write_bytes(b"")
+    ok, msg = skill_ledger.rollback_entry(entry_for(b""))
+    assert ok, msg
+    assert skill_md.read_bytes() == b""
+    safety = next(r for r in skill_ledger.list_entries() if r["action"] == "pre-rollback")
+    ok, msg = skill_ledger.rollback_entry(safety["id"])
+    assert ok, msg
+    assert skill_md.read_bytes() == b"current"
+
+
+def test_printed_undo_reverses_restored_and_changed_files(ledger_env):
+    from tools import skill_ledger as ledger
+
+    guide = ledger_env["skills"] / "guide.md"
+    deleted = guide.with_name("removed.md")
+    guide.write_bytes(b"new")
+    before = [{"path": str(p), "sha256": ledger._store_blob(b"old")} for p in (guide, deleted)]
+    entry = ledger.append_entry("patch", "demo", before=before)
+    ok, message = ledger.rollback_entry(entry)
+    assert ok and guide.read_bytes() == deleted.read_bytes() == b"old"
+    undo = message.split("curator rollback ")[-1].split()[0]
+    assert ledger.rollback_entry(undo)[0]
+    assert guide.read_bytes() == b"new" and not deleted.exists()
 
 
 def test_rollback_refuses_paths_outside_hermes_home(ledger_env):
@@ -603,14 +650,6 @@ def test_backup_fill_ignores_tar_path_traversal(ledger_env):
     )
     # Malicious members are not.
     assert not any(p.endswith("evil.md") or p.endswith("outside.md") for p in paths)
-
-import pytest
-
-
-def _append_padded(skill_ledger, action: str, pad: str, n: int = 1) -> None:
-    """Append *n* entries padded with evidence text so the ledger file grows fast."""
-    for _ in range(n):
-        skill_ledger.append_entry(action, "my-skill", before=[], after=[], evidence={"pad": pad})
 
 
 def test_auto_compact_triggers_at_threshold(ledger_env, monkeypatch):

@@ -16,7 +16,7 @@ import pytest
 
 from agent.conversation_compression import run_compress_context_with_progress_timeout
 from agent.turn_context import PreflightCompressionTimedOut
-from agent.turn_context_compaction import CompactionOutcome, _run_preflight_passes
+from agent.compaction.turn_context_compaction import CompactionOutcome, _run_preflight_passes
 
 
 def _agent(*, context_length):
@@ -26,7 +26,7 @@ def _agent(*, context_length):
     )
     agent = SimpleNamespace(
         context_compressor=compressor, session_id="s1", model="m", max_compression_attempts=3,
-        _emit_status=MagicMock(), _compression_blocked_transient=None,
+        _emit_status=MagicMock(), _compression_blocked_transient=None, _interrupt_requested=False,
     )
     agent._compress_context = lambda msgs, system, **kw: (msgs, system)  # a pass that reclaims nothing
     return agent
@@ -38,7 +38,7 @@ def _preflight(agent, request_tokens):
         conversation_history=None, current_turn_user_idx=0,
     )
     with patch("agent.turn_context._preflight_request_tokens", return_value=request_tokens), patch(
-        "agent.turn_context_compaction.automatic_compaction_status_message", return_value=""
+        "agent.compaction.turn_context_compaction.automatic_compaction_status_message", return_value=""
     ):
         _run_preflight_passes(agent, out, agent.context_compressor, request_tokens, "sys", "t")
     return out

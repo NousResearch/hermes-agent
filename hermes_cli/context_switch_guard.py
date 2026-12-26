@@ -6,6 +6,7 @@ from typing import Any, Callable, List, Optional
 
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH
 from hermes_cli.model_switch import ModelSwitchResult, resolve_display_context_length
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 
 
 def _append_warning(result: ModelSwitchResult, text: str) -> None:
@@ -83,7 +84,7 @@ def merge_preflight_compression_warning(
         result.new_model,
         result.target_provider,
         base_url=result.base_url or getattr(agent, "base_url", "") or "",
-        api_key=result.api_key or getattr(agent, "api_key", "") or "",
+        api_key=switch_probe_key(result, getattr(agent, "api_key", ""), getattr(agent, "base_url", "")),
         model_info=result.model_info,
         custom_providers=custom_providers,
         config_context_length=config_context_length,
@@ -123,7 +124,7 @@ def enrich_model_switch_warnings_for_gateway(
     source: Any,
     custom_providers: list | None = None,
     load_gateway_config: Callable[[], dict] | None = None) -> None:
-    """Gateway helper: cached agent + session DB messages."""
+    """Gateway helper: cached agent + the session's stored transcript."""
     lock = getattr(runner, "_agent_cache_lock", None)
     cache = getattr(runner, "_agent_cache", None)
     agent = None
@@ -156,7 +157,7 @@ def enrich_model_switch_warnings_for_gateway(
     if db is not None and store is not None:
         try:
             entry = store.get_or_create_session(source)
-            messages = db.get_messages_as_conversation(entry.session_id)
+            messages = [m.as_openai_message() for m in db.messages.read_conversation(entry.session_id)]
         except Exception:
             pass
 

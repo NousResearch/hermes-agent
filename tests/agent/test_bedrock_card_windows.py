@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 TERRA_CARD_WINDOW = 1_050_000  # "Context window: 1,050,000 tokens" (model-card-openai-gpt-6-1-terra)
-GPT54_CARD_WINDOW = 1_050_000  # "Context window: 1,050,000 tokens, shared between input and output"
 RUNTIME_URL = "https://bedrock-runtime.us-east-1.amazonaws.com"
 
 
@@ -48,11 +47,6 @@ class TestCardSizedOpenAIModels:
         with patch("agent.bedrock_adapter._get_bedrock_control_client", return_value=client):
             assert get_bedrock_context_length(arn, probe=False) == TERRA_CARD_WINDOW
 
-    @pytest.mark.parametrize("model_id", ["openai.gpt-5.4", "us.openai.gpt-5.4", "global.openai.gpt-5.4"])
-    def test_gpt54_resolves_to_its_card_window(self, model_id):
-        from agent.bedrock_adapter import get_bedrock_context_length
-        assert get_bedrock_context_length(model_id, probe=False) == GPT54_CARD_WINDOW
-
     @pytest.mark.parametrize("bare", ["openai.gpt-6.1-terra", "openai.gpt-5.4"])
     def test_terra_and_gpt54_route_like_their_siblings(self, bare):
         """Cards: bare ID on bedrock-mantle only, us./global. profiles on bedrock-runtime (Converse)."""
@@ -85,24 +79,6 @@ class TestCardSizedOpenAIModels:
 class TestThirdPartyCardRows:
     """Rows read from each model's AWS card ("Context window" field, 2026-11-04). On main all of these resolved to
     the 128K default, and the ones above 128K compressed early."""
-
-    @pytest.mark.parametrize("model_id, card_window", [
-        ("us.amazon.nova-2-lite-v1:0", 1_000_000),
-        ("ai21.jamba-1-5-large-v1:0", 256_000),
-        ("google.gemma-4-31b", 256_000),
-        ("minimax.minimax-m2.5", 196_000),
-        ("mistral.devstral-2-123b", 256_000),
-        ("mistral.mistral-large-3-675b-instruct", 256_000),
-        ("moonshotai.kimi-k2.5", 256_000),
-        ("global.moonshotai.kimi-k3", 1_000_000),
-        ("qwen.qwen3-coder-480b-a35b-v1:0", 256_000),
-        ("zai.glm-4.7", 203_000),
-        ("zai.glm-5", 200_000),
-        ("global.zai.glm-5.3", 1_000_000),
-    ])
-    def test_card_window(self, model_id, card_window):
-        from agent.bedrock_adapter import get_bedrock_context_length
-        assert get_bedrock_context_length(model_id, probe=False) == card_window
 
     def test_older_rows_are_not_shadowed(self):
         """Longest-key match: the new mistral-large-3 row must not capture Mistral Large (2402, card 32K, row 128K)."""

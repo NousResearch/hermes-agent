@@ -1,0 +1,16 @@
+name: oriane
+repo: https://github.com/oriane-xyz/agent-kit
+sha: "a82a7637761933ef2df8d45e3a40869fccec65a7"
+description: "Search Instagram, TikTok and YouTube posts, reels, shorts and creators by caption, transcript, on-screen text, visuals and engagement. Portable Agent Plugins package (mcp.json + skills/). Calls https://connect.oriane.xyz/mcp, a paid service billed in credits, with an Oriane API key from ORIANE_APIKEY. The tool set is served by the remote MCP server at runtime and is not covered by the pinned sha. Disclosure — Searches, handles and reference images (URL or base64) go to connect.oriane.xyz by MCP or REST. Live and background jobs may spend credits even after a timeout. Remote tools can change outside this pin."
+maintainer: Oriane
+tier: community
+category: tools
+docs_url: https://github.com/oriane-xyz/agent-kit
+version: "1.0.4"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ORIANE_APIKEY

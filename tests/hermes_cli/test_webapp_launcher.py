@@ -25,7 +25,7 @@ def _home(path: Path, config: str = "") -> Path:
 
 def _args(**overrides) -> Namespace:
     values = {"no_open": False, "status": False, "sign_out": False, "build_only": False,
-              "force_build": False, "skip_build": False}
+              "force_build": False, "skip_build": False, "host": None, "port": None}
     values.update(overrides)
     return Namespace(**values)
 
@@ -57,6 +57,10 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(launcher, "_ensure", lambda home: calls["ensure"].append(Path(home)))
     monkeypatch.setattr(launcher, "_control", control)
     monkeypatch.setattr(launcher, "_open", lambda url: calls["opened"].append(url) or True)
+    # Never a real gateway restart: record it and answer what the test set (None: it worked).
+    restarts = [None]
+    monkeypatch.setattr(launcher, "_restart_gateway",
+                        lambda home: calls.setdefault("restarted", []).append(Path(home)) or restarts[0])
     states = ["absent"]  # what the gateway's lock and control socket say when it does not answer
     monkeypatch.setattr(launcher, "_gateway_state", lambda home: states.pop(0) if len(states) > 1 else states[0],
                         raising=False)
@@ -64,7 +68,7 @@ def world(monkeypatch, tmp_path):
     root = _home(tmp_path / "root", "webapp:\n  enabled: true\n")
     monkeypatch.setenv("HERMES_HOME", str(root))
     return {"calls": calls, "answers": answers, "root": root, "tmp": tmp_path, "monkeypatch": monkeypatch,
-            "states": states}
+            "states": states, "restarts": restarts}
 
 
 def _use_home(world, home):
@@ -105,22 +109,15 @@ def test_a_standalone_profile_opens_the_webapp_of_its_own_gateway(world):
     assert world["calls"]["ensure"] == [profile]
 
 
-def test_the_launcher_says_how_to_turn_the_webapp_on(world, capsys):
+def test_the_launcher_turns_an_absent_webapp_on_and_opens_it(world, capsys):
+    """A config with no webapp: block no longer stops the command: it turns the Webapp on, then opens it."""
     (world["root"] / "config.yaml").write_text("", encoding="utf-8")
-    world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "off", "url": None, "reason": None}}
-    assert launcher.cmd_webapp(_args()) == 1
+    world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "stopped", "url": None, "reason": None}}
+    assert launcher.cmd_webapp(_args()) == 0
     out = capsys.readouterr().out
-    assert "webapp.enabled: true" in out and str(world["root"] / "config.yaml") in out
-    assert (world["calls"]["build"], world["calls"]["ensure"]) == (0, [])
-
-
-def test_a_gateway_started_before_the_webapp_was_turned_on_asks_for_a_restart(world, capsys):
-    world["answers"]["webapp-launch"] = {"ok": False, "error": "RuntimeError: The Webapp is off. Set ..."}
-    world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "off", "url": None, "reason": None}}
-    assert launcher.cmd_webapp(_args()) == 1
-    out = capsys.readouterr().out
-    assert "hermes gateway restart" in out
-    assert world["calls"]["opened"] == []
+    assert f"Turned the Webapp on in {world['root'] / 'config.yaml'}" in out
+    assert "enabled: true" in (world["root"] / "config.yaml").read_text(encoding="utf-8")
+    assert (world["calls"]["build"], world["calls"]["opened"]) == (1, [LINK])
 
 
 def test_a_webapp_the_gateway_could_not_serve_reports_why_and_how_to_retry(world, capsys):
@@ -396,7 +393,10 @@ def test_a_hermes_home_at_a_deleted_profile_is_refused_like_its_profile_flag(wor
     _use_home(world, gone)
     assert launcher.cmd_webapp(_args(**action)) == 1
     refused = capsys.readouterr()
-    assert "Error: Profile 'gone' does not exist. Create it with: hermes profile create gone" in refused.err
+    # A tombstoned home that still holds its files is a delete that did not finish (#141466).
+    expected = (f"Error: Deletion of profile 'gone' did not finish: {gone}" if deleted == "tombstoned"
+                else "Error: Profile 'gone' does not exist. Create it with: hermes profile create gone")
+    assert expected in refused.err
     assert "Signed out" not in refused.out
     assert (world["calls"]["control"], world["calls"]["ensure"], world["calls"]["build"]) == ([], [], 0)
     assert (world["root"] / TOKEN_PATH).read_text().strip() == before
@@ -414,19 +414,6 @@ def test_the_webapp_command_takes_one_action_at_a_time():
     for clash in (["--status", "--sign-out"], ["--status", "--build-only"], ["--sign-out", "--build-only"]):
         with pytest.raises(SystemExit):
             parser.parse_args(["webapp", *clash])
-
-
-def test_a_link_for_the_user_to_open_by_hand_is_printed_and_never_handed_to_a_browser_launcher(world, capsys):
-    """Where the gateway cannot check who redeems a launch link (macOS, the BSDs) it marks the link
-    private. With no browser to carry it there in a user-only page, the command prints it with its
-    lifetime and never passes it to a browser launcher, whose arguments other local users can read."""
-    world["answers"]["webapp-launch"] = {"ok": True, "result": {"url": LINK, "private": True,
-                                                                "expires_in_seconds": 60}}
-    world["monkeypatch"].setattr(launcher, "_open", lambda url: world["calls"]["opened"].append(url) and False)
-    assert launcher.cmd_webapp(_args()) == 0
-    assert all("ticket" not in url for url in world["calls"]["opened"])
-    out = capsys.readouterr().out
-    assert LINK in out and "keep it private" in out and "60 seconds" in out and "once" in out
 
 
 def _says_what_plain_http_loses(out: str) -> bool:

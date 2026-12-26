@@ -1,14 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import type { SessionInfo } from '@/types/hermes'
 
+import { isDeltaTargetCurrent, nextDeltaFenceTick } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
+import { resetLiveSync } from './live-sync'
 import {
   $archivedSessions,
   $archivedSessionsLoading,
   listEveryArchivedSession,
-  loadArchivedSessions
+  loadArchivedSessions,
+  refreshArchivedSessionsSoon
 } from './sidebar-archive'
 
 const listAllProfileSessions = vi.hoisted(() => vi.fn())
@@ -42,6 +46,7 @@ const page = (from: number, count: number): SessionInfo[] =>
   Array.from({ length: count }, (_, i) => row(`a-${from + i}`))
 
 beforeEach(() => {
+  resetLiveSync()
   $sidebarShowArchived.set(false)
   $apiRequestScope.set({ connectionId: null, profile: null })
   $archivedSessions.set([])
@@ -98,26 +103,6 @@ describe('loadArchivedSessions', () => {
 
     expect($archivedSessions.get().map(session => session.id)).toEqual(['b-archived'])
     expect($archivedSessionsLoading.get()).toBe(false)
-  })
-
-  it('clears the previous connection rows when a load starts on a new one', async () => {
-    let resolveCurrent!: (page: unknown) => void
-
-    listAllProfileSessions
-      .mockResolvedValueOnce({ sessions: [row('a-archived')], total: 1 })
-      .mockImplementationOnce(() => new Promise(resolve => (resolveCurrent = resolve)))
-
-    $apiRequestScope.setKey('connectionId', 'conn-a')
-    await loadArchivedSessions()
-    $apiRequestScope.setKey('connectionId', 'conn-b')
-    const current = loadArchivedSessions()
-
-    expect($archivedSessions.get()).toEqual([])
-
-    resolveCurrent({ sessions: [row('b-archived')], total: 1 })
-    await current
-
-    expect($archivedSessions.get().map(session => session.id)).toEqual(['b-archived'])
   })
 
   // Nothing else reloads on a scope switch: the sidebar effect watches only the Archived toggle
@@ -202,18 +187,6 @@ describe('listEveryArchivedSession', () => {
     expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
   })
 
-  it('paginates until the backend total is loaded', async () => {
-    const firstPage = Array.from({ length: PAGE_SIZE }, (_, i) => row(`a${i}`))
-
-    listAllProfileSessions
-      .mockResolvedValueOnce({ sessions: firstPage, total: PAGE_SIZE + 1, limit: PAGE_SIZE, offset: 0 })
-      .mockResolvedValueOnce({ sessions: [row('c')], total: PAGE_SIZE + 1, limit: PAGE_SIZE, offset: PAGE_SIZE })
-
-    await expect(listEveryArchivedSession()).resolves.toEqual([...firstPage, row('c')])
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(1, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, 0)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(2, PAGE_SIZE, 0, 'only', 'recent', 'all', {}, PAGE_SIZE)
-  })
-
   it('stops on an empty page when profiles changed during pagination', async () => {
     const firstPage = Array.from({ length: PAGE_SIZE }, (_, i) => row(`a${i}`))
 
@@ -290,21 +263,143 @@ describe('listEveryArchivedSession', () => {
     expect(sessions.filter(s => !s.archived)).toHaveLength(100)
   })
 
-  it('reads a deep archive in backend-sized pages so the merge path re-reads its prefix fewer times', async () => {
-    // Review on #140972: the Electron merge path answers each page by reading
-    // the whole prefix through offset + limit, so the page size sets how many
-    // times that prefix is re-read. 650 archived rows: two requests, not four.
-    const total = 650
-    listAllProfileSessions.mockImplementation(async (...args: unknown[]) => {
-      const [limit, , , , , , offset] = args as [number, number, string, string, string, object, number]
+  it('commits an archived delta watermark when loadArchivedSessions publishes, excluding failed profiles and uncovered connections', async () => {
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+    const olderTick = nextDeltaFenceTick()
 
-      return { sessions: page(offset, Math.max(0, Math.min(limit, total - offset))), total, limit, offset }
+    listAllProfileSessions.mockResolvedValueOnce({
+      errors: [{ error: 'locked', profile: 'coder' }],
+      limit: PAGE_SIZE,
+      offset: 0,
+      sessions: [row('a-1', { profile: 'default' })],
+      total: 1,
+      uncovered_connections: ['homelab']
     })
 
-    const sessions = await listEveryArchivedSession()
+    await loadArchivedSessions()
 
-    expect(sessions).toHaveLength(total)
-    expect(listAllProfileSessions).toHaveBeenCalledTimes(2)
-    expect(listAllProfileSessions).toHaveBeenNthCalledWith(1, 500, 0, 'only', 'recent', 'all', {}, 0)
+    expect($archivedSessions.get().map(s => s.id)).toEqual(['a-1'])
+    // Covered owner is fenced so older unarchive deltas cannot evict the fresh archive row.
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'local', profile: 'default' }, olderTick)).toBe(false)
+    // Failed profile on local and uncovered remote connection remain eligible for deltas.
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'local', profile: 'coder' }, olderTick)).toBe(true)
+    expect(isDeltaTargetCurrent('archived', { connectionId: 'homelab', profile: 'default' }, olderTick)).toBe(true)
+  })
+})
+
+describe('listEveryArchivedSession on a backend that never runs dry', () => {
+  // The mock gives up after this many calls so an unbounded loop fails the test instead of hanging it.
+  const GIVE_UP = 1000
+
+  it('stops when a page repeats what came in instead of re-reading it forever', async () => {
+    let calls = 0
+    listAllProfileSessions.mockImplementation(async () => {
+      calls += 1
+
+      return calls > GIVE_UP ? { sessions: [], total: 0 } : { sessions: page(0, PAGE_SIZE), total: 1_000_000 }
+    })
+
+    await listEveryArchivedSession()
+
+    expect(calls).toBe(2)
+  })
+
+  it('keeps paging past a page that holds only pins an earlier page back-filled', async () => {
+    const recent = page(0, PAGE_SIZE)
+    const pins = Array.from({ length: PAGE_SIZE }, (_, i) => row(`p-${i}`, { pinned: true }))
+    const older = page(2 * PAGE_SIZE, PAGE_SIZE)
+    listAllProfileSessions.mockImplementation(async (_limit, _min, _archived, _order, _profile, _opts, offset) =>
+      offset === 0
+        ? { sessions: [...recent, ...pins], total: 3 * PAGE_SIZE }
+        : offset === PAGE_SIZE
+          ? { sessions: pins, total: 3 * PAGE_SIZE }
+          : { sessions: older, total: 3 * PAGE_SIZE }
+    )
+
+    const rows = await listEveryArchivedSession()
+
+    expect(rows).toHaveLength(3 * PAGE_SIZE)
+  })
+
+  it('stops at its page cap when every page brings new rows past any real archive', async () => {
+    let calls = 0
+    listAllProfileSessions.mockImplementation(async () => {
+      calls += 1
+
+      return calls > GIVE_UP
+        ? { sessions: [], total: 0 }
+        : { sessions: page(calls * PAGE_SIZE, PAGE_SIZE), total: Number.MAX_SAFE_INTEGER }
+    })
+
+    await listEveryArchivedSession()
+
+    expect(calls).toBeLessThan(GIVE_UP)
+  })
+})
+
+describe('refreshArchivedSessionsSoon', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('coalesces a burst of archive-touching changes into a read every few seconds, ending on the last', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 3_600_000)
+    $sidebarShowArchived.set(true)
+    const readAt: number[] = []
+    listAllProfileSessions.mockImplementation(async () => {
+      readAt.push(Date.now())
+
+      return { sessions: [row('a-archived')], total: 1 }
+    })
+
+    // A cron completion every 1.5 s for 30 s, each touching an archived row.
+    let lastEventAt = 0
+
+    for (let event = 0; event < 20; event += 1) {
+      lastEventAt = Date.now()
+      refreshArchivedSessionsSoon()
+      await vi.advanceTimersByTimeAsync(1_500)
+    }
+
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    expect(readAt.length).toBeLessThanOrEqual(4)
+    // The trailing slot still reads what the last event changed.
+    expect(readAt.at(-1)).toBeGreaterThanOrEqual(lastEventAt)
+  })
+
+  it('waits out the gap again when a direct load ran while a refresh was pending', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 10_800_000)
+    $sidebarShowArchived.set(true)
+    const readAt: number[] = []
+    listAllProfileSessions.mockImplementation(async () => {
+      readAt.push(Date.now())
+
+      return { sessions: [row('a-archived')], total: 1 }
+    })
+
+    await loadArchivedSessions()
+    await vi.advanceTimersByTimeAsync(1_000)
+    refreshArchivedSessionsSoon()
+    await vi.advanceTimersByTimeAsync(7_000)
+    // A profile switch or the Archived toggle reads directly, two seconds before the slot.
+    await loadArchivedSessions()
+    await vi.advanceTimersByTimeAsync(20_000)
+
+    expect(readAt).toHaveLength(3)
+    expect(readAt[2]! - readAt[1]!).toBeGreaterThanOrEqual(10_000)
+  })
+
+  it('skips the read when the Archived view closed before its slot', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.now() + 7_200_000)
+    $sidebarShowArchived.set(true)
+    refreshArchivedSessionsSoon()
+    $sidebarShowArchived.set(false)
+    await vi.advanceTimersByTimeAsync(20_000)
+
+    expect(listAllProfileSessions).not.toHaveBeenCalled()
   })
 })

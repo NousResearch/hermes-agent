@@ -2,11 +2,13 @@
 """Skills Sync -- manifest-based seeding and updating of bundled skills. Copies repo skills/ into
 ~/.hermes/skills/, tracking each synced skill's origin hash in .bundled_manifest (v2 "name:hash"
 lines; v1 plain names auto-migrate). NEW skills are copied and recorded; EXISTING skills update
-only when bundled changed AND the user copy still matches the origin hash (else user-customized
--> SKIP); user-DELETED skills are not re-added; upstream-REMOVED ones leave the manifest once no active or
-archived copy remains (the entry is that copy's only built-in provenance record)."""
+only when bundled changed AND the user copy matches the origin hash apart from local-only
+references (else user-customized -> SKIP). Additions survive updates; user-DELETED skills are not
+re-added; upstream-REMOVED ones leave the manifest once no active or archived copy remains (the
+entry is that copy's only built-in provenance record)."""
 
 import hashlib
+import json
 import logging
 import os
 import shutil
@@ -20,12 +22,13 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple
 # Force UTF-8 stdout/stderr: GBK-style Windows locales can't encode the glyphs
 # printed here (✓ ↑ →), and install.ps1 parses this script's stdout as UTF-8.
 for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(_reconfigure):
         with suppress(ValueError, TypeError):
-            _stream.reconfigure(encoding="utf-8", errors="replace")
+            _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
 from agent.skill_utils import (
-    ESSENTIAL_SKILLS, EXCLUDED_SKILL_DIRS, SKILL_SUPPORT_DIRS, is_excluded_skill_path,
+    ESSENTIAL_SKILLS, is_excluded_skill_path, iter_installed_skill_mds, iter_skill_index_files,
     parse_frontmatter,
 )
 from tools.skill_usage import read_skill_name
@@ -91,43 +94,13 @@ def _rel_skills_posix(path: Path) -> str:
 
 def _iter_skill_mds(root: Path, sort: bool = False) -> Iterator[Path]:
     """Yield every non-excluded SKILL.md under ``root`` (nothing when it does not exist)."""
-    found = root.rglob("SKILL.md") if root.exists() else iter(())
-    for skill_md in sorted(found) if sort else found:
-        if not is_excluded_skill_path(skill_md):
-            yield skill_md
+    found = iter_installed_skill_mds(root)
+    yield from sorted(found) if sort else found
 
 
 def _iter_active_skill_mds(sort: bool = False) -> Iterator[Path]:
     """Yield every non-excluded SKILL.md in the user's skills tree."""
     return _iter_skill_mds(_skills_dir(), sort)
-
-
-def _iter_skill_mds_following_links() -> Iterator[Path]:
-    """Cycle-safe SKILL.md walk that, unlike ``_iter_active_skill_mds``, also follows symlinked
-    category dirs — the loader's view. Prunes EXCLUDED_SKILL_DIRS and skill-root support dirs
-    with the exact loader pattern (``agent.skill_utils.iter_skill_index_files`` /
-    ``agent.prompt_builder._build_skills_manifest``). A directory already visited (by real
-    inode) is never descended into twice, so symlink cycles terminate and an aliased category
-    yields no duplicates. Read-only; feeds diagnostics only, never a move/delete decision
-    (#143470)."""
-    visited: set[tuple[int, int]] = set()
-    for cur, dirs, files in os.walk(_skills_dir(), followlinks=True):
-        try:
-            info = os.stat(cur)
-        except OSError:
-            dirs[:] = []
-            continue
-        if (info.st_dev, info.st_ino) in visited:
-            dirs[:] = []
-            continue
-        visited.add((info.st_dev, info.st_ino))
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [
-            d for d in dirs
-            if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)
-        ]
-        if has_skill_md:
-            yield Path(cur) / "SKILL.md"
 
 
 def _build_external_skill_index() -> set[str]:
@@ -217,22 +190,39 @@ def _compute_relative_dest(skill_dir: Path, bundled_dir: Path) -> Path:
     return _skills_dir() / skill_dir.relative_to(bundled_dir)
 
 
-def dir_hash(directory: Path, *, include_runtime_cache: bool = False) -> str:
+def _strict_tree(directory: Path) -> list[Path]:
+    """Every entry under ``directory``; raises OSError instead of skipping an unreadable directory."""
+    def _raise(error: OSError) -> None:
+        raise error
+    return [Path(root) / name for root, dirs, files in os.walk(directory, onerror=_raise)
+            for name in (*dirs, *files)]
+
+
+def dir_hash(directory: Path, *, include_runtime_cache: bool = False,
+              excluded: Optional[set[Path]] = None) -> str:
     """MD5 of package paths/content, excluding generated runtime state.
 
     The legacy option is only for proving an exact pre-filter origin match.
     Keep the original path encoding so clean existing manifests remain valid.
+    An explicit excluded set requires a complete read, never a partial origin proof.
     """
-    hasher = hashlib.md5()
-    with suppress(OSError):
-        for fpath in sorted(directory.rglob("*")):
+    hasher = hashlib.md5(usedforsecurity=False)
+    try:
+        # rglob silently skips unreadable directories; an ownership proof must see every entry.
+        for fpath in sorted(_strict_tree(directory) if excluded is not None else directory.rglob("*")):
+            if excluded and fpath.relative_to(directory) in excluded:
+                continue
             if (include_runtime_cache or not _is_runtime_cache(fpath, directory)) and fpath.is_file():
                 hasher.update(str(fpath.relative_to(directory)).encode("utf-8"))
                 hasher.update(fpath.read_bytes())
+    except OSError:
+        if excluded is not None:
+            return ""  # a partial hash cannot prove ownership after excluding local additions
     return hasher.hexdigest()
 
 
-def _matches_origin_hash(directory: Path, origin_hash: str, user_hash: Optional[str] = None) -> bool:
+def _matches_origin_hash(directory: Path, origin_hash: str, user_hash: Optional[str] = None,
+                         *, excluded: Optional[set[Path]] = None) -> bool:
     """Prove unchanged package ownership against a clean OR exact legacy hash.
 
     Never re-baseline a differing package merely because it contains a cache:
@@ -241,8 +231,72 @@ def _matches_origin_hash(directory: Path, origin_hash: str, user_hash: Optional[
     """
     if not origin_hash:
         return False
-    current = dir_hash(directory) if user_hash is None else user_hash
-    return current == origin_hash or dir_hash(directory, include_runtime_cache=True) == origin_hash
+    current = dir_hash(directory, excluded=excluded) if user_hash is None or excluded is not None else user_hash
+    return current == origin_hash or dir_hash(
+        directory, include_runtime_cache=True, excluded=excluded) == origin_hash
+
+
+_REFERENCE_INVENTORY = ".bundled_references.json"  # shipped reference paths per origin hash
+
+
+def read_reference_inventory(manifest_file: Path) -> dict:
+    try:
+        data = json.loads(manifest_file.with_name(_REFERENCE_INVENTORY).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {name: entry for name, entry in data.items()
+            if isinstance(entry, dict) and isinstance(entry.get("hash"), str)
+            and isinstance(entry.get("paths"), list)
+            and all(isinstance(path, str) for path in entry["paths"])}
+
+
+def write_reference_inventory(manifest_file: Path, inventory: dict) -> None:
+    try:
+        atomic_write_text(manifest_file.with_name(_REFERENCE_INVENTORY),
+                          json.dumps(inventory, sort_keys=True) + "\n", preserve_mode=True)
+    except OSError:
+        logger.warning("Could not save bundled reference ownership", exc_info=True)
+
+
+def reference_paths(directory: Path) -> set[Path]:
+    return {p.relative_to(directory) for p in (directory / "references").rglob("*")
+            if p.is_file() and not _is_runtime_cache(p, directory)}
+
+
+def local_reference_additions(directory: Path, source: Path, origin_hash: str,
+                             inventory: dict) -> Optional[set[Path]]:
+    """Local additions for an update-clean package, or None when it must be kept.
+
+    A hash-bound inventory remembers shipped references even after upstream removes
+    them. Old installations can prove an exact origin after excluding only paths
+    absent from today's source; ambiguous old histories stay protected.
+    """
+    try:
+        refs = directory / "references"
+        if refs.is_symlink() or any(p.is_symlink() for p in refs.rglob("*")):
+            return None  # copying through links could read or overwrite outside the skill
+        if inventory.get("hash") == origin_hash:
+            owned = {Path(p) for p in inventory["paths"]}
+        else:
+            if _matches_origin_hash(directory, origin_hash, excluded=set()):
+                return set()  # pristine pre-inventory installs also accept upstream deletions
+            owned = reference_paths(source)
+        additions = reference_paths(directory) - owned
+        for rel in additions:
+            target = source / rel
+            if target.exists() or target.is_symlink() or any(
+                    (source / parent).is_file() or (source / parent).is_symlink() for parent in rel.parents):
+                return None  # file/file or file/directory collision: never overwrite local content
+            if rel.suffix in {".pyc", ".pyo"} and (source / rel.with_suffix(".py")).exists():
+                return None  # upstream's .py would reclassify this local file as disposable cache
+        if not _matches_origin_hash(directory, origin_hash, excluded=additions):
+            return None
+        return additions
+    except OSError:
+        logger.debug("Could not inspect references in %s; keeping local package", directory, exc_info=True)
+        return None
 
 
 def _move_dir(src: Path, dest: Path) -> None:
@@ -250,179 +304,40 @@ def _move_dir(src: Path, dest: Path) -> None:
     shutil.move(str(src), str(dest))
 
 
-def _loader_visible_name(skill_md: Path) -> Optional[str]:
-    """The loader's YAML frontmatter ``name`` for a SKILL.md — the identity the agent actually
-    invokes. Differs from ``read_skill_name``'s line-based read on commented (``name: demo # x``),
-    escape-encoded and block-scalar names (#143470): those load as ``demo`` but read as garbage
-    line-wise. Parses the complete file like the loader — no truncation, or a frontmatter fence
-    past the cut would again hide a name the loader recognizes. Diagnostic/recovery lookup only;
-    discovery/manifest identities keep ``read_skill_name``."""
-    try:
-        frontmatter, _ = parse_frontmatter(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
-    except OSError:
-        return None
-    name = frontmatter.get("name")
-    return name if isinstance(name, str) and name else None
-
-
-def _reached_through_category_symlink(directory: Path) -> bool:
-    """True when the path from the skills root down to ``directory`` traverses at least one
-    symlinked directory — the #143470 scenario the warning describes. A plain real directory
-    is visible to every consumer and must never be labeled symlink-only-reachable."""
-    root = _skills_dir()
-    current = directory
-    while current != root and current != current.parent:
-        if current.is_symlink():
-            return True
-        current = current.parent
-    return False
-
-
-def _warn_invisible_renamed_copy(st: "_SyncState", skill_name: str, dest: Path, *, v1_entry: bool = False) -> None:
-    """#143470: the loader follows symlinked category dirs, so a skill whose only copy sits under
-    one is ACTIVE for the agent yet invisible to the rglob-based active index — an upstream
-    rename then reads as a user deletion. READ-ONLY fallback diagnostic: first match only (one
-    warning per run), cycle-safe, and sync never moves, deletes, or resets content reached
-    through a symlink. No ``reset`` advice either: reset's own scan cannot see the copy, and
-    moving it is not sync's call — the safe remedy (replace the category symlink with a real
-    directory containing the copy) is stated instead. The wording is deliberately generic about
-    the copy's contents: deciding "pristine vs modified" would hash external content reached
-    through the symlink, a cost the diagnostic does not need — user edits are untouched either
-    way. A candidate matches on the manifest's line-based name read (which itself falls back
-    to the directory basename when the frontmatter has no name) or on the loader's YAML name —
-    the diagnostic answers "can the agent still address this copy?", so it must not miss a
-    copy the loader invokes under a name the line reader garbles, and must not claim a
-    directory that only shares a basename.
-
-    The warning is APPENDED to ``st.relocation_warnings`` (rendered by quiet production
-    callers from the sync result) and only additionally printed via ``st.say`` when not
-    quiet."""
-    for md in _iter_skill_mds_following_links():
-        if md.parent == dest or not md.parent.is_dir():
-            continue
-        # Identity = how the agent can address this copy: the manifest's line-based name read
-        # (which itself falls back to the directory basename when the frontmatter has no name)
-        # or the loader's YAML name. A directory whose basename merely equals the tracked
-        # skill name is NOT that skill by loader identity and is deliberately not matched.
-        if (
-            read_skill_name(md, md.parent.name) != skill_name
-            and _loader_visible_name(md) != skill_name
-        ):
-            continue
-        try:
-            rel = _rel_skills_posix(md.parent)
-        except ValueError:
-            continue
-        if _hub_owned(st, md.parent, rel):
-            # The hub owns this copy (install path or inode alias) but not every copy of the
-            # identity — skip it and keep searching: a later non-hub copy still deserves its
-            # warning, order-independently.
-            continue
-        if not _reached_through_category_symlink(md.parent):
-            # A plain visible directory is not the stranding scenario — the label
-            # "only reachable through a category symlink" must never be applied to one.
-            continue
-        if v1_entry:
-            remedy = (
-                f"Move the copy to {_rel_skills_posix(dest)} to resume updates: a v1 manifest "
-                f"entry records no origin hash, so sync cannot authorize an automatic "
-                f"relocation and baselines from your copy once it is at the new location.")
-        else:
-            remedy = (
-                "Replace the category symlink with a real directory containing the copy to "
-                "make it visible again: a pristine copy then relocates on the next sync, and "
-                "a modified one is kept at the old path with your edits preserved. Removing "
-                "the symlink alone would strand it — the retained manifest entry makes sync "
-                "read the missing destination as a user deletion.")
-        message = (
-            f"{skill_name}: upstream moved this skill to {_rel_skills_posix(dest)}, but the copy "
-            f"at {rel} is only reachable through a category symlink, so it was not automatically "
-            f"relocated. It is left untouched and will not receive updates. {remedy}")
-        st.relocation_warnings.append(message)
-        st.say(f"  ⚠ {message}")
-        return
-
-
 def _copy_dir(src: Path, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dest, ignore=_ignore_runtime_cache)
 
 
-def _ensure_recovery_index(st: "_SyncState") -> dict[str, list[Path]]:
-    """Lazily build the shared recovery lookup: visible copies by every name form the loader
-    or the manifest can address them by, plus hub ownership as install-path strings AND as
-    real-directory inodes — an alias of a hub-installed dir is hub-managed whichever symlink
-    reached it first, so ownership must not depend on traversal order."""
-    if st.active_index is None:
-        st.active_index = {}
-        for md in _iter_active_skill_mds():
-            line_name = read_skill_name(md, md.parent.name)
-            st.active_index.setdefault(line_name, []).append(md.parent)
-            loader_name = _loader_visible_name(md)  # loader parity, see _warn_invisible_renamed_copy
-            if loader_name and loader_name != line_name:
-                st.active_index.setdefault(loader_name, []).append(md.parent)
-        st.hub_paths = _read_hub_install_paths()
-        for rel in st.hub_paths:
-            try:
-                info = (_skills_dir() / rel).stat()
-            except OSError:
-                continue  # dangling lock path: no directory, nothing to alias
-            st.hub_inodes.add((info.st_dev, info.st_ino))
-    return st.active_index
-
-
-def _hub_owned(st: "_SyncState", directory: Path, rel: str) -> bool:
-    """True when a copy is hub-managed: by install-path string or by real-directory inode (a
-    hub install reached through an alias path is still the hub's). Applied consistently by
-    the diagnostic, the relocation loop, and the visible-copy guard."""
-    if rel in st.hub_paths:
-        return True
-    try:
-        info = directory.stat()
-    except OSError:
-        return False
-    return (info.st_dev, info.st_ino) in st.hub_inodes
-
-
-def _visible_non_hub_copy(skill_name: str, dest: Path, active_index: dict[str, list[Path]], st: "_SyncState") -> bool:
-    """True when a visible copy exists that recovery could actually act on. A hub-owned
-    install path is visible but untouchable — it must not suppress the read-only diagnostic
-    for a separate stranded copy behind a category symlink."""
-    for candidate in active_index.get(skill_name, []):
-        if candidate == dest or not candidate.is_dir():
-            continue
-        try:
-            rel = _rel_skills_posix(candidate)
-        except ValueError:
-            continue
-        if not _hub_owned(st, candidate, rel):
-            return True
-    return False
-
-
-def _recover_renamed_skill(st: "_SyncState", skill_name: str, dest: Path) -> Optional[str]:
+def _recover_renamed_skill(
+    st: "_SyncState", skill_name: str, dest: Path, skill_src: Path
+) -> Optional[str]:
     """Move a bundled skill's stale copy to its new canonical path after an upstream RENAME /
     RECATEGORIZATION (else it is misread as user-deleted and stranded forever). Only a copy
-    byte-identical to the origin hash — proof *we* placed it — moves. Returns rel source path."""
+    matching the origin hash apart from preserved local references moves. Returns rel source path."""
     origin_hash = st.manifest.get(skill_name, "")
-    active_index = _ensure_recovery_index(st)
     if not origin_hash:
-        # v1 plain-name entry (empty hash): no hash can authorize a move. The read-only
-        # #143470 diagnostic applies only when no actionable visible copy exists — exactly
-        # like the v2 path below; a visible copy at the old path is the ordinary kept case.
-        if not _visible_non_hub_copy(skill_name, dest, active_index, st):
-            _warn_invisible_renamed_copy(st, skill_name, dest, v1_entry=True)
         return None
-    for candidate in active_index.get(skill_name, []):
+    if st.active_index is None:  # by frontmatter name
+        st.active_index = {}
+        for md in _iter_active_skill_mds():
+            st.active_index.setdefault(read_skill_name(md, md.parent.name), []).append(md.parent)
+        st.hub_paths = _read_hub_install_paths()
+    for candidate in st.active_index.get(skill_name, []):
         if candidate == dest or not candidate.is_dir():
             continue
         try:
             rel = _rel_skills_posix(candidate)
         except ValueError:
             continue
-        if _hub_owned(st, candidate, rel):  # the hub owns its install paths, aliases included
+        if rel in st.hub_paths:  # the hub owns its install paths
             continue
-        if not _matches_origin_hash(candidate, origin_hash):  # moving a customized copy would edit user work
+        if local_reference_additions(
+            candidate,
+            skill_src,
+            origin_hash,
+            st.reference_inventory.get(skill_name, {}),
+        ) is None:
             st.say(
                 f"  ⚠ {skill_name}: upstream moved this skill to {_rel_skills_posix(dest)}, but your "
                 f"modified copy at {rel} was kept — it will not receive updates. "
@@ -436,11 +351,6 @@ def _recover_renamed_skill(st: "_SyncState", skill_name: str, dest: Path) -> Opt
         logger.info("Relocated renamed bundled skill: %s -> %s", candidate, dest)
         st.say(f"  → {skill_name} (moved {rel} → {_rel_skills_posix(dest)})")
         return rel
-    if not _visible_non_hub_copy(skill_name, dest, active_index, st):
-        # No actionable visible copy — but the loader sees through symlinked category dirs, so
-        # an invisible copy may still exist (a hub-owned install alone does not count).
-        # Read-only diagnostic; never migrates (#143470).
-        _warn_invisible_renamed_copy(st, skill_name, dest)
     return None
 
 
@@ -449,17 +359,16 @@ class _SyncState:
     """Mutable accumulator threaded through one sync_skills() run."""
     manifest: dict[str, str]
     quiet: bool
+    reference_inventory: dict = field(default_factory=dict)
     skipped: int = 0
     copied: list[str] = field(default_factory=list)
     updated: list[str] = field(default_factory=list)
     user_modified: list[str] = field(default_factory=list)
     suppressed: list[str] = field(default_factory=list)
     relocated: list[str] = field(default_factory=list)
-    relocation_warnings: list[str] = field(default_factory=list)  # #143470: deferred rename diagnostics
     shadowed_by_external: list[str] = field(default_factory=list)
     active_index: Optional[dict[str, list[Path]]] = None  # rename-recovery indexes are expensive on
     hub_paths: set[str] = field(default_factory=set)  # bind mounts: built lazily, only when needed
-    hub_inodes: set[tuple[int, int]] = field(default_factory=set)  # hub-managed dirs by real inode (#143470)
 
     def say(self, msg: str) -> None:
         if not self.quiet:
@@ -514,14 +423,24 @@ def _install_new_skill(st: _SyncState, skill_name: str, skill_src: Path, dest: P
         st.say(f"  ! Failed to copy {skill_name}: {e}")  # not in manifest — next sync retries
 
 
-def _replace_skill_dir(skill_src: Path, dest: Path) -> None:
+def _replace_skill_dir(skill_src: Path, dest: Path, local_references=()) -> None:
     """Replace ``dest`` with a fresh copy of ``skill_src`` via a .bak sibling; restore on failure."""
     backup = dest.with_suffix(".bak")
-    if backup.exists():  # a stale .bak would make shutil.move() nest dest INSIDE it
-        _rmtree_writable(backup)
+    if backup.exists() or backup.is_symlink():  # may hold the user's only copy of something: never delete it
+        raise OSError(f"{backup} already exists; move it aside to resume updates")
     shutil.move(str(dest), str(backup))
     try:
-        shutil.copytree(skill_src, dest, ignore=_ignore_runtime_cache)
+        # Copy additions first, before copytree installs read-only package directory modes.
+        for rel in local_references:
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(backup / rel, target)
+        shutil.copytree(
+            skill_src,
+            dest,
+            ignore=_ignore_runtime_cache,
+            dirs_exist_ok=bool(local_references),
+        )
     except OSError:
         if backup.exists():  # clear a partially-written dest so it can't shadow/block the restore
             if dest.exists():
@@ -545,18 +464,20 @@ def _update_existing_skill(st: _SyncState, skill_name: str, skill_src: Path, des
     if origin_hash and bundled_hash == origin_hash:  # bundled unchanged: skip without hashing the user copy
         st.skipped += 1
         return
-    user_hash = dir_hash(dest)
     if not origin_hash:  # v1 migration: baseline from user's copy (can't tell edit from upstream)
-        st.manifest[skill_name] = user_hash
+        st.manifest[skill_name] = dir_hash(dest)
         st.skipped += 1
         return
-    if not _matches_origin_hash(dest, origin_hash, user_hash):
+    additions = local_reference_additions(
+        dest, skill_src, origin_hash, st.reference_inventory.get(skill_name, {})
+    )
+    if additions is None:
         st.user_modified.append(skill_name)
         st.say(f"  ~ {skill_name} (user-modified, skipping)")
         return
-    # bundled changed and the user copy is pristine -> update
+    # Bundled changed; owned bytes are pristine and additions have no upstream collision.
     try:
-        _replace_skill_dir(skill_src, dest)
+        _replace_skill_dir(skill_src, dest, additions)
     except OSError as e:
         st.say(f"  ! Failed to update {skill_name}: {e}")
         return
@@ -579,6 +500,54 @@ def _seed_category_descriptions(bundled_dir: Path, only_dirs: Optional[set[Path]
             logger.debug("Could not copy %s: %s", desc_md, e)
 
 
+def _skill_directory_id(directory: Path) -> tuple[int, int] | None:
+    try:
+        info = directory.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _relocation_warnings(missing: dict[str, Path]) -> list[str]:
+    """Only the diagnostic follows category links. Never pass its paths to recovery."""
+    if not missing:
+        return []
+    root = _skills_dir()
+    hub_paths = _read_hub_install_paths()
+    hub_ids = {_skill_directory_id(root / rel) for rel in hub_paths}
+    visible: set[str] = set()
+    linked: dict[str, Path] = {}
+    # Use the loader's cycle and support-directory rules once for all missing skills.
+    # It keeps sibling aliases, so a real path must win regardless of traversal order.
+    for md in iter_skill_index_files(root, "SKILL.md"):
+        directory = md.parent
+        if not md.is_file() or _rel_skills_posix(directory) in hub_paths or _skill_directory_id(directory) in hub_ids:
+            continue
+        try:
+            metadata, _ = parse_frontmatter(md.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            continue
+        names = {read_skill_name(md, directory.name)}
+        declared = metadata.get("name")
+        if isinstance(declared, str) and declared:
+            names.add(declared)
+        if not (matches := names.intersection(missing)):
+            continue
+        if any((root / part).is_symlink() for part in md.relative_to(root).parents if part.parts):
+            for name in matches:
+                linked.setdefault(name, directory)
+        else:
+            visible.update(matches)
+    return [
+        f"{name}: the copy at {_rel_skills_posix(linked[name])} behind a category symlink "
+        f"was not automatically relocated. Back up your files first. If this is the intended "
+        f"copy, check that {_rel_skills_posix(dest)} is absent and its parents are real local "
+        "directories, then copy the skill there and run hermes update again. "
+        "Keeping both copies visible can make the skill name ambiguous; check hermes skills list."
+        for name, dest in missing.items() if name in linked and name not in visible
+    ]
+
+
 def sync_skills(quiet: bool = False) -> dict:
     """Sync bundled skills into ~/.hermes/skills/ using the manifest; returns the per-category
     result dict. Opted-out profiles seed ONLY ESSENTIAL_SKILLS (the system prompt always
@@ -597,8 +566,13 @@ def sync_skills(quiet: bool = False) -> dict:
         bundled_skills = [(name, src) for name, src in bundled_skills if name in ESSENTIAL_SKILLS]
     suppressed = _read_suppressed_names()
     external_index = _build_external_skill_index()
-    st = _SyncState(manifest=_read_manifest(), quiet=quiet)
+    st = _SyncState(
+        manifest=_read_manifest(),
+        quiet=quiet,
+        reference_inventory=read_reference_inventory(_manifest_file()),
+    )
 
+    missing: dict[str, Path] = {}
     for skill_name, skill_src in bundled_skills:
         # Curator-pruned built-ins must not resurrect on every update; essentials are exempt.
         if skill_name in suppressed and skill_name not in ESSENTIAL_SKILLS:
@@ -608,7 +582,11 @@ def sync_skills(quiet: bool = False) -> dict:
         bundled_hash = dir_hash(skill_src)
         # Recoveries run BEFORE classification so a missing dest isn't misread as user-deleted.
         _recover_orphan_backup(dest)
-        if not dest.exists() and skill_name in st.manifest and _recover_renamed_skill(st, skill_name, dest):
+        if (
+            not dest.exists()
+            and skill_name in st.manifest
+            and _recover_renamed_skill(st, skill_name, dest, skill_src)
+        ):
             st.relocated.append(skill_name)
         if skill_name in external_index:
             _defer_to_external(st, skill_name, dest, bundled_hash)
@@ -617,7 +595,17 @@ def sync_skills(quiet: bool = False) -> dict:
         elif dest.exists():
             _update_existing_skill(st, skill_name, skill_src, dest, bundled_hash)
         else:
-            st.skipped += 1  # in manifest but not on disk — user deleted it
+            st.skipped += 1
+            missing[skill_name] = dest
+        if st.manifest.get(skill_name) == bundled_hash:
+            # Source paths are known only for this exact baseline, never from a modified copy.
+            st.reference_inventory[skill_name] = {
+                "hash": bundled_hash,
+                "paths": sorted(p.as_posix() for p in reference_paths(skill_src)),
+            }
+    warnings = _relocation_warnings(missing)
+    for warning in warnings:
+        st.say(f"  ⚠ {warning}")
     # Clean manifest entries for skills removed upstream once no copy is left. A dropped built-in still
     # on disk (active or archived) keeps its entry: it is the only provenance record, and without it the
     # copy reads as agent-authored ("Learned", editable) (#95415). Skipped when opted out: bundled_skills
@@ -634,13 +622,17 @@ def sync_skills(quiet: bool = False) -> dict:
     _seed_category_descriptions(
         bundled_dir,
         {_compute_relative_dest(src, bundled_dir).parent for _, src in bundled_skills} if essential_only else None)
+    write_reference_inventory(
+        _manifest_file(),
+        {name: entry for name, entry in st.reference_inventory.items() if name in st.manifest},
+    )
     _write_manifest(st.manifest)
     return {
         "copied": st.copied, "updated": st.updated, "skipped": st.skipped, "user_modified": st.user_modified,
         "cleaned": cleaned, "suppressed": st.suppressed, "relocated": st.relocated,
-        "relocation_warnings": st.relocation_warnings,
         "total_bundled": len(bundled_skills),
         "optional_provenance_backfilled": _backfill_optional_provenance(quiet=quiet),
+        "relocation_warnings": warnings,
         "shadowed_by_external": st.shadowed_by_external,
         "skipped_opt_out": essential_only}  # lets callers report "opted out", not a normal sync
 
@@ -660,12 +652,15 @@ def _rmtree_writable(path: Path) -> None:
     if skills_root not in target.parents:
         raise ValueError(f"refusing to rmtree {target!r}: not strictly under {skills_root!r} (scope guard — see #48200)")
 
-    def _on_error(func, fpath, exc_info):
+    def _on_error(func, fpath, _exc):
         for p in (os.path.dirname(fpath), fpath):
             with suppress(OSError):
                 os.chmod(p, stat.S_IRWXU)
         func(fpath)
-    shutil.rmtree(path, onerror=_on_error)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_on_error)
+    else:
+        shutil.rmtree(path, onerror=_on_error)
 
 
 if __name__ == "__main__":

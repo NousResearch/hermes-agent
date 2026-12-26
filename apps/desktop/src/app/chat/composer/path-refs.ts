@@ -13,6 +13,7 @@ import type { KeyboardEvent } from 'react'
 
 import { quoteRefValue, REF_RE, refChipElement, replaceBeforeCaret } from './rich-editor'
 import { textBeforeCaret } from './text-utils'
+import { ascendingContains } from './url-refs'
 
 // A `/` is required, exactly like URL_RE requires an explicit scheme: `@teknium1`
 // and `@diff` are a handle and a simple ref, not paths, and guessing wrong turns
@@ -40,11 +41,13 @@ export function pathifyRefs(text: string) {
 
   REF_RE.lastIndex = 0
 
-  const fenced = Array.from(text.matchAll(REF_RE)).map(match => {
-    const start = match.index ?? 0
+  const inDirective = ascendingContains(
+    Array.from(text.matchAll(REF_RE)).map(match => {
+      const start = match.index ?? 0
 
-    return { end: start + match[0].length, start }
-  })
+      return { end: start + match[0].length, start }
+    })
+  )
 
   let out = ''
   let cursor = 0
@@ -53,7 +56,7 @@ export function pathifyRefs(text: string) {
     const start = match.index ?? 0
     const ref = barePathRef(match[1] || '')
 
-    if (!ref || fenced.some(span => start >= span.start && start < span.end)) {
+    if (!ref || inDirective(start)) {
       continue
     }
 
@@ -66,8 +69,9 @@ export function pathifyRefs(text: string) {
 
 /** A plain space finishing a typed `@path` commits it as a chip, so a hand-typed
  *  path chips the same way a picked one does. Returns whether it ran, so a
- *  keydown handler can fall through on anything else. */
-export function chipTypedPathOnSpace(event: KeyboardEvent<HTMLDivElement>) {
+ *  keydown handler can fall through on anything else. `beforeEdit` runs once a
+ *  path is found, before the editor changes. */
+export function chipTypedPathOnSpace(event: KeyboardEvent<HTMLDivElement>, beforeEdit?: () => void) {
   if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) {
     return false
   }
@@ -98,6 +102,7 @@ export function chipTypedPathOnSpace(event: KeyboardEvent<HTMLDivElement>) {
   const fragment = document.createDocumentFragment()
 
   fragment.append(refChipElement(directive[1], directive[2]), document.createTextNode(' '))
+  beforeEdit?.()
 
   return replaceBeforeCaret(editor, token.length, fragment)
 }

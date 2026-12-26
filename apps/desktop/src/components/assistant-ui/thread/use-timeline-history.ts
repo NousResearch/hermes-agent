@@ -69,11 +69,21 @@ export function useTimelineHistory() {
     }
 
     const timer = window.setTimeout(() => {
+      // Revealing a covered chat remounts its rail. Use the existing page instead
+      // of advancing its cursor without an explicit request for more history.
+      const cached = cachedTimelineIndex(key)
+
+      if (cached?.complete === false) {
+        setIndex({ key, value: cached })
+
+        return
+      }
+
       void loadMore()
     }, 200)
 
     return () => window.clearTimeout(timer)
-  }, [loadMore, storedId])
+  }, [key, loadMore, storedId])
 
   const value = index?.key === key ? index.value : cachedTimelineIndex(key)
 

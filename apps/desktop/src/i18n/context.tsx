@@ -23,7 +23,13 @@ import {
   normalizeLocale,
   resolveInitialLocale
 } from './languages'
-import { $appLocaleVersion, normalizeLocaleId, resolveTranslations, shellWordingFor } from './registry'
+import {
+  $appLocaleVersion,
+  normalizeLocaleId,
+  resetLazyCatalogs,
+  resolveTranslations,
+  shellWordingFor
+} from './registry'
 import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 import type { Locale, Translations } from './types'
 
@@ -149,6 +155,12 @@ export function I18nProvider({
   const registryVersion = useLocaleRegistryVersion()
   // The shell picks the wording (classic vs the redesign overlay); a toggle flip re-resolves `t`.
   const shell = shellWordingFor(usePortalPresentation())
+
+  // A shell switch may need an overlay chunk whose import already gave up: let it ask again.
+  useEffect(() => {
+    resetLazyCatalogs()
+  }, [shell])
+
   // The language THIS scope's config asked for (what $requestedLocale was last
   // set to from here). A ref, not the atom: another provider's or an earlier
   // scope's ask must never be promoted into this one.
@@ -279,6 +291,8 @@ export function I18nProvider({
 
       userLocaleRef.current = true
       setSaveError(null)
+      // An explicit pick retries a chunk a transient failure stopped importing.
+      resetLazyCatalogs()
       setLocaleState(next)
       requestedRef.current = next
       $requestedLocale.set(next)

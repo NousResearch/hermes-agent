@@ -1,4 +1,5 @@
 import { en } from './en'
+import { createLazyLocaleStore } from './lazy-store'
 import type { BundledLocale, Translations } from './types'
 
 /** Every locale whose base catalog the app ships. English is in the boot graph; the other eight
@@ -9,9 +10,6 @@ export const BUNDLED_LOCALES = ['en', 'zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', '
 
 /** English: always in memory, the catalog every other locale falls back to while its own loads. */
 export const EN_CATALOG: Translations = en
-
-const loaded = new Map<BundledLocale, Translations>([['en', en]])
-const pending = new Map<BundledLocale, Promise<Translations>>()
 
 /** One entry per code-split catalog. Each `import()` is its own Vite chunk, so a French boot
  *  fetches `fr` alone and an English boot fetches none of them. */
@@ -26,53 +24,35 @@ const LOADERS: Record<Exclude<BundledLocale, 'en'>, () => Promise<Translations>>
   'zh-hant': () => import('./zh-hant').then(module => module.zhHant)
 }
 
+/** The one owner of these chunks' load state (in flight, loaded, failed). */
+const catalogs = createLazyLocaleStore<Translations>({ english: en, loaders: LOADERS })
+
 export function isBundledLocale(value: unknown): value is BundledLocale {
   return typeof value === 'string' && (BUNDLED_LOCALES as readonly string[]).includes(value)
 }
 
 /** The bundled catalog for `locale` when its chunk is already in memory, else `undefined`. */
 export function bundledCatalog(locale: BundledLocale): Translations | undefined {
-  return loaded.get(locale)
+  return catalogs.get(locale)
 }
 
 export function isBundledCatalogLoaded(locale: BundledLocale): boolean {
-  return loaded.has(locale)
+  return catalogs.isLoaded(locale)
 }
 
-/** Load `locale`'s catalog chunk, single-flight: concurrent callers share one import, and a
- *  settled load is a synchronous cache hit. English is always loaded. */
-export function loadBundledCatalog(locale: BundledLocale): Promise<Translations> {
-  if (locale === 'en') {
-    return Promise.resolve(en)
-  }
+/** The import and its one retry both failed: `./registry` keeps the English fallback rather than
+ *  asking again until an explicit locale or shell change. */
+export function isBundledCatalogFailed(locale: BundledLocale): boolean {
+  return catalogs.isFailed(locale)
+}
 
-  const cached = loaded.get(locale)
+/** Load `locale`'s catalog chunk, single-flight; a settled load is a synchronous cache hit and
+ *  English never leaves memory. Resolves `undefined` when the chunk is failed. */
+export function loadBundledCatalog(locale: BundledLocale): Promise<Translations | undefined> {
+  return catalogs.load(locale)
+}
 
-  if (cached) {
-    return Promise.resolve(cached)
-  }
-
-  const inFlight = pending.get(locale)
-
-  if (inFlight) {
-    return inFlight
-  }
-
-  const request = LOADERS[locale]().then(
-    catalog => {
-      loaded.set(locale, catalog)
-      pending.delete(locale)
-
-      return catalog
-    },
-    (error: unknown) => {
-      // Leave no rejected promise cached: the next resolve retries the chunk fetch.
-      pending.delete(locale)
-      throw error
-    }
-  )
-
-  pending.set(locale, request)
-
-  return request
+/** Forget failed imports so the next resolve tries the chunk again. */
+export function resetBundledCatalogs(): void {
+  catalogs.reset()
 }

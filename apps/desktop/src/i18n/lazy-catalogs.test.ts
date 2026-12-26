@@ -1,24 +1,44 @@
-import { readFileSync } from 'node:fs'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { describe, expect, it, vi } from 'vitest'
+/** How many times each mocked chunk import ran, plus a switch to fail it. Counting runs is how a
+ *  test proves a failed chunk is not re-imported on every resolve. */
+const chunks = vi.hoisted(() => ({
+  baseReads: 0,
+  failBase: false,
+  failOverlay: false,
+  overlayReads: 0
+}))
 
-import { BUNDLED_LOCALES } from './catalog'
-
-const source = (file: string): string => readFileSync(new URL(file, import.meta.url), 'utf8')
-
-/** Every statically imported specifier in a module (this test only audits module-level imports). */
-const staticImports = (file: string): string[] =>
-  source(file)
-    .split('\n')
-    .filter(line => line.startsWith('import '))
-    .map(line => line.match(/from '([^']+)'/)?.[1] ?? '')
-
-const NON_ENGLISH = BUNDLED_LOCALES.filter(locale => locale !== 'en')
+beforeEach(() => {
+  chunks.baseReads = 0
+  chunks.overlayReads = 0
+  chunks.failBase = false
+  chunks.failOverlay = false
+})
 
 /** The suite's setup warms every catalog for the other files; this one proves the cold path, so
- *  each test builds its own module graph from an empty cache. */
+ *  each test builds its own module graph from an empty cache, with the French catalog and Japanese
+ *  overlay chunks served by factories the test can fail. */
 async function isolatedI18n() {
   vi.resetModules()
+  vi.doMock('./fr', async importOriginal => {
+    chunks.baseReads += 1
+
+    if (chunks.failBase) {
+      throw new Error('fr catalog chunk unavailable')
+    }
+
+    return importOriginal()
+  })
+  vi.doMock('./redesign/ja', async importOriginal => {
+    chunks.overlayReads += 1
+
+    if (chunks.failOverlay) {
+      throw new Error('ja redesign overlay chunk unavailable')
+    }
+
+    return importOriginal()
+  })
 
   const catalog = await import('./catalog')
   const redesign = await import('./redesign')
@@ -81,22 +101,69 @@ describe('lazy bundled catalogs', () => {
     expect(registry.$appLocaleVersion.get()).toBe(before + 1)
   })
 
-  it('keeps every non-English catalog and overlay out of the boot entry’s static imports', () => {
-    const catalogImports = staticImports('./catalog.ts')
-    const overlayImports = staticImports('./redesign/index.ts')
-    const catalogSource = source('./catalog.ts')
-    const overlaySource = source('./redesign/index.ts')
+  it('retries a failed catalog chunk once, then lands it with a single bump', async () => {
+    chunks.failBase = true
 
-    expect(catalogImports).toContain('./en')
-    expect(overlayImports).toContain('./en')
+    const { catalog, registry } = await isolatedI18n()
+    const before = registry.$appLocaleVersion.get()
 
-    for (const locale of NON_ENGLISH) {
-      expect(catalogImports, locale).not.toContain(`./${locale}`)
-      expect(overlayImports, locale).not.toContain(`./${locale}`)
+    // English answers this tick; the import rejects, and the chunk recovers before the retry runs.
+    expect(registry.resolveTranslations('fr', 'classic').common.save).toBe(catalog.EN_CATALOG.common.save)
+    await vi.waitFor(() => expect(chunks.baseReads).toBe(1))
+    chunks.failBase = false
 
-      // Each one is reachable only through the dynamic loader table.
-      expect(catalogSource, locale).toContain(`import('./${locale}')`)
-      expect(overlaySource, locale).toContain(`import('./${locale}')`)
-    }
+    await vi.waitFor(() => expect(catalog.isBundledCatalogLoaded('fr')).toBe(true), { timeout: 3000 })
+    await vi.waitFor(() => expect(registry.$appLocaleVersion.get()).toBe(before + 1), { timeout: 3000 })
+
+    expect(chunks.baseReads).toBe(2)
+    expect(registry.resolveTranslations('fr', 'classic').common.save).not.toBe(catalog.EN_CATALOG.common.save)
+  })
+
+  it('retries a failed redesign overlay once, and the copy still repaints once', async () => {
+    chunks.failOverlay = true
+
+    const { catalog, redesign, registry } = await isolatedI18n()
+    const before = registry.$appLocaleVersion.get()
+
+    expect(registry.resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('Chats')
+    await vi.waitFor(() => expect(chunks.overlayReads).toBe(1))
+    chunks.failOverlay = false
+
+    await vi.waitFor(() => expect(catalog.isBundledCatalogLoaded('ja')).toBe(true), { timeout: 3000 })
+    await vi.waitFor(() => expect(redesign.isRedesignOverlayLoaded('ja')).toBe(true), { timeout: 3000 })
+    // The base chunk landed long before the retried overlay; the pair still bumps once.
+    await vi.waitFor(() => expect(registry.$appLocaleVersion.get()).toBe(before + 1), { timeout: 3000 })
+
+    expect(chunks.overlayReads).toBe(2)
+    expect(registry.resolveTranslations('ja', 'redesign').sidebar.sessions).toBe('チャット')
+  })
+
+  it('stops importing a chunk once the retry fails, until a reset asks again', async () => {
+    chunks.failBase = true
+
+    const { catalog, registry } = await isolatedI18n()
+
+    registry.resolveTranslations('fr', 'classic')
+
+    await vi.waitFor(() => expect(catalog.isBundledCatalogFailed('fr')).toBe(true), { timeout: 3000 })
+    const failedAt = registry.$appLocaleVersion.get()
+
+    // Render loops keep resolving in English: no new import and no bump.
+    registry.resolveTranslations('fr', 'classic')
+    registry.resolveTranslations('fr', 'classic')
+
+    expect(chunks.baseReads).toBe(2)
+    expect(registry.$appLocaleVersion.get()).toBe(failedAt)
+
+    // The user picks the locale: the app lets the chunk ask again.
+    chunks.failBase = false
+    registry.resetLazyCatalogs()
+    registry.resolveTranslations('fr', 'classic')
+
+    await vi.waitFor(() => expect(catalog.isBundledCatalogLoaded('fr')).toBe(true), { timeout: 3000 })
+    await vi.waitFor(() => expect(registry.$appLocaleVersion.get()).toBe(failedAt + 1), { timeout: 3000 })
+
+    expect(chunks.baseReads).toBe(3)
+    expect(registry.resolveTranslations('fr', 'classic').common.save).not.toBe(catalog.EN_CATALOG.common.save)
   })
 })

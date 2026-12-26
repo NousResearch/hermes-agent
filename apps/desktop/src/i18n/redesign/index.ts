@@ -16,18 +16,13 @@
 import { isRecord, mergeTranslations } from '@hermes/shared/i18n'
 
 import { EN_CATALOG, isBundledLocale } from '../catalog'
+import { createLazyLocaleStore } from '../lazy-store'
 import type { BundledLocale, Locale, Translations } from '../types'
 
 import { enRedesign } from './en'
 import type { RedesignOverlay } from './types'
 
 export type { RedesignOverlay } from './types'
-
-const loaded = new Map<BundledLocale, RedesignOverlay>([['en', enRedesign]])
-const pending = new Map<BundledLocale, Promise<RedesignOverlay>>()
-
-/** Bumped whenever an overlay lands, so `redesignCatalog` never memoizes an English-only merge. */
-let revision = 0
 
 const LOADERS: Record<Exclude<BundledLocale, 'en'>, () => Promise<RedesignOverlay>> = {
   ar: () => import('./ar').then(module => module.arRedesign),
@@ -40,50 +35,33 @@ const LOADERS: Record<Exclude<BundledLocale, 'en'>, () => Promise<RedesignOverla
   'zh-hant': () => import('./zh-hant').then(module => module.zhHantRedesign)
 }
 
+/** The one owner of these chunks' load state (in flight, loaded, failed). */
+const overlays = createLazyLocaleStore<RedesignOverlay>({ english: enRedesign, loaders: LOADERS })
+
 /** The overlay for a bundled locale when its chunk is already in memory, else `undefined`. */
 export function redesignOverlay(locale: Locale): RedesignOverlay | undefined {
-  return isBundledLocale(locale) ? loaded.get(locale) : undefined
+  return isBundledLocale(locale) ? overlays.get(locale) : undefined
 }
 
 export function isRedesignOverlayLoaded(locale: BundledLocale): boolean {
-  return loaded.has(locale)
+  return overlays.isLoaded(locale)
 }
 
-/** Load `locale`'s redesign overlay, single-flight; English is always loaded. */
-export function loadRedesignOverlay(locale: BundledLocale): Promise<RedesignOverlay> {
-  if (locale === 'en') {
-    return Promise.resolve(enRedesign)
-  }
+/** The import and its one retry both failed: `./registry` renders the English overlay rather than
+ *  asking again until an explicit locale or shell change. */
+export function isRedesignOverlayFailed(locale: BundledLocale): boolean {
+  return overlays.isFailed(locale)
+}
 
-  const cached = loaded.get(locale)
+/** Load `locale`'s redesign overlay, single-flight; a settled load is a synchronous cache hit and
+ *  English never leaves memory. Resolves `undefined` when the chunk is failed. */
+export function loadRedesignOverlay(locale: BundledLocale): Promise<RedesignOverlay | undefined> {
+  return overlays.load(locale)
+}
 
-  if (cached) {
-    return Promise.resolve(cached)
-  }
-
-  const inFlight = pending.get(locale)
-
-  if (inFlight) {
-    return inFlight
-  }
-
-  const request = LOADERS[locale]().then(
-    overlay => {
-      loaded.set(locale, overlay)
-      pending.delete(locale)
-      revision += 1
-
-      return overlay
-    },
-    (error: unknown) => {
-      pending.delete(locale)
-      throw error
-    }
-  )
-
-  pending.set(locale, request)
-
-  return request
+/** Forget failed imports so the next resolve tries the overlay again. */
+export function resetRedesignOverlays(): void {
+  overlays.reset()
 }
 
 /** The slice of `overlay` whose keys `base` shows exactly as `english` does. */
@@ -109,28 +87,28 @@ function untranslatedSlice(overlay: unknown, english: unknown, base: unknown): u
   return Object.keys(slice).length ? slice : undefined
 }
 
-/** The merge is keyed by the base object and the overlay revision: both change when a chunk lands,
- *  and the previous entry held the English fallback for a locale that had not loaded yet. */
-const resolved = new Map<Locale, { base: Translations; revision: number; value: Translations }>()
+/** The merge is keyed by the base object and this locale's overlay object: both change when a chunk
+ *  lands, and the previous entry held the English fallback for a locale that had not loaded yet. */
+const resolved = new Map<Locale, { base: Translations; overlay: RedesignOverlay | undefined; value: Translations }>()
 
 /** `base` (the bundled catalog for `locale`, or English) in the redesign's wording. Memoized per
- *  (locale, base identity, loaded overlays). */
+ *  (locale, base identity, overlay identity). */
 export function redesignCatalog(locale: Locale, base: Translations): Translations {
+  const own = redesignOverlay(locale)
   const cached = resolved.get(locale)
 
-  if (cached && cached.base === base && cached.revision === revision) {
+  if (cached && cached.base === base && cached.overlay === own) {
     return cached.value
   }
 
   const english = locale === 'en' ? enRedesign : untranslatedSlice(enRedesign, EN_CATALOG, base)
-  const own = redesignOverlay(locale)
 
   const value = mergeTranslations<Translations>(
     mergeTranslations<Translations>(base, english as RedesignOverlay | undefined),
     own
   )
 
-  resolved.set(locale, { base, revision, value })
+  resolved.set(locale, { base, overlay: own, value })
 
   return value
 }

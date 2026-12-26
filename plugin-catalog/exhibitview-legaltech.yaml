@@ -1,0 +1,19 @@
+name: exhibitview-legaltech
+title: "ExhibitView Legaltech Intelligence"
+repo: https://github.com/exhibitview-net/legaltech-intelligence
+sha: "676cc62e68894e9e236b6fc9a0d41b5d856d2577"
+subdir: hermes-plugin
+version: "1.0.0"
+description: "Legaltech funding rounds, acquisitions, investors and legal conferences from ExhibitView's researched dataset, through its free hosted MCP server (Streamable HTTP at https://mcp.exhibitview.net/public/mcp, no sign-in). Seven read-only tools search deals by company, buyer, investor, category, round and date, return a company's full history, total disclosed amounts per currency without estimating undisclosed ones, and find upcoming legal and legaltech conferences, with a source link on every record. Bundles one skill on which tool to call and how to cite results. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to mcp.exhibitview.net, operated by ExhibitView, which records tool name, timing and result status (not queries or results) through a monitoring service. All tools are read-only and free; usage limits apply. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: ExhibitView
+tier: community
+category: tools
+docs_url: https://mcp.exhibitview.net/
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

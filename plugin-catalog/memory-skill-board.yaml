@@ -1,0 +1,14 @@
+name: memory-skill-board
+repo: https://github.com/ChenZeLongKnight/hermes-memory-skill-board
+sha: 2eb304ee1b390cc4c07340416cf7004eb46a5cd3
+description: Git-style review board for Hermes memory and skills. Diff, edit, approve or reject staged writes per record and per operation, with history and one-click restore.
+maintainer: ChenZeLongKnight
+tier: community
+category: desktop
+version: "0.3.0"
+image: https://raw.githubusercontent.com/ChenZeLongKnight/hermes-memory-skill-board/2eb304ee1b390cc4c07340416cf7004eb46a5cd3/assets/cover.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -17,6 +17,8 @@ from hermes_cli.goals import manager as goals
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
 
+pytestmark = pytest.mark.platforms("posix")  # on Windows every poll reads (utils/unchanged_empty.py)
+
 
 @pytest.fixture
 def served(tmp_path, monkeypatch):
@@ -114,3 +116,27 @@ def test_disabled_auto_resume_enters_an_unchanged_profile_once(served, monkeypat
     tick_profiles(runner)
     tick_profiles(runner)
     assert entered == [first, second, second], "auto-resume on is time-driven: never skipped"
+
+
+def test_a_commit_to_a_linked_store_is_seen_on_the_next_poll(served):
+    """An owner may link state.db to another file; its WAL then lives beside that file, not beside the link."""
+    from gateway.run_idle_gates import store_files
+    from utils.unchanged_empty import UnchangedEmpty
+
+    home = next(iter(served)).with_name("linked")
+    home.mkdir()
+    (home / "state.db").symlink_to("current.db")
+    with sqlite3.connect(home / "current.db") as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("CREATE TABLE work (id)")
+        writer.commit()
+        then = time.time() - 60
+        for name in ("current.db", "current.db-wal"):
+            os.utime(home / name, (then, then))
+        watched, found = UnchangedEmpty(), []
+        assert not watched.has_work("k", store_files(home), lambda: bool(found))
+        writer.execute("INSERT INTO work VALUES (1)")
+        writer.commit()
+        found.append(1)
+        assert watched.has_work("k", store_files(home), lambda: bool(found))
+    writer.close()

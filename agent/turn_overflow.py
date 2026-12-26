@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
@@ -27,8 +28,7 @@ from agent.compaction.media import (
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
-    get_context_length_from_provider_error, is_output_cap_error,
-    parse_available_output_tokens_from_error,
+    is_output_cap_error, parse_available_output_tokens_from_error,
 )
 from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
@@ -495,12 +495,21 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
 def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -> Optional[int]:
     """Shrink context_length only when the provider reports the real limit; else keep
     the window and compress. Guessed probe tiers can turn a configured 1M window into
-    256K/128K/64K. Returns the provider-reported limit, or ``None``."""
+    256K/128K/64K. Returns the provider-reported limit, or ``None``.
+
+    The agent's ``CompactionSession`` decides: ``on_overflow`` reads the stated window and
+    clamps (never grows) the session policy; the engine then adopts the clamped window."""
+    from agent.compaction.session_host import agent_compaction_session
     from agent.model_metadata import save_provider_context_length
 
     agent = st.agent
     compressor = agent.context_compressor
-    new_ctx = get_context_length_from_provider_error(error_msg, old_ctx)
+    policy, decision = agent_compaction_session(agent).on_overflow(
+        error_msg, st.approx_tokens, now_monotonic=time.monotonic(), now_wall=time.time(),
+    )
+    if not decision.allow:
+        logger.debug("%sOverflow recovery guard: %s", agent.log_prefix, decision.reason)
+    new_ctx = policy.context_length if policy.context_length < old_ctx else None
     if new_ctx is not None:
         agent._buffer_vprint(f"Context limit detected from API: {new_ctx:,} tokens (was {old_ctx:,})")
         compressor.update_model(

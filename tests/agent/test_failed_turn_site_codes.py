@@ -20,7 +20,7 @@ def _recovery():
     agent = SimpleNamespace(
         model="gpt-5", log_prefix="", _interrupt_requested=False, context_compressor=None,
         _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None,
-        _persist_session=lambda *a, **k: None,
+        _persist_session=lambda *a, **k: None, _engine_compaction_session=None,
     )
     return _Recovery(
         agent=agent, api_messages=[], system_message=None, effective_task_id="t", api_call_count=2,
@@ -51,7 +51,7 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st = _recovery()
     st.compression_attempts = 0
     st.agent.max_tokens = None
-    st.agent.context_compressor = SimpleNamespace(context_length=window)
+    st.agent.context_compressor = SimpleNamespace(context_length=window, threshold_tokens=window // 2)
     st.agent.provider, st.agent.base_url, st.agent.tools = provider, base_url, None
     st.agent._buffer_vprint = st.agent._buffer_diagnostic_status = lambda *a, **k: None
     compressed = []

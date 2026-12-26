@@ -26,7 +26,8 @@ def _recovery(*, attempts: int, compress=None, messages=None):
     agent = SimpleNamespace(
         model="m", provider="openrouter", base_url=_HOSTED, api_key="k", api_mode="chat_completions",
         tools=None, max_tokens=None, session_id="s", log_prefix="", _interrupt_requested=False,
-        context_compressor=SimpleNamespace(context_length=200_000, update_model=lambda **kw: None),
+        context_compressor=SimpleNamespace(context_length=200_000, threshold_tokens=150_000, update_model=lambda **kw: None),
+        _engine_compaction_session=None,
         _compress_context=compress or (lambda msgs, system, **kw: (msgs, system)),
         _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
         _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a: None,

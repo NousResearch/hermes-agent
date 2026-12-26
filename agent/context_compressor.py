@@ -144,8 +144,9 @@ from agent.compaction.cut_plan import (
 )
 from agent.compaction.guard import (
     GuardDecision, GuardSnapshot, Trigger, TriggerClass, block_reason as _guard_block_reason,
-    evaluate_local as _guard_evaluate_local, is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
+    is_tripped as _guard_is_tripped, trigger_class as _guard_trigger_class,
 )
+from agent.compaction.session import CompactionSession
 from agent.compaction.policy import (
     DEFAULT_IMAGE_COST as _POLICY_DEFAULT_IMAGE_COST,
     CompactionPolicy,
@@ -319,6 +320,8 @@ class ContextCompressor(
     """Default context engine: prune tool results, protect head/tail, summarize the middle
     with an LLM, and iteratively update the previous summary on later compactions."""
 
+    _compaction_session: CompactionSession | None = None  # built on first read of ``compaction_session``
+
     @property
     def name(self) -> str:
         return "compressor"
@@ -443,6 +446,18 @@ class ContextCompressor(
         )
 
     @property
+    def compaction_session(self) -> CompactionSession:
+        """The session every automatic admission is decided by: its window follows :attr:`policy`
+        and its latches are adopted from this compressor's durable fields on every read."""
+        session = self._compaction_session
+        if session is None:
+            session = self._compaction_session = CompactionSession(self.policy)
+        else:
+            session.rebase(self.policy)
+        session.guard_snapshot = self._guard_snapshot()
+        return session
+
+    @property
     def max_summary_tokens(self) -> int:
         if self._max_summary_tokens is None:
             self._max_summary_tokens = min(int(self.context_length * 0.05), _SUMMARY_TOKENS_CEILING)
@@ -477,6 +492,8 @@ class ContextCompressor(
 
     def _reset_session_compaction_state(self) -> None:
         """Shared per-session reset for /new, /reset and session end."""
+        if self._compaction_session is not None:
+            self._compaction_session.reset()
         # A handoff may carry role="user" only for alternation, so role alone can't prove a human turn existed.
         self._previous_summary = self._summary_has_user_turn = self._last_summary_error = None
         self._last_aux_model_failure_error = self._last_aux_model_failure_model = None
@@ -1176,11 +1193,12 @@ class ContextCompressor(
             return GuardDecision(allow=True, reason=None)
         mono = time.monotonic() if now_monotonic is None else now_monotonic
         wall = time.time() if now_wall is None else now_wall
-        return _guard_evaluate_local(
-            self._guard_snapshot(),
-            now_monotonic=mono,
-            now_wall=wall,
-            ignore_cooldown=(tclass is TriggerClass.OVERFLOW),
+        return self._session_guard_decision(ignore_cooldown=tclass is TriggerClass.OVERFLOW, now_monotonic=mono, now_wall=wall)
+
+    def _session_guard_decision(self, *, ignore_cooldown: bool, now_monotonic: float, now_wall: float) -> GuardDecision:
+        """Ask :attr:`compaction_session` (latches adopted from this compressor) for the automatic verdict."""
+        return self.compaction_session.evaluate_guard(
+            Trigger.OVERFLOW if ignore_cooldown else Trigger.PRE_API, now_monotonic=now_monotonic, now_wall=now_wall,
         )
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
@@ -1215,11 +1233,8 @@ class ContextCompressor(
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
         """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
-        decision = _guard_evaluate_local(
-            self._guard_snapshot(),
-            now_monotonic=time.monotonic(),
-            now_wall=time.time(),
-            ignore_cooldown=ignore_cooldown,
+        decision = self._session_guard_decision(
+            ignore_cooldown=ignore_cooldown, now_monotonic=time.monotonic(), now_wall=time.time(),
         )
         if decision.new_recovery_deadline is not None:
             self._set_anti_thrash_recovery_deadline(decision.new_recovery_deadline)

@@ -187,6 +187,8 @@ def _notify_context_engine_session_end(agent: Any, messages: Optional[list]) -> 
     engine = getattr(agent, "context_compressor", None)
     if engine:
         _quietly(lambda: engine.on_session_end(agent.session_id or "", messages or []))
+    from agent.compaction.session_host import reset_agent_compaction_session
+    _quietly(lambda: reset_agent_compaction_session(agent))
 
 
 def _pool_may_recover_from_rate_limit(pool) -> bool:
@@ -459,6 +461,9 @@ class AIAgent(
             old_session_id=old_session_id, new_session_id=getattr(self, "session_id", None),
             previous_messages=previous_messages, carry_over_context=carry_over_context, reset_engine=True,
         )
+        # A plugin engine's CompactionSession lives on the agent; the default compressor resets its own.
+        from agent.compaction.session_host import reset_agent_compaction_session
+        reset_agent_compaction_session(self)
 
         # Reset-only switches (/new, /resume, /branch) change session_id before this call; rebind the
         # built-in compressor's session-keyed cooldown state when no full start hook ran.

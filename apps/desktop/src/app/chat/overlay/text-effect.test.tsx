@@ -60,6 +60,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   Range.prototype.getBoundingClientRect = nativeRangeRect
   globalThis.document.body.innerHTML = ''
+  globalThis.document.documentElement.removeAttribute('data-reduced-effects')
 })
 
 function mockCanvas() {
@@ -73,6 +74,36 @@ function mockCanvas() {
 }
 
 describe('playTextEffect', () => {
+  it('skips decorative text effects when the app-local reduction is enabled', () => {
+    const draw = mockCanvas()
+    const surface = mount('<div class="aui-md">abc</div>')
+    globalThis.document.documentElement.setAttribute('data-reduced-effects', '')
+    const cancel = playTextEffect(surface, { mode: 'scatter', x: 115, y: 108 }, 320)
+    vi.advanceTimersByTime(400)
+    expect(draw.mock.calls).toHaveLength(0)
+    expect(surface.querySelector('canvas')).toBeNull()
+    expect(registry.size).toBe(0)
+    expect(surface.textContent).toBe('abc')
+    cancel()
+  })
+
+  it('restores the original text when reduction is enabled during scatter', () => {
+    const draw = mockCanvas()
+    const surface = mount('<div class="aui-md">abc</div>')
+    playTextEffect(surface, { mode: 'scatter', x: 115, y: 108 }, 320)
+    vi.advanceTimersByTime(400)
+    expect(draw.mock.calls.length).toBeGreaterThan(0)
+    const draws = draw.mock.calls.length
+
+    globalThis.document.documentElement.setAttribute('data-reduced-effects', '')
+    vi.advanceTimersByTime(32)
+
+    expect(draw.mock.calls).toHaveLength(draws)
+    expect(surface.querySelector('canvas')).toBeNull()
+    expect(registry.size).toBe(0)
+    expect(surface.textContent).toBe('abc')
+  })
+
   it('cancels only the interrupted pane, including when the entire message is replaced', () => {
     mockCanvas()
     const a = mount('<div class="aui-md">abc</div>')

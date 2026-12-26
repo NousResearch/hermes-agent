@@ -160,3 +160,75 @@ class TestMinimaxOauthAliases:
         for alias in ("minimax_oauth", "minimax-portal", "minimax-global"):
             resolved = providers.get_provider_profile(alias)
             assert resolved is not None and resolved.name == "minimax-oauth", alias
+
+
+@pytest.mark.parametrize("model", ["MiniMax-M4", "minimax/MiniMax-M3.1-Flash"])
+@pytest.mark.parametrize("provider_id,base_url", [
+    ("minimax", "https://api.minimax.io/v1"),
+    ("minimax-cn", "https://api.minimaxi.com/v1"),
+    ("minimax-cn", "https://api.minimax.cn/v1/"),
+])
+@pytest.mark.parametrize("reasoning_config,expected", [
+    ({"enabled": True, "effort": "low"}, "low"),
+    ({"enabled": True, "effort": "medium"}, "medium"),
+    ({"enabled": True, "effort": "high"}, "high"),
+    ({"enabled": True, "effort": "xhigh"}, "xhigh"),
+    ({"enabled": True, "effort": "max"}, "max"),
+    ({"enabled": True, "effort": "minimal"}, "low"),
+    ({"enabled": True, "effort": "ultra"}, "max"),
+    ({"enabled": True, "effort": "none"}, "low"),
+    ({"enabled": False, "effort": "high"}, "low"),
+    (None, None),
+    ({}, None),
+    ({"enabled": True}, None),
+])
+def test_adaptive_minimax_openai_route_effort(model, provider_id, base_url, reasoning_config, expected):
+    import providers
+    from agent.transports.chat_completions import ChatCompletionsTransport
+
+    profile = providers.get_provider_profile(provider_id)
+    kwargs = ChatCompletionsTransport().build_kwargs(
+        model=model,
+        messages=[{"role": "user", "content": "ping"}],
+        tools=None,
+        provider_profile=profile,
+        reasoning_config=reasoning_config,
+        base_url=base_url,
+    )
+    assert kwargs.get("reasoning_effort") == expected
+    if expected is None:
+        assert "reasoning_effort" not in kwargs
+    if provider_id == "minimax":
+        expected_body = {"reasoning_split": True}
+        if reasoning_config is not None:
+            expected_body["thinking"] = {"type": "adaptive"}
+        assert kwargs["extra_body"] == expected_body
+    else:
+        # The China route already returns separate reasoning; keep its existing
+        # request shape except for the documented top-level effort parameter.
+        assert "thinking" not in kwargs.get("extra_body", {})
+        assert "reasoning_split" not in kwargs.get("extra_body", {})
+
+
+@pytest.mark.parametrize("model,base_url", [
+    ("MiniMax-M3", "https://api.minimax.io/v1"),
+    ("MiniMax-M3", "https://api.minimaxi.com/v1"),
+    ("MiniMax-M4", "https://api.minimax.io/anthropic"),
+    ("MiniMax-M4", "https://api.minimax.io.evil.example/v1"),
+    ("MiniMax-M3.1-Flash", "https://api.minimax.cn/anthropic"),
+    ("MiniMax-M3.1-Flash", "https://example.invalid/v1"),
+    ("MiniMax-M4-other", "https://api.minimax.io/v1"),
+])
+def test_minimax_effort_does_not_spill_to_other_routes(model, base_url):
+    import providers
+
+    profile = providers.get_provider_profile("minimax")
+    extra, top_level = profile.build_api_kwargs_extras(
+        model=model, base_url=base_url,
+        reasoning_config={"enabled": False},
+    )
+    assert top_level == {}
+    if model == "MiniMax-M3" and base_url == "https://api.minimax.io/v1":
+        assert extra == {"reasoning_split": True, "thinking": {"type": "disabled"}}
+    else:
+        assert extra == {}

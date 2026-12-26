@@ -111,7 +111,7 @@ import {
   shouldLatchSshClientFailure,
   sshClientFailedError
 } from './backend-start-failure'
-import { describeBootstrapFailure } from './bootstrap-failure-copy'
+import { bootstrapFailureError, describeBootstrapFailure } from './bootstrap-failure-copy'
 import {
   detectRemoteDisplay,
   isWindowsBinaryPathInWsl,
@@ -555,7 +555,9 @@ import {
   mergeActiveWork,
   normalizeActiveWork,
   quitPromptFor,
-  shouldGuardWindowClose
+  shouldGuardWindowClose,
+  turnsOnly,
+  type UnsavedEditsAction
 } from './quit-guard'
 import {
   backendQuitNeedsWait,
@@ -669,6 +671,7 @@ import {
 } from './translucency'
 import { tryReadUiPreferences, uiPreferencesPath, uiPreferencesRoot } from './ui-preferences'
 import { registerMachineUiPreferences } from './ui-preferences-ipc'
+import { confirmQuit, confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, revealUnsavedWindow } from './unsaved-edits-guard'
 import {
   UPDATE_HANDOFF_DWELL_MS,
   UPDATE_WAIT_POLL_MS,
@@ -2773,7 +2776,8 @@ async function waitForUpdateToFinish() {
   } else if (overridden) {
     rememberLog('[updates] proceeding with backend start over a held update (user chose Start anyway); no relaunch')
   } else if (
-    relaunchIntoSwappedBundle({
+    // With unsaved edits this build carries on, as it does when the relaunch fails.
+    !mergeActiveWork(activeWorkByWebContents.values()).unsavedFiles && relaunchIntoSwappedBundle({
       isPackaged: IS_PACKAGED,
       argv: process.argv,
       running: INSTALL_STAMP,
@@ -4143,6 +4147,11 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   return { unlocked: false }
 }
 
+const unsavedEditsWindow = () => revealUnsavedWindow(BrowserWindow.getAllWindows(), activeWorkByWebContents)
+
+const declinedRestartForUnsavedEdits = (action: UnsavedEditsAction = 'update') =>
+  confirmUpdateDiscardsUnsaved(activeWorkByWebContents.values(), BrowserWindow.getFocusedWindow() ?? unsavedEditsWindow(), dialog, action)
+
 // applyUpdates — hand off to the installer's --update flow, then exit.
 //
 // The desktop is a pure consumer: it does NOT git pull / pip install / rebuild
@@ -4155,6 +4164,10 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
 // only this apply action changed.
 async function applyUpdates(): Promise<UpdaterApplyResultWire> {
   return updateOperation.apply(async (): Promise<UpdaterApplyResultWire> => {
+    const declined = await declinedRestartForUnsavedEdits()
+
+    if (declined) { return declined }
+
     updateInFlight = true
     let handedOff: boolean = false
 
@@ -4207,6 +4220,13 @@ async function handOffWindowsBootstrapRecovery(reason) {
 
   if (!updater) {
     return false
+  }
+
+  const declined = await declinedRestartForUnsavedEdits('leave')
+
+  if (declined) {
+    bootstrapRepairRequested = false
+    throw (bootstrapFailure = bootstrapFailureError(declined.message, { bootstrapCancelled: true }))
   }
 
   const handoffConflict = await updateHandoffConflict(HERMES_HOME)
@@ -4873,13 +4893,9 @@ async function ensureRuntime(
   if (backend.kind === 'bootstrap-needed' && installShape() === 'bundled') {
     rememberLog('[bootstrap] REFUSING installer on a bundled install; payload missing or damaged — reinstall the app')
 
-    const bundledError: Error & { isBootstrapFailure?: boolean } = new Error(
+    throw (bootstrapFailure = bootstrapFailureError(
       'This app bundles its own Hermes runtime, but the runtime files are missing or damaged. Reinstall Hermes Desktop to restore it.'
-    )
-
-    bundledError.isBootstrapFailure = true
-    bootstrapFailure = bundledError
-    throw bundledError
+    ))
   }
 
   if (backend.kind === 'bootstrap-needed') {
@@ -4887,14 +4903,10 @@ async function ensureRuntime(
     rememberLog('[bootstrap] no Hermes install found; starting first-launch bootstrap')
 
     if (await handOffWindowsBootstrapRecovery('bootstrap-needed')) {
-      const handoffError: Error & { isBootstrapFailure?: boolean; bootstrapHandedOff?: boolean } = new Error(
-        'Hermes recovery was handed off to Hermes Setup. The desktop will restart when recovery completes.'
-      )
-
-      handoffError.isBootstrapFailure = true
-      handoffError.bootstrapHandedOff = true
-      bootstrapFailure = handoffError
-      throw handoffError
+      throw (bootstrapFailure = bootstrapFailureError(
+        'Hermes recovery was handed off to Hermes Setup. The desktop will restart when recovery completes.',
+        { bootstrapHandedOff: true }
+      ))
     }
 
     // Eagerly flip the bootstrap UI state to 'active' so the renderer
@@ -4953,27 +4965,18 @@ async function ensureRuntime(
     bootstrapAbortController = null
 
     if (bootstrapResult.cancelled) {
-      const cancelledError = new Error('Hermes install was cancelled.') as any
-      cancelledError.isBootstrapFailure = true
-      cancelledError.bootstrapCancelled = true
-      bootstrapFailure = cancelledError
-      throw cancelledError
+      throw (bootstrapFailure = bootstrapFailureError('Hermes install was cancelled.', { bootstrapCancelled: true }))
     }
 
     if (!bootstrapResult.ok) {
       // Plain lead sentence + trailing "Details:" line; the install overlay
       // shows this verbatim and offers Reload and retry / Open logs itself.
-      const bootstrapError = new Error(
-        describeBootstrapFailure(bootstrapResult.failedStage, bootstrapResult.error)
-      ) as any
+      const message = describeBootstrapFailure(bootstrapResult.failedStage, bootstrapResult.error)
 
-      bootstrapError.isBootstrapFailure = true
-      bootstrapError.failedStage = bootstrapResult.failedStage || null
       // Latch the failure so subsequent startHermes() calls return this
       // same error without re-running install.ps1.  Cleared by the
       // hermes:bootstrap:reset IPC (renderer's "Reload and retry").
-      bootstrapFailure = bootstrapError
-      throw bootstrapError
+      throw (bootstrapFailure = bootstrapFailureError(message, { failedStage: bootstrapResult.failedStage || null }))
     }
 
     rememberLog('[bootstrap] bootstrap complete; marker written. Re-resolving backend.')
@@ -11090,6 +11093,8 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   }
 
   installContextMenuBridge(win)
+  const unsavedFiles = () => activeWorkByWebContents.get(win.webContents.id)?.unsavedFiles ?? []
+  installUnsavedEditsUnloadGuard(win, { allowUnload: () => SKIP_QUIT_CONFIRM || quitInProgress || isQuittingForHandoff, host: dialog, onStay: () => { appQuitting = false }, unsavedFiles })
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
@@ -15462,7 +15467,7 @@ ipcMain.on('hermes:active-work', (event, payload) => {
 
   const work = normalizeActiveWork(payload)
   activeWorkByWebContents.set(id, work)
-  lastActiveWorkSeen = work
+  lastActiveWorkSeen = turnsOnly(work)
 
   if (owner?.webContents === event.sender && event.senderFrame === event.sender.mainFrame) {
     streamThrottle.setVoiceActive(owner, payload?.voiceActive === true)
@@ -16134,6 +16139,10 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // load the already-swapped bundle without asking the user to quit manually.
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
+  if (await declinedRestartForUnsavedEdits()) {
+    return
+  }
+
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
   relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
   void exitAfterBackendShutdown(0)
@@ -16344,6 +16353,10 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
       message: `Can't run the uninstaller: no Hermes agent venv at ${VENV_ROOT}.`
     }
   }
+
+  const declined = await declinedRestartForUnsavedEdits('leave')
+
+  if (declined) { return declined }
 
   // Interpreter choice (Finding 3): lite/full rmtree the venv that holds the
   // running python.exe. On Windows a running .exe is mandatory-locked, so the
@@ -16951,7 +16964,7 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
 
   // A hidden aux window must never parent the quit prompt: the dialog would
   // be invisible and the held quit unanswerable (#116376 §E).
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible())
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find(window => window.isVisible()) ?? unsavedEditsWindow()
 
   if (!prompt || !parent || parent.isDestroyed()) {
     return false
@@ -16960,29 +16973,14 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
   event.preventDefault()
   quitPromptOpen = true
 
-  void dialog
-    .showMessageBox(parent, {
-      buttons: [...prompt.buttons],
-      cancelId: 0,
-      defaultId: 0,
-      detail: prompt.detail,
-      message: prompt.message,
-      type: 'question'
-    })
-    .then(({ response }) => {
-      quitPromptOpen = false
+  void confirmQuit(prompt, parent, dialog, Boolean(work.unsavedFiles)).then(confirmed => {
+    quitPromptOpen = false
 
-      if (response === 1) {
-        quitConfirmedWithActiveWork = true
-        app.quit()
-      }
-    })
-    .catch(() => {
-      // A dialog we can't show must not become a quit we can't perform.
-      quitPromptOpen = false
+    if (confirmed) {
       quitConfirmedWithActiveWork = true
       app.quit()
-    })
+    }
+  })
 
   return true
 }

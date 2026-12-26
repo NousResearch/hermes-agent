@@ -61,3 +61,24 @@ def test_tmpdir_that_fits_the_socket_budget_is_passed_through(monkeypatch, tmp_p
 
         assert env["TMPDIR"] == tmpdir
         assert "HERMES_DESKTOP_TMPDIR" not in env
+
+
+@pytest.mark.platforms("linux")
+def test_short_scratch_tmpdir_moves_to_os_tmp_so_prune_cannot_delete_singleton_socket(monkeypatch, tmp_path):
+    """#173985: even when HERMES_SCRATCH_DIR fits the 74-byte socket budget, Electron must not bind
+    SingletonSocket inside Hermes's 24h-pruned scratch dir."""
+    from hermes_constants import socket_safe_tmpdir
+
+    with tempfile.TemporaryDirectory(prefix="hs-", dir=socket_safe_tmpdir()) as root:
+        scratch = Path(root) / "scratch"
+        scratch.mkdir()
+        assert len(os.fsencode(str(scratch))) <= 74
+        for key in ("TMPDIR", "TMP", "TEMP", "HERMES_SCRATCH_DIR"):
+            monkeypatch.setenv(key, str(scratch))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+
+        env = _launch_env(tmp_path)
+
+        assert env["TMPDIR"] != str(scratch)
+        _bind_singleton_socket(env["TMPDIR"])
+        assert env["HERMES_DESKTOP_TMPDIR"] == str(scratch)

@@ -2,7 +2,8 @@
 
 Subjects are real objects: ``ContextCompressor`` (the default engine, whose ``compaction_session``
 decides every automatic admission), a small real plugin ``ContextEngine``, and a tiny host class
-standing in for ``AIAgent``'s two attributes that ``agent.compaction.session_host`` reads.
+standing in for the ``AIAgent`` attributes the real session-boundary hooks read (``run_agent``'s
+``_transition_context_engine_session`` and ``_notify_context_engine_session_end`` run unbound on it).
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from agent.compaction.session import (
     CompactionSession,
     EngineResult,
 )
-from agent.compaction.session_host import agent_compaction_session, engine_policy, reset_agent_compaction_session
+from agent.compaction.session_host import agent_compaction_session, engine_policy
 from agent.context_compressor import ContextCompressor
 from agent.context_engine.contract import ContextEngine
 from agent.model_metadata import parse_context_limit_from_error
@@ -46,11 +47,11 @@ _NOISE = (
 
 
 class Host:
-    """The two ``AIAgent`` attributes ``session_host`` reads: the engine and a plugin session slot."""
+    """The ``AIAgent`` attributes the session hooks read; no compaction state lives here."""
 
     def __init__(self, engine: Any) -> None:
         self.context_compressor = engine
-        self._engine_compaction_session: CompactionSession | None = None
+        self.session_id = "wiring"
 
 
 class TailEngine(ContextEngine):
@@ -292,10 +293,15 @@ class PluginSessionMachine(RuleBasedStateMachine):
         if mode == "compacted":
             assert report.changed and session.guard_snapshot.ineffective_count == 0
 
-    @rule()
-    def session_reset(self) -> None:
+    @rule(boundary=st.sampled_from(("new", "end")))
+    def session_reset(self, boundary: str) -> None:
+        from run_agent import AIAgent, _notify_context_engine_session_end
+
         session = agent_compaction_session(self.host)
-        reset_agent_compaction_session(self.host)
+        if boundary == "new":  # /new, /reset: the host's engine transition with reset_engine
+            AIAgent._transition_context_engine_session(self.host, reset_engine=True)
+        else:  # CLI exit, gateway expiry, id rotation
+            _notify_context_engine_session_end(self.host, [])
         assert session.guard_snapshot == GuardSnapshot()
         assert session.compaction_count == 0 and session.last_prompt_tokens == 0
         assert session.policy == engine_policy(self.host.context_compressor)  # stated clamp forgotten
@@ -306,8 +312,8 @@ class PluginSessionMachine(RuleBasedStateMachine):
         assert agent_compaction_session(self.host).policy.context_length <= self.window
 
     @invariant()
-    def one_session_per_host(self) -> None:
-        assert agent_compaction_session(self.host) is self.host._engine_compaction_session
+    def one_session_per_engine(self) -> None:
+        assert agent_compaction_session(self.host) is self.host.context_compressor.compaction_session
 
 
 PluginSessionMachine.TestCase.settings = settings(max_examples=40, stateful_step_count=25, deadline=None)
@@ -320,7 +326,20 @@ def test_host_with_default_compressor_uses_the_compressor_session(ctx: int):
     comp = ContextCompressor(model="test-model", config_context_length=ctx, quiet_mode=True)
     host = Host(comp)
     assert agent_compaction_session(host) is comp.compaction_session
-    assert host._engine_compaction_session is None  # nothing agent-owned for the default engine
+    assert vars(host).keys() == {"context_compressor", "session_id"}  # nothing agent-owned
+
+
+@given(ctx=st.integers(min_value=16_000, max_value=1_000_000), stated=st.integers(min_value=1024, max_value=2_000_000))
+def test_engine_outside_the_contract_gets_a_stateless_clamp(ctx: int, stated: int):
+    class Bare:  # duck-typed engine, not a ContextEngine
+        context_length = ctx
+        threshold_tokens = 0
+
+    host = Host(Bare())
+    policy, _ = agent_compaction_session(host).on_overflow(
+        f"maximum context length is {stated} tokens", 0, now_monotonic=0.0, now_wall=0.0)
+    assert policy.context_length == min(ctx, stated)
+    assert agent_compaction_session(host).policy.context_length == ctx  # nothing latched
 
 
 # -- lazy import isolation ---------------------------------------------------------------------

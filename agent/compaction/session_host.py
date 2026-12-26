@@ -1,12 +1,11 @@
-"""The ``CompactionSession`` that decides for an agent's context engine.
+"""Resolve the ``CompactionSession`` that decides for an agent's context engine.
 
-The default ``ContextCompressor`` owns one (``ContextCompressor.compaction_session``): its window
-follows the compressor's ``policy`` and its latches are adopted from the compressor's durable
-fields on every read. A plugin ``ContextEngine`` has no ``CompactionPolicy`` of its own, so the
-agent keeps a session whose window is rebuilt from the engine's ``context_length`` and
-``threshold_tokens``. ``AIAgent.compaction_session`` resolves through ``agent_compaction_session``.
-
-Not exported from ``agent.compaction``: importing this module loads the default compressor.
+Every ``ContextEngine`` owns its session (``ContextEngine.compaction_session``): the default
+``ContextCompressor`` builds it from its ``CompactionPolicy`` and adopts its durable latches; a plugin
+engine's window is rebuilt from its ``context_length`` and ``threshold_tokens`` (``engine_policy``).
+Owning it on the engine ties it to the engine's lifetime (a swapped engine starts clean) and leaves
+the agent with no extra state. ``AIAgent.compaction_session`` resolves through
+``agent_compaction_session``.
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ from typing import Any
 
 from agent.compaction.policy import CompactionPolicy
 from agent.compaction.session import CompactionSession
-from agent.context_compressor import ContextCompressor
+from agent.context_engine.contract import ContextEngine
 
 
 def engine_policy(engine: Any) -> CompactionPolicy:
@@ -27,20 +26,17 @@ def engine_policy(engine: Any) -> CompactionPolicy:
 
 
 def agent_compaction_session(agent: Any) -> CompactionSession:
-    """The session that decides for ``agent.context_compressor``, synced to its current window."""
+    """The session that decides for ``agent.context_compressor``, synced to its current window.
+
+    An engine outside the ``ContextEngine`` contract has nowhere to keep latches, so it gets a
+    one-shot session over its declared window (enough for stateless window clamping)."""
     engine = agent.context_compressor
-    if isinstance(engine, ContextCompressor):
+    if isinstance(engine, ContextEngine):
         return engine.compaction_session
-    session = agent._engine_compaction_session
-    if session is None:
-        session = agent._engine_compaction_session = CompactionSession(engine_policy(engine))
-    else:
-        session.rebase(engine_policy(engine))
-    return session
+    return CompactionSession(engine_policy(engine))
 
 
-def reset_agent_compaction_session(agent: Any) -> None:
-    """Session boundary for a plugin engine's session (the default compressor resets its own)."""
-    session = agent._engine_compaction_session
-    if session is not None:
-        session.reset()
+def reset_engine_compaction_session(engine: Any) -> None:
+    """Session boundary: clear the engine's ``compaction_session`` (no-op outside the contract)."""
+    if isinstance(engine, ContextEngine):
+        engine.reset_compaction_session()

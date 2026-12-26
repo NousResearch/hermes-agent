@@ -238,8 +238,6 @@ def _rebind_caller_session_context(agent) -> None:
 class CompressionFacadeMixin:
     """``_compress_context`` and ``compaction_session`` (see module docstring)."""
 
-    _engine_compaction_session = None  # a plugin engine's CompactionSession, built on first use
-
     @property
     def compaction_session(self):
         """The ``CompactionSession`` deciding automatic compaction for this agent's context engine,

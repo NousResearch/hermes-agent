@@ -320,8 +320,6 @@ class ContextCompressor(
     """Default context engine: prune tool results, protect head/tail, summarize the middle
     with an LLM, and iteratively update the previous summary on later compactions."""
 
-    _compaction_session: CompactionSession | None = None  # built on first read of ``compaction_session``
-
     @property
     def name(self) -> str:
         return "compressor"
@@ -448,7 +446,8 @@ class ContextCompressor(
     @property
     def compaction_session(self) -> CompactionSession:
         """The session every automatic admission is decided by: its window follows :attr:`policy`
-        and its latches are adopted from this compressor's durable fields on every read."""
+        (not the base ``engine_policy``) and its latches are adopted from this compressor's durable
+        fields on every read."""
         session = self._compaction_session
         if session is None:
             session = self._compaction_session = CompactionSession(self.policy)

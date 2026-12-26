@@ -20,7 +20,7 @@ def _recovery():
     agent = SimpleNamespace(
         model="gpt-5", log_prefix="", _interrupt_requested=False, context_compressor=None,
         _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None,
-        _persist_session=lambda *a, **k: None, _engine_compaction_session=None,
+        _persist_session=lambda *a, **k: None,
     )
     return _Recovery(
         agent=agent, api_messages=[], system_message=None, effective_task_id="t", api_call_count=2,

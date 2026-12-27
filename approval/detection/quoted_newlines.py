@@ -36,3 +36,36 @@ def _mask_quoted_newlines_span(command: str, start: int, end: int) -> str:
         else:
             out.append(command[i:j])
     return "".join(out)
+
+
+def _clobber_as_plain_redirect(command: str) -> str:
+    """Spell bash's noclobber-overriding ``>|`` as ``>``, the form every redirect rule anchors on.
+    Only an operator the shell would act on: quoted text, comments, an escaped ``\\>`` and a literal
+    heredoc body stay as they are. A backslash-newline between ``>`` and ``|`` is no separator to bash."""
+    from approval.detection.wrappers import literal_heredoc_bodies
+
+    if ">" not in command or "|" not in command:
+        return command
+    bars = _clobber_bars(command, 0, len(command))
+    literal = literal_heredoc_bodies(command) if bars else []
+    pieces, cursor = [], 0
+    for at in bars:
+        if not any(start <= at < end for start, end in literal):
+            pieces.append(command[cursor:at])
+            cursor = at + 1
+    return "".join(pieces) + command[cursor:]
+
+
+def _clobber_bars(command: str, start: int, end: int) -> list[int]:
+    """Offsets of each ``|`` that belongs to a ``>|`` operator in ``command[start:end]``."""
+    bars: list[int] = []
+    after_redirect = False
+    for kind, i, j, quote in _scan_shell(command, start, end, subst="q", comments=True):
+        if kind == "subst":  # runs even inside double quotes, with its own quote state
+            bars += _clobber_bars(command, i + (2 if command.startswith("$(", i) else 1), j - 1)
+        elif after_redirect and kind == "esc" and command[i:j] == "\\\n":
+            continue
+        elif after_redirect and kind == "char" and quote is None and command[i] == "|":
+            bars.append(i)
+        after_redirect = kind == "char" and quote is None and command[i] == ">"
+    return bars

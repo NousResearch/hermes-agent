@@ -66,16 +66,17 @@ interface MountOptions {
 
 function mount(route: DelegationModelRoute | null, { scope = 'work', owner }: MountOptions = {}) {
   const onSave = vi.fn(async (_route: DelegationModelRoute) => true)
+  const onClose = vi.fn()
 
   const view = render(
     <QueryClientProvider client={queryClient}>
       <SettingsOwnerContext.Provider value={owner}>
-        <ModelRouteDialog onClose={() => {}} onSave={onSave} route={route} routeKeys={[]} scope={scope} taken={[]} />
+        <ModelRouteDialog onClose={onClose} onSave={onSave} route={route} routeKeys={[]} scope={scope} taken={[]} />
       </SettingsOwnerContext.Provider>
     </QueryClientProvider>
   )
 
-  return { onSave, view }
+  return { onClose, onSave, view }
 }
 
 const section = () => within(globalThis.document.querySelector('[data-slot="route-fallbacks"]') as HTMLElement)
@@ -217,6 +218,31 @@ describe('model route dialog: Fallback models', () => {
     // The keypress of the Enter that chose the item lands in the input it opened; uncancelled, it submits the form.
     const input = screen.getByRole('textbox', { name: 'Fallback 1 Model' })
     expect(fireEvent.keyPress(input, { key: 'Enter', charCode: 13 })).toBe(false)
+  })
+
+  it('leaves only the custom model input on the first Escape, and keeps the draft', async () => {
+    const { onClose } = mount({ ...BASE, fallback_providers: [SOL] })
+    const description = globalThis.document.getElementById('delegation-route-description') as HTMLTextAreaElement
+    fireEvent.change(description, { target: { value: 'Edited' } })
+    await pick('Fallback 1 Model', 'Custom model…')
+
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Fallback 1 Model' }), { key: 'Escape', code: 'Escape' })
+
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox', { name: 'Fallback 1 Model' })).toBeNull()
+    expect(description.value).toBe('Edited')
+
+    fireEvent.keyDown(description, { key: 'Escape', code: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('names a stored provider the catalog lacks, and keeps it on an unedited save', async () => {
+    const office = { provider: 'custom:office', model: 'office-1', base_url: 'http://office:8080/v1' }
+    const { onSave } = mount({ ...BASE, fallback_providers: [office] })
+    await screen.findAllByText('OpenAI Codex')
+
+    expect(screen.getByRole('combobox', { name: 'Fallback 1 Provider' }).textContent).toContain('custom:office')
+    expect((await save(onSave)).fallback_providers).toEqual([office])
   })
 
   it('loads the provider list of the profile the dialog edits', async () => {

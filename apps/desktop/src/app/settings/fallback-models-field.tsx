@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
+import { displayProviders } from './delegation-model-provider-field'
 import { ModelSelect } from './model-select'
 import { useSettingsOwner } from './profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
@@ -286,7 +287,7 @@ export function FallbackModelsField({
             <SelectValue placeholder={m.provider} />
           </SelectTrigger>
           <SelectContent>
-            {providers.map(provider => (
+            {displayProviders(providers, entry.provider).map(provider => (
               <SelectItem key={provider.slug} value={provider.slug}>
                 {provider.name}
               </SelectItem>

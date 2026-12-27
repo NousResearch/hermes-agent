@@ -437,6 +437,36 @@ class TestDesktopSurface:
         assert any(name == "desktop surface" and ok for name, ok, _ in report.checks)
         assert not [w for w in report.warnings if w.startswith("desktop surface review")]
 
+    @pytest.mark.parametrize("entry", ["desktop/plugin.js", "plugin.js"])
+    def test_desktop_entry_must_parse_as_a_module(self, tmp_path, monkeypatch, entry):
+        from hermes_platform.resolver import locate_command
+
+        node = locate_command("node")
+        if not node.found:
+            pytest.skip("requires Node to parse a Desktop module")
+        monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: node.command[0])
+        source = "import { definePlugin } from '@hermes/plugin-sdk'\nexport default definePlugin({ id: 'desk' })"
+        d = self._desktop_plugin(tmp_path, source)
+        (d / entry).write_text(source[:-1], encoding="utf-8")
+
+        report = validate_plugin_dir(d)
+        assert report.exit_code == 1
+        assert any(f"{entry}:2" in failure for failure in report.failures)
+
+        # Parsing must neither resolve the SDK import nor execute the module.
+        (d / entry).write_text(source + "\nthrow new Error('must not run')", encoding="utf-8")
+        assert validate_plugin_dir(d).ok
+
+    def test_missing_node_still_checks_the_desktop_surface(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("hermes_constants.find_node_executable", lambda name: None)
+        d = self._desktop_plugin(tmp_path, "export default {}")
+        report = validate_plugin_dir(d)
+        assert report.ok
+        assert any("desktop syntax" in warning for warning in report.warnings)
+
+        (d / "desktop/plugin.js").write_text("eval(payload)", encoding="utf-8")
+        assert any("dynamic code evaluation" in failure for failure in validate_plugin_dir(d).failures)
+
     def test_raw_bridge_and_app_markup_selectors_warn_for_review(self, tmp_path):
         """squad-hub / novel-reader shapes: the raw native bridge and the app's layout markup selected
         from CSS text or ``closest()`` pass the refusal rules, so review gets a warning (listed plugins

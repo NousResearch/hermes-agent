@@ -1399,6 +1399,12 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             raise TimeoutError("Codex Responses stream request retired before terminal response")
         return bool(agent._interrupt_requested)
 
+    def _set_header_phase(phase: str) -> None:
+        # The agent-wide timing clock can belong to another attempt.
+        if watchdog_state is not None:
+            with watchdog_state.lock:
+                watchdog_state.header_phase = phase
+
     def _open_codex_stream(next_api_kwargs: dict[str, Any]):
         from hermes_cli.providers import is_actual_route
 
@@ -1411,7 +1417,11 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
             )
         stream_kwargs = _sanitize_consumer_codex_request(agent, next_api_kwargs)
         stream_kwargs["stream"] = True
-        return api_timed_open(agent, active_client.responses.create, **bypass_sdk_request_transform(stream_kwargs))
+        kwargs = bypass_sdk_request_transform(stream_kwargs)
+        _set_header_phase("not observed (SDK open started)")
+        stream = api_timed_open(agent, active_client.responses.create, **kwargs)
+        _set_header_phase("received")
+        return stream
 
     def _log_failure(exc: BaseException) -> None:
         request_body_bytes, exception_chain = _codex_request_failure_details(exc)
@@ -1590,6 +1600,7 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                                sum(len(p) for p in agent._codex_streamed_text_parts), agent._client_log_context())
             return final
         finally:
+            _set_header_phase("unknown")
             # relay_llm.stream is ManagedLlmStream, whose close() always owns the provider stream; only
             # when construction itself failed (event_stream None) may a raw stream be left to close here.
             if event_stream is None:

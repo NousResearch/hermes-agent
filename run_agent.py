@@ -648,8 +648,7 @@ class AIAgent(
                 or os.getenv("HERMES_API_CALL_STALE_TIMEOUT") is not None)
 
     def _codex_silent_hang_hint(self, model: Optional[str] = None) -> Optional[str]:
-        """Actionable hint when the request matches a known Codex silent-reject shape (currently the ``gpt-5.5``
-        family: connection accepted, no events, no error), else None. Makes the stale timeout actionable."""
+        """Offer model migration advice without attributing a timeout to a backend rejection."""
         if self.api_mode != "codex_responses":
             return None
         from agent.codex_responses_adapter import classify_responses_route
@@ -661,11 +660,7 @@ class AIAgent(
         if not re.search(r"(?:^|[/\-_])gpt-5\.5(?:$|[\-_])", eff_model.lower()):
             return None
         return (
-            f"Codex backend appears to be silently rejecting {eff_model!r} "
-            "on chatgpt.com/backend-api/codex (no stream events, no error). "
-            "This is a known backend-side pattern that has affected ChatGPT "
-            "Plus accounts intermittently. "
-            "gpt-5.5 is also retired from Codex with ChatGPT sign-in: switch to `gpt-6.1-sol` "
+            "gpt-5.5 is retired from Codex with ChatGPT sign-in: switch to `gpt-6.1-sol` "
             "(`gpt-6-luna` on Free/Go plans) with `hermes model`, "
             "or to a different model/provider in your fallback chain. "
             "See hermes-agent#21444 for symptom history."

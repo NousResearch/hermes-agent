@@ -1,10 +1,8 @@
 """Regression tests for the Codex TTFB (first parsed stream event) watchdog.
 
-The chatgpt.com/backend-api/codex endpoint has an intermittent failure mode
-where it accepts the connection but never emits a single stream event. The
-watchdog in ``interruptible_api_call`` kills such a connection at a short TTFB
-cutoff (instead of waiting out the much longer wall-clock stale timeout) so the
-retry loop can reconnect promptly. Once any stream event arrives, the TTFB
+When no parsed event arrives, the watchdog in ``interruptible_api_call``
+aborts the request at a short TTFB cutoff so the retry loop can reconnect
+without waiting for the stale timeout. Once any stream event arrives, the TTFB
 watchdog is satisfied and a separate idle watchdog handles streams that stop
 emitting SSE events.
 
@@ -20,6 +18,7 @@ Raw SSE comments are outside this layer.
 from __future__ import annotations
 
 import sys
+import threading
 import time
 import types
 from types import SimpleNamespace
@@ -130,7 +129,46 @@ def test_local_endpoint_ttfb_explicit_env_still_wins(tmp_path, monkeypatch):
     assert h._resolve_nonstream_watchdogs(local, {"model": "qwen3-27b", "input": "hi"}).ttfb_timeout == 45.0
 
 
-def test_ttfb_includes_silent_hang_hint_for_gpt_5_5(tmp_path, monkeypatch):
+@pytest.mark.parametrize("headers", ["not observed", "received"])
+def test_ttfb_reports_sdk_header_phase(tmp_path, monkeypatch, caplog, headers):
+    from agent import chat_completion_helpers as h
+    from agent.chat_completion_nonstream import _NonStreamRequest
+
+    agent = _make_codex_agent(tmp_path, monkeypatch)
+    monkeypatch.setenv("HERMES_CODEX_TTFB_TIMEOUT_SECONDS", "1")
+    blocked = threading.Event()
+    aborted = threading.Event()
+    waits = []
+
+    def wait_for_stream_phase(*args, **kwargs):
+        # On a cold start, SDK setup can outlast the one-second test cutoff.
+        # Let the worker reach the intended phase before the watchdog polls.
+        assert blocked.wait(15)
+
+    def block():
+        blocked.set()
+        aborted.wait(10)
+        raise RuntimeError("stream closed")
+
+    def open_stream():
+        if headers == "not observed":
+            block()
+        return iter(block, None)
+
+    _install_codex_event_stream(agent, monkeypatch, open_stream, [])
+    monkeypatch.setattr(_NonStreamRequest, "_emit_wait_notice", wait_for_stream_phase)
+    monkeypatch.setattr(agent, "_abort_request_openai_client", lambda *a, **kw: aborted.set())
+    monkeypatch.setattr(agent, "_emit_diagnostic_wait", waits.append)
+    with pytest.raises(TimeoutError, match="no parsed stream event"):
+        h.interruptible_api_call(agent, {"model": "gpt-5.5", "input": "hi"})
+
+    assert f"HTTP response headers: {headers}" in caplog.text
+    assert "accepted the connection" not in caplog.text
+    assert "sent no stream events" not in caplog.text
+    assert any("no parsed stream event" in wait for wait in waits)
+
+
+def test_ttfb_includes_silent_hang_hint_for_gpt_5_5(tmp_path, monkeypatch, caplog):
     """The no-first-event watchdog should surface the same actionable hint as the
     stale-call timeout path when the model matches the silent-hang heuristic."""
     from agent import chat_completion_helpers as h
@@ -172,6 +210,9 @@ def test_ttfb_includes_silent_hang_hint_for_gpt_5_5(tmp_path, monkeypatch):
         hint = agent._codex_silent_hang_hint(model="gpt-5.5")
         assert hint, "gpt-5.5 on the Codex backend must match the silent-hang heuristic"
         assert hint in message
+        assert "silently rejecting" not in message
+        assert "hermes model" in message
+        assert "HTTP response headers: unknown" in caplog.text
         assert "codex_ttfb_kill" in closes
         assert statuses, "expected a user-facing watchdog status"
         assert any(hint in s for s in statuses)

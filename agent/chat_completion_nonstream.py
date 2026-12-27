@@ -132,17 +132,18 @@ class _NonStreamRequest:
         return self.api_kwargs.get("model", "unknown")
 
     def _codex_watchdog_snapshot(self):
-        """``(last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts)`` under one lock.
+        """Snapshot event, progress, retry and attempt timestamps and header phase under one lock.
 
         ``attempt_started_ts`` is the physical attempt's origin (the reconnect marker, else
         ``call_start``); the notice and the kill loop must anchor to the same value."""
         state = self.codex_watchdog_state
         if state is None:  # non-codex request: no watchdog reads these
-            return (None, None, None, self.call_start)
+            return (None, None, None, self.call_start, "unknown")
         with state.lock:
             retry_started_ts = state.retry_started_ts
             return (state.last_event_ts, state.last_progress_ts, retry_started_ts,
-                    retry_started_ts if retry_started_ts is not None else self.call_start)
+                    retry_started_ts if retry_started_ts is not None else self.call_start,
+                    getattr(state, "header_phase", "unknown"))
 
     def _pre_progress(self, last_event_ts, last_progress_ts) -> bool:
         """Stream open on this attempt, but no substantive model progress yet."""
@@ -151,7 +152,7 @@ class _NonStreamRequest:
     def _emit_wait_notice(self, elapsed: float, *, heartbeat: bool = True) -> None:
         wd = self.wd
         try:
-            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts, _ = self._codex_watchdog_snapshot()
             pre_progress = self._pre_progress(last_event_ts, last_progress_ts)
             activity_ts = attempt_started_ts if pre_progress else (
                 retry_started_ts if retry_started_ts is not None else last_event_ts)
@@ -196,21 +197,21 @@ class _NonStreamRequest:
         except Exception:
             h.logger.debug("wait-notice construction failed", exc_info=True)
 
-    def _ttfb_kill(self, elapsed: float) -> None:
+    def _ttfb_kill(self, elapsed: float, header_phase: str) -> None:
         """No parsed Codex event past the first-event cutoff — kill so the retry loop
         reconnects instead of waiting out the stale timeout."""
         agent, wd = self.agent, self.wd
         silent_hint = h._codex_silent_hang_hint(agent, self.api_kwargs)
-        h.logger.warning("Codex stream produced no parsed stream event within TTFB cutoff "
-            "(%.0fs > %.0fs, model=%s). Backend accepted the connection "
-            "but sent no stream events. Killing connection so the retry loop can reconnect.", elapsed,
-            wd.ttfb_timeout, self._model())
+        h.logger.warning("Codex TTFB cutoff: no parsed stream event "
+            "(elapsed=%.1fs, threshold=%.1fs, model=%s, HTTP response headers: %s). "
+            "Aborting request so the retry loop can reconnect.",
+            elapsed, wd.ttfb_timeout, self._model(), header_phase)
         agent._buffer_diagnostic_status(
-            f"⚠️ No first stream event from provider in {int(elapsed)}s (codex stream, model: {self._model()}). "
+            f"⚠️ No parsed stream event in {int(elapsed)}s (codex stream, model: {self._model()}). "
             f"Reconnecting." + (f" {silent_hint}" if silent_hint else ""))
         self._abort_request("codex_ttfb_kill")
-        agent._emit_diagnostic_wait(f"⚠ no response from provider in {int(elapsed)}s — reconnecting...")
-        agent._touch_activity(f"codex stream killed after {int(elapsed)}s with no first stream event")
+        agent._emit_diagnostic_wait(f"⚠ no parsed stream event in {int(elapsed)}s — reconnecting...")
+        agent._touch_activity(f"codex stream killed after {int(elapsed)}s with no parsed stream event")
         self._await_worker_after_kill(
             f"Codex stream produced no parsed stream event within {int(elapsed)}s "
             f"(TTFB threshold: {int(wd.ttfb_timeout)}s)"
@@ -268,7 +269,7 @@ class _NonStreamRequest:
 
     def _interrupt(self, elapsed: float) -> None:
         agent = self.agent
-        last_event_ts, _, _, _ = self._codex_watchdog_snapshot()
+        last_event_ts, *_ = self._codex_watchdog_snapshot()
         h._record_interrupted_provider_wait(agent, elapsed,
             response_started=self.wd.codex and last_event_ts is not None
         )
@@ -304,10 +305,11 @@ class _NonStreamRequest:
             now = h.time.time()
             elapsed = now - self.call_start
             self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
-            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+            (last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts,
+             header_phase) = self._codex_watchdog_snapshot()
             attempt_elapsed = now - attempt_started_ts
             if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
-                self._ttfb_kill(attempt_elapsed)
+                self._ttfb_kill(attempt_elapsed, header_phase)
                 break
             if (self._pre_progress(last_event_ts, last_progress_ts)
                     and attempt_elapsed > wd.progress_timeout):

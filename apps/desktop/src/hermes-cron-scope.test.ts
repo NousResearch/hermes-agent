@@ -100,7 +100,9 @@ describe('cron helpers are profile-scoped', () => {
     const body = { prompt: 'Check mail', schedule: 'every 1h' }
     const owner = { connectionId: 'studio', profile: 'ops' }
     api.mockRejectedValueOnce(new Error('404 Not Found'))
-    await expect(createPausedCronJob('draft', body, owner, { install_id: 'machine', profile: 'ops' })).rejects.toThrow('404 Not Found')
+    await expect(createPausedCronJob('draft', body, owner, { install_id: 'machine', profile: 'ops' })).rejects.toThrow(
+      '404 Not Found'
+    )
     expect(api).toHaveBeenCalledTimes(1)
     expect(api.mock.calls[0][0]).toMatchObject({
       ...owner,
@@ -172,7 +174,7 @@ describe('cron run rows carry their owning connection', () => {
     // The ambient local door can resolve a profile to its legacy remote
     // override; a `local` tag would pin those runs back to this machine.
     setApiRequestLocalMode(true)
-    const pending = deferred<{ runs: typeof run[] }>()
+    const pending = deferred<{ runs: (typeof run)[] }>()
     api.mockReturnValueOnce(pending.promise)
     const request = getCronJobRuns('job-1')
     setApiRequestConnection('gw-tailscale')

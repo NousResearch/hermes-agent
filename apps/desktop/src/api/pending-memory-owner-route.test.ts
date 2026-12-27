@@ -16,7 +16,16 @@ describe('pending memory REST owner routing', () => {
       api: vi.fn(async (req: Record<string, unknown>) => {
         calls.push(req)
 
-        return { ok: true, applied: 1, discarded: 1, failed: [], warnings: [], remaining: 0, items: [], write_approval: false }
+        return {
+          ok: true,
+          applied: 1,
+          discarded: 1,
+          failed: [],
+          warnings: [],
+          remaining: 0,
+          items: [],
+          write_approval: false
+        }
       })
     }
 
@@ -42,7 +51,16 @@ describe('pending memory REST owner routing', () => {
       api: vi.fn(async (req: Record<string, unknown>) => {
         calls.push(req)
 
-        return { ok: true, applied: 1, discarded: 1, failed: [], warnings: [], remaining: 0, items: [], write_approval: false }
+        return {
+          ok: true,
+          applied: 1,
+          discarded: 1,
+          failed: [],
+          warnings: [],
+          remaining: 0,
+          items: [],
+          write_approval: false
+        }
       })
     }
 
@@ -55,7 +73,15 @@ describe('pending memory REST owner routing', () => {
     $apiRequestScope.set({ connectionId: 'local', profile: 'alpha' })
     await approvePendingMemoryWrite('2d143d90', remotePin)
 
-    expect(calls[0]).toMatchObject({ connectionId: 'local', profile: 'alpha', path: '/api/memory/pending/2d143d90/discard' })
-    expect(calls[1]).toMatchObject({ connectionId: 'remote-1', profile: 'beta', path: '/api/memory/pending/2d143d90/approve' })
+    expect(calls[0]).toMatchObject({
+      connectionId: 'local',
+      profile: 'alpha',
+      path: '/api/memory/pending/2d143d90/discard'
+    })
+    expect(calls[1]).toMatchObject({
+      connectionId: 'remote-1',
+      profile: 'beta',
+      path: '/api/memory/pending/2d143d90/approve'
+    })
   })
 })

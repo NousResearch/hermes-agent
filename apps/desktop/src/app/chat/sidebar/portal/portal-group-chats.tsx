@@ -153,9 +153,7 @@ export function PortalNewGroupChatAction({ variant = 'plus' }: PortalNewGroupCha
           {variant === 'chat-plus' ? <MessageSquarePlus aria-hidden /> : <Plus aria-hidden />}
         </Button>
       </Tip>
-      {creating && (
-        <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />
-      )}
+      {creating && <CreateGroupChatDialog onClose={closeDialog} onCreated={onCreated} open roster={roster} />}
     </>
   )
 }
@@ -211,11 +209,7 @@ function LegacyGroupChatRow({ active, group, label, members, onDisband, onOpen }
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div className="portal-session-item" data-actions="">
-          <RowButton
-            aria-current={active ? 'page' : undefined}
-            className="portal-session-row"
-            onClick={onOpen}
-          >
+          <RowButton aria-current={active ? 'page' : undefined} className="portal-session-row" onClick={onOpen}>
             <Codicon className="portal-group-icon" name="organization" />
             <span className="portal-session-title">{group}</span>
             <span className="portal-session-meta" data-slot="group-chat-meta">
@@ -289,7 +283,12 @@ export function PortalGroupChats({ matches }: { matches: GroupChatMatches }) {
   }
 
   return (
-    <section aria-label={b.roster.groupChats} className="portal-section" data-open={open} data-slot="group-chats-section">
+    <section
+      aria-label={b.roster.groupChats}
+      className="portal-section"
+      data-open={open}
+      data-slot="group-chats-section"
+    >
       <PortalSectionHeader
         action={<PortalNewGroupChatAction />}
         label={b.roster.groupChats}

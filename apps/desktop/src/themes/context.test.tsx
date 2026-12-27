@@ -512,7 +512,12 @@ it('repaints for a contributed theme, and hands readers nothing new when a tab r
   act(() => void stops.push(registry.register({ area: 'panes', id: 'session-tile:a', render: () => null })))
   expect(seen).toHaveLength(settled)
 
-  act(() => void stops.push(registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })))
+  act(
+    () =>
+      void stops.push(
+        registry.register({ area: 'themes', data: { ...everforestTheme, name: 'plugin-skin' }, id: 'plugin-skin' })
+      )
+  )
   stops.forEach(stop => stop())
   expect((seen.at(-1) as ReturnType<typeof useTheme>).availableThemes.map(theme => theme.name)).toContain('plugin-skin')
 })

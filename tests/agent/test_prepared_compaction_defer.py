@@ -432,7 +432,7 @@ def test_tool_jump_prepares_only_after_local_relief_and_with_headroom(tmp_path, 
 
     monkeypatch.setattr(cc, "_generate_summary", generate)
     monkeypatch.setattr("agent.prompt_cache_clock.cache_window", lambda _: {"guaranteed_until": 1e12 if warm else 0})
-    monkeypatch.setattr("agent.compaction.usage_anchor.anchored_context_tokens", lambda *_: 10500)
+    monkeypatch.setattr("agent.compaction.context_accounting.anchored_context_tokens", lambda *_: 10500)
     monkeypatch.setattr("agent.compaction.turn.preflight._project_instead_of_summary",
                         lambda *_a, **_kw: list(msgs) if guard == "projection" else msgs)
     inline = MagicMock(return_value=(msgs, "sys"))

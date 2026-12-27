@@ -222,7 +222,7 @@ def _stored_breakdown(row, conversation, usage, *, tip, store, replay: NativeRep
     from agent.compaction.context_breakdown import stored_context_breakdown
     from agent.prompt_cache_clock import current_generation, stored_cache_window
     from agent.tool_snapshot import pinned_tool_defs
-    from agent.compaction.usage_anchor import anchored_reading
+    from agent.compaction.context_accounting import anchored_reading
     from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     breakdown = {'categories': [], 'estimated_total': 0}
     # No prompt until an agent first built one: nothing to measure yet, the contract's pre-build shape.

@@ -229,6 +229,8 @@ class PeerRouteStatus(Result):
     #: Why the route is ``offline`` (``unreachable``, ``asleep``...) or ``needs_attention``
     #: (``tui_gateway/hosted_room_machine_link.py::ATTENTION_REASONS``); absent when unknown.
     reason: str | None = None
+    #: The home's saved machine the member is reached over; absent for a RoomLink address.
+    connection_id: str | None = None
     #: While the member's machine does not answer: ``since`` (epoch seconds) and, on ``groups.state``,
     #: ``queued`` (its turns that wait). Both absent otherwise and from older gateways.
     since: float | None = None

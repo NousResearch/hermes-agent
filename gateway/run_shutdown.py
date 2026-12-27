@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from agent.i18n import t
+from gateway import room_link_listener
 from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS, Platform
 from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
@@ -201,8 +202,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     def _api_server_hook(self, name: str, *args: Any) -> int:
         """Sum the ``name`` hook over the adapters owning API work (the api_server platform and the
         internal RoomLink listener), clamped >= 0 (0 when the hook is absent)."""
-        from gateway.room_link_listener import api_adapters
-        helpers = [getattr(adapter, name, None) for adapter in api_adapters(self)]
+        helpers = [getattr(adapter, name, None) for adapter in room_link_listener.api_adapters(self)]
         return sum(max(0, int(helper(*args))) for helper in helpers if callable(helper))
 
     def _active_api_run_count(self) -> int:
@@ -1747,10 +1747,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         cancel_completion_batches = getattr(self, "_cancel_process_completion_batch_tasks", None)
         if cancel_completion_batches is not None:
             await cancel_completion_batches()
-        for platform, adapter in list(self.adapters.items()):
+        for platform, adapter in [*self.adapters.items(), *room_link_listener.internal(self)]:
             await self._bounded_adapter_teardown(adapter, platform)
-        if (_room_link := getattr(self, "room_link_adapter", None)) is not None:
-            await self._bounded_adapter_teardown(_room_link, Platform.API_SERVER)
         # Disconnect secondary-profile adapters (multiplex mode).
         _profile_adapters = getattr(self, "_profile_adapters", {})
         for _prof, _amap in list(_profile_adapters.items()):

@@ -718,8 +718,6 @@ class HostedRoomRuntime:
         if not self.outages.held(room_id, member_id):
             return True
         self.outages.tell(room_id, member_id)
-        if _input_seqs(task)[0:1] == [1]:
-            return True  # a deferral cannot say "saw nothing" about a room's very first message
         lease = self._ensure_lease(binding)
         attempt = state.start_task(
             self.store, task["identity"], lease, placement=self.placement,

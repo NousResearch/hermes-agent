@@ -61,7 +61,7 @@ class FarSide:
                           f'{shlex.quote(sys.executable)} -m hermes_cli.main "$@"\n')
         hermes.chmod(0o700)
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(host_key)],
-                       check=True, stdin=subprocess.DEVNULL)
+                       check=True, stdin=subprocess.DEVNULL, timeout=30)
         (self.dir / 'authorized_keys').write_text(public_key)
         config.write_text('\n'.join((
             f'ListenAddress {address}', f'Port {self.port}', f'HostKey {host_key}', 'PidFile none', 'UsePAM no',
@@ -157,6 +157,7 @@ class Far:
     def __getattr__(self, verb: str):
         def call(**args):
             self._send({'do': verb, 'with': args})
+            assert self.proc.stdout is not None
             for line in self.proc.stdout:
                 if line.startswith('>'):
                     answer = json.loads(line[1:])
@@ -168,7 +169,8 @@ class Far:
 
     def end(self) -> None:
         with contextlib.suppress(OSError):
-            self.proc.stdin.close()
+            if self.proc.stdin is not None:
+                self.proc.stdin.close()
         try:
             self.proc.wait(60)
         except subprocess.TimeoutExpired:
@@ -299,7 +301,7 @@ def _sync(trees) -> None:
     for tree in trees:
         print(f'copying {tree} to the far machine', flush=True)  # the first time also builds its environment
         done = subprocess.run(['offload', '--on', 'spark2', '--', 'scripts/run-in-hermes-env true'], cwd=tree, check=False,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800)
         if done.returncode:
             raise SystemExit(f'could not copy {tree} to the far machine:\n{done.stderr[-2000:]}')
 
@@ -324,7 +326,7 @@ def drive(args) -> int:
     try:
         key = scratch / 'key'
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(key)], check=True,
-                       stdin=subprocess.DEVNULL)
+                       stdin=subprocess.DEVNULL, timeout=30)
         home = make_home(scratch, tree)
         far = Far(args.host, tree, address, key.with_suffix('.pub').read_text())
         booted = far.boot()

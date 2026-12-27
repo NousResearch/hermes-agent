@@ -157,7 +157,7 @@ def resolve(connection_id: str, *, rejected: str = "", background: bool = True,
 class _Connect:
     def connect(self) -> None:
         try:
-            super().connect()  # type: ignore[misc]
+            super().connect()  # type: ignore[misc]  # ty: ignore[missing-attribute]  # mixed into http.client connections
         except OSError as exc:
             raise ConnectFailed(str(exc)) from exc
 

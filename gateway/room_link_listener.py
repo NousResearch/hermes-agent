@@ -23,6 +23,13 @@ def api_adapters(runner: Any) -> list:
     return [a for a in (configured, getattr(runner, "room_link_adapter", None)) if a is not None]
 
 
+def internal(runner: Any) -> list:
+    """The internal listener as a ``(platform, adapter)`` row beside ``runner.adapters.items()``; empty without one."""
+    from gateway.config import Platform
+    adapter = getattr(runner, "room_link_adapter", None)
+    return [] if adapter is None else [(Platform.API_SERVER, adapter)]
+
+
 async def ensure_room_runtime(runner: Any):
     """Boot's and the room watcher's pass: the RoomLink listener, then the room worker."""
     if not api_adapters(runner) and not getattr(runner, "room_link_failed", False):

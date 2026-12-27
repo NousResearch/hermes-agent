@@ -633,13 +633,13 @@ def _(rid, params: dict) -> dict:
 @_room_method("groups.peer.seat", code=5126)
 def _(rid, params: dict) -> dict:
     """Seat a member from a saved machine: forwarded to the gateway that owns the room."""
-    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")
+    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @_room_method("groups.peer.reachable", code=5126)
 def _(rid, params: dict) -> dict:
     """Which saved machines can lend a Bot: forwarded to the gateway that would own the room."""
-    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")
+    return _err(rid, 4128, "Start the Hermes gateway to add a Bot from another machine.")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 def _passthrough(

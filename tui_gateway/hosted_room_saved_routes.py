@@ -340,7 +340,7 @@ class SavedRoutes:
             **scope, "profile": profile, "ttl_seconds": MAX_DISPATCH_GRANT_TTL_SECONDS,
             "status_ttl_seconds": MAX_STATUS_GRANT_TTL_SECONDS}, **options)
         grant = str(invitation.get("grant") or "")
-        catalog = GatewayRoomCatalog.from_mapping(invitation.get("catalog"))
+        catalog = GatewayRoomCatalog.from_mapping(invitation.get("catalog") or {})
         if not grant or (catalog.installation_id, catalog.execution_policy.target_profile) != (installation_id, profile):
             raise LinkRefused("peer_target_mismatch")
         if previous is not None:

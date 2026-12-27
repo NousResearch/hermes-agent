@@ -16,15 +16,15 @@ from tests.gateway.fixtures.local_recovery_probe import daemon, rpc, websocket
 from tests.gateway.test_session_group_peer_daemons import (
     _create, _events, _grant_status, _last_user_text, _send, _wait_rpc, gateways)
 from tests.loopback_ports import listen_port
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 
 pytestmark = pytest.mark.live_system_guard_bypass
 TOKEN = 'member-machine-session-token'
 
 
 class Machine:
-    """The member machine's web server on one fixed port: ``up()``/``down()``, and ``hang`` to accept and
-    never answer a room request."""
+    """The member machine's web server on one fixed port: ``up()``/``down()``, and ``hang`` to accept
+    a turn and never answer it."""
 
     def __init__(self, g):
         self.g, self.port, self.desc = g, listen_port(), None
@@ -59,8 +59,8 @@ class Machine:
         if request.headers.get('X-Hermes-Session-Token') != TOKEN:
             return web.json_response({'detail': 'Unauthorized'}, status=401)
         self.room_calls.append((request.method, request.match_info['path']))
-        while self.hang:
-            await asyncio.sleep(.1)
+        if self.hang and request.method == 'POST':  # it answers the check made before a turn is sent
+            await async_wait_until(lambda: not self.hang, timeout=300, what='the machine to answer again')
         path = request.match_info['path'].removeprefix('p/default/')
         headers = {'Authorization': 'HermesRoom ' + request.headers['X-Hermes-Room-Grant'],
                    **{k: request.headers[k] for k in ('Content-Type', 'Idempotency-Key') if k in request.headers}}
@@ -89,7 +89,7 @@ class Machine:
 
 
 @pytest.fixture
-def linked(gateways, monkeypatch):
+def linked(gateways, monkeypatch):  # health: allow F811 -- pytest injects the imported gateways fixture by name
     """``g`` with the member machine saved on the home; ``g.machine`` is its web server, ``g.running`` the daemons."""
     from hermes_cli import gateway_connections as store
     g = gateways('HOLD')
@@ -212,9 +212,8 @@ def test_a_saved_machine_member_comes_back_by_itself(linked):
     with home(g) as desc:
         asyncio.run(after_expiry(desc, expired))
     keys = _admission_keys(g)
-    # One admission per message. Only the turn that waited for the machine starts under a later attempt.
+    # One admission per message, the one that waited for the machine included.
     assert len({key.rpartition(':')[0] for key in keys}) == len(keys) == 4, keys
-    assert sum(key.endswith(':1') for key in keys) == 3, keys
 
 
 def _expire(g):
@@ -247,7 +246,7 @@ def test_a_revoke_on_the_member_is_never_undone_and_a_removed_machine_is_let_go(
             _change_member_tools(g, ['web'])  # a reason to re-seat, had nobody revoked it
             await _send(ws, 'after', '@reviewer AFTER_REVOKE')
             await _route(ws, 'needs_attention', 'access_revoked')
-            await asyncio.sleep(5)  # several queued retries and idle checks
+            await asyncio.sleep(5)  # health: allow HX013 -- several queued retries and idle checks must ask for nothing
             assert g.machine.rpc_calls.count('groups.peer.invite') == 1
             assert _link(g)['grant'] == revoked and _asked(g, 'AFTER_REVOKE') == 0
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from gateway import hosted_rooms
 from tui_gateway.hosted_room_driver import HostedRoomBinding
+from tui_gateway.hosted_room_machine_link import ATTENTION_REASONS
 from tui_gateway.hosted_room_peer_http import PeerRunsHTTPError
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,9 @@ _NOTICE_KIND = "member.unavailable"  # already in the closed event vocabulary: o
 
 _WAITING_STATUSES = frozenset({"queued", "indeterminate", "deferred"})
 
+# A dispatch was refused and could not be healed (saved machine; RoomLink address).
+_NEEDS_PERSON = frozenset({"needs_attention", "needs_reauthorization"})
+
 Member = tuple[str, str]  # (room_id, member_id)
 
 
@@ -43,6 +47,8 @@ class _Outage:
     checking: bool = False
     members: set[Member] = field(default_factory=set)
     told: set[Member] = field(default_factory=set)
+    #: Only a person can bring it back (the machine was removed, its access was taken away).
+    attention: bool = False
 
 
 def _answered(exc: Exception) -> bool:
@@ -60,7 +66,8 @@ class MemberOutages:
 
     def _machine(self, member: Member) -> tuple[tuple[str, str], Any, Any]:
         route, client = self._service.peer_routes.get(member), self._service.peer_clients.get(member)
-        return (str(getattr(route, "target_install_id", "")), str(getattr(client, "base_url", ""))), route, client
+        machine = str(getattr(route, "target_install_id", "")), str(getattr(client, "base_url", ""))
+        return (member if member in self._outages else machine), route, client
 
     def offline(self, room_id: str, member_id: str) -> bool:
         """Whether the member's machine does not answer now. Asks it, unless a check is running or not due."""
@@ -82,28 +89,41 @@ class MemberOutages:
                 probe.timeout_seconds = min(probe.timeout_seconds, PROBE_TIMEOUT_SECONDS)
             probe.probe(grant=route.grant)
         except Exception as exc:  # health: allow BLE001 -- anything but an answer means the machine was not reached
+            if getattr(exc, "needs_reauthorization", False) and self._service.route_status(member) in _NEEDS_PERSON:
+                if machine != member:
+                    self._came_back(machine, but=member)
+                self._went_offline(member, member, now, refused=True)  # this seat's own: its machine is fine
+                return True
             if not _answered(exc):
-                self._went_offline(machine, member, now)
+                self._went_offline(machine, member, now, str(getattr(exc, "link_reason", "") or ""))
                 return True
         self._came_back(machine)
         return False
 
-    def _went_offline(self, machine: tuple[str, str], member: Member, now: float) -> None:
+    def _went_offline(
+        self, machine: tuple[str, str], member: Member, now: float, reason: str = "", *, refused: bool = False) -> None:
+        attention = refused or reason in ATTENTION_REASONS
         with self._lock:
             outage = self._outages.setdefault(machine, _Outage(since=now))
             outage.members.add(member)
+            outage.attention = attention
             outage.delay = min(RETRY_MAX_SECONDS, max(RETRY_MIN_SECONDS, outage.delay * 2))
             outage.next_check_at, outage.checking = self._service.runtime.clock() + outage.delay, False
-        self._service._set_route_status(*member, "unavailable")  # the stored vocabulary; ``overlay`` says offline
+        if refused:
+            return
+        if reason:  # a saved machine: its route says why
+            self._service._set_route_status(*member, "needs_attention" if attention else "offline", reason)
+        else:
+            self._service._set_route_status(*member, "unavailable")  # the stored vocabulary; ``overlay`` says offline
 
-    def _came_back(self, machine: tuple[str, str]) -> None:
+    def _came_back(self, machine: tuple[str, str], *, but: Member | None = None) -> None:
         with self._lock:
             outage = self._outages.pop(machine, None)
         if outage is None:
             return
-        for member in outage.members:
+        for member in outage.members - {but}:
             self._service._set_route_status(*member, "ready")
-        for member in outage.told:
+        for member in outage.told - {but}:
             self._tell(member, back=True)
 
     def held(self, room_id: str, member_id: str) -> bool:
@@ -122,8 +142,8 @@ class MemberOutages:
         member = (room_id, member_id)
         with self._lock:
             outage = self._outages.get(self._machine(member)[0])
-            if outage is None or member in outage.told:
-                return
+            if outage is None or outage.attention or member in outage.told:
+                return  # "it continues when it is back" would be untrue of one that needs a person
             outage.told.add(member)
         opened = self._open_notice(member)
         if opened is None:
@@ -167,8 +187,11 @@ class MemberOutages:
 
     def overlay(self, route: dict[str, Any]) -> dict[str, Any]:
         """A peer route's status row, ``offline`` with ``since`` while its machine does not answer."""
-        since = self.since(route["room_id"], route["member_id"])
-        return route if since is None else {**route, "status": "offline", "since": since}
+        with self._lock:
+            outage = self._outages.get(self._machine((route["room_id"], route["member_id"]))[0])
+        if outage is None or outage.attention:  # its route already says what a person must do
+            return route
+        return {**route, "status": "offline", "since": outage.since}
 
     def waiting(self, room_id: str, member_id: str, tasks: Iterable[Mapping[str, Any]]) -> int:
         """How many of *tasks* wait for this member; a turn the user stopped waits for nothing."""

@@ -280,9 +280,9 @@ def _body_text(part: email_lib.message.Message) -> str:
         return ""
     if not part.is_multipart():
         payload = part.get_payload(decode=True) if part.get_content_type() in {"text/plain", "text/html"} else None
-        text = _safe_decode(payload, part.get_content_charset()) if payload else ""
+        text = _safe_decode(payload, part.get_content_charset()) if isinstance(payload, bytes) else ""
         return _strip_html(text) if part.get_content_type() == "text/html" else text
-    children = part.get_payload()
+    children = [child for child in part.get_payload() if isinstance(child, email_lib.message.Message)]
     if part.get_content_subtype() in {"alternative", "related"}:
         children = sorted(children, key=lambda child: child.get_content_type() != "text/plain")
         return next((text for child in children if (text := _body_text(child)).strip()), "")

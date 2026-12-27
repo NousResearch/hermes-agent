@@ -1393,6 +1393,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from, without waking one.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Register and probe one scoped peer route on the room home.",
       "params": [
@@ -1425,6 +1443,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsPeerRevokeResult"
+        }
+      }
+    },
+    {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: the home itself invites and registers a peer member over a machine it has saved.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
         }
       }
     },
@@ -10392,8 +10428,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -10412,7 +10468,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -23454,6 +23509,61 @@
         "title": "GroupsPeerInviteResult",
         "type": "object"
       },
+      "GroupsPeerReachableParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "connection_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Connection Ids",
+            "type": "array"
+          },
+          "profiles": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profiles"
+          }
+        },
+        "required": [
+          "connection_ids"
+        ],
+        "title": "GroupsPeerReachableParams",
+        "type": "object"
+      },
+      "GroupsPeerReachableResult": {
+        "additionalProperties": {
+          "$ref": "#/components/schemas/PeerMachine"
+        },
+        "description": "One row per requested connection id.",
+        "title": "GroupsPeerReachableResult",
+        "type": "object"
+      },
       "GroupsPeerRegisterParams": {
         "additionalProperties": false,
         "properties": {
@@ -23478,8 +23588,28 @@
             "type": "string"
           },
           "target_url": {
-            "title": "Target Url",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Url"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
           },
           "target_profile": {
             "title": "Target Profile",
@@ -23522,7 +23652,6 @@
         "required": [
           "room_id",
           "member_id",
-          "target_url",
           "target_profile",
           "grant",
           "catalog"
@@ -23600,6 +23729,42 @@
           }
         },
         "title": "GroupsPeerRevokeResult",
+        "type": "object"
+      },
+      "GroupsPeerSeatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "connection_id": {
+            "title": "Connection Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "member_id",
+          "connection_id"
+        ],
+        "title": "GroupsPeerSeatParams",
         "type": "object"
       },
       "GroupsPromoteParams": {
@@ -30226,6 +30391,53 @@
         "title": "PdfPage",
         "type": "object"
       },
+      "PeerMachine": {
+        "additionalProperties": false,
+        "description": "``ready``: every wanted profile can be seated now, else the first ``reason`` why not.",
+        "properties": {
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "installation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installation Id"
+          },
+          "catalogs": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoomLinkCatalog"
+            },
+            "title": "Catalogs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "ready",
+          "catalogs"
+        ],
+        "title": "PeerMachine",
+        "type": "object"
+      },
       "PeerRouteStatus": {
         "additionalProperties": false,
         "properties": {
@@ -30240,6 +30452,54 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Since"
+          },
+          "queued": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Queued"
           }
         },
         "required": [
@@ -57567,6 +57827,24 @@
       }
     },
     {
+      "name": "groups.peer.reachable",
+      "summary": "Operator only: which saved machines this home can seat a room member from.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerReachableParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerReachableResult"
+        }
+      }
+    },
+    {
       "name": "groups.peer.register",
       "summary": "Bind a target grant to the room's pinned peer member after a live scoped probe.",
       "params": [
@@ -57599,6 +57877,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsPeerRevokeResult"
+        }
+      }
+    },
+    {
+      "name": "groups.peer.seat",
+      "summary": "Operator only: seat a peer member over a machine in this home's saved gateway list.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/GroupsPeerSeatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/GroupsPeerRegisterResult"
         }
       }
     },

@@ -1,7 +1,7 @@
 name: go-whatsapp
 repo: https://github.com/anpicasso/hermes-go-whatsapp
-sha: 674f0b881a192b211ab2bb64f1053a07252f8d44
-version: "0.9.0"
+sha: d643c57324d37097aeb68979c833b2d77edbddd1
+version: "1.0.0"
 requires_hermes: ">=0.23.1"
 title: Go WhatsApp
 description: >-
@@ -14,15 +14,17 @@ description: >-
   from one chat into its session. Requires a signed route, injection permission
   and in-process execution. No webhook setup or implicit permission to reply.
   Opt-in calls require a dedicated account and instance: experimental VoIP is
-  server-wide. Schedule a fixed-recipient TTS reminder or approve a one-use
-  preview. Optional saved-name lookup; custom voice adapters run local code.
-  Live calls require operator approval per call and use the profile's voice
-  engine, which may send audio to an external provider. No auto-answer or redial.
+  server-wide. Restrict tools to trusted users: reminders and live calls no
+  longer have a separate operator approval. Use fixed recipients or optional
+  saved contacts. Local voice adapters execute code. Profile voice providers
+  may receive call audio and transcripts. Incoming calls are off by default;
+  manual or automatic answers require a signed webhook and a caller list
+  (explicit wildcard allows all individual callers). No automatic redial.
 maintainer: anpicasso
 tier: community
 category: tools
-docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/674f0b881a192b211ab2bb64f1053a07252f8d44/README.md
-image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/674f0b881a192b211ab2bb64f1053a07252f8d44/docs/banner.png
+docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/d643c57324d37097aeb68979c833b2d77edbddd1/README.md
+image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/d643c57324d37097aeb68979c833b2d77edbddd1/docs/banner.png
 platforms:
   - linux
   - macos
@@ -33,6 +35,7 @@ capabilities:
     - gowa_device_login
     - gowa_device_remove
     - gowa_call_reminder
+    - gowa_call
     - gowa_watch
   provides_hooks:
     - pre_gateway_dispatch

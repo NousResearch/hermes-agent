@@ -170,7 +170,7 @@ describe('timeline jump marker', () => {
         await Promise.resolve()
       }
     })
-    frames.at(-1)!(performance.now() - 50)
+    frames.at(-1)!(0) // before the click, however long this test takes
 
     expect(viewport.scrollTop).toBe(1_000)
   })

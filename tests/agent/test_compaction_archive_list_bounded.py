@@ -122,3 +122,46 @@ def test_manifest_keeps_older_archives_through_cleanup(home, monkeypatch):
     # A fallback in-place rewrite may expose a short but valid UTF-8 prefix.
     manifest.write_bytes(manifest.read_bytes().splitlines(keepends=True)[0])
     assert cleanup_spillover_cache(max_age_hours=1) == 0
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_last_manifest_owner_releases_only_unshared_originals(home, retry):
+    from persistence_assembly import open_persistence, profile_scope
+    from session_retention import collect_retired_media
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    refs = _refs(ARCHIVE_LIST_MAX_ENTRIES + 20)
+    shared = min(refs)
+    for ref in refs:
+        path = home / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original", encoding="utf-8")
+    block = archive_list_for_summary(refs, [])
+    assert shared not in block
+    manifest = home / _MANIFEST_RE.search(block).group(0)
+    payload = manifest.read_bytes()
+    with open_persistence(profile_scope(home=home), eager=True) as db:
+        for sid, text in (("source", archive_list_for_summary(refs, [], cap=False)),
+                          ("branch", block), ("other", shared)):
+            seed_session(db, sid, "cli")
+            seed_messages(db, sid, {"role": "user", "content": text})
+
+        def delete(sid):
+            db.sessions.delete(sid, media_root=str(home / "media"))
+            collect_retired_media(db, home)
+
+        delete("source")
+        assert all((home / ref).is_file() for ref in refs)
+        if retry:
+            manifest.write_bytes(payload[:-1])
+        delete("branch")
+        if retry:
+            assert manifest.is_file() and list(db.admissions.retired_candidates("spillover"))
+            assert all((home / ref).is_file() for ref in refs if ref not in block)
+            manifest.write_bytes(payload)
+            collect_retired_media(db, home)
+        assert not manifest.exists()
+        assert {ref for ref in refs if (home / ref).exists()} == {shared}
+        delete("other")
+        assert not (home / shared).exists()
+        assert not list(db.admissions.retired_candidates("spillover"))

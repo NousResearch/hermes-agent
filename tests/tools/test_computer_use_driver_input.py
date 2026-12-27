@@ -77,26 +77,43 @@ def test_another_gesture_is_sent_whole_or_refused_never_sent_as_a_plain_left_one
 _CARD, _BIN = ("Card", (20, 40, 120, 40)), ("Bin", (360, 60, 180, 80))
 
 
-def _window(*reads, scale=1):
+def _window(*reads, scale=1, **over):
     """Each read of the window in turn, the last one repeating. ``frame`` is on the screen; ``screenshot_frame`` is in
-    the pixels ``drag`` takes."""
+    the pixels ``drag`` takes. A row may add driver fields (role, tree links); *over* is what is open over the window."""
     left, count = list(reads), iter(range(99))
 
     def read():
         n, rows = next(count), left.pop(0) if len(left) > 1 else left[0]
-        return {"pid": 41, "window_id": 12, "screenshot_width": 760 * scale, "screenshot_height": 420 * scale, "elements": [
+        return {"pid": 41, "window_id": 12, "screenshot_width": 760 * scale, "screenshot_height": 420 * scale, **over, "elements": [
             {"element_index": i, "role": "button", "label": label, "element_token": f"s{n}:{i}",
              "frame": {"x": x + 75, "y": y + 89, "w": w, "h": h},
-             "screenshot_frame": {"x": x * scale, "y": y * scale, "w": w * scale, "h": h * scale}}
-            for i, (label, (x, y, w, h)) in enumerate(rows)]}
+             "screenshot_frame": {"x": x * scale, "y": y * scale, "w": w * scale, "h": h * scale}, **(more[0] if more else {})}
+            for i, (label, (x, y, w, h), *more) in enumerate(rows)]}
     return read
+
+
+def _in(parent, role):
+    return {"role": role, "parent_index": parent, "depth": 1}
+
+
+def _open(x, y):
+    """A 160x80 popup of the app at a point of the window, in screen coordinates as the driver reports it."""
+    return [{"window_id": 77, "bounds": {"x": x + 75, "y": y + 89, "width": 160, "height": 80}}]
+
+
+_ROOT, _ON_CARD = {"depth": 0}, (70, 50, 20, 20)
+_LINKED = [(*_CARD, _in(2, "list item")), (*_BIN, _in(2, "button")), ("page", (0, 0, 760, 420), {"role": "canvas", **_ROOT})]
 
 
 @pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
 @pytest.mark.parametrize("scale", [1, 2])
-def test_element_drag_is_sent_as_centres_in_screenshot_pixels_even_beside_coordinates(driver, mode, scale):
-    # A row inside a panel, or holding its own icon, is not an overlap.
-    backend, sent = driver(read=_window([_CARD, _BIN, ("icon", (70, 50, 20, 20)), ("panel", (0, 0, 760, 420))], scale=scale))
+@pytest.mark.parametrize("rows", [
+    [_CARD, _BIN, ("icon", _ON_CARD, {"role": "icon"}), ("panel", (0, 0, 760, 420))],
+    [*_LINKED, ("Buy milk", _ON_CARD, _in(0, "label")), ("backdrop", (0, 0, 760, 420), _in(2, "panel"))],
+], ids=["no tree links", "tree links"])
+def test_element_drag_is_sent_as_centres_in_screenshot_pixels_even_beside_coordinates(driver, mode, scale, rows):
+    # A row inside a panel, or holding its own icon or label, is not an overlap; nor is a menu open somewhere else.
+    backend, sent = driver(read=_window(rows, scale=scale, popups=_open(200, 300)))
     backend.capture(mode="ax", pid=41, window_id=12)
     tool._dispatch(backend, "drag", {"from_element": 0, "to_element": 1, "from_coordinate": [1, 2], "to_coordinate": [3, 4], **mode})
     assert sent == [("drag", {"from_x": 80 * scale, "from_y": 60 * scale, "to_x": 450 * scale, "to_y": 100 * scale, **mode})]
@@ -115,3 +132,25 @@ def test_element_drag_sends_nothing_unless_both_points_are_certain(driver, mode,
     backend.capture(mode="ax", pid=41, window_id=12)
     result = backend.drag(from_element=0, to_element=to, from_xy=(1, 2), to_xy=(3, 4), **mode)
     assert not result.ok and "No input was sent" in result.message and sent == []
+
+
+@pytest.mark.parametrize("mode", [{}, {"delivery_mode": "foreground"}], ids=["background", "foreground"])
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("rows, over", [
+    ([_CARD, _BIN, ("Volume", _ON_CARD, {"role": "slider"})], {}),
+    ([*_LINKED, ("Volume", _ON_CARD, _in(0, "slider"))], {}),
+    ([*_LINKED, ("Clear", (400, 80, 100, 40), _in(1, "some new role"))], {}),
+    ([*_LINKED, ("Saved", _ON_CARD, _in(2, "label"))], {}),  # not the card's own content: something drawn over it
+    ([*_LINKED, ("Sheet", (0, 0, 760, 420), _in(2, "dialog"))], {}),
+    ([_CARD, _BIN], {"popups": _open(400, 60)}),
+    ([_CARD, _BIN], {"popups": _open(40, 40)}),
+    ([_CARD, _BIN], {"dialogs": _open(400, 60)}),
+    ([_CARD, _BIN], {"popups": [{"window_id": 77}]}),
+    ([_CARD, _BIN], {"truncated": True}),
+], ids=["nested", "nested linked", "unknown role in target", "overlay", "modal", "menu on target", "menu on source",
+        "dialog", "menu somewhere unknown", "rows left out"])
+def test_element_drag_never_presses_or_drops_on_another_control_or_an_open_menu(driver, mode, scale, rows, over):
+    backend, sent = driver(read=_window(rows, scale=scale, **over))
+    backend.capture(mode="ax", pid=41, window_id=12)
+    result = backend.drag(from_element=0, to_element=1, **mode)
+    assert (result.ok, result.code) == (False, "element_not_visible") and "No input was sent" in result.message and sent == []

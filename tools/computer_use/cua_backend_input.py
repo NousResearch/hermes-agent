@@ -44,8 +44,28 @@ def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], 
     return verified
 
 
-def _drag_point(index: int, rows: dict[int, UIElement], size: tuple[Any, Any]) -> tuple[int, int] | str:
-    """The element's centre in screenshot pixels, the driver's own frame for ``drag``, or why there is no safe one."""
+# Driver roles that only show or group things, spelled as each OS's driver spells them (AT-SPI "text" is an editable
+# field, UIA "Text" a label). An unlisted role counts as a control: pressing it by mistake is worse than a refusal.
+_PASSIVE_ROLES = frozenset((
+    "label", "static", "static text", "image", "icon", "separator", "paragraph", "heading", "panel", "section", "filler",
+    "grouping", "list", "list item", "table", "table row", "table cell", "scroll pane", "viewport", "frame", "document web",
+    "Text", "Image", "Separator", "Group", "Pane", "List", "ListItem", "Table", "DataItem", "Document", "Window",
+    "AXStaticText", "AXImage", "AXHeading", "AXGroup", "AXList", "AXTable", "AXRow", "AXCell", "AXScrollArea",
+    "AXWebArea", "AXWindow",
+))
+
+
+def _ancestors(index: int, rows: dict[int, UIElement]) -> list[int]:
+    chain: list[int] = []
+    while (parent := rows[index].attributes.get("parent_index")) in rows and parent not in chain:
+        chain.append(index := parent)
+    return chain
+
+
+def _drag_point(index: int, rows: dict[int, UIElement], size: tuple[Any, Any],
+                overlays: list[dict[str, Any]]) -> tuple[int, int] | str:
+    """The element's centre in screenshot pixels, the driver's own frame for ``drag``, or why there is no safe one.
+    *overlays*: the app's own menus, popups and dialogs open over the window, which are not rows of its tree."""
     def frame(e: UIElement) -> Optional[tuple[float, float, float, float]]:
         raw = e.attributes.get("screenshot_frame")
         box = [raw.get(k) for k in "xywh"] if isinstance(raw, dict) else []
@@ -62,11 +82,28 @@ def _drag_point(index: int, rows: dict[int, UIElement], size: tuple[Any, Any]) -
     x, y = round((box[0] + box[2]) / 2), round((box[1] + box[3]) / 2)
     if not (0 <= x < size[0] and 0 <= y < size[1]):
         return f"The middle of element {index} is outside the window."
+    left, top, width, height = rows[index].bounds  # on the screen, like the overlays' bounds
+    for overlay in overlays:
+        area: list[Any] = [(overlay.get("bounds") or {}).get(k) for k in ("x", "y", "width", "height")]
+        # 4 px: the screenshot may be scaled down, so the point sent can be a little off the exact middle.
+        if not all(isinstance(v, (int, float)) for v in area) or (
+                area[0] - 4 <= left + width / 2 <= area[0] + area[2] + 4
+                and area[1] - 4 <= top + height / 2 <= area[1] + area[3] + 4):
+            return f"An open menu, popup or dialog covers the middle of element {index}."
+    above, linked = _ancestors(index, rows), "depth" in rows[index].attributes
     for other, e in rows.items():
-        # A half-scrolled row still reports its full frame, so its middle can sit on the control below the list. One
-        # frame inside the other is a container and its content; any other overlap leaves the owner of the point unknown.
-        if (b := frame(e)) and b[0] <= x < b[2] and b[1] <= y < b[3] and not inside(box, b) and not inside(b, box):
+        if other == index or not (b := frame(e)) or not (b[0] <= x < b[2] and b[1] <= y < b[3]):
+            continue
+        # A half-scrolled row still reports its full frame, so its middle can sit on the control below the list.
+        if not inside(box, b) and not inside(b, box):
             return f"The middle of element {index} is also on element {other}."
+        # The element's own container is behind it. Its content is safe to press only when passive. A row that is
+        # neither lies over or under it: harmless only as a passive backdrop. Drivers without tree links: go by frames.
+        encloses, stranger = inside(box, b), linked and index not in _ancestors(other, rows)
+        if other in above or (encloses and b != box and not linked):
+            continue
+        if e.role not in _PASSIVE_ROLES or (stranger and not encloses):
+            return f"The middle of element {index} is on another control, element {other} ({e.role})."
     return x, y
 
 
@@ -82,7 +119,8 @@ class _InputMixin:
         _invalidated_indices: set[int]
         _write_only_indices: set[int]
         _snapshot_read: Optional[tuple[dict[str, Any], Any]]
-        _verified_read: tuple[dict[int, UIElement], tuple[Any, Any]]
+        _read_incomplete: bool
+        _verified_read: tuple[dict[int, UIElement], tuple[Any, Any], list[dict[str, Any]]]
 
         def _clear_active_target(self) -> None: ...
 
@@ -197,8 +235,11 @@ class _InputMixin:
     def _place_drag(self, args: dict[str, Any]) -> Optional[ActionResult]:
         """Swap both element endpoints for points, only from the re-read that just verified them. Never the caller's
         coordinates: the approval named the elements."""
-        rows, size = self._verified_read
-        points = [_drag_point(args.pop(k), rows, size) for k in ("from_element", "to_element")]
+        if self._read_incomplete:
+            return _refuse("drag", "This window has more elements than one read returns, so another control or menu could "
+                           "cover either end unseen. No input was sent. Drag by coordinates you can see.",
+                           code="element_not_visible")
+        points = [_drag_point(args.pop(k), *self._verified_read) for k in ("from_element", "to_element")]
         for point in points:
             if isinstance(point, str):
                 return _refuse("drag", f"{point} No input was sent. Capture again, or drag by coordinates you can see.",
@@ -262,7 +303,9 @@ class _InputMixin:
                 return stale(f"Element {i} moved or changed since the capture.")
         self._snapshot_tokens = {i: e.element_token for i, e in verified.items()
                                  if e.element_token and i not in self._invalidated_indices}
-        self._verified_read = fresh, (sc.get("screenshot_width"), sc.get("screenshot_height"))
+        self._read_incomplete = sc.get("truncated") is True
+        self._verified_read = (fresh, (sc.get("screenshot_width"), sc.get("screenshot_height")),
+                               [*(sc.get("popups") or ()), *(sc.get("dialogs") or ())])
         return None
 
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,

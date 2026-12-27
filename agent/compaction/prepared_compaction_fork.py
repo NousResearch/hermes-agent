@@ -108,6 +108,9 @@ class ForkPreparedCompaction(PreparedCompaction):
     def forget(self, compressor: Any) -> None:
         self._clear_borrowed()
 
+    def stop_for_provider_context(self) -> None:
+        self._clear_borrowed()
+
     def _tail_cut_fits(self, messages: list[dict[str, Any]], start: int, end: int) -> bool:
         fork_cc = self._fork_cc_ref() if self._fork_cc_ref is not None else None
         tail_cut_fn = getattr(fork_cc, "_user_leading_tail_cut", None)

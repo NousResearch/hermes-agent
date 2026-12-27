@@ -15,6 +15,7 @@ import uuid
 from typing import Any
 
 from agent.compaction.compaction_events import publish_attempt
+from agent.compaction.prepared_compaction_fork import ForkPreparedCompaction
 
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -149,7 +150,7 @@ def _emit_compression_attempt_telemetry(
         state = getattr(compressor, "prepared_compaction", None)
         spliced = payload.get("prepared_summary") or (
             state is not None and state.spliced_attempt_id is not None and state.spliced_attempt_id == seed["attempt_id"])
-        if spliced and commit_status != "committed":
+        if spliced and commit_status != "committed" and not isinstance(state, ForkPreparedCompaction):
             from hermes_cli.observability.shared_metrics_prepared_compaction import record_prepared_compaction
 
             record_prepared_compaction("compaction_failed", failure_class=payload.get("failure_class") or "")

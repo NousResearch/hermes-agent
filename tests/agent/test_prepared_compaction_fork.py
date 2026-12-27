@@ -711,3 +711,76 @@ def test_pre_update_pending_and_summary_classes_fall_back_to_inline(tmp_path: Pa
 
     assert calls == ["inline-running", "inline-done", "inline-entry"]
     parent.close()
+
+
+def test_aborted_borrowed_fork_never_records_compaction_failed_metric(tmp_path: Path) -> None:
+    """When a fork adopts a borrowed summary and then aborts during commit, the direct
+    ``record_prepared_compaction('compaction_failed', ...)`` call in attempt telemetry must
+    not fire (the parent still owns the pass's 1-to-1 lifecycle). Both attempts still report
+    ``prepared_summary=True`` and their own ``commit_status``."""
+    from hermes_cli.observability import shared_metrics_prepared_compaction as smpc
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "S-ABRT", "test")
+    parent = _make_agent(tmp_path, db, "S-ABRT")
+    calls: list[str] = []
+    _stub_summaries(parent, calls, "parent-inline")
+    msgs = _chat(30)
+    events: list[str] = []
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("injected finalize failure")
+
+    with patch.object(smpc, "record_prepared_compaction", side_effect=lambda event, **_d: events.append(event)):
+        t = pc.maybe_prepare(parent, msgs, origin="tool-batch")
+        assert t is not None
+        t.join(10.0)
+        assert events == ["pass_started", "pass_completed"]
+
+        # 1) Fork adopts borrowed summary then aborts during commit; parent later commits normally.
+        fork1, _ = _build_fork(tmp_path, parent)
+        _stub_summaries(fork1, calls, "fork1-inline")
+        with patch.object(fork1.context_compressor, "_finalize_compressed", side_effect=_boom):
+            with pytest.raises(RuntimeError, match="injected finalize failure"):
+                fork1._compress_context(_fork_messages(msgs), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-ABRT")
+        assert (fork1.context_compressor._last_compression_telemetry or {}).get("prepared_summary") is True
+        fork1.release_clients()
+        assert events == ["pass_started", "pass_completed"]
+
+        parent._compress_context(msgs + _chat(4, tag="p1"), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-ABRT")
+        assert (parent.context_compressor._last_compression_telemetry or {}).get("prepared_summary") is True
+        assert events == ["pass_started", "pass_completed", "used"]
+        assert calls == ["prepared"]
+
+        # 2) Fresh session: BOTH fork and parent abort after adoption -> exactly ONE compaction_failed (parent only).
+        events.clear()
+        calls.clear()
+        seed_session(db, "S-ABRT-2", "test")
+        parent2 = _make_agent(tmp_path, db, "S-ABRT-2")
+        _stub_summaries(parent2, calls, "parent2-inline")
+        msgs2 = _chat(30, tag="m2")
+        t2 = pc.maybe_prepare(parent2, msgs2, origin="tool-batch")
+        assert t2 is not None
+        t2.join(10.0)
+        assert events == ["pass_started", "pass_completed"]
+
+        fork2, _ = _build_fork(tmp_path, parent2)
+        _stub_summaries(fork2, calls, "fork2-inline")
+        with patch.object(fork2.context_compressor, "_finalize_compressed", side_effect=_boom):
+            with pytest.raises(RuntimeError, match="injected finalize failure"):
+                fork2._compress_context(_fork_messages(msgs2), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-ABRT-2")
+        assert (fork2.context_compressor._last_compression_telemetry or {}).get("prepared_summary") is True
+        fork2.release_clients()
+        assert events == ["pass_started", "pass_completed"]
+
+        with patch.object(parent2.context_compressor, "_finalize_compressed", side_effect=_boom):
+            with pytest.raises(RuntimeError, match="injected finalize failure"):
+                parent2._compress_context(
+                    msgs2 + _chat(4, tag="p2"), "SYSTEM-PROMPT-BYTES", approx_tokens=21_000, task_id="S-ABRT-2",
+                )
+        assert (parent2.context_compressor._last_compression_telemetry or {}).get("prepared_summary") is True
+        assert events == ["pass_started", "pass_completed", "used", "compaction_failed"]
+        assert calls == ["prepared"]
+        parent2.close()
+
+    parent.close()

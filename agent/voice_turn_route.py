@@ -405,6 +405,25 @@ def session_runtime_view(agent: Any) -> Any:
     return _SessionRuntimeView(agent, state) if state else agent
 
 
+def session_route_view(agent: Any) -> Any:
+    """The agent as the SESSION's own route: a voice turn's route and a turn-scoped provider fallback both
+    leave the live fields on another model until the next turn restores the primary, so what is saved in
+    between must be the primary snapshot, never the route standing in for it."""
+    view = session_runtime_view(agent)
+    primary = getattr(agent, "_primary_runtime", None)
+    if getattr(agent, "_provider_fallback_active", False) is True and isinstance(primary, dict) and primary.get("model"):
+        view = _SessionRuntimeView(view, {"snapshot": primary, "reasoning_config": getattr(view, "reasoning_config", None)})
+    return view
+
+
+def next_turn_view(agent: Any) -> Any:
+    """What a surface shows as the chat's model: the route its next turn starts on. A fallback serves one
+    turn, so that is the primary again, except while a cooldown keeps the fallback answering. Showing the
+    fallback after its turn made Desktop mark it as selected, so picking it did nothing (#174389)."""
+    from agent.fallback_cooldown import primary_still_benched
+    return session_runtime_view(agent) if primary_still_benched(agent) else session_route_view(agent)
+
+
 def end_voice_turn_route(agent: Any) -> None:
     """Undo ``begin_voice_turn_route`` (idempotent; every turn exit calls it)."""
     state = getattr(agent, "_voice_route_state", None)

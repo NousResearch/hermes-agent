@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 
+import { SAVED_STATE_REFUSED } from './backend-start-failure'
 import { profileCollectionRoute, profileRouteSuffix } from './profile-routes'
 import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
@@ -93,6 +94,10 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
 
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
+
+// `hermes gateway restart` drains in-flight turns before the owner exits; the CLI client is
+// bounded so a wedged drain cannot hang Restart. The gateway's own drain is unaffected by the kill.
+export const GATEWAY_RESTART_CLIENT_TIMEOUT_MS = 120_000
 
 /** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
  *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
@@ -227,8 +232,9 @@ async function reensureDuringRestart(
     const payload = parseGatewayEnsureOutput(result)
     const restartWait = isRestartWait(payload)
     const replaced = payload.state === 'ready' && payload.endpoint?.instance_id !== staleInstance
+    const refused = payload.reason_code === SAVED_STATE_REFUSED // another ensure only starts it again
 
-    if (last || restartWait || replaced) {return { result, payload }}
+    if (last || restartWait || replaced || refused) {return { result, payload }}
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([done, new Promise(resolve => { timer = setTimeout(resolve, STALE_RESTART_POLL_MS) })])
     clearTimeout(timer)
@@ -274,10 +280,17 @@ export async function ensureLocalGateway(
     const detail = typeof payload.detail === 'string' && payload.detail.trim() ? ` ${payload.detail.trim().split(/\r?\n/)[0]}.` : ''
     const recovery = payload.reason_code === 'update_paused' ? 'restart' : 'status'
 
-    throw new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`)
+    throw Object.assign(
+      new Error(`Gateway ${payload.state || 'inaccessible'} (${payload.reason_code || 'ensure_failed'}).${detail} Use hermes gateway ${recovery} for recovery.`),
+      { reasonCode: payload.reason_code }
+    )
   }
 
-  const endpoint: GatewayEndpoint = payload.endpoint
+  return localGatewayConnection(payload.endpoint)
+}
+
+/** The connection descriptor of this machine's gateway at `endpoint`, which must pass `assertLocalGatewayEndpoint`. */
+export function localGatewayConnection(endpoint: GatewayEndpoint) {
   assertLocalGatewayEndpoint(endpoint)
 
   return { baseUrl: endpoint.api_origin, wsUrl: `${endpoint.api_origin.replace(/^http/, 'ws')}/api/ws?native_dial=unminted`, mode: 'local', source: 'local', authMode: 'native', token: '', gatewayEndpoint: endpoint }
@@ -434,7 +447,7 @@ export function createLocalGatewayDials() {
 // cannot establish (no xattrs/NSS): a group-writable home returns true so the caller hands the
 // ticket to the Python bridge, which applies that exact policy. The socket, pointer and fallback
 // directory stay owner-only.
-async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
+export async function privateNode(file: string, kind: 'directory' | 'socket' | 'file' | 'home'): Promise<boolean> {
   const node = await fs.lstat(file)
   const valid = { directory: node.isDirectory(), home: node.isDirectory(), socket: node.isSocket(), file: node.isFile() }[kind]
   const uid = process.getuid?.()
@@ -738,7 +751,7 @@ export async function reservedHome(dir: string): Promise<string> {
   return process.platform === 'win32' ? fs.realpath(dir) : posixRealpath(dir)
 }
 
-async function resolveControlSocket(home: string): Promise<string> {
+export async function resolveControlSocket(home: string): Promise<string> {
   const socketPath = path.join(home, 'gateway.sock')
 
   try { await privateNode(socketPath, 'socket') } catch (error) {

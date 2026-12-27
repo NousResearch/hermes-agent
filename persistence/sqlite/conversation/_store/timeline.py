@@ -7,9 +7,10 @@ from contextlib import contextmanager
 from functools import partial
 from itertools import takewhile
 from session_rules.turns import (
-    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, describe_skill_invocation, flatten_message_text, project_compaction_message_for_display,
-    steer_display_text, steer_marker_text, user_originated_turn_view,
+    HOOK_WAKE_PREFIX, STEER_DISPLAY_KIND, _MERGED_SUMMARY_DELIMITER, describe_skill_invocation, flatten_message_text,
+    project_compaction_message_for_display, steer_display_text, steer_marker_text, user_originated_turn_view,
 )
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, legacy_copy_filter, not_a_later_copy_sql,
 )
@@ -38,6 +39,70 @@ _SYNTHETIC_PROMPT = re.compile(
 )
 
 
+# Unbracketed leading prefixes (case-insensitive) that may classify a plain-text user row as
+# synthetic or stripped by ``session_rules.turns`` / ``_SYNTHETIC_PROMPT``. Any row matching
+# these, opening with ``[`` or non-printable-ASCII (including ``_CONTENT_JSON_PREFIX`` and
+# Unicode whitespace), carrying metadata/display_kind/summary flags, or containing the merged
+# compaction delimiter falls back to ``_prompt_preview`` for exact eligibility.
+_PLAIN_UNBRACKETED_PREFIXES = (
+    "a background",
+    "continue from the compressed",
+    "you've reached the maximum",
+    "your previous turn indicated",
+    "you just executed tool calls",
+    # The unbracketed runtime notices too (``Cronjob Response: ``): a bracketed one needs no entry,
+    # since a row opening with ``[`` already fails the plain fast path.
+) + tuple(prefix.lower().strip() for prefix in EXTRA_RUNTIME_USER_PREFIXES if not prefix.startswith("["))
+_ASCII_WS_CHARS = " \t\n\r\x0b\x0c"
+_SQL_WS = "char(9,10,11,12,13,32)"
+_SQL_LEAD = f"LTRIM(m.content, {_SQL_WS})"
+
+
+def _sql_not_plain_prefix(prefix: str) -> str:
+    """Conservatively exclude rows whose first two whitespace-separated words match *prefix*."""
+    words = prefix.split()
+    w0 = words[0].replace("'", "''")
+    after0 = f"SUBSTR({_SQL_LEAD}, {len(words[0]) + 1})"
+    sep_code = f"UNICODE(SUBSTR({after0}, 1, 1))"
+    sep_is_ws = f"({sep_code} <= 32 OR {sep_code} >= 127)"
+    trimmed1 = f"LTRIM({after0}, {_SQL_WS})"
+    w1 = words[1].replace("'", "''")
+    w1_match = f"({trimmed1} LIKE '{w1}%' OR UNICODE(SUBSTR({trimmed1}, 1, 1)) >= 127)"
+    return f"AND NOT ({_SQL_LEAD} LIKE '{w0}%' AND {sep_is_ws} AND {w1_match}) "
+
+
+_PLAIN_ELIGIBLE_SQL = (
+    "m.display_kind IS NULL "
+    "AND COALESCE(m._compressed_summary, 0) = 0 "
+    "AND m.display_metadata IS NULL "
+    "AND typeof(m.content) = 'text' "
+    "AND UNICODE(SUBSTR(m.content, 1, 1)) > 0 "
+    f"AND UNICODE(SUBSTR({_SQL_LEAD}, 1, 1)) BETWEEN 33 AND 126 "
+    f"AND SUBSTR({_SQL_LEAD}, 1, 1) <> '[' "
+    + "".join(_sql_not_plain_prefix(p) for p in _PLAIN_UNBRACKETED_PREFIXES)
+    + f"AND INSTR(m.content, '{_MERGED_SUMMARY_DELIMITER}') = 0"
+)
+
+
+def _is_plain_eligible_user_row(row) -> bool:
+    """True only when ``_prompt_preview`` is guaranteed to return a non-empty string."""
+    if row["display_kind"] is not None or row["_compressed_summary"] or row["display_metadata"] is not None:
+        return False
+    content = row["content"]
+    if not isinstance(content, str) or not content or content[0] == "\x00":
+        return False
+    lead = content.lstrip(_ASCII_WS_CHARS)
+    if not lead:
+        return False
+    first = ord(lead[0])
+    if first < 33 or first > 126 or lead[0] == "[":
+        return False
+    folded = " ".join(lead.split(None, 5)[:5]).lower()
+    if any(folded == p or folded.startswith(p + " ") for p in _PLAIN_UNBRACKETED_PREFIXES):
+        return False
+    return _MERGED_SUMMARY_DELIMITER not in content
+
+
 def _steer_without_marker(content, display_kind) -> bool:
     """A steer row whose content holds the turn's prompt (#132165): its words are only in the ``api_content``
     sidecar, a payload these reads never load, so it is no prompt entry and never stands for one."""
@@ -62,7 +127,14 @@ def _prompt_text(content, display_kind, summary, display_metadata, api_content=N
         content = " ".join(
             part if isinstance(part, str) else part.get("text", "")
             for part in content if isinstance(part, (str, dict)))
-    if not isinstance(content, str) or not content.strip() or _SYNTHETIC_PROMPT.match(" ".join(content.split())):
+    if not isinstance(content, str) or not content.strip():
+        return ""
+    # At most 120 whitespace-separated tokens already exceed the 120-char cap (120 + 119 = 239 chars),
+    # and the longest _SYNTHETIC_PROMPT prefix is 76 chars, so avoid splitting whole multi-KB prompts.
+    parts = content.split(None, 120)
+    if len(parts) > 120:
+        parts.pop()
+    if _SYNTHETIC_PROMPT.match(" ".join(parts)):
         return ""
     return content
 
@@ -100,7 +172,10 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     # The timeline lists prompts: a steer row holding the turn's prompt is none and never stands for one (a row
     # stored before its sidecar was keyed shares the prompt's display slot; a group of such rows alone has no
     # representative, so it lists nothing).
-    prompts = " AND NOT timeline_steer_without_marker({0}content, {0}display_kind)" if users_only else ""
+    prompts = (
+        f" AND ({{0}}display_kind IS NULL OR {{0}}display_kind <> '{STEER_DISPLAY_KIND}' "
+        "OR NOT timeline_steer_without_marker({0}content, {0}display_kind))"
+    ) if users_only else ""
     # One message per uid (uid_projection): only its first occurrence takes a slot, showing its live row.
     copies = legacy_copy_filter(conn, users_only=users_only)
     # The prompts are found through rare_rows: the session index would read every row of the chat for its role.
@@ -292,20 +367,42 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
     return rows, counts["offset"], counts["total"]
 
 
+def _lineage_timeline(db, lineage, *, limit, after_row_id):
+    """Count eligible prompts across *lineage* and compute previews only for the returned page."""
+    previews: dict[int, str] = {}
+    eligible = []
+    for row, first_id in _lineage_display_rows(db, lineage, users_only=True):
+        if _is_plain_eligible_user_row(row):
+            eligible.append((row, first_id))
+            continue
+        preview = _row_preview(db, row)
+        if preview:
+            previews[row["id"]] = preview
+            eligible.append((row, first_id))
+    total = len(eligible)
+    if not after_row_id:
+        start = 0
+    else:
+        start = next((i + 1 for i, (_row, first_id) in enumerate(eligible) if first_id == after_row_id), 0)
+    window = eligible[start:start + limit + 1]
+    has_more = len(window) > limit
+    page = [
+        {"row_id": row["id"], "sort_id": first_id, "timestamp": row["timestamp"],
+         "preview": previews.get(row["id"]) or _row_preview(db, row)}
+        for row, first_id in window[:limit]
+    ]
+    return page, has_more, total
+
+
 def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
     """Chronological prompts across the compression lineage /messages shows. Cursor is the first physical
     row id of a logical turn."""
-    found = _lineage_read(db, session_id, lambda lineage: [
-        {"row_id": row["id"], "sort_id": first_id, "timestamp": row["timestamp"], "preview": preview}
-        for row, first_id in _lineage_display_rows(db, lineage, users_only=True) if (preview := _row_preview(db, row))])
+    found = _lineage_read(db, session_id, lambda lineage: _lineage_timeline(
+        db, lineage, limit=limit, after_row_id=after_row_id))
     if found is not None:
-        (prompts,) = found  # one display-set read: a whole list
-        total = len(prompts)
-        rows = prompts[_lineage_resume_at(prompts, after_row_id):][:limit + 1]
+        ((page, has_more, total),) = found  # one display-set read: a whole list
     else:
-        rows, total = _segment_timeline(db, session_id, limit=limit, after_row_id=after_row_id)
-    has_more = len(rows) > limit
-    page = rows[:limit]
+        page, has_more, total = _segment_timeline(db, session_id, limit=limit, after_row_id=after_row_id)
     return {
         "entries": [{"row_id": row["row_id"], "preview": row["preview"], "timestamp": row["timestamp"]}
                     for row in page],
@@ -342,36 +439,46 @@ def get_later_prompts(db, session_id, message_id, *, limit):
     return found
 
 
-def _lineage_resume_at(prompts, after_row_id):
-    """Where a lineage page resumes: after the cursor's prompt in display order. A rewrite leaves durable
-    ids out of display order, so comparing ids would skip prompts. A cursor no longer listed (rewritten
-    away between pages) starts again from the first prompt: the client merges entries by row id, so a
-    repeat costs a page, where a numeric guess could drop prompts for good."""
-    if not after_row_id:
-        return 0
-    return next((i + 1 for i, prompt in enumerate(prompts) if prompt["sort_id"] == after_row_id), 0)
-
-
 def _segment_timeline(db, session_id, *, limit, after_row_id):
     with _snapshot(db) as conn:
         _register_functions(db, conn)
-        sql = _display_rows_sql(conn, session_id, users_only=True) + """,
-            prompts AS MATERIALIZED (
-                SELECT row_id, sort_id, m.timestamp,
-                       timeline_preview(m.content, m.display_kind, m._compressed_summary, m.display_metadata) AS preview
-                FROM display_rows JOIN messages m ON m.id = row_id
-            ), eligible AS MATERIALIZED (SELECT * FROM prompts WHERE preview <> '')
+        sql = _display_rows_sql(conn, session_id, users_only=True) + f""",
+            eligible AS MATERIALIZED (
+                SELECT row_id, sort_id FROM display_rows
+                JOIN messages m ON m.id = row_id
+                WHERE ({_PLAIN_ELIGIBLE_SQL})
+                   OR timeline_preview(m.content, m.display_kind, m._compressed_summary, m.display_metadata) <> ''
+            )
         """
         params = {"sid": session_id, "after": after_row_id, "limit": limit + 1}
         rows = conn.execute(sql + """
-            SELECT row_id, sort_id, timestamp, preview, (SELECT COUNT(*) FROM eligible) AS total
+            SELECT row_id, sort_id, (SELECT COUNT(*) FROM eligible) AS total
             FROM eligible WHERE sort_id > :after ORDER BY sort_id LIMIT :limit
         """, params).fetchall()
         total = rows[0]["total"] if rows else conn.execute(
             sql + "SELECT COUNT(*) FROM eligible", params).fetchone()[0]
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        if not page_rows:
+            return [], has_more, total
+        ids = [row["row_id"] for row in page_rows]
+        full = {
+            row["id"]: row for row in conn.execute(
+                "SELECT id, timestamp, content, display_kind, _compressed_summary, display_metadata "
+                f"FROM messages WHERE id IN ({_placeholders(ids)})", ids,
+            ).fetchall()
+        }
+        page = []
+        for entry in page_rows:
+            msg = full[entry["row_id"]]
+            page.append({
+                "row_id": entry["row_id"], "sort_id": entry["sort_id"], "timestamp": msg["timestamp"],
+                "preview": _prompt_preview(db, msg["content"], msg["display_kind"],
+                                           msg["_compressed_summary"], msg["display_metadata"]),
+            })
         if legacy_copy_filter(conn, users_only=True):
-            rows = _at_earliest_timestamps(conn, session_id, rows)
-    return rows, total
+            page = _at_earliest_timestamps(conn, session_id, page)
+    return page, has_more, total
 
 
 def _at_earliest_timestamps(conn, session_id, entries):

@@ -1,4 +1,4 @@
-"""An in-place ``session.mutate(compress)`` lets the next turn reload memory, as a rotating one does.
+"""An in-place ``session.mutate(compress)`` lets the next turn reload memory.
 
 It commits without an agent, so the stored system prompt stayed and the next turn restored it verbatim: a saved
 preference the user had replaced came back as current memory after the turns that replaced it were summarized.
@@ -80,7 +80,7 @@ def peer():
     thread.join(timeout=5)
 
 
-def _seed(home, url, in_place=True):
+def _seed(home, url):
     (home / 'memories').mkdir(parents=True, exist_ok=True)
     (home / 'memories' / 'USER.md').write_text(f'{OLD}\n§\n{KEPT}', encoding='utf-8')
     names = ('original', 'summary')
@@ -90,21 +90,21 @@ def _seed(home, url, in_place=True):
         'auxiliary': {'title_generation': {'enabled': False},
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
         'platform_toolsets': {'cli': ['memory']},
-        'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'min_tail_user_messages': 1, 'in_place': in_place},
+        'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'min_tail_user_messages': 1},
     }), encoding='utf-8')
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 1000000, 'output': 4000}} for name in names}}}),
         encoding='utf-8')
 
 
-@pytest.mark.parametrize(('change', 'in_place'), [('patch', True), ('patch', False), ('none', True)])
-def test_compress_mutation_lets_the_next_turn_reload_memory(tmp_path, peer, change, in_place):
+@pytest.mark.parametrize('change', ['patch', 'none'])
+def test_compress_mutation_lets_the_next_turn_reload_memory(tmp_path, peer, change):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
-    _seed(home, url, in_place)
+    _seed(home, url)
     peer.operation = OPERATIONS[change]
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
@@ -138,7 +138,7 @@ def test_compress_mutation_lets_the_next_turn_reload_memory(tmp_path, peer, chan
             result = await call('session.mutate', session_id=sid, request_id='compress', operation='compress',
                                 payload={}, expected_revision=state['revision'],
                                 expected_generation=state['execution_generation'])
-            assert (result['target_session_id'] == result['previous_target_session_id']) is in_place
+            assert result['target_session_id'] == result['previous_target_session_id'] == sid
             first = await turn('AFTER_COMPRESSION')
             assert 'SUMMARY_OF_EARLIER_TURNS' in json.dumps(peer.requests[-1]['messages'][1:])
             return before[0], first, await turn('ONE_MORE')

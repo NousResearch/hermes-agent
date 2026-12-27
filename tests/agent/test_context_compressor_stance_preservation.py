@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_compressor import ContextCompressor
-from agent.compaction.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION
+from agent.compaction.summary import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION
 
 
 def _response(content: str) -> SimpleNamespace:

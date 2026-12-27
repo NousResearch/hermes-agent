@@ -1,4 +1,4 @@
-"""Tests for agent.replay_cleanup — shared replay-tail sanitizers.
+"""Tests for agent.compaction.replay_cleanup — shared replay-tail sanitizers.
 
 These functions were extracted from gateway/run.py so every resume surface
 (messaging gateway AND TUI/WebUI gateway) strips poisoned tool-call tails the
@@ -8,7 +8,7 @@ because the dangling tool-call tail was replayed on every resume).
 
 import pytest
 
-from agent.replay_cleanup import (
+from agent.compaction.replay_cleanup import (
     strip_dangling_tool_call_tail,
     sanitize_replay_history,
 )
@@ -98,7 +98,7 @@ def test_sanitize_replay_history_noop_on_clean_history():
 import copy
 import json
 
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.replay_cleanup import canonicalize_replay_history
 from agent.transports.chat_completions import ChatCompletionsTransport
 from agent.turn_context import build_api_messages
 from persistence_assembly import open_persistence, profile_scope

@@ -171,9 +171,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
-  // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
-  const sessionTiles = useStore($sessionTiles)
-
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
   }
@@ -384,6 +381,15 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
+  // Likewise the open tiles: only what the click guard reads of a pinned chat's own tile, so opening,
+  // moving or binding any other tab leaves the sidebar alone.
+  const openPinnedTiles = useStoreSelector($sessionTiles, tiles =>
+    JSON.stringify(
+      tiles
+        .filter(tile => pinnedBase.some(row => row.id === tile.storedSessionId))
+        .map(tile => [tile.storedSessionId, tile.runtimeId, tile.ownerRoute])
+    )
+  )
   const ambiguousIds = useMemo(
     () => ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf),
     [all, ambientOwner, installIdOf, rows]
@@ -519,7 +525,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     }
 
     // Only an open chat (a tile or the main chat) is held to one route.
-    const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
+    const open = new Set((JSON.parse(openPinnedTiles) as [string][]).map(([storedSessionId]) => storedSessionId))
 
     if (selectedPinnedId) {
       open.add(selectedPinnedId)
@@ -531,7 +537,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [fleetRoster, installIdOf, selectedPinnedId, sessionTiles])
+  }, [fleetRoster, installIdOf, openPinnedTiles, selectedPinnedId])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.

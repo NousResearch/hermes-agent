@@ -323,9 +323,10 @@ it does not keep unfinished children alive after a timeout or crash.
 
 When a background command prints more than 200,000 characters, the oldest output is
 dropped. The log, the wait result and the completion notice then say how many
-characters are gone, and name the file that still holds all of it when there is one
-(sandbox backends and isolated workers write one). For a long, noisy build,
-redirect the output to a file yourself so the first error stays readable.
+characters are gone. Sandbox backends and isolated workers also write the output to
+a file; the note names it as a place to look, since the file goes away with the
+sandbox and the command itself can truncate it. For a long, noisy build, redirect
+the output to a file yourself so the first error stays readable.
 
 ## Sudo Support
 

@@ -1369,6 +1369,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if len(output) > 800:
                 output = f"[… truncated …]\n{output[-800:]}"
             lines.append(f"\n- {session_id}: exit_code={exit_code}, reason={reason}")
+            if evt.get("output_dropped_note"):
+                lines.append(_redact_gateway_user_facing_secrets(evt["output_dropped_note"]))
             if output:
                 lines.append(output)
         omitted = len(entries) - len(shown)

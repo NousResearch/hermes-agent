@@ -51,20 +51,23 @@ def dropped_output(session) -> dict:
     dropped = getattr(session, "total_output_chars", 0) - kept
     if dropped <= 0:
         return {}
-    path = _full_output_file(session)
-    remedy = (f"The complete output is in {path}." if path
-              else "To keep all of it next time, redirect the command's output to a file.")
+    where = _capture_file(session)
+    remedy = (f"They may still be in {where}. " if where else "") + (
+        "To keep all of it next time, redirect the command's output to a file.")
     return {"output_dropped": dropped, "output_dropped_note": (
         f"The first {dropped:,} characters of output were not kept; process_manage(action=\"log\") has only the "
         f"last {kept:,}. {remedy}")}
 
 
-def _full_output_file(session) -> str:
-    """The file that still holds everything the process printed (a worker spawn's log on this host, a sandbox
-    spawn's log inside its sandbox), or ""."""
-    if session.sandbox_log:
-        return "" if session.completion_reason == "lost" else f"{session.sandbox_log} (in the terminal environment that ran it)"
-    return session.output_log if session.output_log and Path(session.output_log).is_file() else ""
+def _capture_file(session) -> str:
+    """The file the process wrote to (a worker spawn's log on this host, a sandbox spawn's log inside its
+    sandbox) with what it depends on, or "". Never a promise: the command can truncate it (``> /dev/stderr``),
+    a sandbox takes it along, and a queued notice is read later than it was written."""
+    if session.sandbox_log and session.completion_reason != "lost":
+        return f"{session.sandbox_log} inside the sandbox, if that sandbox still exists and the command did not truncate the file"
+    if session.output_log and Path(session.output_log).is_file():
+        return f"{session.output_log}, unless the command truncated that file"
+    return ""
 
 
 def completion_output(session) -> dict:

@@ -64,7 +64,7 @@ def test_output_that_fits_the_buffer_is_reported_as_before():
     assert not any(key.startswith("output_dropped") for key in event) and "has the full output" in notice
 
 
-def test_a_resumed_conversation_still_learns_what_was_dropped_and_where_all_of_it_is(tmp_path, monkeypatch):
+def test_a_resumed_conversation_still_learns_what_was_dropped_and_where_to_look(tmp_path, monkeypatch):
     """The receipt outlives the process that counted the output; an isolated worker's log file does too."""
     monkeypatch.setenv("HERMES_SESSION_ID", "owner-session")
     log = tmp_path / "proc_overflow.log"
@@ -74,23 +74,45 @@ def test_a_resumed_conversation_still_learns_what_was_dropped_and_where_all_of_i
 
     resumed = ProcessRegistry().read_log(session.id)
     assert resumed["output_dropped"] == len(PRINTED) - 100
-    assert f"complete output is in {log}." in resumed["output_dropped_note"]
+    assert str(log) in resumed["output_dropped_note"]
 
     log.unlink()
     assert str(log) not in ProcessRegistry().read_log(session.id)["output_dropped_note"]
 
 
 @pytest.mark.platforms("posix")
-def test_a_sandbox_job_points_at_the_file_that_holds_everything(tmp_path):
+def test_a_sandbox_job_points_at_its_capture_file(tmp_path):
     from terminal_backends.local import LocalEnvironment
     registry = ProcessRegistry()
     session = registry.spawn_via_env(LocalEnvironment(cwd=str(tmp_path)), "echo FIRST_ERROR; seq 1 60000")
     result = registry.wait(session.id, timeout=60)
 
-    path = re.search(r"complete output is in (\S+)", result["output_dropped_note"]).group(1)
+    path = re.search(r"may still be in (\S+)", result["output_dropped_note"]).group(1)
     everything = Path(path).read_text()
     assert everything.startswith("FIRST_ERROR\n") and everything.endswith("\n60000\n")
     assert result["output_dropped"] == len(everything) - len(session.output_buffer)
+
+
+def test_a_capture_file_is_never_promised_to_be_complete_or_still_there(tmp_path):
+    """The command can truncate its own capture file (``> /dev/stderr``), and a sandbox takes its file along."""
+    log = tmp_path / "proc_overflow.log"
+    log.write_text(PRINTED[-10:])
+    for fields, condition in (({"output_log": str(log)}, "unless the command truncated"),
+                              ({"sandbox_log": "/tmp/gone.log"}, "if that sandbox still exists")):
+        note = _registry(keep=100, **fields)[0].read_log("proc_overflow")["output_dropped_note"]
+        assert "complete" not in note and "may still be in" in note and condition in note
+        assert "redirect" in note  # the only way to be sure of all of it
+
+
+def test_a_batched_gateway_notice_keeps_each_jobs_note():
+    from gateway.run_notifications import GatewayNotificationsMixin
+    _, noisy = _registry(keep=100)
+    _, quiet = _registry(keep=len(PRINTED))
+    events = [GatewayNotificationsMixin._build_process_completion_event({}, s, s.id) for s in (noisy, quiet)]
+    noisy_event = {**events[0], "output": "x" * 5000}  # past the batch's own per-job cut
+    text = GatewayNotificationsMixin._format_coalesced_process_completions(
+        [("", noisy_event, None), ("", events[1], None)])
+    assert text.count("characters of output were not kept") == 1 and events[0]["output_dropped_note"] in text
 
 
 def test_the_gateway_watchers_notice_says_so_too():

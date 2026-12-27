@@ -13,6 +13,7 @@ import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/compon
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
+import { stripReasoningBlocks } from '@/lib/markdown-preprocess'
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { useSessionSlice } from '@/lib/use-session-slice'
@@ -27,14 +28,14 @@ import { $subagentsBySession } from '@/store/subagents'
  * began (`TurnWorkRun`). Opening it brings the notes and rows back in the order
  * they happened, and each row still opens onto its command and output.
  *
- * A note is text a later tool call of the same turn follows. Its place decides,
- * never its length or wording, so live bubbles and stored history agree. The
- * turn's last text is never a note: it is the final message, or what a stopped
- * turn leaves the reader with.
+ * A note is text a later tool call of the same turn follows, so live bubbles and
+ * stored history agree on it. The turn's last text is never a note: it is the
+ * final message, or what a stopped turn leaves the reader with.
  *
- * What stays in view (that last text, a note that delivers a file or an image, a
- * kept card) cuts the work in two, and each side gets a line of its own there:
- * nothing moves ahead of the work it followed.
+ * What stays in view (that last text, a long answer followed by a shorter last
+ * text, a note that delivers a file or an image, a kept card) cuts the work in
+ * two, and each side gets a line of its own there: nothing moves ahead of the
+ * work it followed.
  *
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,
@@ -79,6 +80,8 @@ export interface TurnWorkSpan {
 interface RowWorkSpan extends TurnWorkSpan {
   /** The text just before the span, when it folds if it turns out to be a note. */
   note?: { at: number; endedAt?: number; startedAt?: number }
+  /** How much there is to read in the text just before the span. */
+  textLength?: number
   /** Index of the first readable thought or drawn call; -1 when the span holds none. */
   at: number
   calls: number
@@ -145,6 +148,9 @@ export interface TurnWorkFold {
   durationS?: number
 }
 
+/** A note longer than this can be the turn's real answer; progress notes run a sentence or three. */
+const FULL_ANSWER_LENGTH = 600
+
 /** The end of work so far once its next piece is known: unknown while that piece's own end is. */
 const latest = (before: number | undefined, end: number | undefined) =>
   end === undefined ? undefined : Math.max(before ?? end, end)
@@ -168,6 +174,15 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
     !(row === lastText && at === rows[row]!.lastTextIndex) &&
     (row < lastCall || (row === lastCall && at < rows[row]!.lastCallIndex))
 
+  // "Full answer, one more call, Done.": the last long note that says more than the final message stays in view.
+  const texts = rows.flatMap((row, index) =>
+    row.spans.map(span => ({ folds: isNote(index, span.from - 1), length: span.textLength ?? 0, note: span.note }))
+  )
+  const finalLength = texts.reduce((sum, text) => (text.folds ? sum : sum + text.length), 0)
+  const fullAnswer = texts.findLast(
+    ({ folds, length, note }) => folds && note && length > Math.max(FULL_ANSWER_LENGTH, finalLength)
+  )?.note
+
   rows.forEach((row, rowIndex) => {
     let inside = false
 
@@ -182,7 +197,7 @@ function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): Tur
     }
 
     row.spans.forEach((span, index) => {
-      const note = span.note && isNote(rowIndex, span.note.at) ? span.note : undefined
+      const note = span.note && span.note !== fullAnswer && isNote(rowIndex, span.note.at) ? span.note : undefined
 
       if (note) {
         const open = runFrom(note.at, note.startedAt)
@@ -469,6 +484,13 @@ const isReadableThought = (part: WorkPart) =>
 /** A `MEDIA:` file (rendered as a `#media:` link) or an inline image: something handed to the reader. */
 const DELIVERS_MEDIA_RE = /\]\(\s*#media:|!\[[^\]\n]*\]\(/
 
+/** The characters a reader sees: no inline reasoning, link targets or layout whitespace. */
+const readLength = (text: string) =>
+  stripReasoningBlocks(text)
+    .replace(/\]\([^)\n]*\)/g, ']')
+    .replace(/\s+/g, ' ')
+    .trim().length
+
 /** A message's parts, cut at its prose and at the cards the fold keeps. */
 function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
   const spanFrom = (from: number): RowWorkSpan => ({ at: -1, calls: 0, from, thought: false, to: ALL_PARTS, userDevice: false })
@@ -480,6 +502,10 @@ function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
 
     if (isProse(part) || (call && isKeptCard(part))) {
       const next = spanFrom(index + 1)
+
+      if (!call) {
+        next.textLength = readLength(part.text as string)
+      }
 
       if (!call && !DELIVERS_MEDIA_RE.test(part.text as string)) {
         const startedAt = finiteSeconds(part.timestamp)

@@ -200,7 +200,8 @@ const copy = {
     machineOffline: (machine: string) =>
       `${machine} je offline. Jeho nastavení se zobrazí znovu, až se znovu připojí.`,
     couldNotLoad: 'Nepodařilo se načíst',
-    needsSetupSummary: (name: string, more: number) => `${name} a další ${more} potřebují nastavení`
+    needsSetupSummary: (name: string, more: number) =>
+      more ? `Vyžaduje nastavení: ${name} a další (${more})` : `${name} vyžaduje nastavení`
   },
   en,
   fr: {

@@ -16,7 +16,7 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   cs: {
     accountPlan: 'Účet a tarif',
     models: 'Modely',
-    gateways: 'Stroje',
+    gateways: 'Počítače',
     sessions: 'Chaty a historie',
     about: 'O aplikaci a aktualizace',
     agentSettings: 'Nastavení agenta',

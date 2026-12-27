@@ -4,6 +4,7 @@ import { type FC, useMemo } from 'react'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { deriveChangedFiles } from '@/components/assistant-ui/thread/changed-files'
+import { ShowInFolder } from '@/components/chat/show-in-folder'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { DiffCount } from '@/components/ui/diff-count'
 import { FadeScroll } from '@/components/ui/fade-scroll'
@@ -65,17 +66,20 @@ export const ChangedFilesCard: FC<{ parts: readonly unknown[] }> = ({ parts }) =
       </div>
       <FadeScroll className="-mx-1.5 mt-1.5 flex flex-col overscroll-y-auto px-1.5" maxHeight={MAX_ROWS_HEIGHT}>
         {files.map(file => (
-          <Tip key={file.path} label={displayPath(file.path)}>
-            <button
-              className="row-hover flex shrink-0 items-center gap-2 rounded-md px-1.5 py-1 text-left"
-              onClick={() => void openReviewForPath(file.path, scopeCwd, composerScope.target)}
-              type="button"
-            >
-              <FileTypeIcon className="shrink-0 text-(--ui-text-tertiary)" path={file.path} size="0.875rem" />
-              <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)">{file.name}</span>
-              <DiffCount added={file.added} removed={file.removed} />
-            </button>
-          </Tip>
+          <div className="row-hover flex shrink-0 items-center rounded-md pe-1.5" key={file.path}>
+            <Tip label={displayPath(file.path)}>
+              <button
+                className="flex min-w-0 flex-1 items-center gap-2 px-1.5 py-1 text-left"
+                onClick={() => void openReviewForPath(file.path, scopeCwd, composerScope.target)}
+                type="button"
+              >
+                <FileTypeIcon className="shrink-0 text-(--ui-text-tertiary)" path={file.path} size="0.875rem" />
+                <span className="min-w-0 flex-1 truncate text-(--ui-text-secondary)">{file.name}</span>
+                <DiffCount added={file.added} removed={file.removed} />
+              </button>
+            </Tip>
+            <ShowInFolder className="size-5" path={file.diskPath} />
+          </div>
         ))}
       </FadeScroll>
     </div>

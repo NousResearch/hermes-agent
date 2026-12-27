@@ -385,6 +385,10 @@ export const zhHantAssistant = {
         deny: '不允許',
         askFailed: '無法儲存你的選擇'
       },
+      fileEdit: {
+        title: '允許此檔案變更？',
+        partial: '此變更過長，無法完整顯示：中間部分已省略。'
+      },
       schedule: {
         title: '排定此工作？',
         allowSession: '在此對話中允許',

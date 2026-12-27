@@ -484,6 +484,11 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     if live is not None:
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
+            # The removed turn may hold the result an "unchanged" stub points at.
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            from gateway.session_ancillary import physical_target
+            target = physical_target(authority, ref)
+            _reset_read_dedup_caches(target, session_id=target)
         if applied:
             live.event_stream.publish(ref.session_id, result, event_type='session.updated')
             from gateway.session_local_mcp import announce_tools_changed
@@ -522,7 +527,7 @@ def _project_committed(authority, ref, operation, result):
         route = authority.sessions[ref.session_id].route
         if operation == 'reset':
             # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-            from agent.prepared_compaction import forget_for_agent, forget_saved
+            from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
             from gateway.run import _cached_agent_for_hygiene
             forget_for_agent(_cached_agent_for_hygiene(authority.runner, route))
             # A summary an evicted agent already saved goes too. Agents save on the transcript row they ran

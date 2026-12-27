@@ -68,7 +68,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       },
       models: {
         title: 'Modely',
-        description: 'Zvolte hlavní model, záložní modely, podagenty a klíče poskytovatelů.'
+        description: 'Zvolte hlavní model, záložní modely, subagenty a klíče poskytovatelů.'
       },
       look: { title: 'Vzhled a dojem', description: 'Jak Hermes vypadá a jak na sebe upozorňuje.' },
       computers: { title: 'Vaše počítače', description: 'Kde běží vaši agenti a zda tam Hermes běží správně.' },
@@ -82,7 +82,7 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
       billing: 'Váš účet Nous, tarif a fakturace',
       usage: 'Kolik AI jste spotřebovali, podle modelu a podle agenta',
       sessions: 'Archivace starých chatů a kde začínají nové chaty',
-      models: 'Hlavní model, řetězec záložních modelů, delegování na podagenty a pomocné modely',
+      models: 'Hlavní model, řetězec záložních modelů, delegování na subagenty a pomocné modely',
       backup: 'Zálohujte nastavení nebo je přeneste na jiný počítač',
       providers: 'Spravujte účty a klíče API, které aktivní agent používá pro přístup k modelům AI.',
       appearance: 'Světlý nebo tmavý režim, velikost textu, jazyk a pozadí',

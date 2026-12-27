@@ -19,13 +19,14 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Collection, Dict, List, Optional, Union
+from typing import Any, Callable, Collection, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
+from agent.redaction.derived import DerivedTextCache
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
-from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
+from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
@@ -312,15 +313,15 @@ def _is_compacted_message(persistence, message_id) -> bool:
     return _is_compacted_state(_get_message_storage_state(persistence, message_id))
 
 
-def _redact_tool_calls(tool_calls: Any) -> Any:
+def _redact_tool_calls(tool_calls: Any, redact: Callable[[str], str] = redact_derived_text) -> Any:
     """Strictly redact each call's ``function.arguments`` (field-wise, so the JSON shape survives)."""
     if not isinstance(tool_calls, (list, tuple)):
-        return _redact_derived_value(tool_calls)
+        return _redact_derived_value(tool_calls, redact)
     out = []
     for call in tool_calls:
         fn = call.get("function") if isinstance(call, dict) else None
         if isinstance(fn, dict) and fn.get("arguments") is not None:
-            call = {**call, "function": {**fn, "arguments": _redact_derived_value(fn["arguments"])}}
+            call = {**call, "function": {**fn, "arguments": _redact_derived_value(fn["arguments"], redact)}}
         out.append(call)
     return out
 
@@ -329,16 +330,16 @@ _DATA_URL_PLACEHOLDER = "[inline data omitted]"
 _DATA_URL_RE = re.compile(r"data:[^\s,]*;base64,")
 
 
-def _redact_derived_value(value: Any) -> Any:
+def _redact_derived_value(value: Any, redact: Callable[[str], str] = redact_derived_text) -> Any:
     """Strictly redact every string leaf of stored message structure (str content, multimodal
     part lists, tool_calls), keeping the shape. Inline ``data:`` URLs (base64 images) are
     replaced outright: they are opaque to the redactor and never useful in recall output."""
     if isinstance(value, str):
-        return _DATA_URL_PLACEHOLDER if _DATA_URL_RE.match(value) else redact_derived_text(value)
+        return _DATA_URL_PLACEHOLDER if _DATA_URL_RE.match(value) else redact(value)
     if isinstance(value, (list, tuple)):
-        return [_redact_derived_value(v) for v in value]
+        return [_redact_derived_value(v, redact) for v in value]
     if isinstance(value, dict):
-        return {k: _redact_derived_value(v) for k, v in value.items()}
+        return {k: _redact_derived_value(v, redact) for k, v in value.items()}
     return value
 
 
@@ -368,7 +369,8 @@ def _slim_tool_calls(tool_calls: Any, cap: int) -> Any:
 
 def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = None,
                    max_content_len: Optional[int] = None, derived: bool = False,
-                   anchor_args_max: Optional[int] = _ANCHOR_TOOL_ARGS_MAX) -> dict[str, Any]:
+                   anchor_args_max: Optional[int] = _ANCHOR_TOOL_ARGS_MAX,
+                   redact: Callable[[str], str] = redact_derived_text) -> dict[str, Any]:
     """Slim a stored row; keeps ``content`` even when empty (tool-call-only turns).
 
     ``derived`` marks rows surfaced by a discovery query rather than an explicit
@@ -379,14 +381,14 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
         from utils.text import strip_ansi
         content = strip_ansi(content)
     if derived:
-        content = _redact_derived_value(content)
+        content = _redact_derived_value(content, redact)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
     stored = (m.display_metadata or {}).get(DATA_USE)
     if isinstance(stored, list) and stored:
         entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
-        entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])
+        entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"], redact)
     is_anchor = anchor_id is not None and m.id == anchor_id
     if entry.get("tool_calls"):
         cap = anchor_args_max if is_anchor else _TOOL_ARGS_PREVIEW
@@ -530,7 +532,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     messages = transcript(limit=5)
     anchor_id = messages[0].id if messages else None
     view = None if anchor_id is None else _quiet(
-        lambda: persistence.messages.read_anchored_view(session_id, anchor_id, window=5, bookend=3), None,
+        lambda: persistence.messages.read_anchored_view(session_id, anchor_id, window=5, bookend=3, exclude_rewound=True), None,
         "get_anchored_view failed for title match %s/%s", session_id, anchor_id)
     if messages and view is None:
         messages = transcript()  # no view: messages_after is counted from the transcript itself
@@ -565,16 +567,37 @@ def _discover_payload(persistence, query: str, detail: str, results: list, **ext
     return _ok(mode="discover", query=query, detail=detail, results=results, count=len(results), **extra, **rebuild)
 
 
-def _bookend(rows: tuple[MessageRecord, ...]) -> list[dict[str, Any]]:
-    return [_shape_message(m, max_content_len=1200, derived=True) for m in rows
+def _bookend(rows: tuple[MessageRecord, ...], redact: Callable[[str], str]) -> list[dict[str, Any]]:
+    return [_shape_message(m, max_content_len=1200, derived=True, redact=redact) for m in rows
             if not (isinstance(m.content, str) and _is_compaction_summary(m.content))]
+
+
+#: Later prompts listed beside the first match, and the characters kept of each.
+_LATER_PROMPTS, _LATER_PROMPT_CHARS = 8, 300
+
+
+def _later_prompts(persistence, entry: dict[str, Any], current_session_id: str | None) -> dict[str, Any]:
+    """The prompts that follow a matched prompt in its session but lie past its window: "actually, 9090" need not
+    repeat the words that matched. The first one left out is named, to scroll on from. Only the matched session is
+    read, so a ``before`` bound on its start holds for them too."""
+    sid, shown = entry["session_id"], {m["id"] for m in (*entry["messages"], *entry["bookend_end"])}
+    later = persistence.messages.read_later_prompts(sid, entry["messages"][-1]["id"], limit=_LATER_PROMPTS + 1)
+    if current_session_id and any(m.visibility is RowVisibility.ACTIVE for m in later) and _anchor_in_live_context(
+            persistence, MessageStorageState(session_id=sid, visibility=RowVisibility.ACTIVE), sid, current_session_id):
+        later = tuple(m for m in later if m.visibility is not RowVisibility.ACTIVE)  # scroll refuses these ids
+    listed = [_shape_message(m, max_content_len=_LATER_PROMPT_CHARS, derived=True) for m in later[:_LATER_PROMPTS] if m.id not in shown]
+    out: dict[str, Any] = {"later_user_messages": [
+        {k: v for k, v in m.items() if k not in ("role", "timestamp")} for m in listed]} if listed else {}
+    if len(later) > _LATER_PROMPTS and later[-1].id not in shown:
+        out["later_user_messages_continue_at"] = later[-1].id
+    return out
 
 
 _SNIPPET_MARK_RE = re.compile(r">>>(.*?)<<<", re.DOTALL)
 _SNIPPET_BEFORE, _SNIPPET_AFTER = 100, 200
 
 
-def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
+def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord], redact: Callable[[str], str]) -> str:
     """Rebuild the hit snippet from the strictly-redacted anchor message.
 
     FTS ``snippet()`` output can't be redacted after the fact: a highlight marker inside a
@@ -585,10 +608,10 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
     if not anchor:
         return ""
     terms = [t for t in dict.fromkeys(_SNIPPET_MARK_RE.findall(str(fts_snippet or ""))) if t.strip()]
-    sources = [_content_text(_redact_derived_value(anchor.content))]
+    sources = [_content_text(_redact_derived_value(anchor.content, redact))]
     calls = anchor.tool_calls
     if calls:
-        calls = _redact_tool_calls(calls)
+        calls = _redact_tool_calls(calls, redact)
         sources.append(calls if isinstance(calls, str) else json.dumps(calls, ensure_ascii=False))
     # LIKE-fallback snippets carry no markers: locate by their leading text instead.
     probes = terms or [str(fts_snippet or "").strip(". ")[:20]]
@@ -608,14 +631,17 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
     return ("..." if start else "") + window + ("..." if end < len(text) else "")
 
 
-def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str) -> Optional[dict[str, Any]]:
+def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str,
+                 redact: Callable[[str], str]) -> Optional[dict[str, Any]]:
     """Discovery result from a surviving FTS row; None (dropped) if the view can't load."""
     hit_sid, msg_id, full = hit.session_id or lineage_root, hit.message_id, result_detail == "full"
     try:
         # A compact result returns no bookends, so it does not read them.
-        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3 if full else 0)
+        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3 if full else 0, exclude_rewound=True)
     except Exception as e:
         logging.warning("get_anchored_view failed for %s/%s: %s", hit_sid, msg_id, e, exc_info=True)
+        return None
+    if not view.window:  # an undone message's archived copy, on a store without the uid index to filter it earlier
         return None
     # Hydrate when/title from the session that owns the hit — a long-lived gateway
     # lineage's root can be months older than the matched conversation (#103184).
@@ -628,11 +654,11 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
         model=(session_meta and session_meta.model) or hit.model or "unknown",
         title=redact_derived_text(session_meta.title if session_meta else None) or None,
         matched_role=hit.role, match_message_id=msg_id,
-        snippet=_derived_snippet(hit.snippet, anchor),
-        bookend_start=_bookend(view.bookend_start) if full else [],
-        messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000, derived=True)
+        snippet=_derived_snippet(hit.snippet, anchor, redact),
+        bookend_start=_bookend(view.bookend_start, redact) if full else [],
+        messages=[_shape_message(m, anchor_id=msg_id, max_content_len=4000, derived=True, redact=redact)
                   for m in view.window if full or m.id == msg_id],
-        bookend_end=_bookend(view.bookend_end) if full else [],
+        bookend_end=_bookend(view.bookend_end, redact) if full else [],
         messages_before=view.before, messages_after=view.after,
         detail=result_detail)
 
@@ -757,12 +783,19 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             "broaden with OR (`alpha OR beta`), exact-match with quoted "
             "phrases, exclude with NOT, or prefix-match with `deploy*`."),
             **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
+    redact = DerivedTextCache()
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue
         # Adaptive: only the top-ranked result is fully hydrated.
-        entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or not results else "compact")
+        first = not results
+        entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or first else "compact", redact)
         if entry is not None:
+            # A window with fewer than its 5 rows after the match reached the session's end. A sender-scoped search must
+            # not list other senders' prompts.
+            if first and hit.role == "user" and not sort and scope is None and entry["messages_after"] >= 5:
+                entry.update(_quiet(lambda entry=entry: _later_prompts(persistence, entry, current_session_id), {},
+                                    "later prompts failed for %s", hit.message_id))
             results.append(entry)
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], link_profile)
@@ -831,8 +864,9 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
             live_skipped += 1
             continue
         hits.append(r)
+    redact = DerivedTextCache()
     results = [entry for i, r in enumerate(hits) if (entry := _hydrate_hit(
-        persistence, scope[0], r, "full" if detail == "full" or i == 0 else "compact")) is not None]
+        persistence, scope[0], r, "full" if detail == "full" or i == 0 else "compact", redact)) is not None]
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], profile)
     extra: dict[str, Any] = {"session_id": session_id}
@@ -1013,17 +1047,12 @@ def _snap_to_nearest(persistence, session_id: str, anchor: int, window: int, cur
     Message ids are global and increasing, so a guessed id between two of this session's ids (models
     pick one to reach the middle of a truncated read) still names a position: scroll there instead of
     failing and inviting another guess. The snapped row passes the same live-context guard."""
-    def _first(request):
-        rows = persistence.messages.read_transcript(session_id, request)
-        return rows[0].id if rows else None
-    nearest = _quiet(lambda: _first(TranscriptRead(view=TranscriptView.ALL, after_id=MessageId(anchor), limit=1)), None,
-                     "nearest-anchor lookup failed for %s", session_id) or _quiet(
-        lambda: _first(TranscriptRead(view=TranscriptView.ALL, latest=True, limit=1)), None,
-        "nearest-anchor lookup failed for %s", session_id)
+    nearest = _quiet(lambda: persistence.messages.nearest_recall_id(session_id, MessageId(anchor)), None,
+                     "nearest-anchor lookup failed for %s", session_id)
     if not nearest or (current_session_id and _anchor_in_live_context(
             persistence, _get_message_storage_state(persistence, nearest), session_id, current_session_id)):
         return None
-    view = _quiet(lambda: persistence.messages.read_around(session_id, nearest, window=window), None,
+    view = _quiet(lambda: persistence.messages.read_around(session_id, nearest, window=window, exclude_rewound=True), None,
                   "nearest-anchor get_messages_around failed for %s", session_id)
     return (nearest, view) if view and view.window else None
 
@@ -1044,7 +1073,7 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     session_meta = _get_session_meta(persistence, session_id)
     if not session_meta or not _in_scope(persistence, scope, session_id, session_meta):
         return tool_error(f"session_id not found: {session_id}", success=False)
-    view, err = _loud(lambda: persistence.messages.read_around(session_id, around_message_id, window=window),
+    view, err = _loud(lambda: persistence.messages.read_around(session_id, around_message_id, window=window, exclude_rewound=True),
                       "get_messages_around failed: %s", "failed to load messages")
     if err:
         return err
@@ -1054,9 +1083,9 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
         # Lineage rebind: the caller paired a parent session_id with a message id
         # living in a descendant — serve the owner's window transparently.
         rebind_view = _same_lineage(persistence, session_id, owning) and _in_scope(persistence, scope, owning) and _quiet(
-            lambda: persistence.messages.read_around(owning, around_message_id, window=window),
+            lambda: persistence.messages.read_around(owning, around_message_id, window=window, exclude_rewound=True),
             None, "rebind get_messages_around failed: %s", with_exc=True)
-        if rebind_view and rebind_view.window:
+        if rebind_view:  # an undone id empties the window: the nearest-message fallback then runs in its owner
             extra["warning"] = (f"around_message_id {around_message_id} lives in {owning} "
                                 f"(child of {session_id}); rebound transparently")
             view, messages, session_id = rebind_view, rebind_view.window, owning

@@ -24,14 +24,15 @@ const localDevice = [
   ['ru', 'этом устройстве', 'это устройство'],
   ['fr', 'cet appareil', 'cet appareil'],
   ['de', 'diesem Gerät', 'Dieses Gerät'],
-  ['es', 'este dispositivo', 'este dispositivo']
+  ['es', 'este dispositivo', 'este dispositivo'],
+  ['cs', 'tomto zařízení', 'tomuto zařízení']
 ] as const
 
 it.each(localDevice)('uses natural local-device wording and preserves remote names (%s)', (locale, onDevice, device) => {
   const words = CROSS_GATEWAY_GROUP_LOCALES[locale]
-  expect(words.gatewayPeer('This device', true)).toContain(onDevice)
+  expect(words.runsOn('This device', true)).toContain(onDevice)
   expect(words.peerCheckFailed('This device', true)).toContain(device)
-  expect(words.gatewayPeer('Homelab')).toContain('Homelab')
+  expect(words.runsOn('Homelab')).toContain('Homelab')
   expect(words.peerCheckFailed('Homelab')).toContain('Homelab')
 })
 

@@ -412,14 +412,16 @@ const ar: LibraryCopy = {
 }
 
 const COPY: Record<BundledLocale, LibraryCopy> = { cs: {
-    summary: (items, time) => `${items} položek · Aktualizováno ${time}`,
+    summary: (items, time) =>
+      `${items} ${items === 1 ? 'položka' : items >= 2 && items <= 4 ? 'položky' : 'položek'}${time ? ` · Aktualizováno ${time}` : ''}`,
     tabs: { all: 'Vše', image: 'Obrázky', file: 'Soubory', link: 'Odkazy' },
     search: { all: 'Hledat v knihovně', image: 'Hledat obrázky', file: 'Hledat soubory', link: 'Hledat odkazy' },
     refresh: 'Obnovit',
     refreshing: 'Obnovuje se',
     viewAll: 'Zobrazit vše',
     columns: { name: 'Název', location: 'Umístění', path: 'Cesta', url: 'URL', chat: 'Chat' },
-    range: (start, end, total, tab) => `${start}–${end} z ${total} položek`,
+    range: (start, end, total, tab) =>
+      `${{ all: 'Položky', image: 'Obrázky', file: 'Soubory', link: 'Odkazy' }[tab]}: ${start}–${end} z ${total}`,
     pages: 'Strany',
     page: page => `Strana ${page}`,
     previousPage: 'Předchozí stránka',

@@ -138,13 +138,15 @@ def _gateway_open(session_db, session_id):
 
 
 def _user_display_text(content) -> str:
-    """Recap text for a user row; multimodal lists become text parts + ``[image]`` markers."""
+    """Recap text for a user row: the command, not the prompt it sent (``/plan add a cache``);
+    multimodal lists become text parts + ``[image]`` markers."""
+    from session_rules.turns import describe_skill_invocation
     if isinstance(content, list):
         return " ".join(
             part.get("text", "") if part.get("type") == "text" else "[image]"
             for part in content
             if isinstance(part, dict) and part.get("type") in ("text", "image_url"))
-    return "" if content is None else str(content)
+    return "" if content is None else describe_skill_invocation(content, separator=" ") or str(content)
 
 
 def _tool_calls_summary(tool_calls) -> str:

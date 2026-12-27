@@ -53,34 +53,37 @@ export interface AgentCapabilityCopy {
 
 const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
   cs: {
-    showAll: count => `Zobrazit všech ${count}`,
-    moreTools: count => `+${count} dalších`,
+    showAll: count => `Zobrazit vše (${count})`,
+    moreTools: count => `Další nástroje: ${count}`,
     less: 'Méně',
     notAdded: 'Nepřidáno k tomuto agentovi',
     notAddedDesc: 'V katalogu, ale zatím ne u tohoto agenta.',
     tools: {
       summary: (toolsets, tools) =>
-        `${toolsets} sad nástrojů zapnuto · ${tools} nástrojů. Vypněte ty, které tento agent nemá používat.`,
+        `Zapnuté sady nástrojů: ${toolsets} · Nástroje: ${tools}. Vypněte sady, které tento agent nemá používat.`,
       bannerTitle: 'Další sady nástrojů v katalogu',
       bannerBody: 'Vyhledávání, média, ovládání desktopu a další. Vše vestavěné.',
       onDesc: 'Sada nástrojů zapíná a vypíná všechny své nástroje najednou.',
       offDesc: (shown, total) =>
-        `Zobrazeno ${shown} z ${total}. Zapněte některou a dejte tomuto agentovi její nástroje.`,
+        shown < total
+          ? `Zobrazeno ${shown} z ${total}. Zapnutím sady zpřístupníte agentovi její nástroje.`
+          : 'Zapnutím sady zpřístupníte agentovi její nástroje.',
       otherKeys: 'Jiné'
     },
     skills: {
-      summary: count => `${count} dovedností zapnuto pro tohoto agenta. Vypněte ty, které nemá používat.`,
-      bannerTitle: 'Dejte tomuto agentovi novou odbornost',
-      bannerBody: count => `${count} hotových dovedností, přidání jedním kliknutím.`,
+      summary: count => `Zapnuté dovednosti agenta: ${count}. Vypněte ty, které nemá používat.`,
+      bannerTitle: 'Naučte agenta něco nového',
+      bannerBody: count => `Hotové dovednosti: ${count}. Přidáte je jedním kliknutím.`,
       browse: 'Procházet katalog dovedností',
       builtIn: 'Vestavěné',
-      builtInDesc: (shown, total) => `Jsou součástí každého agenta. Zobrazeno ${shown} z ${total}.`,
+      builtInDesc: (shown, total) =>
+        shown < total ? `Jsou součástí každého agenta. Zobrazeno ${shown} z ${total}.` : 'Jsou součástí každého agenta.',
       added: 'Přidáno z katalogu',
-      addedDesc: 'Nainstalováno jen pro tohoto agenta. Odebrání jednoho neovlivní ostatní agenty.'
+      addedDesc: 'Tyto dovednosti má nainstalované jen tento agent. Jejich odebrání neovlivní ostatní agenty.'
     },
     connectors: {
       bannerTitle: 'Přineste své aplikace do chatu',
-      bannerBody: 'Přihlaste se jednou a používejte ji v každém agentovi.',
+      bannerBody: 'Přihlaste se jednou a používejte aplikace se všemi agenty.',
       browse: 'Připojit aplikace a přidat servery MCP',
       connected: 'Připojené aplikace',
       connectedDesc: 'Přihlášení jednou pro všechny agenty. Vypněte ty, které tento agent nemá používat.',
@@ -90,7 +93,7 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
     },
     plugins: {
       bannerTitle: 'Rozšiřte Hermes pomocí pluginů',
-      bannerBody: count => `${count} pluginů od Nous a komunity.`,
+      bannerBody: count => `Pluginy od Nous a komunity: ${count}.`,
       browse: 'Procházet katalog pluginů',
       onAgent: 'U tohoto agenta',
       onAgentDesc: 'Kopie každého pluginu pro tohoto agenta. Odebrání zde neovlivní ostatní agenty.',

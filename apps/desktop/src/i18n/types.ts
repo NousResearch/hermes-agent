@@ -3350,6 +3350,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueStuckBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -4159,6 +4160,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string

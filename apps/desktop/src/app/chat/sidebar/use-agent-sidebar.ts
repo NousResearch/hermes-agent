@@ -5,6 +5,7 @@ import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
+import { useRowHandlers } from '@/lib/use-row-handlers'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -171,9 +172,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
-  // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
-  const sessionTiles = useStore($sessionTiles)
-
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
   }
@@ -378,22 +376,34 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       unconfirmed
     ]
   )
-  const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  // Every row is handed these two sets, so each is a new object only when its members change: one
+  // chat starting anywhere re-buckets the list, and must not redraw every row for it.
+  const pinnedKey = JSON.stringify(pinnedBase.map(row => sessionRowKey(row)))
+  const pinnedIds = useMemo(() => new Set<string>(JSON.parse(pinnedKey)), [pinnedKey])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
   // an unpinned chat leaves the pinned rows (and everything built on them) alone.
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf),
+  // Likewise the open tiles: only what the click guard reads of a pinned chat's own tile, so opening,
+  // moving or binding any other tab leaves the sidebar alone.
+  const openPinnedTiles = useStoreSelector($sessionTiles, tiles =>
+    JSON.stringify(
+      tiles
+        .filter(tile => pinnedBase.some(row => row.id === tile.storedSessionId))
+        .map(tile => [tile.storedSessionId, tile.runtimeId, tile.ownerRoute])
+    )
+  )
+  const ambiguousKey = useMemo(
+    () => JSON.stringify([...ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf)]),
     [all, ambientOwner, installIdOf, rows]
   )
-  const shared = {
-    contextSessions: all,
-    searching: Boolean(query.trim()),
-    markArchived: !showArchived,
-    pinnedIds,
-    pinPending: pinWrites.pending,
+  const ambiguousIds = useMemo(() => new Set<string>(JSON.parse(ambiguousKey)), [ambiguousKey])
+  const rowHandlers = useRowHandlers({
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    onDeleteSession: props.onDeleteSession,
+    onResumePinned: resumePinned,
     onResumeSession: (id: string, row?: SessionInfo) => {
       // A provisional row has no stored conversation to resume: it fronts the
       // draft tab (or main workspace) that already owns the unsent prompt.
@@ -405,14 +415,32 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
       props.onResumeSession(id, row)
     },
-    onDeleteSession: props.onDeleteSession,
-    onArchiveSession: props.onArchiveSession,
-    onBranchSession: props.onBranchSession,
-    ambiguousIds,
     onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
       void updateRow(row, field, value)
-    }
-  }
+    },
+    onLoadMore: loadMore
+  })
+
+  // Handed to every list. Only a search draws from the whole pool, so only a search hands it over:
+  // it is new on every message anywhere.
+  const contextSessions = isSearching ? all : undefined
+  const pinPending = pinWrites.pending
+  const shared = useMemo(
+    () => ({
+      contextSessions,
+      searching: isSearching,
+      markArchived: !showArchived,
+      pinnedIds,
+      pinPending,
+      ambiguousIds,
+      onArchiveSession: rowHandlers.onArchiveSession,
+      onBranchSession: rowHandlers.onBranchSession,
+      onDeleteSession: rowHandlers.onDeleteSession,
+      onResumeSession: rowHandlers.onResumeSession,
+      onUpdate: rowHandlers.onUpdate
+    }),
+    [ambiguousIds, contextSessions, isSearching, pinPending, pinnedIds, rowHandlers, showArchived]
+  )
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
     try {
@@ -519,7 +547,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     }
 
     // Only an open chat (a tile or the main chat) is held to one route.
-    const open = new Set(sessionTiles.map(tile => tile.storedSessionId))
+    const open = new Set((JSON.parse(openPinnedTiles) as [string][]).map(([storedSessionId]) => storedSessionId))
 
     if (selectedPinnedId) {
       open.add(selectedPinnedId)
@@ -531,7 +559,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [fleetRoster, installIdOf, selectedPinnedId, sessionTiles])
+  }, [fleetRoster, installIdOf, openPinnedTiles, selectedPinnedId])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.
@@ -560,8 +588,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loading: loading || (showArchived && archivedLoading),
     error,
     loadingMore,
-    loadMore,
-    resumePinned,
+    loadMore: rowHandlers.onLoadMore,
+    resumePinned: rowHandlers.onResumePinned,
     ordering,
     turnActivity,
     statusFilter,

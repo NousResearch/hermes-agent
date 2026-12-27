@@ -380,6 +380,7 @@ class _Row:
     tool_calls: Optional[str]
     visibility: RowVisibility
     display_kind: Optional[str]
+    recallable: bool = True
 
     def word_columns(self) -> list[str]:
         content = (self.content or "")[:FTS_TOOL_CONTENT_PREFIX_CHARS] if self.role == "tool" else self.content or ""
@@ -462,11 +463,12 @@ class InMemorySessionSearch:
         for sid, transcript in transcripts_of(self._backend, scope).items():
             if sid not in sessions:
                 continue
+            recallable = {stored.id for stored in transcript.recall_rows()}
             out[sid] = sorted((_Row(
                 stored.id, sessions[sid], stored.message.role, _stored_text(stored.message.content), stored.message.content,
                 stored.epoch, stored.message.tool_name,
                 json.dumps(list(stored.message.tool_calls)) if stored.message.tool_calls else None,
-                stored.visibility, stored.message.display_kind) for stored in transcript.rows), key=lambda r: (r.timestamp, r.id))
+                stored.visibility, stored.message.display_kind, stored.id in recallable) for stored in transcript.rows), key=lambda r: (r.timestamp, r.id))
         return out
 
     def _rebuild_authority(self, scope: ProfileScope) -> threading.Lock:
@@ -577,7 +579,7 @@ class InMemorySessionSearch:
         pool = [row for rows in transcripts.values() for row in rows if _eligible(
             row, include_inactive=include_inactive or left_live is not None, source_filter=source_filter,
             exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
-            session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live)]
+            session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live) and (include_inactive or row.recallable)]
         tool_route = bool(role_filter) and "tool" in (role_filter or ())
         if tool_route:
             found = _tool_route(pool, text, sort, limit, offset)

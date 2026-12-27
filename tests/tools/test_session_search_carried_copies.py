@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.conversation_compression import finalize_context_engine_compression_notification
-from agent.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
 from persistence import RowVisibility
 from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
 from tests.fixtures.storage_read import conversation

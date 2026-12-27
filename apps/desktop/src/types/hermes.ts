@@ -694,7 +694,7 @@ export interface SessionInfo {
    *  entry is a projected continuation tip. Intermediates matter: a persisted
    *  tile or route can hold a middle segment's id from when IT was the tip. */
   _lineage_ids?: null | string[]
-  /** Provenance of this row when it is a projected continuation tip:
+  /** Provenance of this row when it is a continuation (a projected tip, or a segment read by id):
    *  `'compression'` means the conversation was rotated by automatic context
    *  compression and this row continues a sealed earlier segment — it is NOT a
    *  fresh conversation and NOT a user branch (#121148). Surfaced so the
@@ -885,6 +885,8 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /** On a resume snapshot's first row: older compacted rows were left out (its byte budget). */
+  archived_truncated?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
   compacted?: boolean | number
@@ -1937,7 +1939,19 @@ export interface MemoryStatusResponse {
     status: MemoryProviderStatus
   }[]
   builtin_files: { memory: number; user: number }
+  /** Write-approval records waiting for review; absent on older backends. */
+  pending_count?: number
 }
+
+// Pending memory writes live in their own module; re-exported here so the
+// REST type surface stays one import path.
+export type {
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryItem,
+  PendingMemoryOperation,
+  PendingMemoryResponse
+} from './pending-memory'
 
 /** `GET /api/curator` — background skill-curator status. */
 export interface CuratorStatusResponse {

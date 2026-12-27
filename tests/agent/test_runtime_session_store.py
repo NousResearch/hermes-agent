@@ -84,7 +84,7 @@ def test_outbox_capacity_refusal_releases_only_a_releasable_archive(tmp_path):
     """An oversized ``compression.archive`` must not latch the whole store.
 
     The archive is the one operation whose own caller keeps the original
-    transcript when the write is refused (context_compressor_prune: "keeping
+    transcript when the write is refused (agent.compaction.stubs: "keeping
     the original transcript"), so refusing it loses nothing durable — but the
     latch it used to set also vetoed ``turn.renew``, the lease whose expiry
     hard-interrupted the whole turn.

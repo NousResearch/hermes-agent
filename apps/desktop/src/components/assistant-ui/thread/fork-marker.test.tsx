@@ -305,11 +305,51 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
       .filter(slot => slot === 'aui_message-group' || slot === 'branch-fork-marker')
 
     expect(slots).toEqual(['aui_message-group', 'branch-fork-marker', 'aui_message-group'])
+    // Only the row above the divider gives up its bottom gap.
+    expect([...container.querySelectorAll('[data-before-fork]')]).toEqual([markers[0].previousElementSibling])
 
     const parentButton = screen.getByRole('button', { name: 'Open parent chat: Auth refactor' })
 
     fireEvent.click(parentButton)
     expect(screen.getByTestId('route-path').textContent).toBe(sessionRoute('parent-chat'))
+  })
+
+  it.each([
+    // A listed chat after a live refresh: the list's chain plus the fetched row's own parent.
+    ['refreshed', { _lineage_ids: ['root-chat', 'continued-chat'], _lineage_root_id: 'root-chat' }, 0],
+    // Opened by id: no chain, only the gateway's word that this is a continuation.
+    ['opened by id', { continuation_kind: 'compression' as const }, 0],
+    // An older gateway sends neither, but the refresh kept the list's root.
+    ['older gateway', { _lineage_root_id: 'root-chat' }, 0],
+    // An unmarked fork (API, ACP) that was compacted later is still a fork of a chat outside its chain.
+    ['compacted fork', { _lineage_ids: ['fork-root', 'continued-chat'], _lineage_root_id: 'fork-root' }, 1]
+  ])('draws a fork divider in a compacted chat only for a real fork (%s)', async (_shape, lineage, dividers) => {
+    const parent = makeSessionInfo({ id: 'root-chat', started_at: 100, title: 'Original chat' })
+    const continuation = makeSessionInfo({
+      ...lineage,
+      id: 'continued-chat',
+      parent_session_id: 'root-chat',
+      started_at: 200,
+      title: 'Continued chat'
+    })
+
+    $sessions.set([parent, continuation])
+
+    const messages = [
+      makeUserMsg('u1', 'Before compression', 100),
+      makeAssistantMsg('a1', 'Original reply', 110),
+      makeUserMsg('u2', 'After compression', 210),
+      makeAssistantMsg('a2', 'Continued reply', 220)
+    ]
+
+    const { container } = render(<ThreadHarness messages={messages} sessionId="continued-chat" />)
+
+    await act(async () => {
+      await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+    })
+
+    expect(container.querySelectorAll('[data-slot="aui_message-group"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-slot="branch-fork-marker"]')).toHaveLength(dividers)
   })
 
   it('falls back cleanly to top of branch when no inherited messages are loaded yet', async () => {

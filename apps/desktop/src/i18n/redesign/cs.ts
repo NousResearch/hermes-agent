@@ -279,9 +279,9 @@ export const csRedesign: RedesignOverlay = {
     },
     gateway: {
       loading: 'Načítání nastavení počítače...',
-      unavailableTitle: 'Nastavení počítače nejsou k dispozici',
+      unavailableTitle: 'Nastavení počítače není k dispozici',
       webappHostDesc:
-        'Webová aplikace vždy běží na počítači, který ji obsluhuje. Uložená připojení níže jsou seznam tohoto počítače, sdílený s desktopovou aplikací Hermes; ostatní počítače jsou dostupné přes něj.',
+        'Webová aplikace běží vždy na počítači, ze kterého ji Hermes poskytuje. Níže vidíte připojení uložená na tomto počítači. Stejný seznam používá i aplikace Hermes Desktop. K ostatním počítačům se připojujete přes tento počítač.',
       webappOauthPaste: {
         description:
           'Pokud karta po přihlášení skončila na adrese, která se nenačetla (tento prohlížeč není na počítači s běžícím Hermesem), vložte tu adresu sem.'
@@ -345,7 +345,7 @@ export const csRedesign: RedesignOverlay = {
           modes: {
             profile_routes: {
               label: 'Trasy agentů',
-              description: 'Podagenti běží jako jeden z vašich agentů, s jeho modelem, dovednostmi a klíči.'
+              description: 'Subagenti běží jako jeden z vašich agentů a používají jeho model, dovednosti a klíče.'
             }
           },
           pluginMissing: 'Trasy modelů a Trasy agentů pocházejí z pluginu Advanced Delegation.',

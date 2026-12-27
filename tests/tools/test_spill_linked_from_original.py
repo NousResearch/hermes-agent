@@ -1,5 +1,7 @@
 """A compacted session names an oversized result only through its ``cache/pruned`` original, which holds just
 the preview and the path of the full file. That file lives exactly as long as some session reaches it."""
+from pathlib import Path
+
 import pytest
 
 from persistence_assembly import open_persistence, profile_scope
@@ -14,8 +16,8 @@ def branched(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     body = "\n".join(f"row {i}" for i in range(30_000))
     block = maybe_persist_tool_result(body, "terminal", "call_1", threshold=1000)
-    spill = tmp_path / "cache" / "spillover" / "call_1.txt"
-    assert extract_persisted_path(block) == str(spill)
+    spill = Path(extract_persisted_path(block))
+    assert spill.parent == tmp_path / "cache" / "spillover" and spill.name.startswith("call_1_")
     _original, stub = write_pruned_original(block, "a", "terminal", "call_1")
     db = open_persistence(profile_scope(home=tmp_path))
     for sid in ("a", "b"):

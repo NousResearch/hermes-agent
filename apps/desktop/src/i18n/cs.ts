@@ -350,7 +350,7 @@ export const csOverrides = {
     tryAnother: 'Zkuste jiné hledání, nebo zrušte filtry.',
     clearFilters: 'Zrušit filtry',
     filters: 'Filtry',
-    filtersActive: count => `Filtry (${count} aktivní)`,
+    filtersActive: count => `Aktivní filtry: ${count}`,
     sortedBy: label => `Řazení: ${label}`,
     updatesFilter: count => `Aktualizace ${count}`,
     updateAllCount: count => `Aktualizovat vše (${count})`,
@@ -467,7 +467,7 @@ export const csOverrides = {
   },
   connectorsPage: {
     title: 'Konektory',
-    searchPlaceholder: count => `Hledat v ${count} aplikacích`,
+    searchPlaceholder: count => `Hledat v aplikacích (${count})`,
     filterCategory: 'Kategorie',
     categoryAll: 'Všechny kategorie',
     uncategorised: 'Bez kategorie',
@@ -831,7 +831,7 @@ export const csOverrides = {
   },
   fileMenu: {
     revealFinder: 'Zobrazit ve Finderu',
-    revealExplorer: 'Zobrazit v Průzkumníku souborů',
+    revealExplorer: 'Zobrazit v Průzkumníku',
     revealFileManager: 'Otevřít nadřazenou složku',
     revealInSidebar: 'Zobrazit ve stromu souborů',
     copyPath: 'Kopírovat cestu',
@@ -895,7 +895,8 @@ export const csOverrides = {
       permission: 'Hermes nemohl zapisovat do své datové složky (problém s oprávněním).',
       diskFull: 'Disk je plný, takže Hermes nemohl nastartovat.',
       portInUse: 'Síťový port potřebný pro Hermes používá jiný program.',
-      installMissing: 'Část instalace Hermesu chybí. Obnovte ji volbou Opravit instalaci.'
+      installMissing: 'Část instalace Hermesu chybí. Obnovte ji volbou Opravit instalaci.',
+      savedState: 'Tato verze Hermesu nedokáže přečíst část vaší uložené práce, a proto se nespustila.'
     },
     failure: {
       title: 'Hermes se nepodařilo spustit',
@@ -917,6 +918,9 @@ export const csOverrides = {
       bundledReinstallHint:
         'Tato přibalená instalace se z aplikace nedokáže opravit sama — přeinstalujte aplikaci a obnovte tak její backend.',
       reinstallApp: 'Přeinstalovat aplikaci',
+      savedStateGuide: 'Otevřít návod k obnově',
+      savedStateHint:
+        'Pokud jste nedávno přešli na starší verzi Hermesu, nainstalujte znovu tu novější. Jinak podle návodu obnovte chaty do stavu před aktualizací.',
       remoteSignInHint: signInLabel =>
         `Odhlásí uloženou vzdálenou relaci prohlížeče a potom otevře ${signInLabel}. Pomocí místní brány můžete přepnout na přibalený backend.`,
       signOutAndSignIn: 'Odhlásit a znovu přihlásit',
@@ -983,7 +987,7 @@ export const csOverrides = {
     region: 'Oznámení',
     hide: 'Skrýt',
     show: 'Zobrazit',
-    more: count => `${count} ${count === 1 ? 'další oznámení' : 'dalších oznámení'}`,
+    more: count => `${count} ${count >= 1 && count <= 4 ? 'další oznámení' : 'dalších oznámení'}`,
     clearAll: 'Vymazat vše',
     dismiss: 'Skrýt oznámení',
     details: 'Podrobnosti',
@@ -1180,8 +1184,8 @@ export const csOverrides = {
     sessionCommands: {
       undoUsage: 'použití: /undo [N]',
       undoNothing: 'není co vrátit',
-      undidOne: count => `vráceno ${count} zpráva — odebraná zpráva je v editoru`,
-      undidOther: count => `vráceno ${count} zpráv — odebraná zpráva je v editoru`,
+      undidOne: count => `vrácena ${count} zpráva — odebraná zpráva je v editoru`,
+      undidOther: count => `počet vrácených zpráv: ${count} — odebraná zpráva je v editoru`,
       retryNothing: 'není co zopakovat',
       retryUnsupported: '/retry: opakování nepodporuje média ani neznámé části obsahu',
       busy: command =>
@@ -1197,7 +1201,7 @@ export const csOverrides = {
       queued: preview => `ve frontě: „${preview}“`,
       queueFailed: 'zprávu se nepodařilo zařadit do fronty',
       countOne: count => `${count} zpráva ve frontě`,
-      countOther: count => `${count} zpráv ve frontě`,
+      countOther: count => `Zprávy ve frontě: ${count}`,
       queueEditKeptTitle: 'Zpráva ve frontě se nezměnila',
       queueEditKept:
         'Zpráva se spustila nebo byla zamítnuta dřív, než se vaše úprava uložila. Upravený text máte ve vstupním poli.',
@@ -1218,8 +1222,8 @@ export const csOverrides = {
       rollbackFailed: error => `Vrácení změn selhalo: ${error}`,
       unknownError: 'neznámá chyba',
       restored: hash => (hash ? `Obnoven kontrolní bod ${hash}.` : 'Obnoven kontrolní bod.'),
-      rewound: count => `Přetočeno zpět ${count} zpráv z této konverzace.`,
-      reopenForRewind: 'Znovu otevřete tento chat, abyste viděli přetočenou konverzaci.',
+      rewound: count => `Počet zpráv vrácených v této konverzaci: ${count}.`,
+      reopenForRewind: 'Znovu otevřete chat, aby se zobrazila dřívější podoba konverzace.',
       agentsEmpty: 'V tomto chatu nejsou žádní aktivní subagenti ani procesy na pozadí.',
       subagentsHeader: count => `Subagenti (${count}):`,
       subagentFallback: 'subagent',
@@ -1230,7 +1234,7 @@ export const csOverrides = {
       configDefaults: '(výchozí hodnoty)',
       configFooter:
         'Nastavení měňte v Nastavení, nebo upravte config.yaml pomocí `hermes config edit` na hostiteli brány.',
-      historyHeader: count => `Historie konverzace (${count} zpráv):`,
+      historyHeader: count => `Historie konverzace (počet zpráv: ${count}):`,
       historyEmpty: 'Zatím žádné zprávy.',
       historyYou: 'Vy',
       historyHermes: 'Hermes',
@@ -2395,7 +2399,45 @@ export const csOverrides = {
       off: 'Vypnuto',
       onlyFile: file => `pouze ${file}`,
       builtinDesc:
-        'MEMORY.md a USER.md je vlastní paměť Hermesu, oddělená od jakéhokoli externího poskytovatele. Obě se ve výchozím stavu načítají do relací; přepínače paměti a uživatelského profilu v Nastavení › Paměť a kontext je vypínají. Poskytovatel tuto vrstvu doplňuje, nikdy nenahrazuje.'
+        'Soubory MEMORY.md a USER.md tvoří vlastní paměť Hermesu nezávislou na externích poskytovatelích. Ve výchozím nastavení se do relací načítají oba. Načítání každého z nich můžete vypnout zvlášť v části Nastavení › Paměť a kontext pomocí přepínačů paměti a uživatelského profilu. Poskytovatel tuto vrstvu doplňuje, nikdy ji nenahrazuje.',
+      pendingMemory: {
+        title: 'Změny v paměti čekající na schválení',
+        description: 'Než se změny projeví, zkontrolujte, co chce Hermes uložit do paměti.',
+        loading: 'Načítání navrhovaných změn v paměti…',
+        emptyTitle: 'Žádné změny v paměti nečekají na schválení',
+        emptyDescription: 'Hermes teď nemá nic ke kontrole. Když je schvalování zapnuté, objeví se tu nové návrhy zápisu do paměti.',
+        originBackground: 'Kontrola na pozadí',
+        originForeground: 'Navrhovaná úprava',
+        originUnknown: 'Změna v paměti',
+        targetMemory: 'Paměť agenta (MEMORY.md)',
+        targetUser: 'Váš profil (USER.md)',
+        actionAdd: 'Přidat',
+        actionEdit: 'Upravit',
+        actionRemove: 'Odstranit',
+        before: 'Před změnou',
+        after: 'Po změně',
+        stale: 'Neaktuální',
+        unpinned: 'Nelze ověřit',
+        staleWhy: 'Záznam se od vytvoření návrhu změnil, takže návrh už nelze v této podobě použít. Zahoďte ho a požádejte Hermes o nový.',
+        unpinnedWhy: 'Hermes nemůže najít záznam, ze kterého návrh vychází. Zahoďte návrh a požádejte Hermes o nový.',
+        approve: 'Schválit',
+        discard: 'Zahodit',
+        approveAll: 'Schválit vše',
+        discardAll: 'Zahodit vše',
+        done: 'Hotovo',
+        retry: 'Zkusit znovu',
+        approvalGateOn: 'Schvalování: zapnuto',
+        approvalGateOff: 'Schvalování: vypnuto',
+        loadFailed: 'Navrhované změny v paměti se nepodařilo načíst.',
+        approveFailed: 'Tuto změnu se nepodařilo schválit.',
+        discardFailed: 'Tuto změnu se nepodařilo zahodit.',
+        partialFailure: count =>
+          `Nepodařilo se provést ${count} ${count === 1 ? 'změnu, která zůstává' : count >= 2 && count <= 4 ? 'změny, které zůstávají' : 'změn, které zůstávají'} v seznamu.`,
+        pendingRowDesc: count =>
+          `${count} ${count === 1 ? 'změna čeká' : count >= 2 && count <= 4 ? 'změny čekají' : 'změn čeká'} na kontrolu.`,
+        pendingRowAction: 'Zkontrolovat',
+        reviewChanges: 'Zkontrolovat změny'
+      }
     },
     personalities: {
       custom: 'Vlastní…',
@@ -2751,7 +2793,9 @@ export const csOverrides = {
       unavailableDesc: 'Nastavení připojení lze změnit pouze v aplikaci Hermes Desktop na počítači, kde je spuštěná.',
       webappHostTitle: 'Hostitel Hermes',
       webappHostDesc:
-        'Webapp vždy používá hostitele Hermes, který ji obsluhuje. Chcete-li přepínat gatewaye, přihlásit se do Hermes Cloud nebo spravovat uložená připojení, použijte aplikaci Hermes Desktop.',
+        'Webová aplikace běží vždy na počítači, ze kterého ji Hermes poskytuje. Níže vidíte připojení uložená na tomto počítači. Stejný seznam používá i aplikace Hermes Desktop. K ostatním branám se připojujete přes tento počítač.',
+      useTokenInstead: 'Použít místo toho token relace',
+      signInInstead: 'Místo toho se přihlásit',
       webappOauthPaste: {
         title: 'Dokončení přihlášení',
         description:
@@ -3388,7 +3432,7 @@ export const csOverrides = {
       amountValidation: {
         reloadTo: 'Doplnit na',
         greaterThanThreshold: 'Cílová částka doplnění musí být vyšší než prahová hodnota.',
-        decimal: label => `${label}: zadejte dolarovou částku nejvýše se dvěma desetinnými místy.`,
+        decimal: label => `${label}: zadejte částku v dolarech s nejvýše 2 desetinnými místy.`,
         positive: label => `${label}: částka musí být vyšší než 0 $.`,
         minimum: (label, amount) => `${label}: minimum je ${amount}.`,
         maximum: (label, amount) => `${label}: maximum je ${amount}.`
@@ -3933,7 +3977,7 @@ export const csOverrides = {
     visionModelHint:
       'Vision se řídí konfigurací pomocného modelu — model s podporou obrazu se vybírá tam, ne tady pro každého poskytovatele zvlášť.',
     visionModelLink: 'Vybrat model pro vidění v Nastavení → Modely',
-    toolsetsEnabled: (enabled, total) => `${enabled}/${total} sad nástrojů povoleno`,
+    toolsetsEnabled: (enabled, total) => `Zapnuté sady nástrojů: ${enabled} z ${total}`,
     configureToolset: label => `Nastavit ${label}`,
     toggleToolset: (label, enabled) => `${enabled ? 'Zapnout' : 'Vypnout'} sadu nástrojů ${label}`,
     skillsLoadFailed: 'Dovednosti se nepodařilo načíst',
@@ -4055,6 +4099,8 @@ export const csOverrides = {
       },
       updateToPin: sha => `Aktualizovat na ${sha}`,
       updateFailed: name => `${name} se nepodařilo aktualizovat`,
+      updateDesktopHalfFailed: (name, reason) =>
+        `Plugin ${name} se v Hermesu aktualizoval, ale jeho stránku v této aplikaci se aktualizovat nepodařilo: ${reason}`,
       updated: name => `${name} byl aktualizován na aktuální připnutí katalogu. Použijte restart brány.`,
       updateConsentTitle: name => `${name} žádá o další oprávnění`,
       updateConsentBody: (name, sha) =>
@@ -5786,6 +5832,8 @@ export const csOverrides = {
     queueDroppedTitle: 'Zadání ve frontě bylo zahozeno',
     queueDroppedBody:
       'Tato položka fronty na pozadí byla zahozena, protože její relaci nešlo po opakovaných pokusech obnovit. Ostatní položky ve frontě zůstaly nedotčeny.',
+    imageAttachmentLimit: limit =>
+      `Do jedné zprávy můžete přidat nejvýše ${limit} ${limit === 1 ? 'obrázek' : limit >= 2 && limit <= 4 ? 'obrázky' : 'obrázků'}. Odeberte přebytečné obrázky a odešlete zprávu znovu.`,
     terminalSelectionMissingTitle: 'Výběr terminálu není k dispozici',
     terminalSelectionMissingBody:
       'Před odesláním znovu vyberte řádky terminálu (Ctrl/Cmd+L) — tento štítek nemá původní text.',
@@ -6325,7 +6373,7 @@ export const csOverrides = {
       'Jeden z kroků nastavení nebyl dokončen. Může se to stát, když běží jiná kopie Hermesu, vypadne internet nebo instalátor zablokuje antivirus. Zavřete ostatní okna Hermesu, zvolte Znovu načíst a opakujte akci. Pokud znovu selže, otevřete protokoly a odešlete je podpoře.',
     activeDesc:
       'Jedná se o jednorázové nastavení. Instalátor Hermes stahuje závislosti a konfiguruje váš stroj. Následné spuštění tento krok přeskočí.',
-    progress: (completed, total) => `Dokončeno ${completed} z ${total} kroků`,
+    progress: (completed, total) => `Dokončené kroky: ${completed} z ${total}`,
     currentStage: stage => ` -- teď: ${stage}`,
     fetchingManifest: 'Načítám manifest instalátoru…',
     error: 'Chyba',
@@ -6997,6 +7045,7 @@ export const csOverrides = {
     largeBody: (label, size) => `${label} je ${size}. Velké soubory se mohou načítat chvíli.`,
     previewAnyway: 'Přesto zobrazit náhled',
     truncated: 'Náhled byl zkrácen kvůli limitu velikosti.',
+    notUtf8: 'Soubor není v kódování UTF-8. Některé znaky proto nelze zobrazit a soubor je zde jen pro čtení.',
     noInlineTitle: 'Žádný inline náhled',
     noInlineBody: mimeType => `${mimeType || 'Tento typ souboru'} lze stále přiložit jako kontext.`,
     edit: 'Upravit',
@@ -7066,7 +7115,7 @@ export const csOverrides = {
         'Hermes stále funguje, ale výsledek restartu zatím nedorazil. Příkaz serveru může být spuštěn v popředí.',
       workspaceReloading: 'Pracovní prostor se změnil, náhled se znovu načítá',
       fileChanged: url => `Soubor se změnil, náhled se znovu načítá: ${url}`,
-      filesChanged: (count, url) => `${count} změn souborů, opětovné načtení náhledu: ${url}`,
+      filesChanged: (count, url) => `Počet změn v souborech: ${count}. Znovu se načítá náhled: ${url}`,
       watchFailed: message => `Nelze sledovat náhled souboru: ${message}`,
       moduleMimeDescription:
         'Modulové skripty se poskytují s nesprávným typem MIME. Obvykle to znamená, že server statických souborů vrací aplikaci Vite/React namísto vývojového serveru projektu.',
@@ -7272,7 +7321,7 @@ export const csOverrides = {
         skipped: name => (name ? `Přeskočeno: ${name}` : 'Přeskočeno'),
         tasksComplete: count =>
           `${count} ${count === 1 ? 'úloha dokončena' : count >= 2 && count <= 4 ? 'úlohy dokončeny' : 'úloh dokončeno'}`,
-        tasksFinished: (done, total) => `${done} z ${total} úloh dokončeno`
+        tasksFinished: (done, total) => `Dokončené úlohy: ${done} z ${total}`
       },
       turnDuration: duration => `Tento tah trval ${duration}`,
       reviewGroup: count => `Recenze sebezdokonalování: ${count}`,
@@ -7648,6 +7697,10 @@ export const csOverrides = {
         allow: 'Povolit',
         deny: 'Nepovolit',
         askFailed: 'Vaši odpověď se nepodařilo uložit'
+      },
+      fileEdit: {
+        title: 'Povolit tuto změnu souboru?',
+        partial: 'Změna je příliš dlouhá na to, aby se zobrazila celá. Prostřední část je vynechaná.'
       },
       schedule: {
         title: 'Naplánovat tuto úlohu?',

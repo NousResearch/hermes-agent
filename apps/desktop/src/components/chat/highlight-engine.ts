@@ -53,18 +53,43 @@ function lexerLanguage(language: string): Lang {
   return LEXER_FALLBACK[lang] ?? 'text'
 }
 
+/**
+ * Colored tokens a single line keeps. Each token is an element, and a generated page can hold a whole
+ * library or a base64 asset in one line: hundreds of thousands of elements in one line box freeze the
+ * renderer. Hand-written lines stay far below this.
+ */
+const MAX_LINE_TOKENS = 1_000
+
+/** Joins a line's tokens past the limit into one uncolored token, so its text stays complete. */
+function capLine(line: ThemedToken[]): ThemedToken[] {
+  if (line.length <= MAX_LINE_TOKENS) {
+    return line
+  }
+
+  const rest = line.slice(MAX_LINE_TOKENS)
+
+  return [
+    ...line.slice(0, MAX_LINE_TOKENS),
+    { content: rest.map(token => token.content).join(''), offset: rest[0]!.offset }
+  ]
+}
+
 /** Tokens per line in one theme (`theme` is a theme name such as SHIKI_THEME.dark). */
 export function highlightTokens(code: string, language: string, theme: string): ThemedToken[][] {
-  return codeToTokens(code, { lang: lexerLanguage(language), theme: themeNamed(theme, SHIKI_THEME.dark) }).tokens
+  return codeToTokens(code, { lang: lexerLanguage(language), theme: themeNamed(theme, SHIKI_THEME.dark) }).tokens.map(
+    capLine
+  )
 }
 
 /** Tokens colored for both themes: each token's CSS is in `htmlStyle`. */
 export function highlightDualTokens(code: string, language: string, theme: HighlightTheme = SHIKI_THEME): TokensResult {
-  return codeToTokens(code, {
+  const result = codeToTokens(code, {
     lang: lexerLanguage(language),
     themes: { light: themeNamed(theme.light, SHIKI_THEME.light), dark: themeNamed(theme.dark, SHIKI_THEME.dark) },
     defaultColor: 'light-dark()'
   })
+
+  return { ...result, tokens: result.tokens.map(capLine) }
 }
 
 function escapeHtml(text: string): string {

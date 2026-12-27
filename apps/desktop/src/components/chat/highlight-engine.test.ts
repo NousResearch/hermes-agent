@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { shikiLanguageForFilename } from '@/lib/markdown-code'
 
-import { highlightToHtml } from './highlight-engine'
+import { highlightDualTokens, highlightToHtml, highlightTokens } from './highlight-engine'
 
 const colored = (html: string) => (html.match(/<span style="[^"]*color:/g) ?? []).length
 
@@ -36,5 +36,28 @@ describe('highlightToHtml language fallbacks', () => {
 
     expect(html.match(/<span class="line">/g)).toHaveLength(3)
     expect(html.replace(/<[^>]+>/g, '')).toBe('@article{key,\n  title={T}\n}')
+  })
+})
+
+// One element per token: a library or base64 asset packed into one line would mount hundreds of thousands
+// of elements in a single line box and freeze the renderer.
+describe('a very long line', () => {
+  const long = `const a = [${'"b", '.repeat(20_000)}]`
+  const code = `let x = 1\n${long}\nlet y = 2`
+
+  it('keeps a bounded number of colored tokens and all of its text', () => {
+    for (const lines of [highlightDualTokens(code, 'javascript').tokens, highlightTokens(code, 'javascript', 'github-dark-dimmed')]) {
+      expect(lines).toHaveLength(3)
+      expect(lines[1]!.length).toBeLessThanOrEqual(1_001)
+      expect(lines.map(line => line.map(token => token.content).join('')).join('\n')).toBe(code)
+    }
+  })
+
+  it('still colors its start and the lines around it', () => {
+    const [before, middle, after] = highlightToHtml('javascript', code).split('\n')
+
+    expect(colored(before!)).toBeGreaterThan(1)
+    expect(colored(middle!)).toBeGreaterThan(100)
+    expect(colored(after!)).toBeGreaterThan(1)
   })
 })

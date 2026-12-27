@@ -30,8 +30,10 @@
 }
 
 /* The content after the hero paints over it: positioned elements paint after in-flow ones, so the
-   stage's following children join it as positioned (relative) boxes. */
-:where(:root[data-shell='portal']) .portal-page-hero ~ :where(*) {
+   stage's following children join it as positioned (relative) boxes. The subject must not match text
+   spans: to test `~`, the browser walks every earlier sibling of each element the subject matches, on
+   every page, so a highlighted line of n tokens cost n² steps and froze the window. */
+:where(:root[data-shell='portal']) .portal-page-hero ~ :where(:not(span)) {
   position: relative;
 }
 

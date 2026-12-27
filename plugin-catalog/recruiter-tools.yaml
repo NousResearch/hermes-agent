@@ -1,0 +1,30 @@
+name: recruiter-tools
+title: Recruiter Tools
+repo: https://github.com/Tuik-AI/hermes-recruiter-tools
+sha: "7279edb1cf09d43d1b6942567311e1afea1cad49"
+version: "1.0.2"
+description: "Turn Hermes Agent into a full recruiting assistant with zero API keys needed to start. Drop job descriptions and resumes in almost any format (PDF, Word, spreadsheets, ZIP folders, Google Docs, or photos of printed CVs), match candidates against open roles both ways, manage your private talent pool, and export clean Word, PDF, or CSV Hiring Manager Briefs. Connect optional Gmail, Microsoft Outlook, Google Docs/Sheets, and LinkedIn sourcing accounts anytime to pull inbox CVs, draft outreach, and look up verified emails and phones with built-in approval prompts before sending emails or spending credits. Disclosure — roles, parsed resumes, match scores, exports, and contact cache are stored locally in your active profile's plugin-data/recruiter-tools folder. PDF reading optionally runs local pdftotext/pdftoppm commands directly (without a shell, inheriting your host environment). When optional API keys are set, candidate and job text may be sent to OpenRouter (for AI reading, scoring, and scanned resume reading), Composio (for Gmail, Outlook, Google Docs, Sheets, and Drive, including writing directly to a Google Sheet you name, while every email send asks for your exact approval first), or treg.to (for paid LinkedIn searches and contact lookups, where multi-candidate searches and paid lookups ask for your approval first, single named-person lookups run directly, and daily caps apply once you set RECRUITER_DAILY_CAP_USD). No tracking, no self-updating."
+maintainer: Tuik-AI
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Tuik-AI/hermes-recruiter-tools/blob/7279edb1cf09d43d1b6942567311e1afea1cad49/README.md
+image: https://raw.githubusercontent.com/Tuik-AI/hermes-recruiter-tools/7279edb1cf09d43d1b6942567311e1afea1cad49/assets/banner.png
+readme: true
+capabilities:
+  provides_tools:
+  - rc_role_manage
+  - rc_ingest_document
+  - rc_email_pull_cvs
+  - rc_match_candidates
+  - rc_linkedin_search
+  - rc_enrich_candidates
+  - rc_shortlist_manage
+  - rc_export_shortlist
+  - rc_email_outreach
+  - rc_integrations_status
+  - rc_connect_integration
+  provides_hooks:
+  - pre_tool_call
+  provides_middleware: []
+  requires_env: []

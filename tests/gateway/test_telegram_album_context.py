@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
-from plugins.platforms.telegram.telegram_albums import RecentAlbumItems
+from plugins.platforms.telegram.telegram_album_mention import TRIGGERED_ALBUM_TTL_SECONDS, RecentAlbumItems
+from plugins.platforms.telegram.telegram_text_photo_pairing import wait_text_flush
 from tests.gateway.test_telegram_group_gating import _group_message, _make_adapter, _mention_entity
 
 
@@ -127,3 +128,48 @@ def test_recent_album_items_expire_and_cap():
     assert items.siblings("-100", "g") == []
     assert items.is_triggered("-100", "g") is False
 
+
+def test_reused_album_id_after_the_window_needs_its_own_mention():
+    async def _run():
+        adapter, queued = _media_adapter()
+        now = [0.0]
+        adapter._recent_album_items = RecentAlbumItems(clock=lambda: now[0])
+        await adapter._handle_media_message(_update(_album_doc(800, caption="@hermes_bot olha", mention=True), 1), None)
+        now[0] = TRIGGERED_ALBUM_TTL_SECONDS + 1
+        await adapter._handle_media_message(_update(_album_doc(900), 2), None)
+        assert [event.media_urls for _gid, event in queued] == [["/cache/file-800.pdf"]]
+
+    asyncio.run(_run())
+
+
+def test_unauthorized_item_never_joins_an_addressed_album():
+    async def _run():
+        adapter, queued = _media_adapter()
+        adapter._is_user_authorized_from_message = lambda msg: msg.from_user.id == 111
+        before, after = _album_doc(850), _album_doc(852)
+        before.from_user = after.from_user = SimpleNamespace(id=222, full_name="Mallory", first_name="Mallory")
+        await adapter._handle_media_message(_update(before, 1), None)
+        await adapter._handle_media_message(_update(_album_doc(851, caption="@hermes_bot olha", mention=True), 2), None)
+        await adapter._handle_media_message(_update(after, 3), None)
+        assert [event.media_urls for _gid, event in queued] == [["/cache/file-851.pdf"]]
+
+    asyncio.run(_run())
+
+
+def test_recovered_item_releases_the_text_it_claimed():
+    """A recovered item that ends without joining a turn must not hold the user's pending text."""
+    async def _run():
+        adapter, _queued = _media_adapter()
+
+        async def _handled_elsewhere(msg, event):
+            return True
+
+        adapter._cache_inbound_document = _handled_elsewhere
+        text = adapter._build_message_event(_group_message("@hermes_bot olha"), MessageType.TEXT)
+        key = adapter._text_batch_key(text)
+        adapter._pending_text_batches[key] = text
+        await adapter._handle_media_message(_update(_album_doc(870), 1), None)
+        await adapter._handle_media_message(_update(_album_doc(871, caption="@hermes_bot", mention=True), 2), None)
+        await asyncio.wait_for(wait_text_flush(adapter, key, 0), timeout=1)
+
+    asyncio.run(_run())

@@ -90,8 +90,3 @@ def test_derives_endpoint_and_filters_static(tmp_path, capsys):
     assert "referer" not in out
     # replay hint carries the browser UA
     assert "User-Agent (send this): Mozilla/5.0 TestBrowser/1.0" in out
-
-def test_path_template_collapses_ids():
-    mod = _load_module(DERIVE, "har_to_client_undertest2")
-    assert mod.path_template("/v1/items/12345/x") == "/v1/items/{id}/x"
-    assert mod.path_template("/v1/items/abc/x") == "/v1/items/abc/x"

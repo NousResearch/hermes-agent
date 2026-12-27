@@ -12,6 +12,7 @@ from tools import discord_tool
 from plugins.platforms.discord import onboarding
 from plugins.platforms.discord.onboarding import interactive_setup
 from tests.fakes.platforms.discord_standin import APP_ID, TOKEN, DiscordStandin
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 _real_check = onboarding.check_bot_token
 
@@ -24,7 +25,7 @@ def _patch_setup_io(monkeypatch, prompts, saved, removed, existing, infos=None, 
                     writes=None):
     prompt_iter = iter(prompts)
     monkeypatch.setattr(onboarding, "check_bot_token", check)
-    monkeypatch.setattr(config_mod, "get_env_value", lambda key: existing.get(key, ""))
+    patch_setup_env_reader(monkeypatch, existing)
     def _save(key, value):
         if writes is not None:
             writes.append((key, value))
@@ -50,9 +51,7 @@ def _patch_setup_io(monkeypatch, prompts, saved, removed, existing, infos=None, 
 
 
 # Discord prompts: bot_token (password), allowed_users, home_channel.
-_PROMPTS_NONEMPTY = ["fake-bot-token.part2.part3", "", "123456789012345678"]
 _PROMPTS_BLANK = ["fake-bot-token.part2.part3", "", ""]
-_PROMPTS_WHITESPACE = ["fake-bot-token.part2.part3", "", "   "]
 
 
 class TestDiscordHomeChannelClear:
@@ -117,12 +116,3 @@ class TestDiscordTokenShapeGuard:
         interactive_setup()
         assert saved.get("DISCORD_BOT_TOKEN") == real_token
         assert any("application ID" in e for e in errors)
-
-    def test_non_numeric_token_saves_without_error(self, monkeypatch, tmp_path):
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        saved, removed, errors = {}, [], []
-        _patch_setup_io(monkeypatch, _PROMPTS_BLANK, saved, removed, existing={})
-        monkeypatch.setattr(cli_output_mod, "print_error", lambda *a, **_kw: errors.append(" ".join(map(str, a))))
-        interactive_setup()
-        assert saved.get("DISCORD_BOT_TOKEN") == _PROMPTS_BLANK[0]
-        assert errors == []

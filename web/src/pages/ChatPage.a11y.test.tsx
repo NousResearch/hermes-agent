@@ -4,6 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// Static on purpose: a dynamic import inside a test charges ChatPage's cold
+// module transform to that test's timeout, and a test that times out mid-import
+// resumes later and opens a second socket inside the next test.
+import ChatPage from "./ChatPage";
+
 /**
  * Behaviour tests for the chat composer's screen-reader accessibility
  * (#36784). Unlike source-text assertions, these render ChatPage and observe
@@ -19,87 +24,93 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  *     non-keydown events through to the terminal.
  */
 
-class FakeFitAddon {
-  fit() {}
-}
-
-class FakeWebglAddon {
-  onContextLoss() {
-    return { dispose() {} };
+// Built in vi.hoisted because ChatPage is imported statically: the mocked
+// modules below are constructed before this file's body runs.
+const { FakeFitAddon, FakeTerminal, FakeWebglAddon } = vi.hoisted(() => {
+  class FakeFitAddon {
+    fit() {}
   }
-}
 
-type KeyEventLike = {
-  key: string;
-  type: string;
-};
+  class FakeWebglAddon {
+    onContextLoss() {
+      return { dispose() {} };
+    }
+  }
 
-class FakeTerminal {
-  static instances: FakeTerminal[] = [];
-  static keyHandlers: ((ev: KeyEventLike) => boolean)[] = [];
-
-  options: Record<string, unknown>;
-  rows = 24;
-  cols = 80;
-  parser = {
-    registerOscHandler: vi.fn(),
+  type KeyEventLike = {
+    key: string;
+    type: string;
   };
-  unicode = { activeVersion: "" };
 
-  constructor(options: Record<string, unknown>) {
-    this.options = options;
-    FakeTerminal.instances.push(this);
+  class FakeTerminal {
+    static instances: FakeTerminal[] = [];
+    static keyHandlers: ((ev: KeyEventLike) => boolean)[] = [];
+
+    options: Record<string, unknown>;
+    rows = 24;
+    cols = 80;
+    parser = {
+      registerOscHandler: vi.fn(),
+    };
+    unicode = { activeVersion: "" };
+
+    constructor(options: Record<string, unknown>) {
+      this.options = options;
+      FakeTerminal.instances.push(this);
+    }
+
+    attachCustomKeyEventHandler(handler: (ev: KeyEventLike) => boolean) {
+      FakeTerminal.keyHandlers.push(handler);
+      return true;
+    }
+
+    attachCustomWheelEventHandler() {
+      return true;
+    }
+
+    clearSelection() {}
+
+    clearTextureAtlas() {}
+
+    dispose() {}
+
+    focus() {}
+
+    getSelection() {
+      return "";
+    }
+
+    loadAddon() {}
+
+    onData() {
+      return { dispose() {} };
+    }
+
+    onResize() {
+      return { dispose() {} };
+    }
+
+    onScroll() {
+      return { dispose() {} };
+    }
+
+    get buffer() {
+      return { active: { baseY: 0, viewportY: 0 } };
+    }
+
+    scrollToBottom() {}
+
+    open() {}
+
+    paste() {}
+
+    refresh() {}
+
+    write() {}
   }
 
-  attachCustomKeyEventHandler(handler: (ev: KeyEventLike) => boolean) {
-    FakeTerminal.keyHandlers.push(handler);
-    return true;
-  }
-
-  attachCustomWheelEventHandler() {
-    return true;
-  }
-
-  clearSelection() {}
-
-  clearTextureAtlas() {}
-
-  dispose() {}
-
-  focus() {}
-
-  getSelection() {
-    return "";
-  }
-
-  loadAddon() {}
-
-  onData() {
-    return { dispose() {} };
-  }
-
-  onResize() {
-    return { dispose() {} };
-  }
-
-  onScroll() {
-    return { dispose() {} };
-  }
-
-  get buffer() {
-    return { active: { baseY: 0, viewportY: 0 } };
-  }
-
-  scrollToBottom() {}
-
-  open() {}
-
-  paste() {}
-
-  refresh() {}
-
-  write() {}
-}
+  return { FakeFitAddon, FakeTerminal, FakeWebglAddon };
+});
 
 const apiMocks = vi.hoisted(() => ({
   buildWsUrl: vi.fn(async () => "ws://localhost/api/pty?channel=chat-1"),
@@ -269,7 +280,6 @@ afterEach(async () => {
 
 describe("ChatPage composer screen-reader accessibility (#36784)", () => {
   it("constructs the xterm Terminal with screenReaderMode so AT gets an editable textarea", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -284,7 +294,6 @@ describe("ChatPage composer screen-reader accessibility (#36784)", () => {
   });
 
   it("exposes the terminal host as a labelled region in the accessibility tree", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />
@@ -299,7 +308,6 @@ describe("ChatPage composer screen-reader accessibility (#36784)", () => {
   });
 
   it("lets Tab escape the terminal from the single registered key handler", async () => {
-    const { default: ChatPage } = await import("./ChatPage");
     await render(
       <MemoryRouter initialEntries={["/chat"]}>
         <ChatPage isActive />

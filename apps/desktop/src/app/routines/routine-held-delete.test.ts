@@ -246,7 +246,7 @@ describe('a delete held on the window’s own machine', () => {
     error: null,
     jobs: [routine],
     loading: false,
-    mutate: async change => change(),
+    mutate: async change => change(() => true),
     refresh: async () => undefined,
     scopeFor: () => ({ profile: 'ops' })
   }
@@ -285,5 +285,37 @@ describe('a delete held on the window’s own machine', () => {
 
     expect(owner.calls).toEqual(['pause brief @local/ops', 'delete brief @local/ops'])
     expect(owner.state.get('brief')).toBe('deleted')
+  })
+
+  // The next launch is a new window: a fresh module, so a fresh window id, over the same storage.
+  async function relaunch(owner: ReturnType<typeof fakeOwner>) {
+    cleanup()
+    vi.resetModules()
+    const next = await import('./routine-held-delete')
+    await next.commitAbandonedRoutineDeletes(owner.backend)
+  }
+
+  it.each([
+    ['dies with the window', () => Promise.reject(new Error('window closed'))],
+    ['is never answered', () => new Promise<never>(() => undefined)]
+  ])('is finished by an immediate restart when the closing window’s request %s', async (_case, lost) => {
+    const owner = fakeOwner()
+    const page = renderHook(() => useHeldDelete(source, owner.backend))
+
+    await act(async () => {
+      await page.result.current.hold(routine)
+    })
+    vi.mocked(owner.backend.remove).mockImplementationOnce(lost)
+
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'))
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(owner.state.get('brief')).toBe('paused')
+
+    await relaunch(owner)
+
+    expect(owner.state.get('brief')).toBe('deleted')
+    expect(markers()).toEqual([])
   })
 })

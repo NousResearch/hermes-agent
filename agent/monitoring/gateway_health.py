@@ -295,8 +295,12 @@ def emit_runtime_status_transition(previous: Optional[dict[str, Any]], current: 
     """Emit immediate content-free gateway events for runtime status changes.  Called by
     gateway.status.write_runtime_status after persisting; fully fail-open."""
     try:
-        ctx = dict(profile=_safe_profile(), version=_safe_version())
-        for ev in _lifecycle_events(previous, current, **ctx) + _platform_events(previous, current, **ctx):
+        def events(profile: str, version: str) -> list[GatewayHealthEvent | GatewayDiagnosticEvent]:
+            return [*_lifecycle_events(previous, current, profile=profile, version=version),
+                    *_platform_events(previous, current, profile=profile, version=version)]
+        if not events("", ""):
+            return  # every turn's count update: no transition, so no profile lookup (it resolves paths)
+        for ev in events(_safe_profile(), _safe_version()):
             emitter.emit(ev)
     except Exception:
         logger.debug("gateway runtime status transition emit failed", exc_info=True)

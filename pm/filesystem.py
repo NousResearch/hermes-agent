@@ -140,7 +140,7 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             if not lock_fd(fd, wait=True, timeout=remaining):
                 os.close(fd)
                 return None
-            if os.name == "nt" or _same_file(fd, path):
+            if lock_matches_path(fd, path):
                 return fd
         except BaseException:
             os.close(fd)
@@ -150,7 +150,10 @@ def lock_path(path: Path, *, timeout: float | None, create_dir: bool = False,
             return None
 
 
-def _same_file(fd: int, path: Path) -> bool:
+def lock_matches_path(fd: int, path: Path) -> bool:
+    """Does a new opener still see our locked file? Windows prevents unlinking an open lock."""
+    if os.name == "nt":
+        return True
     try:
         return os.path.samestat(os.fstat(fd), os.stat(path))
     except FileNotFoundError:

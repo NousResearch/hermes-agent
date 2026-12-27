@@ -13,7 +13,7 @@ from typing import Any
 from persistence.gateway.hosted_rooms import AuthorityHistoryError, DriverStateError
 from session_rules.hosted_rooms import (
     INVALID_TABLE, LIMITATIONS, MAX_AUTHORITY_SPANS, MAX_BYTES, MAX_RECEIPTS, MAX_STORE_BYTES, MAX_STORE_ROWS,
-    MAX_TASKS, PENDING_TABLE, SOURCE_TABLE, TARGET_TABLE, _RECEIPT_FIELDS, _TASK_FIELDS, AuthoritySpan,
+    MAX_TASKS, SOURCE_TABLE, _RECEIPT_FIELDS, _TASK_FIELDS, AuthoritySpan,
     InvalidStoredWorkRecord, WorkRecordCapacityError, WorkRecordError, WorkRecordPrefixError, _gateway,
     _validate_roster, at_sequence, digest, encode, retained_fields, roster_digest, scope, validate,
     validate_history, validate_provenance, validate_stored,
@@ -57,7 +57,7 @@ def initialize(conn):
 
 # Creates the work-record tables, rebuilds a table that predates the producer columns, then installs the triggers.
 def _initialize_locked(conn):
-    tables = (SOURCE_TABLE, PENDING_TABLE)
+    tables = (SOURCE_TABLE,)
     # Orphans are opaque evidence, not snapshots. No FK or producer can honestly
     # be supplied for them. Preserve every original column and forbid mutation.
     conn.execute(f"""CREATE TABLE IF NOT EXISTS {INVALID_TABLE} (
@@ -66,8 +66,6 @@ def _initialize_locked(conn):
         target_install_id TEXT, route_generation TEXT, status TEXT,
         disposition TEXT NOT NULL CHECK(disposition='invalid'))""")
     for table in tables:
-        pending = table == PENDING_TABLE
-        parent = "hosted_room_replicas" if table == TARGET_TABLE else "hosted_rooms"
         columns = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
         legacy = bool(columns) and "producer_gateway_id" not in columns
         # Preserve surrounding cleanup triggers by recreating the same table name
@@ -76,21 +74,16 @@ def _initialize_locked(conn):
         triggers = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)).fetchall() if legacy else []
         if legacy:
             conn.execute(f"DROP TABLE {table}")
-        extra = "target_install_id TEXT NOT NULL, route_generation TEXT NOT NULL, status TEXT NOT NULL," if pending else ""
-        key = ",target_install_id" if pending else ""
         conn.execute(f"""CREATE TABLE IF NOT EXISTS {table} (
             room_id TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL, record_json TEXT NOT NULL,
             producer_gateway_id TEXT NOT NULL, producer_epoch INTEGER NOT NULL,
             disposition TEXT NOT NULL CHECK(disposition IN ('current','superseded_authority','historical','invalid')),
-            {extra} PRIMARY KEY(room_id,producer_gateway_id,producer_epoch{key}),
-            FOREIGN KEY(room_id) REFERENCES {parent}(room_id) ON DELETE CASCADE)""")
+            PRIMARY KEY(room_id,producer_gateway_id,producer_epoch),
+            FOREIGN KEY(room_id) REFERENCES hosted_rooms(room_id) ON DELETE CASCADE)""")
         for row in rows:
-            if not conn.execute(f"SELECT 1 FROM {parent} WHERE room_id=?", (row["room_id"],)).fetchone():
+            if not conn.execute("SELECT 1 FROM hosted_rooms WHERE room_id=?", (row["room_id"],)).fetchone():
                 fields = ["source_table", "room_id", "revision", "digest", "record_json", "disposition"]
                 values = [table, row["room_id"], row["revision"], row["digest"], row["record_json"], "invalid"]
-                if pending:
-                    fields += ["target_install_id", "route_generation", "status"]
-                    values += [row[k] for k in fields[-3:]]
                 conn.execute(f"INSERT INTO {INVALID_TABLE} ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})", values)
                 continue
             producer, epoch, disposition = "", 0, "invalid"
@@ -104,10 +97,7 @@ def _initialize_locked(conn):
                 pass  # Explicitly invalid, with original bytes and no invented producer.
             fields = ["room_id", "revision", "digest", "record_json", "producer_gateway_id", "producer_epoch", "disposition"]
             values = [row[k] for k in fields[:4]] + [producer, epoch, disposition]
-            if pending:
-                fields += ["target_install_id", "route_generation", "status"]
-                values += [row[k] for k in fields[-3:]]
-            values[6] = scope_disposition(conn, table, dict(zip(fields, values)))
+            values[6] = scope_disposition(conn, dict(zip(fields, values)))
             conn.execute(f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})", values)
         for trigger in triggers:
             conn.execute(trigger[0])
@@ -118,16 +108,15 @@ def _initialize_locked(conn):
     # scopes. Legacy dispositions were resolved at insertion above.
 
 
-def scope_disposition(conn, table, row):
+def scope_disposition(conn, row):
     """Read-only authority projection, also used when inserting migrated rows."""
     if row["disposition"] != "current":
         return row["disposition"]
-    current = None
     current = conn.execute("SELECT authority_gateway_id,authority_epoch FROM hosted_rooms WHERE room_id=?",
                            (row["room_id"],)).fetchone()
     if current is None or tuple(current) == (row["producer_gateway_id"], row["producer_epoch"]):
         return "current"
-    return "superseded_authority" if table == PENDING_TABLE and row["status"] != "acked" else "historical"
+    return "historical"
 
 
 # The budget, immutability, replace and authority-transition triggers of the work-record tables.
@@ -136,8 +125,6 @@ def _guards(conn, tables):
     for table in tables:
         for operation in ("INSERT", "UPDATE"):
             key = "room_id=NEW.room_id AND producer_gateway_id=NEW.producer_gateway_id AND producer_epoch=NEW.producer_epoch"
-            if table == PENDING_TABLE:
-                key += " AND target_install_id=NEW.target_install_id"
             old_size = (f"COALESCE((SELECT {row_size_sql(table)} FROM {table} WHERE {key}),0)"
                         if operation == "INSERT" else row_size_sql(table, "OLD."))
             new_size = row_size_sql(table, "NEW.")
@@ -163,23 +150,16 @@ def _guards(conn, tables):
             BEGIN SELECT RAISE(ABORT, 'historical work record is immutable'); END""")
         # INSERT OR REPLACE performs a delete internally. Refuse it before the
         # uniqueness conflict can remove an immutable snapshot.
-        extra = " AND p.target_install_id=NEW.target_install_id" if table == PENDING_TABLE else ""
         conn.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_{table}_replace_v2
             BEFORE INSERT ON {table} WHEN EXISTS (SELECT 1 FROM {table} p WHERE p.room_id=NEW.room_id
                 AND p.producer_gateway_id=NEW.producer_gateway_id AND p.producer_epoch=NEW.producer_epoch
-                {extra} AND p.disposition!='current')
+                AND p.disposition!='current')
             BEGIN SELECT RAISE(ABORT, 'historical work record is immutable'); END""")
-    conn.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_work_pending_outcome_v2 BEFORE UPDATE ON {PENDING_TABLE}
-        WHEN OLD.disposition!='current' AND (NEW.status!=OLD.status OR NEW.route_generation!=OLD.route_generation
-            OR NEW.target_install_id!=OLD.target_install_id)
-        BEGIN SELECT RAISE(ABORT, 'historical delivery outcome is immutable'); END""")
     # A raw authority update by an older owner must also freeze old evidence.
-    conn.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_work_authority_transition_v2
+    conn.execute("DROP TRIGGER IF EXISTS trg_work_authority_transition_v2")
+    conn.execute(f"""CREATE TRIGGER IF NOT EXISTS trg_work_authority_transition_v3
         AFTER UPDATE OF authority_gateway_id,authority_epoch ON hosted_rooms BEGIN
         UPDATE {SOURCE_TABLE} SET disposition='historical' WHERE room_id=NEW.room_id AND disposition='current'
-            AND (producer_gateway_id!=NEW.authority_gateway_id OR producer_epoch!=NEW.authority_epoch);
-        UPDATE {PENDING_TABLE} SET disposition=CASE WHEN status='acked' THEN 'historical' ELSE 'superseded_authority' END
-            WHERE room_id=NEW.room_id AND disposition='current'
             AND (producer_gateway_id!=NEW.authority_gateway_id OR producer_epoch!=NEW.authority_epoch);
         END""")
 
@@ -208,16 +188,12 @@ def validate_stored_locked(conn, table, row):
         raise
 
 
-# Upserts the current record of its scope after the budget check; a delivery row starts ``pending``.
-def save_locked(conn, table, record, *, target_install_id=None, route_generation=None):
+# Upserts the current record of its scope after the budget check.
+def save_locked(conn, table, record):
     data = encode(record)
     fields = ["room_id", "producer_gateway_id", "producer_epoch", "revision", "digest", "record_json", "disposition"]
     values = [*scope(record), record["revision"], record["digest"], data, "current"]
     keys = fields[:3]
-    if target_install_id is not None:
-        fields += ["target_install_id", "route_generation", "status"]
-        values += [target_install_id, route_generation, "pending"]
-        keys += ["target_install_id"]
     _budget(conn, table, dict(zip(fields, values)))
     updates = ','.join(f'{k}=excluded.{k}' for k in fields if k not in keys)
     conn.execute(f"INSERT INTO {table} ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)}) "
@@ -311,11 +287,9 @@ def source_prefix_locked(conn, room_id, authority, seq):
 
 # Refuses a write that would push the work-record tables past their byte or row budget.
 def _budget(conn, table, proposed):
-    total_sql, count_sql = usage_sql((SOURCE_TABLE, PENDING_TABLE, INVALID_TABLE))
+    total_sql, count_sql = usage_sql((SOURCE_TABLE, INVALID_TABLE))
     total, count = conn.execute(f"SELECT {total_sql}, {count_sql}").fetchone()
     keys = ["room_id", "producer_gateway_id", "producer_epoch"]
-    if table == PENDING_TABLE:
-        keys.append("target_install_id")
     where = " AND ".join(f"{k}=?" for k in keys)
     old = conn.execute(f"SELECT {row_size_sql(table)} FROM {table} WHERE {where}",
                        [proposed[k] for k in keys]).fetchone()

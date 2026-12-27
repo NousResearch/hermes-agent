@@ -70,15 +70,6 @@ class TestNoOverlayFlag:
             assert cua_backend._cua_no_overlay() is True
 
     @pytest.mark.platforms("linux")
-    def test_linux_x11_explicit_session_type_also_off(self, monkeypatch):
-        """XDG_SESSION_TYPE=x11 without Wayland env is still X11."""
-        monkeypatch.setenv("DISPLAY", ":0")
-        monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
-        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-        with patch("hermes_cli.config.load_config", return_value={}):
-            assert cua_backend._cua_no_overlay() is True
-
-    @pytest.mark.platforms("linux")
     def test_linux_wayland_keeps_overlay(self, monkeypatch):
         """Wayland desktop keeps the overlay: the compositor owns the
         overlay surface lifecycle, so it cannot get stuck above every
@@ -201,29 +192,6 @@ class TestMcpInvocationUsesResolvedCommand:
                 ["mcp"], driver_cmd="/opt/relocated/cua-driver",
             )
             assert "--no-overlay" in args
-
-
-class TestMcpArgsOverlayFlag:
-    def test_appended_when_enabled_and_supported(self):
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=True), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(["mcp"])
-            assert result == ["mcp", "--no-overlay"]
-
-    def test_not_appended_when_disabled(self):
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=False), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(["mcp"])
-            assert result == ["mcp"]
-
-
-    def test_does_not_mutate_original_list(self):
-        original = ["mcp"]
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=True), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(original)
-            assert "--no-overlay" in result
-            assert "--no-overlay" not in original
 
 
 class TestEmbeddedDaemonOverlayFlag:

@@ -19,6 +19,7 @@ inside) and the sealed self-updater (stop the app, then relaunch it).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -36,6 +37,17 @@ __all__ = [
 #: The resources-resident payload directory every bundled artifact ships.
 PAYLOAD_DIR_NAME = "agent-payload"
 
+#: The marker a Linux AppImage writes into each verified payload copy under
+#: ``<XDG data>/hermes/bundles/<key>/`` (apps/desktop/electron/appimage-payload.ts).
+#: ``appImagePath`` names the AppImage file that owns the copy; the in-place
+#: upgrade guard rewrites it when it adopts a new path and sets ``staged``
+#: while an upgrade has not finished activating the copy.
+_COPY_MARKER = "complete.json"
+
+#: AppImage type-2 runtime: an ELF whose e_ident padding carries ``AI\x02``.
+_APPIMAGE_MAGIC_OFFSET = 8
+_APPIMAGE_MAGIC = b"AI\x02"
+
 #: Executables that sit beside a Linux Electron launcher without being one.
 #: AppRun is the AppImage entry stub, which re-execs the launcher below.
 _LINUX_NON_LAUNCHERS = frozenset({"AppRun", "chrome-sandbox", "chrome_crashpad_handler"})
@@ -52,12 +64,20 @@ class BundleLayout:
     ``launcher`` is None when the app directory holds no single obvious
     executable. That is a real state on a damaged or unusual install, and
     both callers would rather report it than act on a guess.
+
+    ``appimage`` is True when the payload is a Linux AppImage's unpacked
+    copy under the bundle store and ``launcher`` is the AppImage file that
+    owns it; ``app_root`` is then the shared bundle store and ``resources``
+    the copy's own build directory. ``problem`` says why such a copy has no
+    launcher.
     """
 
     app_root: Path
     resources: Path
     payload: Path
     launcher: Path | None
+    appimage: bool = False
+    problem: str | None = None
 
 
 def resolve_bundle_layout(
@@ -98,12 +118,129 @@ def resolve_bundle_layout(
     if not app_root.is_dir():
         raise NotBundledApp(f"no app directory above the payload at {payload}")
 
+    # Linux AppImage payload copy: <store>/<key>/agent-payload/<repo>. The
+    # store directory holds other builds, never a launcher, so its marker is
+    # the only authority for which AppImage owns this copy. ``app_root`` stays
+    # the whole store: callers protect it as installed code, and every sibling
+    # build in it belongs to some AppImage.
+    # payloadCopiesRoot always ends in hermes/bundles, even with a custom
+    # XDG_DATA_HOME. A missing marker must not turn a build into an unpacked app.
+    if (resources / _COPY_MARKER).exists() or (
+        app_root.parts[-2:] == ("hermes", "bundles") and resources.name != "resources"
+    ):
+        launcher, problem = _appimage_owner(resources, payload)
+        return BundleLayout(
+            app_root=app_root,
+            resources=resources,
+            payload=payload,
+            launcher=launcher,
+            appimage=True,
+            problem=problem,
+        )
+
     return BundleLayout(
         app_root=app_root,
         resources=resources,
         payload=payload,
         launcher=_resolve_launcher(app_root, platform or sys.platform),
     )
+
+
+def _read_marker(build: Path) -> dict | None:
+    try:
+        data = json.loads((build / _COPY_MARKER).read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _stamp_channel(payload: Path) -> str | None:
+    """The release channel the payload's install stamp declares (app-version.ts rule)."""
+    for stamp_path in sorted(payload.glob("*/install-stamp.json")):
+        try:
+            stamp = json.loads(stamp_path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(stamp, dict):
+            continue
+        channel_build = stamp.get("channelBuild")
+        if isinstance(channel_build, dict) and isinstance(channel_build.get("channel"), str):
+            return channel_build["channel"]
+        tag = stamp.get("tag")
+        if not isinstance(tag, str) or not tag or stamp.get("source") == "commit-build":
+            return None
+        return "canary" if "canary" in tag.lower() else "stable"
+    return None
+
+
+def _is_appimage(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(_APPIMAGE_MAGIC_OFFSET + len(_APPIMAGE_MAGIC))
+    except OSError:
+        return False
+    return head[:4] == b"\x7fELF" and head[_APPIMAGE_MAGIC_OFFSET:] == _APPIMAGE_MAGIC
+
+
+def _marker_image(marker: dict) -> Path | None:
+    raw = marker.get("appImagePath")
+    if not isinstance(raw, str) or not raw.strip() or not os.path.isabs(raw.strip()):
+        return None
+    try:
+        return Path(raw.strip()).resolve()
+    except OSError:
+        return None
+
+
+def _appimage_owner(build: Path, payload: Path) -> tuple[Path | None, str | None]:
+    """The AppImage that owns the payload copy in *build*, or why there is none.
+
+    Only this copy's own marker names the owner; nothing is guessed from
+    sibling builds or from files lying around the store. A copy that is
+    incomplete, still staged by an unfinished upgrade, from another channel,
+    or whose AppImage has since been claimed by a newer copy is refused.
+    """
+    marker = _read_marker(build)
+    if marker is None or marker.get("key") != build.name:
+        return None, f"the payload copy at {build} has no valid {_COPY_MARKER}"
+    if marker.get("staged") is True:
+        return None, f"the payload copy at {build} is staged by an unfinished upgrade"
+    if not isinstance(marker.get("appImagePath"), str) or not marker["appImagePath"].strip():
+        return None, f"{build / _COPY_MARKER} does not record which AppImage owns this copy (appImagePath)"
+    image = _marker_image(marker)
+    if image is None:
+        return None, f"{build / _COPY_MARKER} records a non-absolute appImagePath"
+    if not image.is_file():
+        return None, f"the AppImage {image} that owns this copy is missing or moved"
+    if not os.access(image, os.X_OK) or not _is_appimage(image):
+        return None, f"{image} is not an executable AppImage"
+
+    channel = marker.get("channel")
+    own_channel = _stamp_channel(payload)
+    if isinstance(channel, str) and channel and own_channel and channel != own_channel:
+        return None, f"the payload copy at {build} is a {channel} build, not {own_channel}"
+
+    # The same AppImage path adopted by a newer, active copy means this
+    # copy is the stale one; launching the image would run another build.
+    own_mtime = (build / _COPY_MARKER).stat().st_mtime
+    try:
+        siblings = [p for p in build.parent.iterdir() if p.is_dir() and p != build]
+    except OSError:
+        siblings = []
+    for sibling in siblings:
+        other = _read_marker(sibling)
+        if other is None or other.get("key") != sibling.name or other.get("staged") is True:
+            continue
+        if _marker_image(other) != image:
+            continue
+        try:
+            newer = (sibling / _COPY_MARKER).stat().st_mtime > own_mtime
+        except OSError:
+            continue
+        if newer:
+            return None, f"{image} now belongs to the newer payload copy {sibling.name}"
+
+    return image, None
 
 
 def _resolve_launcher(app_root: Path, platform: str) -> Path | None:

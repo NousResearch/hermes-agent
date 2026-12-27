@@ -1,6 +1,10 @@
+import { setTimeout as delay } from 'node:timers/promises'
+
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 import { isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 
+import { runBackendStartStep } from './backend-start-cancellation'
 import { shellMessages } from './shell-wording'
 
 // A cold backend boot (plugin discovery + route mounting at web_server import
@@ -9,7 +13,8 @@ import { shellMessages } from './shell-wording'
 // and re-drives boot, which cascades into minutes of "not connected" and
 // orphaned python processes (#63454). The poll returns the moment the backend
 // responds, so fast machines see no change; 180s is deliberately generous.
-export const DEFAULT_BACKEND_READY_TIMEOUT_MS = 180_000
+// The renderer's boot wait is the same shared constant.
+export const DEFAULT_BACKEND_READY_TIMEOUT_MS = BACKEND_BOOT_WAIT_TIMEOUT_MS
 export const DEFAULT_BACKEND_READY_POLL_MS = 500
 // A cold backend can stall its event loop for tens of seconds while Windows
 // scans and byte-compiles the gateway import tree. At the default 15s socket
@@ -235,7 +240,7 @@ export function isReauthRequiredError(error: unknown): boolean {
 }
 
 function supersededError() {
-  const error: any = new Error('SSH bootstrap was superseded by newer connection settings.')
+  const error: any = new Error('Backend startup was superseded by newer connection settings.')
   error.kind = 'superseded'
 
   return error
@@ -248,20 +253,7 @@ export async function waitForHermesReady(baseUrl: string, options: HermesReadyOp
   const now = options.now ?? Date.now
   const signal = options.signal
 
-  const sleep =
-    options.sleep ??
-    (ms =>
-      new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, ms)
-        signal?.addEventListener(
-          'abort',
-          () => {
-            clearTimeout(timer)
-            reject(supersededError())
-          },
-          { once: true }
-        )
-      }))
+  const sleep = options.sleep ?? ((ms: number) => delay(ms, undefined, { signal }))
 
   const base = baseUrl.replace(/\/+$/, '')
   const deadline = now() + timeoutMs
@@ -276,14 +268,18 @@ export async function waitForHermesReady(baseUrl: string, options: HermesReadyOp
     }
 
     try {
-      if (useStatusFallback) {
-        await options.fetchJson(`${base}/api/status`, options.token)
-      } else {
-        await probeHealth(`${base}/api/health`, { timeoutMs: healthProbeTimeoutMs })
-      }
+      await runBackendStartStep(signal, () =>
+        useStatusFallback
+          ? options.fetchJson(`${base}/api/status`, options.token)
+          : probeHealth(`${base}/api/health`, { timeoutMs: healthProbeTimeoutMs })
+      )
 
       return
     } catch (error) {
+      if (signal?.aborted) {
+        throw supersededError()
+      }
+
       lastError = error
 
       // A confirmed 401/403 from a CREDENTIALED probe means the session was
@@ -312,7 +308,9 @@ export async function waitForHermesReady(baseUrl: string, options: HermesReadyOp
         continue
       }
 
-      await sleep(pollMs)
+      await sleep(pollMs).catch(error => {
+        throw signal?.aborted ? supersededError() : error
+      })
     }
   }
 

@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { recordIaAction } from '@/store/ia-metrics'
 import { $newVersionNoticeShown, putNewVersionNoticeAway } from '@/store/new-version'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -28,11 +29,24 @@ export function UpdateReadyNotice() {
         {copy.notice}
       </p>
       <div className="discovery-welcome-actions">
-        <Button className="discovery-welcome-action" onClick={() => window.location.reload()}>
-          {copy.refresh}
-        </Button>
-        <Button className="discovery-welcome-action" onClick={putNewVersionNoticeAway} variant="secondary">
+        <Button
+          className="discovery-welcome-action"
+          onClick={() => {
+            recordIaAction('ia.update.web_later')
+            putNewVersionNoticeAway()
+          }}
+          variant="secondary"
+        >
           {copy.later}
+        </Button>
+        <Button
+          className="discovery-welcome-action"
+          onClick={() => {
+            recordIaAction('ia.update.web_refresh')
+            window.location.reload()
+          }}
+        >
+          {copy.refresh}
         </Button>
       </div>
     </section>

@@ -20,7 +20,7 @@ import functools
 import os
 from typing import Any, Optional
 
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
 from plugins.platforms.telegram.telegram_batching import adopt_routing
 from plugins.platforms.telegram.telegram_media_group import CAPTION_TEXT_ATTR, tracking_album_items
@@ -107,6 +107,13 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
             setattr(event, attr, getattr(pending, attr))
 
 
+def release_text_claim(adapter: Any, msg: Any) -> None:
+    """Let the text batch ``msg`` claimed (if any) flush: its media is done."""
+    claim = _claims(adapter).pop(id(msg), None) if msg is not None else None
+    if claim is not None:
+        claim[2].set()
+
+
 def tracking_media_items(handler):
     """Decorate the media handler: album tracking, and the release of its text claim when it returns."""
     @functools.wraps(handler)
@@ -115,13 +122,11 @@ def tracking_media_items(handler):
         try:
             return await handler(adapter, update, context)
         finally:
-            claim = _claims(adapter).pop(id(msg), None) if msg is not None else None
-            if claim is not None:
-                claim[2].set()
+            release_text_claim(adapter, msg)
     return tracking_album_items(wrapper)
 
 
-async def wait_text_flush(adapter: Any, key: str, delay: float) -> None:
+async def wait_text_flush(adapter: Any, key: TextBatchKey, delay: float) -> None:
     """The text batch's quiet period, then (if an image claimed it) that image's handler, bounded."""
     await asyncio.sleep(delay)
     pending: Optional[MessageEvent] = adapter._pending_text_batches.get(key)

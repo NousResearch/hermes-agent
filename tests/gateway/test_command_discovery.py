@@ -37,7 +37,8 @@ async def _legacy_ws_snapshot(root, home, env, requests):
         shutil.copytree(home / directory, legacy_home / directory)
     legacy_env = {**env, 'HERMES_HOME': str(legacy_home),
                   'HERMES_DASHBOARD_SESSION_TOKEN': 'disposable-discovery-token'}
-    with (home.parent / 'legacy-serve.log').open('w+') as log:
+    log_path = home.parent / 'legacy-serve.log'
+    with log_path.open('w') as log:
         process = subprocess.Popen([sys.executable, '-m', 'hermes_cli.main', 'serve',  # noqa: ASYNC220 -- Popen returns immediately; the test drives the child through its handle
                                     '--host', '127.0.0.1', '--port', '0', '--skip-build', '--isolated'],
                                    cwd=root, env=legacy_env, stdin=subprocess.DEVNULL,
@@ -47,8 +48,7 @@ async def _legacy_ws_snapshot(root, home, env, requests):
             port = None
             output = ''
             while process.poll() is None and time.monotonic() < deadline:
-                log.seek(0)
-                output = log.read()
+                output = log_path.read_text(encoding='utf-8', errors='replace')
                 if match := re.search(r'HERMES_BACKEND_READY port=(\d+)', output):
                     port = int(match.group(1))
                     break

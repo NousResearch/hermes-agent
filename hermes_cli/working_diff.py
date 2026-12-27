@@ -17,7 +17,7 @@ from typing import Dict, List
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
     harden_git_argv,
-    noninteractive_repo_git_env,
+    workspace_git,
     selected_git_env,
 )
 from hermes_platform.resolver.git import resolve_usable_git
@@ -54,9 +54,10 @@ def _run(args: list[str], cwd: str, timeout: int = _GIT_TIMEOUT):
     command = resolve_usable_git(base)
     if command is None:
         return 127, ""
-    env = noninteractive_repo_git_env(cwd, base)
-    if env is None:
+    guarded = workspace_git(cwd, base)
+    if guarded is None:
         return _REFUSED, ""
+    command, env = guarded
     proc = run_git(["-c", "core.quotePath=false", *harden_git_argv(args)],
                    cwd=cwd, env=env, timeout=timeout, git=command)
     return proc.returncode, proc.stdout

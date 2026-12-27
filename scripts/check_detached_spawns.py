@@ -85,14 +85,15 @@ def _is_detach_helper_call(node: ast.AST) -> bool:
                                            or getattr(node.func, "attr", None) in _DETACH_HELPERS)
 
 
-def detach_lines(text: str) -> list[int]:
+def detach_lines(text: str, *, tree: ast.Module | None = None) -> list[int]:
     """Line numbers of detached-spawn shapes in ``text`` (a Python module)."""
     if not any(needle in text for needle in _NEEDLES):
         return []
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return []
+    if tree is None:
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError):
+            return []
     lines: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.keyword) and _detaches(node.arg, node.value):
@@ -136,11 +137,22 @@ def _in_scope(rel: str) -> bool:
     return not (SKIP_PARTS & set(parts)) and not Path(rel).name.startswith("test_") and original_path(rel) not in HELPER_FILES
 
 
-def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]]]:
+def scan(paths=None, root: Path | None = None, *, tracked=None, read_text=None, parse_ast=None) -> dict[str, list[tuple[int, str]]]:
     """Repo-relative path -> [(lineno, line)] of unmarked detached spawns."""
     root = (root or ROOT).resolve()
     hits: dict[str, list[tuple[int, str]]] = {}
-    for path in (list(paths) if paths else _tracked_files(root)):
+    if paths:
+        candidates = list(paths)
+    elif tracked is not None:
+        prefixes = tuple(current_path(p) for p in SCAN_TREES)
+        root_files = {current_path(p) for p in SCAN_ROOT_FILES}
+        candidates = [
+            root / rel for rel in tracked
+            if rel.endswith(".py") and (rel in root_files or any(rel.startswith(p + "/") for p in prefixes))
+        ]
+    else:
+        candidates = _tracked_files(root)
+    for path in candidates:
         path = Path(path).resolve()
         try:
             rel = path.relative_to(root).as_posix()
@@ -149,11 +161,14 @@ def scan(paths=None, root: Path | None = None) -> dict[str, list[tuple[int, str]
         if path.suffix != ".py" or not _in_scope(rel):
             continue
         try:
-            text = path.read_text(encoding="utf-8-sig", errors="ignore")
+            text = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig", errors="ignore")
         except OSError:
             continue
+        if text is None or not any(needle in text for needle in _NEEDLES):
+            continue
         src = text.splitlines()
-        found = [(n, src[n - 1]) for n in detach_lines(text) if not _marked(src, n)]
+        tree = parse_ast(path) if parse_ast is not None else None
+        found = [(n, src[n - 1]) for n in detach_lines(text, tree=tree) if not _marked(src, n)]
         if found:
             hits[rel] = found
     return hits
@@ -168,6 +183,46 @@ _BASELINE: dict[str, int] = {
 def _format_baseline(hits: dict[str, list]) -> str:
     body = "".join(f'    "{rel}": {len(found)},\n' for rel, found in sorted((original_path(r), h) for r, h in hits.items()))
     return "_BASELINE: dict[str, int] = {\n" + body + "}"
+
+
+def run_check(root: Path = ROOT, *, tracked=None, read_text=None, parse_ast=None) -> tuple[int, str]:
+    try:
+        hits = scan(None, root, tracked=tracked, read_text=read_text, parse_ast=parse_ast)
+    except RuntimeError as exc:
+        return 2, f"check_detached_spawns: {exc}"
+    return _format_result(hits, _BASELINE, strict_baseline=False)
+
+
+def _format_result(hits: dict[str, list[tuple[int, str]]], baseline: dict[str, int], *, strict_baseline: bool) -> tuple[int, str]:
+    problems: list[str] = []
+    advisories: list[str] = []
+    out_lines: list[str] = []
+    for rel in sorted(hits):
+        allowed = baseline.get(original_path(rel))
+        if allowed is not None and len(hits[rel]) <= allowed:
+            if len(hits[rel]) < allowed:
+                advisories.append(f"{rel}: {len(hits[rel])} detached spawn(s) left, _BASELINE says {allowed}")
+            continue
+        problems.extend(f"{rel}:{n}: {line.strip()[:160]}" for n, line in hits[rel])
+    current = {original_path(rel) for rel in hits}
+    advisories.extend(f"{rel}: listed in _BASELINE but clean (or gone)" for rel in sorted(baseline) if rel not in current)
+    if advisories:
+        out_lines.append("advisory — _BASELINE in scripts/check_detached_spawns.py is stale; regenerate it with "
+                         "--print-baseline (fewer hits than listed is progress, not a failure):")
+        out_lines.extend("  " + a for a in advisories)
+    if strict_baseline:
+        problems.extend(advisories)
+    if not problems:
+        out_lines.append("no detached spawns outside the owned-child helper and the baseline")
+        return 0, "\n".join(out_lines)
+    out_lines.extend(problems)
+    out_lines.append(
+        f"\n{len(problems)} detached spawn(s) flagged. A child in its own session/group outlives a "
+        "SIGKILLed Hermes. Start long-lived children with hermes_cli.process_identity.spawn_owned "
+        "(or hand the group to own_process_groups), or mark a child that must outlive its owner / "
+        f"is awaited with a group-killing timeout with `{MARKER} — <why>` (same line or the line above)."
+    )
+    return 1, "\n".join(out_lines)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -187,32 +242,9 @@ def main(argv: list[str] | None = None) -> int:
         print(_format_baseline(hits))
         return 0
     baseline = {} if (args.all or args.paths) else _BASELINE
-    problems: list[str] = []
-    advisories: list[str] = []
-    for rel in sorted(hits):
-        allowed = baseline.get(original_path(rel))
-        if allowed is not None and len(hits[rel]) <= allowed:
-            if len(hits[rel]) < allowed:
-                advisories.append(f"{rel}: {len(hits[rel])} detached spawn(s) left, _BASELINE says {allowed}")
-            continue
-        problems.extend(f"{rel}:{n}: {line.strip()[:160]}" for n, line in hits[rel])
-    current = {original_path(rel) for rel in hits}
-    advisories.extend(f"{rel}: listed in _BASELINE but clean (or gone)" for rel in sorted(baseline) if rel not in current)
-    if advisories:
-        print("advisory — _BASELINE in scripts/check_detached_spawns.py is stale; regenerate it with "
-              "--print-baseline (fewer hits than listed is progress, not a failure):")
-        print("\n".join("  " + a for a in advisories))
-    if args.strict_baseline:
-        problems.extend(advisories)
-    if not problems:
-        print("no detached spawns outside the owned-child helper and the baseline")
-        return 0
-    print("\n".join(problems))
-    print(f"\n{len(problems)} detached spawn(s) flagged. A child in its own session/group outlives a "
-          "SIGKILLed Hermes. Start long-lived children with hermes_cli.process_identity.spawn_owned "
-          "(or hand the group to own_process_groups), or mark a child that must outlive its owner / "
-          f"is awaited with a group-killing timeout with `{MARKER} — <why>` (same line or the line above).")
-    return 1
+    rc, output = _format_result(hits, baseline, strict_baseline=args.strict_baseline)
+    print(output)
+    return rc
 
 
 if __name__ == "__main__":

@@ -1,11 +1,13 @@
+// @vitest-environment jsdom
 import type * as HermesSdk from '@hermes/plugin-sdk'
 import { queryClient } from '@hermes/plugin-sdk'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { $lastRoster } from './data'
+import { $botMeta, $lastRoster } from './data'
 import type * as BotsData from './data'
 import { $lastSources } from './roster-pane-lifecycle'
 import { startRosterPublisher } from './roster-publisher'
+import { $botSections } from './user-sections'
 
 const { snapshot, ownerLabels } = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -71,4 +73,15 @@ it('publishes the roster with no Bots pane mounted, without its ghosts, and stop
   snapshot.mockResolvedValue({ fetchedAt: 2, profiles: [{ name: 'later' }], sources })
   await queryClient.refetchQueries()
   expect($lastRoster.get().map(row => row.name)).toEqual(['ada'])
+})
+
+it('rebuilds the sections its bots are filed in with no Bots pane mounted', async () => {
+  $botMeta.set({ ada: { sectionId: 'sec-research', sectionName: 'Research' } })
+  snapshot.mockResolvedValue({ fetchedAt: 1, profiles: [{ name: 'ada' }, { name: 'bo' }], sources: [] })
+
+  stop = startRosterPublisher()
+
+  await vi.waitFor(() => expect($botSections.get()).toEqual([{ id: 'sec-research', name: 'Research' }]))
+  $botMeta.set({})
+  $botSections.set([])
 })

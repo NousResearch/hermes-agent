@@ -44,6 +44,13 @@ export function splitReasoning(input: string): SplitReasoning {
   }
 }
 
+const TAG_ALT = TAGS.join('|')
+const OPEN_AT_START = new RegExp(`^<(${TAG_ALT})>`, 'i')
+const CLOSE_ANYWHERE = new RegExp(`</(${TAG_ALT})>`, 'i')
+
+/** Whether `text` (already trimStart'ed) opens with a reasoning tag that has not closed yet. */
+export const openReasoningBlock = (text: string) => OPEN_AT_START.test(text) && !CLOSE_ANYWHERE.test(text)
+
 export const hasReasoningTag = (input: string) => {
   for (const tag of TAGS) {
     if (input.includes(`<${tag}>`)) {

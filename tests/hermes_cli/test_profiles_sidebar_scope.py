@@ -98,6 +98,23 @@ def _slice_ids(payload, slice_name):
 
 class TestSidebarScope:
 
+    def test_chat_counts_exclude_hidden_sessions_beyond_the_loaded_page(self, client, profiles_on_disk):
+        from persistence_assembly import open_persistence, profile_scope
+
+        for name, home in profiles_on_disk.items():
+            sid = f"{name}-hidden"
+            _seed_session(home, sid, source="desktop", tokens=(10, 5))
+            with open_persistence(profile_scope(home=home)) as store:
+                store.sessions.set_hidden(sid, True)
+        for sid in ("first", "second"):
+            _seed_session(profiles_on_disk["default"], sid, source="desktop")
+
+        recents = client.get("/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=1").json()["recents"]
+        assert len(recents["sessions"]) == 1
+        usage = recents["profiles_usage"]
+        assert {name: totals["sessions"] for name, totals in usage.items()} == {"default": 2, "worker": 0}
+        assert usage["worker"]["tokens"] == 15
+
     def test_concrete_profile_sees_only_its_own_slices(self, client, profiles_on_disk):
         _seed_session(profiles_on_disk["default"], "default-chat", source="cli")
         _seed_session(profiles_on_disk["default"], "default-cron", source="cron")

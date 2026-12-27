@@ -16,9 +16,12 @@ const loggedInState = (overrides: Partial<SubscriptionStateResponse> = {}): Subs
   logged_in: true,
   is_admin: true,
   can_change_plan: true,
+  context: 'personal',
+  org_id: 'org_acme',
   org_name: 'Acme',
   role: 'OWNER',
   current: null,
+  tiers: [],
   portal_url: 'https://portal.nousresearch.com/billing',
   ...overrides
 })

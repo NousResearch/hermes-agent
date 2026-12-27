@@ -8,9 +8,8 @@ import type { ConfigFieldSchema } from '@/types/hermes'
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
 import { type AgentSettingsLayoutCopy, useAgentSettingsLayoutCopy } from '../agent-settings/settings-layout-copy'
 
-import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow } from './primitives'
-import { SettingsDisclosure } from './settings-card'
+import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 
 type GroupLabel = keyof AgentSettingsLayoutCopy['groups'] | 'conversation' | 'listening' | 'speaking'
 type SummaryKey = keyof AgentSettingsLayoutCopy['summaries']
@@ -18,13 +17,18 @@ type SummaryKey = keyof AgentSettingsLayoutCopy['summaries']
 // The primary cards each agent page draws (Figma 895:*); every other field of the section goes
 // under the page's Advanced disclosure.
 const PRIMARY_GROUPS: Record<string, readonly { label: GroupLabel; keys: readonly string[]; voice?: true }[]> = {
-  chat: [{ label: 'responses', keys: ['display.personality', 'display.show_reasoning'] }],
+  chat: [
+    {
+      label: 'responses',
+      keys: ['display.personality', 'display.show_reasoning', 'timezone', 'agent.image_input_mode']
+    }
+  ],
   memory: [
     { label: 'memory', keys: ['memory.memory_enabled', 'memory.user_profile_enabled', 'memory.provider'] },
-    { label: 'longChats', keys: ['compression.enabled'] }
+    { label: 'longChats', keys: ['context.engine', 'compression.enabled'] }
   ],
   voice: [
-    { label: 'conversation', keys: ['voice.voice_chat_mode'] },
+    { label: 'conversation', keys: ['voice.voice_chat_mode', 'voice.greeting', 'voice.instructions'] },
     { label: 'listening', keys: ['stt.enabled', 'stt.provider'] },
     { label: 'speaking', keys: ['voice.auto_tts', 'tts.provider'], voice: true }
   ],
@@ -82,10 +86,6 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
 
   const primaryKeys = new Set(groups.flatMap(group => group.fields.map(([key]) => key)))
   const advanced = fields.filter(([key]) => !primaryKeys.has(key))
-  const voiceMode = sectionId === 'voice' ? byKey.get('voice.voice_chat_mode') : undefined
-
-  const voiceHelp =
-    voiceMode && (fieldCopyForSchemaKey(t.settings.fieldDescriptions, voiceMode[0]) ?? voiceMode[1].description)
 
   const summaryKey = SUMMARIES[sectionId]
   const summary = sectionId === 'voice' ? c.voiceAdvancedDescription : summaryKey && layout.summaries[summaryKey]
@@ -95,10 +95,9 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
       {groups
         .filter(group => group.fields.length > 0)
         .map(group => (
-          <section key={group.key}>
-            <h3>{group.label}</h3>
-            <div className="agent-config-card agent-settings-card">{group.fields.map(renderField)}</div>
-          </section>
+          <SettingsGroup key={group.key} title={group.label}>
+            <SettingsCard className="agent-config-card">{group.fields.map(renderField)}</SettingsCard>
+          </SettingsGroup>
         ))}
       {(advanced.length > 0 || sectionId === 'voice' || advancedExtra) && (
         <SettingsDisclosure
@@ -107,7 +106,6 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
           title={t.settings.sections.advanced}
         >
           {advancedExtra}
-          {voiceHelp && <ListRow description={voiceHelp} title={t.settings.subpages.voiceConversation} />}
           {sectionId === 'voice' && (
             <ListRow
               description={t.settings.config.voiceShortcutHintDesc}

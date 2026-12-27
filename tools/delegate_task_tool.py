@@ -74,10 +74,10 @@ _DESCRIPTION_HEAD = (
     "RULES:\n"
     "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
     "output language, tone, or style (e.g. \"respond in Chinese\").\n"
-    "- Child summaries are SELF-REPORTS, not verified facts: a child claiming \"uploaded successfully\" or "
-    "\"file written\" may be wrong. For external side effects (uploads, remote writes, publishing), require a "
-    "verifiable handle (URL, ID, absolute path) and verify it yourself before telling the user the operation "
-    "succeeded.\n"
+    "- Trust a child's finished work: never redo or re-test it. Results list the checks it ran, recorded by "
+    "Hermes; run only what is missing, failed or stale. Exception: external side effects (uploads, remote "
+    "writes, publishing) need a verifiable handle (URL, ID, absolute path) that you confirm before reporting "
+    "success.\n"
     "- Children cannot close tracked work: a child asked to close it returns findings instead; "
     "the parent applies the transition.\n"
 )
@@ -119,7 +119,7 @@ def _build_dynamic_schema_overrides() -> dict:
 def _p(type_: str, description: str, **extra) -> dict:
     return {"type": type_, **extra, "description": description}
 
-DELEGATE_TASK_SCHEMA = {
+DELEGATE_TASK_SCHEMA: dict[str, Any] = {
     "name": "delegate_task",
     # description is a placeholder: the real text, and tasks.maxItems, are built per get_definitions() call by
     # _build_dynamic_schema_overrides() so the model sees the user's actual max_concurrent_children / max_spawn_depth.

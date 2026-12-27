@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('./onboarding', () => ({ clearFreeTierIntro: vi.fn(), dismissFirstRunOnboarding: vi.fn() }))

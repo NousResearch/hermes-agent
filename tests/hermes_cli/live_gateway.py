@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import socket
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -16,14 +15,9 @@ from pathlib import Path
 from tests.gateway.fixtures.local_recovery_probe import child_env
 from tests.gateway.test_normal_runtime_boot import control
 from tests.waiting import wait_until
+from tests.loopback_ports import listen_port as free_port
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
 
 
 @dataclass
@@ -104,7 +98,14 @@ def live_gateway(tmp_path: Path, *, webapp: bool = True, webapp_host: str | None
     env = home_env(home, user)
     if prepare is not None:
         prepare(home, env)
-    log_path = tmp_path / "gateway.log"
+    with launch_gateway(home, user, port, env) as gateway:
+        yield gateway
+
+
+@contextlib.contextmanager
+def launch_gateway(home: Path, user: Path, port: int, env: dict):
+    """Start or restart a prepared home without rewriting its configuration."""
+    log_path = home.parent / "gateway.log"
     with log_path.open("w+") as log:
         process = subprocess.Popen([sys.executable, "-m", "gateway.run"], cwd=REPO_ROOT, env=env,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)

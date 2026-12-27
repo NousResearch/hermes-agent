@@ -6,16 +6,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatBarState } from '@/app/chat/composer/types'
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
 import {
   $activeSessionId,
-  $currentModel,
   setCurrentFastMode,
   setCurrentModel,
   setCurrentModelSource,
   setCurrentServiceTier
 } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { COMPOSER_AREAS, type ComposerModelPillContext, type ComposerModelPillProvider } from './contrib'
 import { requestModelMenuToggle } from './focus'
@@ -36,21 +37,12 @@ afterEach(() => {
   setCurrentModel('')
   setCurrentModelSource('')
   setCurrentServiceTier('')
+  $shellChoice.set(null)
 })
 
 // #62055: a manual composer pick is sticky and silently overrides the
 // Settings → Model default for every NEW chat. The pill must say so.
 describe('ModelPill pinned-override badge', () => {
-  it('shows the pin dot on a draft running a manual pick', () => {
-    setCurrentModel('deepseek/deepseek-v4-flash')
-    setCurrentModelSource('manual')
-    $activeSessionId.set(null)
-
-    render(<ModelPill disabled={false} model={modelState({ model: 'deepseek/deepseek-v4-flash' })} />)
-
-    expect(screen.getByTestId('model-pinned-dot')).toBeTruthy()
-  })
-
   it('stays quiet when the composer reflects the profile default', () => {
     setCurrentModel('google/gemma-4-26b-a4b-it:free')
     setCurrentModelSource('default')
@@ -71,7 +63,7 @@ describe('ModelPill pinned-override badge', () => {
     expect(screen.queryByTestId('model-pinned-dot')).toBeNull()
   })
 
-  it('is exercised in both render paths', () => {
+  it('shows the pin dot on a draft running a manual pick, in both render paths', () => {
     setCurrentModel('deepseek/deepseek-v4-flash')
     setCurrentModelSource('manual')
     $activeSessionId.set(null)
@@ -92,7 +84,6 @@ describe('ModelPill pinned-override badge', () => {
       />
     )
     expect(screen.getByTestId('model-pinned-dot')).toBeTruthy()
-    expect($currentModel.get()).toBe('deepseek/deepseek-v4-flash')
   })
 })
 
@@ -290,27 +281,6 @@ describe('ModelPill speed-tier gating', () => {
     expect(screen.queryByText(/Ultrafast/)).toBeNull()
   })
 
-  it('omits Ultrafast on a draft when model capabilities report no ultrafast support', () => {
-    $activeSessionId.set(null)
-    setCurrentFastMode(true)
-    setCurrentServiceTier('ultrafast')
-
-    render(
-      <ModelPill
-        disabled={false}
-        model={modelState({
-          model: 'gemini-4-neon',
-          provider: 'gemini',
-          supportsFast: false,
-          supportsUltrafast: false
-        })}
-      />
-    )
-
-    expect(screen.getByText('Gemini 4 Neon')).toBeTruthy()
-    expect(screen.queryByText(/Ultrafast/)).toBeNull()
-  })
-
   it('omits Ultrafast on a draft before model capabilities load', () => {
     $activeSessionId.set(null)
     setCurrentFastMode(true)
@@ -342,3 +312,157 @@ describe('ModelPill speed-tier gating', () => {
     expect(screen.getByText('GPT-6.1-sol · Ultrafast')).toBeTruthy()
   })
 })
+
+// A `-900k` pick is the base model with the larger window: the pill names the base and chips the window.
+describe('ModelPill on a large-context pick', () => {
+  it('shows the base model label plus the account budget chip, never the raw -900k id', () => {
+    render(<ModelPill disabled={false} model={modelState({ contextWindow: 872_000, model: 'gpt-6.2-sol-900k' })} />)
+
+    expect(screen.getByTestId('model-pill-context').textContent).toBe('872K')
+    expect(screen.getByText(formatModelPillLabel('gpt-6.2-sol'))).toBeTruthy()
+    expect(screen.queryByText(/900k/i)).toBeNull()
+  })
+})
+
+describe('ModelPill Portal single-caret rule and floating surface hook (HADESK-532)', () => {
+  it('hides the caret on ModelPill in Portal when ReasoningPill is available and restores it in model-only mode or Classic', () => {
+    $shellChoice.set(true)
+
+    const { unmount } = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    const withEffort = screen.getByTestId('model-pill')
+
+    // Hidden by CSS, not dropped: the narrow lane folds Effort into `…` and shows this caret again.
+    expect(withEffort.getAttribute('data-caret-hidden')).toBe('true')
+    expect(withEffort.querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    unmount()
+
+    // Model-only mode (effort unavailable): ModelPill keeps its caret.
+    const modelOnly = render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: false
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
+    modelOnly.unmount()
+
+    // Classic shell: untouched, always keeps its caret even when effort is available.
+    $shellChoice.set(false)
+    render(
+      <ModelPill
+        disabled={false}
+        model={modelState({
+          modelMenuContent: <div />,
+          reasoningMenuContent: <div />,
+          supportsReasoning: true
+        })}
+      />
+    )
+
+    expect(screen.getByTestId('model-pill').getAttribute('data-caret-hidden')).toBeNull()
+    expect(screen.getByTestId('model-pill').querySelector('.portal-composer-pill-caret')).toBeTruthy()
+  })
+})
+
+
+// A keep-alive tab stays MOUNTED while hidden, so an open composer menu must
+// not outlive its pane: the portal would sit over the newly fronted tab and,
+// once the trigger loses layout under a cover, anchor at the viewport corner.
+describe('ModelPill keep-alive pane visibility', () => {
+  const panePill = (visible: boolean) => (
+    <>
+      <VisibleComposerSurface />
+      <PaneVisibleContext.Provider value={visible}>
+        <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+      </PaneVisibleContext.Provider>
+    </>
+  )
+
+  it('closes an open menu when its pane hides, without returning focus to the hidden pill', async () => {
+    const { rerender } = render(panePill(true))
+
+    await act(async () => {
+      requestModelMenuToggle()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    expect(await screen.findByText('Choose model')).toBeTruthy()
+
+    rerender(panePill(false))
+
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(screen.queryByText('Choose model')).toBeNull()
+    expect(window.document.activeElement).not.toBe(screen.getByTestId('model-pill'))
+  })
+
+  it('ignores both the hotkey and a click while its pane is hidden', async () => {
+    // The event still resolves to a visible surface: this is the tab-switch
+    // case where the fronted tab and the hidden one share the `main` target.
+    render(
+      <>
+        <VisibleComposerSurface />
+        <div data-pane-hidden>
+          <PaneHiddenModelPill />
+        </div>
+      </>
+    )
+
+    const hiddenPill = screen.getByTestId('model-pill')
+
+    await act(async () => {
+      requestModelMenuToggle()
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+    fireEvent.click(hiddenPill)
+
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByText('Choose model')).toBeNull()
+  })
+
+  it('does not latch open when clicked while hidden and later revealed', () => {
+    const view = render(
+      <PaneVisibleContext.Provider value={false}>
+        <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+      </PaneVisibleContext.Provider>
+    )
+
+    fireEvent.click(screen.getByTestId('model-pill'))
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    view.rerender(
+      <PaneVisibleContext.Provider value={true}>
+        <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+      </PaneVisibleContext.Provider>
+    )
+
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+})
+
+function VisibleComposerSurface() {
+  return <div data-composer-target="main" />
+}
+
+function PaneHiddenModelPill() {
+  return (
+    <PaneVisibleContext.Provider value={false}>
+      <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+    </PaneVisibleContext.Provider>
+  )
+}

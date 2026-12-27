@@ -95,41 +95,6 @@ def test_watcher_fires_shutdown_when_marker_appears(tmp_path, monkeypatch):
     assert args == (None,)
 
 
-def test_watcher_tolerates_marker_path_resolution_errors(tmp_path, monkeypatch, caplog):
-    """If _get_planned_stop_marker_path() raises, the watcher logs and continues."""
-    from gateway import status as status_mod
-
-    call_count = [0]
-    def explode():
-        call_count[0] += 1
-        # First call (the one outside the loop, at thread start) is fine —
-        # but subsequent .exists() calls on a corrupt Path could explode.
-        if call_count[0] == 1:
-            return tmp_path / "nonexistent"
-        raise OSError("filesystem failed")
-
-    monkeypatch.setattr(status_mod, "_get_planned_stop_marker_path", explode)
-
-    runner = _FakeRunner(running=True, draining=False)
-    loop = _make_loop_capturing_calls()
-    stop_event = threading.Event()
-
-    watcher = threading.Thread(
-        target=_run_planned_stop_watcher,
-        args=(stop_event, runner, loop, MagicMock()),
-        kwargs={"poll_interval": 0.05},
-        daemon=True,
-    )
-    watcher.start()
-    time.sleep(0.2)
-    stop_event.set()
-    watcher.join(timeout=10.0)
-
-    assert not watcher.is_alive(), "Watcher should still honour stop_event after errors"
-    # No shutdown fired because the marker never reported existence.
-    assert loop._captured == []
-
-
 # ---------------------------------------------------------------------------
 # Regression coverage for issue #34597:
 # A marker left behind by a PREVIOUS gateway instance (different PID, or

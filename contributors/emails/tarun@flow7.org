@@ -1,0 +1,2 @@
+tarunspandit
+# Infer model provider catalog entry (plugin-catalog/infer.yaml)

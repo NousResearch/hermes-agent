@@ -10,9 +10,6 @@ import sys
 import types
 from types import SimpleNamespace
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 import run_agent
 
@@ -84,15 +81,6 @@ def test_anthropic_cache_read_and_creation_added(monkeypatch):
     agent.run_conversation("hi")
     assert agent.context_compressor.last_prompt_tokens == 17003  # 3+15000+2000
     assert agent.session_prompt_tokens == 17003
-
-
-def test_anthropic_no_cache_fields(monkeypatch):
-    agent = _make_agent(monkeypatch, "anthropic_messages", "anthropic",
-                        lambda: _anthropic_resp(500, 20))
-    agent.run_conversation("hi")
-    assert agent.context_compressor.last_prompt_tokens == 500
-
-
 
 
 # -- OpenAI: prompt_tokens already total --

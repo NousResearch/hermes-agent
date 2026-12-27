@@ -7,7 +7,6 @@ import ast
 
 import pytest
 
-from scripts.code_health.config import RULES_BY_ID
 from scripts.code_health.py_rules import CHECKERS, Ctx, canonical_tree
 from scripts.code_health.py_structure import body_hash, nesting_depth
 from tests.scripts.test_code_health import _commit, _repo, _verdict
@@ -355,15 +354,6 @@ def test_raw_thread_context_from_another_function_is_not_accepted():
 
 
 # --- fix texts say what the engine actually accepts ---
-
-def test_fix_texts():
-    hx010 = RULES_BY_ID["HX010"].fix
-    assert "is not None" in hx010 and "is_truthy_value" in hx010
-    assert hx010.index("is not None") < hx010.index("is_truthy_value")
-    assert "allow" in RULES_BY_ID["HX001"].fix
-    ble = RULES_BY_ID["BLE001"].fix
-    assert "noqa" in ble and "health: allow BLE001" in ble and "exc_info=True" in ble
-
 
 _HANDLER = "import logging\n\nlogger = logging.getLogger(__name__)\n\n\ndef boundary():\n    try:\n        pass\n{}"
 

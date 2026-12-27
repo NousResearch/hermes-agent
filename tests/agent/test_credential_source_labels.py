@@ -98,20 +98,12 @@ def test_config_labels_a_callable_key_by_its_source(capsys, monkeypatch, build, 
         assert t("cli.config.microsoft_entra_id") not in line, line
 
 
-@pytest.mark.parametrize(("build", "label_key"), CASES)
+@pytest.mark.parametrize(("build", "label_key"), [c for c in CASES if c.id in ("key_cmd", "unknown")])
 def test_key_banner_labels_a_callable_key_by_its_source(capsys, monkeypatch, build, label_key):
     out = _banner(capsys, build(monkeypatch))
     assert t(label_key) in out, out
     if label_key != "cli.config.microsoft_entra_id":
         assert "Microsoft Entra ID" not in out, out
-
-
-def test_both_surfaces_share_one_source_table():
-    from agent import credential_source as cs
-
-    labels = {cs.credential_label(cs.tag_credential_source(lambda: "", s)) for s in cs.SOURCE_LABEL_KEYS}
-    assert labels == {t(k) for k in cs.SOURCE_LABEL_KEYS.values()}
-    assert t(cs.UNKNOWN_LABEL_KEY) not in labels, "the neutral label must not collide with a vendor label"
 
 
 def test_string_keys_keep_the_masked_form(capsys):

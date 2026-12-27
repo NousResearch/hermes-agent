@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import base_url_host_matches, base_url_hostname
@@ -34,7 +34,7 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
     "openai-api": HermesOverlay(transport="codex_responses", base_url_override="https://api.openai.com/v1",
                                 base_url_env_var="OPENAI_BASE_URL"),
     "xai-oauth": HermesOverlay(transport="codex_responses", auth_type="oauth_external",
-                               base_url_override="https://api.x.ai/v1", base_url_env_var="XAI_BASE_URL"),
+                               base_url_override="https://cli-chat-proxy.grok.com/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
@@ -232,6 +232,15 @@ def normalize_host_provider(name: str) -> str:
     return key if key in _HOST_IDENTITY_ALIAS_EXCEPTIONS else normalize_provider(key)
 
 
+def overlay_profile_id(canonical: str) -> str:
+    """The provider id of the overlay profile *canonical* names (``github-copilot`` -> ``copilot``), else
+    *canonical*. ``normalize_provider`` keys an overlay by its models.dev id for catalog lookups, while
+    config, auth and the picker rows know the provider by its profile id (#157658)."""
+    key = canonical.strip().lower()
+    prof = None if _is_static_canonical(key) else _overlay_profile(key)
+    return prof.name if prof is not None else canonical
+
+
 def _get_overlay(canonical: str) -> tuple[Optional[HermesOverlay], str]:
     """``(overlay, label)`` for a canonical id: the static table, else a profile's ``provider_overlay``,
     labelled with the profile's ``display_name`` also when keyed by its models.dev id: without a
@@ -303,6 +312,14 @@ def get_provider(name: str, *, allow_network: bool = True) -> Optional[ProviderD
     if mdev_info is not None:
         ov = overlay or HermesOverlay()
         env_vars = list(mdev_info.env)
+        # A plugin profile's own credential/endpoint vars stay valid when models.dev lists the same
+        # id under different names (it keys meta-ai as META_MODEL_API_KEY; the profile reads
+        # META_API_KEY): the catalog entry adds names, it never retires Hermes's.
+        profile = _plugin_profile_pdef(canonical)
+        if profile is not None and profile.id == canonical:
+            env_vars += [ev for ev in profile.api_key_env_vars if ev not in env_vars]
+            if not ov.base_url_env_var:
+                ov = replace(ov, base_url_env_var=profile.base_url_env_var)
         for ev in ov.extra_env_vars:
             if ev not in env_vars:
                 env_vars.append(ev)

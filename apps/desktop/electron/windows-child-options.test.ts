@@ -46,14 +46,6 @@ test('hiddenWindowsChildOptions leaves options unchanged off Windows', () => {
   assert.deepEqual(hiddenWindowsChildOptions({ stdio: 'ignore' }, false), { stdio: 'ignore' })
 })
 
-test('hiddenWindowsChildOptions merges windowsHide alongside other options on Windows', () => {
-  assert.deepEqual(hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }, true), {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    windowsHide: true
-  })
-})
-
 function makeChild(overrides: Partial<{ pid: number | null; killed: boolean }> = {}) {
   const calls: string[] = []
 

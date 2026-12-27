@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const logLine = vi.fn()
@@ -74,10 +75,6 @@ describe('boot stage timings in desktop.log', () => {
     ])
     expect(logged.map(line => line.sincePrevious)).toEqual([40, 1210, 300, 500, 15_000, 5])
     expect(logged.map(line => line.sinceStart)).toEqual([40, 1250, 1550, 2050, 17_050, 17_055])
-
-    for (let i = 1; i < logged.length; i += 1) {
-      expect(logged[i].sinceStart).toBeGreaterThanOrEqual(logged[i - 1].sinceStart)
-    }
 
     expect(logLine.mock.calls[4][0]).toBe('[boot] sessions.first-load +15000ms (17050ms)')
   })

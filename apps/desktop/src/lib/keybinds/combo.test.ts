@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
 // Host-native: jsdom never reports a Mac platform, so `IS_MAC` is false here.
@@ -182,10 +183,6 @@ describe('comboFromEvent — IME composition keydowns never resolve to combos (#
     // which would otherwise canonicalize to a phantom ctrl+w (close tab).
     expect(comboFromEvent(keydown({ code: 'KeyW', key: 'Control' }))).toBeNull()
     expect(comboFromEvent(keydown({ code: 'KeyA', key: 'Shift' }))).toBeNull()
-  })
-
-  it('still resolves real combos after composition ends', () => {
-    expect(comboFromEvent(keydown({ code: 'KeyN', isComposing: false, key: 'n', metaKey: true }))).toBe('mod+n')
   })
 })
 

@@ -25,8 +25,10 @@ import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
 
+import { $portalAgentChatExpansion } from './agent-sidebar-preferences'
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { $pinnedSessionIds, withoutPinIntent } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -41,12 +43,13 @@ export const FILE_BROWSER_MIN_WIDTH = '10rem'
 export const FILE_BROWSER_MAX_WIDTH = '20rem'
 
 export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
+// The most rows one list read returns (`hermes_cli/web_routers/profiles.py`).
+const SIDEBAR_SESSIONS_MAX_WINDOW = 500
 // How deep the list reaches once a filter is on. A filter that only searches
 // the loaded page answers the wrong question — "6 merged PRs" really meant "6
 // among the last 50 rows" — so narrowing the view widens the window it reads.
 export const SIDEBAR_FILTERED_PAGE_SIZE = 300
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const SIDEBAR_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.agentsGroupedByWorkspace'
 const SIDEBAR_CRON_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarCronOpen'
 const SIDEBAR_MESSAGING_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarMessagingOpen'
@@ -61,6 +64,7 @@ const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
 const SIDEBAR_SHOW_ALL_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarShowAllSessions'
 const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
+const SIDEBAR_HIDE_MESSAGING_STORAGE_KEY = 'hermes.desktop.sidebarHideMessaging'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
@@ -116,19 +120,12 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
   return typeof override === 'number' ? override : SIDEBAR_DEFAULT_WIDTH
 })
 
-// Pins and the manual session order are CONNECTION-scoped, not global: they
-// are lists of session ids owned by one gateway's state.db, and multiple
-// windows in this app can be connected to different gateways while sharing
-// one localStorage area. A global key here is how one gateway's pins bleed
-// into another window's sidebar (#77318). The local connection keeps the
-// bare legacy key; remote connections get their own namespaced keys.
-//
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
-export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-  includeProfile: false
-})
+// Re-exported from `./pinned-sessions` so lightweight sync modules can read
+// `$pinnedSessionIds` without pulling in pane-tree layout UI stores.
+export { $pinnedSessionIds }
+
+// Manual session order is CONNECTION-scoped (same gateway-isolation invariant
+// as `$pinnedSessionIds` in `./pinned-sessions`).
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -373,6 +370,10 @@ function sameRowMeta(a: SidebarRowMeta[], b: SidebarRowMeta[]): boolean {
 // flag both filters the list and drives the fetch.
 export const $sidebarShowArchived = persistentAtom(SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY, false, Codecs.bool)
 
+// Hides external messaging-app conversations from the Chats sidebar without
+// archiving, changing unread state, or disconnecting any platform (HADESK-611).
+export const $sidebarHideMessaging = persistentAtom(SIDEBAR_HIDE_MESSAGING_STORAGE_KEY, false, Codecs.bool)
+
 export const $sidebarStatusFilter = persistentAtom<SessionStatusBucket[]>(
   SIDEBAR_STATUS_FILTER_STORAGE_KEY,
   [],
@@ -447,7 +448,16 @@ export const $sidebarViewCustomized: ReadableAtom<boolean> = computed(
 // preview rail move to the left — a mirror of the default layout.
 export const $panesFlipped = modeLayout.atom(LAYOUT_KEYS.flipped, () => false, Codecs.bool)
 export const $isSidebarResizing = atom(false)
-export const $sessionsLimit = atom(SIDEBAR_SESSIONS_PAGE_SIZE)
+
+/** The window a fresh list starts from: one page, or as deep as the agent lists the user left
+ *  open with Show more / Load more need. */
+function startingSessionsLimit(): number {
+  const windows = Object.values($portalAgentChatExpansion.get()).map(entry => entry.window)
+
+  return Math.min(SIDEBAR_SESSIONS_MAX_WINDOW, Math.max(SIDEBAR_SESSIONS_PAGE_SIZE, ...windows))
+}
+
+export const $sessionsLimit = atom(startingSessionsLimit())
 
 // Live date/status divider ids (`list-group:yesterday`, …) currently in the
 // recents list. Not persisted — the open/closed choice lives on
@@ -905,6 +915,10 @@ export function setSidebarShowArchived(show: boolean) {
   $sidebarShowArchived.set(show)
 }
 
+export function setSidebarHideMessaging(hide: boolean) {
+  $sidebarHideMessaging.set(hide)
+}
+
 function toggleIn<T extends string>($atom: WritableAtom<T[]>, value: T) {
   const current = $atom.get()
 
@@ -937,6 +951,7 @@ function clearSidebarFilters() {
   $sidebarProfileFilter.set([])
   $sidebarPrFilter.set([])
   $sidebarShowArchived.set(false)
+  $sidebarHideMessaging.set(false)
 }
 
 /** Every knob the filter menu owns, back to the sidebar as it ships. Ordering
@@ -999,6 +1014,7 @@ export function setSidebarResizing(resizing: boolean) {
   $isSidebarResizing.set(resizing)
 }
 
+/** The user pins a chat: the pin is their intent, kept until the gateway acknowledges it. */
 export function pinSession(sessionId: string, index?: number) {
   const prev = $pinnedSessionIds.get()
 
@@ -1010,6 +1026,16 @@ export function unpinSession(sessionId: string) {
     $pinnedSessionIds,
     $pinnedSessionIds.get().filter(id => id !== sessionId)
   )
+}
+
+/** Pin `sessionId` here to match what the gateway already holds: no intent to send. */
+export function adoptPinnedSession(sessionId: string, index?: number) {
+  withoutPinIntent(() => pinSession(sessionId, index))
+}
+
+/** Unpin `sessionId` here to match the gateway, or because the chat is gone: no intent to send. */
+export function dropPinnedSession(sessionId: string) {
+  withoutPinIntent(() => unpinSession(sessionId))
 }
 
 // Apply a new pinned order from a drag. The dragged list only holds the pins
@@ -1058,7 +1084,5 @@ export function raiseSessionsLimit(floor: number): boolean {
 }
 
 export function resetSessionsLimit() {
-  if ($sessionsLimit.get() !== SIDEBAR_SESSIONS_PAGE_SIZE) {
-    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-  }
+  $sessionsLimit.set(startingSessionsLimit())
 }

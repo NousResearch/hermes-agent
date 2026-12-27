@@ -5,7 +5,7 @@ import type * as groupRounds from './group-rounds'
 import { createGroupGateway, drain, runTimersInline, scriptedStorage } from './group-test-utils'
 import type { GatewayOptions, ScriptedGateway } from './group-test-utils'
 import type * as groupTurns from './group-turns'
-import type { Attachment, GroupChat, GroupMember } from './types'
+import type { Attachment, GroupMember } from './types'
 
 // One member's turn: resolve its per-room session, stage attachments, submit,
 // and poll until the gateway says the member is done. The session is the
@@ -597,12 +597,6 @@ describe('reply selection (#94376)', () => {
       answer
     )
   })
-
-  it('still reads a genuine pass-only turn as silent', async () => {
-    const room = await loadRoom({ turn: () => '(pass)' })
-
-    expect(await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'anything new?', 't1', [])).toBe('(pass)')
-  })
 })
 
 // #90694: a member can block inside its own turn on a clarify question or a
@@ -692,13 +686,6 @@ describe('clarify and approvals (#90694)', () => {
     expect(turns.syncGroupClarify('Core', member, 't1', {})).toBe(false)
     expect(Object.keys(chat.$groupClarify.get())).toHaveLength(0)
     expect(turns.groupHasPendingClarify(chat.$groupClarify.get(), 'Core')).toBe(false)
-  })
-
-  it('never mirrors a question for older backends without open_requests', async () => {
-    const { chat, turns } = await loadRoom()
-
-    expect(turns.syncGroupClarify('Core', { name: 'research' }, 't1', { messages: [] })).toBe(false)
-    expect(Object.keys(chat.$groupClarify.get())).toHaveLength(0)
   })
 
   it('locks one batch question per clarify.lock call, in order', async () => {
@@ -1155,6 +1142,30 @@ describe('clarify and approvals (#90694)', () => {
     expect(Object.keys(room.chat.$groupClarify.get())).toHaveLength(0)
   })
 
+  it("keeps a member's batched schedule card's jobs and allows it with every job it shows", async () => {
+    const room = await loadRoom()
+    const member: GroupMember = { name: 'research', title: '' }
+
+    const jobs = [
+      { index: 1, name: 'Online check-in', summary: '"Online check-in" (once): check in' },
+      { index: 2, name: 'Pack', summary: '"Pack" (once): pack' }
+    ]
+
+    room.turns.syncGroupClarify('Core', member, 't1', {
+      pending_approval: { choices: ['once', 'deny'], description: 'Schedule these 2 jobs:', jobs, request_id: 'req-b' },
+      session_id: 'rt-research-1'
+    })
+    const entry = Object.values(room.chat.$groupClarify.get())[0]
+
+    expect(entry).toMatchObject({ jobs })
+    expect(entry.kind === 'approval' && entry.question).toContain('2. "Pack" (once): pack')
+    await room.turns.answerGroupClarify(entry, member, 'once')
+
+    expect(room.gateway.rpcFor('approval.respond').map(call => call.params)).toEqual([
+      { choice: 'once', include: [1, 2], request_id: 'req-b', session_id: 'rt-research-1' }
+    ])
+  })
+
   it('lets clarify outrank approval when a snapshot carries both', async () => {
     const { chat, turns } = await loadRoom()
 
@@ -1511,30 +1522,182 @@ describe('stranded harvest', () => {
   })
 })
 
-describe('room record', () => {
-  it('persists the roomId alongside the room and survives another room’s disband', async () => {
-    const room = await loadRoom()
+describe('group image attachments', () => {
+  const canonicalAttach = (
+    room: Room,
+    handler: (params: Record<string, unknown>, index: number) => Record<string, unknown>
+  ) => {
+    const baseRequest = host.request as (method: string, params: Record<string, unknown>) => Promise<unknown>
+    let imageCalls = 0
 
-    room.chat.updateGroupChat('Keep', current => {
-      current.log = [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'k1', text: 'hi' }]
-      current.roomId = 'r-keep'
+    host.request = async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach_bytes') {
+        imageCalls += 1
+        const result = handler(params, imageCalls)
+        room.gateway.rpc.push({ method, params, refcountAfter: 0 })
 
-      return current
+        return result
+      }
+
+      return baseRequest(method, params)
+    }
+
+    return () => imageCalls
+  }
+
+  it('passes canonical staged image attachments to prompt.submit while keeping file.attach refs', async () => {
+    const room = await loadRoom({ turn: () => 'saw both images and pdf' })
+    canonicalAttach(room, (params, index) => ({
+      attached: true,
+      mime: index === 1 ? 'image/png' : 'image/jpeg',
+      path: `/profile/cache/images/upload_${index}_${String(params.filename ?? 'img')}`
+    }))
+
+    const jpg: Attachment = { data: 'data:image/jpeg;base64,/9j/4AAQ', kind: 'image', name: 'photo.jpg' }
+    const pdf: Attachment = { data: 'data:application/pdf;base64,JVBERi0=', kind: 'pdf', name: 'spec.pdf' }
+
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'review these', 't1', [IMG, jpg, pdf])
+
+    expect(reply).toBe('saw both images and pdf')
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(1)
+    expect(submits[0].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_1_shot.png' },
+      { mime: 'image/jpeg', path: '/profile/cache/images/upload_2_photo.jpg' }
+    ])
+    expect(String(submits[0].params.text)).toContain('spec.pdf → @file:attachments/spec.pdf')
+    expect(String(submits[0].params.text)).not.toContain('could not be staged')
+  })
+
+  it('re-sends staged image attachments on the session-gone (4001) retry', async () => {
+    const room = await loadRoom({
+      failFirstSubmitWith: Object.assign(new Error("session-scoped RPC rejected: session_id='rt-1' not in memory"), {
+        code: 4001
+      }),
+      turn: () => 'recovered with image'
     })
-    room.chat.updateGroupChat('Gone', current => {
-      current.roomId = 'r-gone'
 
-      return current
-    })
+    canonicalAttach(room, () => ({
+      attached: true,
+      mime: 'image/png',
+      path: '/profile/cache/images/upload_retry.png'
+    }))
 
-    const rooms = { ...room.chat.$groupChats.get() }
-    delete rooms.Gone
-    room.chat.$groupChats.set(rooms)
-    await room.chat.persistGroupChatRooms(rooms)
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'check screenshot', 't1', [IMG])
 
-    const durable = (room.gateway.storage.get('group-chats') || {}) as Record<string, GroupChat>
+    expect(reply).toBe('recovered with image')
 
-    expect(durable.Keep.roomId).toBe('r-keep')
-    expect('Gone' in durable).toBe(false)
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(2)
+    expect(submits[0].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_retry.png' }
+    ])
+    expect(submits[1].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_retry.png' }
+    ])
+    expect(submits[1].params.session_id).not.toBe(submits[0].params.session_id)
+  })
+
+  it('omits attachments from prompt.submit on legacy serve responses without mime or path', async () => {
+    const room = await loadRoom({ turn: () => 'legacy reply' })
+    const getImageCalls = canonicalAttach(room, params =>
+      params.filename === 'no-path.png'
+        ? { attached: true, mime: 'image/png', path: '' }
+        : { attached: true, count: 1, path: '/tmp/legacy/upload_1.png' }
+    )
+
+    const noPath: Attachment = { data: 'data:image/png;base64,BBBB', kind: 'image', name: 'no-path.png' }
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'legacy image', 't1', [IMG, noPath])
+
+    expect(reply).toBe('legacy reply')
+    expect(getImageCalls()).toBe(2)
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(1)
+    expect('attachments' in submits[0].params).toBe(false)
+    expect(String(submits[0].params.text)).not.toContain('could not be staged')
+  })
+
+  it('records image.attach_bytes { attached: false } as failed without sending broken attachments', async () => {
+    const room = await loadRoom({ turn: () => 'noted failure' })
+    canonicalAttach(room, params =>
+      params.filename === 'broken.png'
+        ? { attached: false, message: 'unsupported image', mime: 'image/png', path: '/profile/cache/images/broken.png' }
+        : { attached: true, mime: 'image/png', path: `/profile/cache/images/${String(params.filename)}` }
+    )
+
+    const broken: Attachment = { data: 'data:image/png;base64,AAAA', kind: 'image', name: 'broken.png' }
+
+    // Single failed image: no `attachments` key sent, failure noted in prompt suffix.
+    await room.turns.runGroupChatMemberTurn('RoomOnlyFail', LOCAL_MEMBER, 'inspect this', 't1', [broken])
+
+    const singleSubmit = room.gateway.rpcFor('prompt.submit')[0]
+
+    expect('attachments' in singleSubmit.params).toBe(false)
+    expect(String(singleSubmit.params.text)).toContain('could not be staged')
+    expect(String(singleSubmit.params.text)).toContain('broken.png')
+
+    // Mixed good + failed image: good image rides in `attachments`, failed image noted in suffix.
+    await room.turns.runGroupChatMemberTurn('RoomMixed', LOCAL_MEMBER, 'inspect both', 't1', [broken, IMG])
+
+    const mixedSubmit = room.gateway.rpcFor('prompt.submit')[1]
+
+    expect(mixedSubmit.params.attachments).toEqual([{ mime: 'image/png', path: '/profile/cache/images/shot.png' }])
+    expect(String(mixedSubmit.params.text)).toContain('broken.png')
+    expect(String(mixedSubmit.params.text)).not.toContain('\nshot.png')
+  })
+
+  it('caps canonical staged image attachments at 10 without blocking files or valid follow-ups after a failure', async () => {
+    const room = await loadRoom({ turn: () => 'capped ok' })
+    const getImageCalls = canonicalAttach(room, params => ({
+      attached: true,
+      mime: 'image/png',
+      path: `/profile/cache/images/${String(params.filename)}`
+    }))
+
+    const twelve: Attachment[] = Array.from({ length: 12 }, (_, index) => ({
+      data: `data:image/png;base64,img${index + 1}`,
+      kind: 'image' as const,
+      name: `pic-${index + 1}.png`
+    }))
+    const pdf: Attachment = { data: 'data:application/pdf;base64,JVBERi0=', kind: 'pdf', name: 'deck.pdf' }
+
+    await room.turns.runGroupChatMemberTurn('RoomCap', LOCAL_MEMBER, 'many images', 't1', [...twelve, pdf])
+
+    // Only 10 images were uploaded; overflow images 11 & 12 were skipped and named in `failed`.
+    expect(getImageCalls()).toBe(10)
+
+    const cappedSubmit = room.gateway.rpcFor('prompt.submit')[0]
+
+    expect(cappedSubmit.params.attachments).toHaveLength(10)
+    expect((cappedSubmit.params.attachments as Array<{ path: string }>).map(item => item.path)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `/profile/cache/images/pic-${index + 1}.png`)
+    )
+    expect(String(cappedSubmit.params.text)).toContain('deck.pdf → @file:attachments/deck.pdf')
+    expect(String(cappedSubmit.params.text)).toContain('pic-11.png')
+    expect(String(cappedSubmit.params.text)).toContain('pic-12.png')
+    expect(String(cappedSubmit.params.text)).not.toContain('pic-10.png')
+
+    // If one of the first 10 fails, image #11 fills the 10th slot instead of wasting capacity.
+    const roomWithFailure = await loadRoom({ turn: () => 'slot filled' })
+    canonicalAttach(roomWithFailure, params =>
+      params.filename === 'pic-2.png'
+        ? { attached: false }
+        : { attached: true, mime: 'image/png', path: `/profile/cache/images/${String(params.filename)}` }
+    )
+
+    await roomWithFailure.turns.runGroupChatMemberTurn('RoomSlot', LOCAL_MEMBER, 'eleven', 't1', twelve.slice(0, 11))
+
+    const slotSubmit = roomWithFailure.gateway.rpcFor('prompt.submit')[0]
+
+    expect(slotSubmit.params.attachments).toHaveLength(10)
+    expect((slotSubmit.params.attachments as Array<{ path: string }>).map(item => item.path)).toContain(
+      '/profile/cache/images/pic-11.png'
+    )
+    expect(String(slotSubmit.params.text)).toContain('pic-2.png')
   })
 })

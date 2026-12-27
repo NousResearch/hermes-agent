@@ -4,6 +4,7 @@ Runs commands in Daytona cloud sandboxes via the Python SDK. Persistent mode sto
 the sandbox on cleanup and resumes it next time, preserving the filesystem.
 """
 
+from typing import Any
 import contextlib
 import logging
 import math
@@ -152,7 +153,7 @@ class DaytonaEnvironment(BaseEnvironment):
         sandbox, lock = self._sandbox, self._lock
         # Guarded by ``lock`` so cancel() and dispatch agree on whether the shell
         # has taken ownership of (opened + unlinked) the staged stdin file.
-        state = {"cancelled": False, "staged": None, "dispatched": False}
+        state: dict[str, Any] = {"cancelled": False, "staged": None, "dispatched": False}
 
         def scrub_staged():  # caller holds ``lock``
             if state["staged"] and not state["dispatched"]:

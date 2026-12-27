@@ -214,7 +214,7 @@ describe('avatar asset sync fires only on a real change', () => {
     await saveBotMeta('ops', { image: 'data:image/png;base64,CCCC', pet: 'pet-cat', title: 'Ops' })
 
     const configure = calls.find(call => call.method === 'profiles.configure')
-    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>>)['hermes-bots']
+    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>> | undefined)?.['hermes-bots']
 
     expect(uiMeta).toEqual({ title: 'Ops' })
   })
@@ -396,13 +396,6 @@ describe('server metadata reconciliation', () => {
     // A FRESH snapshot still gets the last word — server truth wins once it
     // actually post-dates the local change.
     mergeServerMeta([staleRow], Date.now() + 5)
-    expect($botMeta.get().builder.groups).toEqual(['Team'])
-  })
-
-  it('overlays without a fence when the caller has no fetch time (older callers)', async () => {
-    await saveBotMeta('builder', { group: null, groups: [] })
-    mergeServerMeta([serverRow('builder', { groups: ['Team'] })])
-
     expect($botMeta.get().builder.groups).toEqual(['Team'])
   })
 

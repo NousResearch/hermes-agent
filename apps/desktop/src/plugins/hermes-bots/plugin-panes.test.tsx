@@ -23,12 +23,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The app-side binding that decides whether the shell hosts the Bots pane.
-// eslint-disable-next-line no-restricted-imports
 import { bindBotsPaneToShell } from '@/app/contrib/bots-pane-shell'
 // The app provider the plugin's tab label renders under; a plugin test may reach it.
-// eslint-disable-next-line no-restricted-imports
 import { I18nProvider } from '@/i18n'
-// eslint-disable-next-line no-restricted-imports
 import { $shellChoice, setPortalPreferred } from '@/store/shell-variant'
 
 import type * as DataModule from './data'

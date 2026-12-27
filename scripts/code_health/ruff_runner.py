@@ -73,7 +73,11 @@ def resolve_ruff(repo: Path) -> list[str]:
 
 
 def run_ruff(ruff: list[str], root: Path, paths: list[str]) -> dict[str, RuffFile]:
-    """Ruff over ``paths`` (relative to ``root``), keyed by the same relative path."""
+    """Ruff over ``paths`` (relative to ``root``), keyed by the same relative path.
+
+    ``--isolated`` on purpose: the one place ruff does not read ``ruff.toml``. The ratchet must not
+    be waivable from the branch it judges, and a config edit (``ignore``, ``per-file-ignores``, a
+    wider ``dummy-variable-rgx``) would switch its rules off the same way ``# noqa`` would."""
     results: dict[str, RuffFile] = {p: RuffFile() for p in paths}
     select = ",".join(("C901", *RUFF_CODES))
     for start in range(0, len(paths), _CHUNK):

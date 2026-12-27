@@ -12,7 +12,7 @@ import {
 import { useI18n } from '@/i18n'
 import { writeClipboardText } from '@/lib/clipboard'
 import { $hiddenSidebarAgents, agentSidebarKey, setSidebarAgentHidden } from '@/store/agent-sidebar-preferences'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
 import { notify, notifyError } from '@/store/notifications'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { canOpenNewWindow, openNewWindow } from '@/store/windows'
@@ -46,9 +46,7 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
 
   const sidebarOwner = {
     ...route,
-    profile:
-      roster?.agents.find(agent => agent.connectionId === route.connectionId && agent.profile === owner.profile)
-        ?.targetProfile || owner.profile
+    profile: agentBackendProfile(owner, roster) ?? owner.profile
   }
 
   const hidden = hiddenAgents.includes(agentSidebarKey(sidebarOwner))
@@ -112,10 +110,13 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
               }
             >
               <Codicon name="empty-window" />
-              <span>{t.sidebar.row.newWindow}</span>
+              <span>{c.openInNewWindow}</span>
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem disabled={!profile} onSelect={() => void runExportProfileFlow(owner.profile)}>
+          <DropdownMenuItem
+            disabled={!profile}
+            onSelect={() => void runExportProfileFlow(owner.profile, { connectionId: owner.connectionId })}
+          >
             <Codicon name="cloud-upload" />
             <span>{t.profiles.exportProfile}</span>
           </DropdownMenuItem>

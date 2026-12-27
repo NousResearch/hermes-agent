@@ -1,15 +1,22 @@
 import type { MutableRefObject } from 'react'
 
+import { getApiRequestProfile } from '@/api/client'
+import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { clearQueuedPrompts } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
+import { dropPendingSubmissions } from '@/store/pending-submissions'
+import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
 import {
   $connection,
@@ -25,9 +32,12 @@ import {
   sessionPinId
 } from '@/store/session'
 import { clearSessionControl } from '@/store/session-control'
+import { type CapturedPinSync, capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
 import { beginSessionMutation, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import {
+  isSessionOwnerRoute,
   profileScopeForSessionOwner,
+  type SessionOwnerRoute,
   sessionOwnerRouteFromRow,
   type SessionOwnerScope
 } from '@/store/session-request-router'
@@ -128,8 +138,121 @@ function captureDeletionDraft(
     $activeGatewayProfile.get() === profile
 }
 
+function primaryConnectionOwner(): string | undefined {
+  const primary = $primaryGatewayRoute.get()
+
+  if (primary.mode === 'local') {
+    return 'local'
+  }
+
+  const registered = primary.connectionId?.trim() || $fleetRoster.get()?.primaryConnectionId?.trim()
+
+  if (primary.mode === 'remote') {
+    // An unregistered remote primary has no connectionId — never default it to 'local',
+    // or deleting a local same-ID twin would treat the untagged remote primary row as local.
+    return registered || undefined
+  }
+
+  return registered || 'local'
+}
+
 function rowOwner(row: SessionInfo): SessionOwnerScope {
-  return sessionOwnerRouteFromRow(row) ?? (row.profile?.trim() || undefined)
+  const route = sessionOwnerRouteFromRow(row)
+
+  if (route) {
+    return route
+  }
+
+  // An untagged row belongs to the primary gateway (never whichever remote gateway is currently in
+  // front). Without this, deleting a tagged remote twin while that remote is in front would also
+  // clear an untagged local primary row, its pin, and its queued prompts.
+  const profile = row.profile?.trim()
+
+  if (!profile) {
+    return undefined
+  }
+
+  const primaryConnection = primaryConnectionOwner()
+
+  return primaryConnection ? { connectionId: primaryConnection, profile } : profile
+}
+
+/** The install id a registry connection reaches, when the roster or the registry knows it. */
+function installIdForConnection(connectionId: string): string | undefined {
+  const id = connectionId.trim()
+
+  if (!id) {
+    return undefined
+  }
+
+  const live = $fleetRoster
+    .get()
+    ?.sources.find(source => source.connectionId === id)
+    ?.installId?.trim()
+
+  if (live) {
+    return live
+  }
+
+  return (
+    $connectionsRegistry
+      .get()
+      ?.connections.find(connection => connection.id === id)
+      ?.installId?.trim() || undefined
+  )
+}
+
+/** The route an owner names. A bare profile, or a route with no connection, describes the primary
+ *  gateway (an untagged primary row), so it resolves there before any install comparison. */
+function ownerRoute(owner: SessionOwnerScope): SessionOwnerRoute | undefined {
+  if (isSessionOwnerRoute(owner)) {
+    if (owner.connectionId.trim()) {
+      return owner
+    }
+
+    const primaryConnection = primaryConnectionOwner()
+
+    return primaryConnection ? { ...owner, connectionId: primaryConnection } : undefined
+  }
+
+  const profile = typeof owner === 'string' ? owner.trim() : ''
+  const primaryConnection = profile ? primaryConnectionOwner() : undefined
+
+  return profile && primaryConnection ? { connectionId: primaryConnection, profile } : undefined
+}
+
+/** Owner equality for deletion. Two connections saved for ONE gateway (a direct address and an
+ *  SSH route sharing an install id) are the same machine, so deleting through one must also clear
+ *  the other's copy. An untagged row and its same-install SSH alias are one machine too. An unknown
+ *  install id, or two different ones, stay strictly separate — a genuine same-id twin on another
+ *  gateway must survive. */
+function sameDeletionOwner(left: SessionOwnerScope, right: SessionOwnerScope): boolean {
+  if (sameSessionOwner(left, right)) {
+    return true
+  }
+
+  const leftRoute = ownerRoute(left)
+  const rightRoute = ownerRoute(right)
+
+  if (!leftRoute || !rightRoute) {
+    return false
+  }
+
+  const sameProfile = (a: SessionOwnerRoute, b: SessionOwnerRoute) =>
+    normalizeProfileKey(a.profile) === normalizeProfileKey(b.profile) &&
+    normalizeProfileKey(a.targetProfile ?? a.profile) === normalizeProfileKey(b.targetProfile ?? b.profile)
+
+  if (!sameProfile(leftRoute, rightRoute)) {
+    return false
+  }
+
+  if (leftRoute.connectionId === rightRoute.connectionId) {
+    return true
+  }
+
+  const install = installIdForConnection(leftRoute.connectionId)
+
+  return Boolean(install && install === installIdForConnection(rightRoute.connectionId))
 }
 
 function projectRows(): SessionInfo[] {
@@ -137,6 +260,7 @@ function projectRows(): SessionInfo[] {
     .get()
     .flatMap(project => [
       ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
       ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
     ])
 }
@@ -179,7 +303,11 @@ function ownerScopedDeletion(
 ): SessionDeletion {
   const rowsAtStart = ownerRows()
   const tilesAtStart = $sessionTiles.get()
-  const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameSessionOwner(owner, candidate))
+  // The pre-request pin journal snapshot, taken by removeRows for cleanup to bound its clear to.
+  let pinEdits: CapturedPinSync | undefined
+  // Every id a compressed chat has had: a send is journaled under the tip of its time.
+  let lineageIds: readonly string[] = []
+  const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameDeletionOwner(owner, candidate))
 
   const canClearId = (id: string): boolean => {
     if (getSessionOwnerHints(id).some(conflicts) || conflicts(runtimeSessionOwner(id))) {
@@ -212,7 +340,7 @@ function ownerScopedDeletion(
   const ownsRow = (row: SessionInfo): boolean => {
     const candidate = rowOwner(row)
 
-    return candidate ? sameSessionOwner(owner, candidate) : canClearId(row.id)
+    return candidate ? sameDeletionOwner(owner, candidate) : canClearId(row.id)
   }
 
   const ownsRuntime = (runtimeId: string | null | undefined, storedId: string): boolean => {
@@ -227,12 +355,28 @@ function ownerScopedDeletion(
     const candidate =
       runtimeSessionOwner(runtimeId) ?? tile?.ownerRoute ?? tile?.ownerProfile ?? getSessionOwnerHint(storedId)
 
-    return candidate ? sameSessionOwner(owner, candidate) : canClearId(storedId)
+    return candidate ? sameDeletionOwner(owner, candidate) : canClearId(storedId)
   }
 
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const matchesRemoved = (row: SessionInfo) => sessionMatchesStoredId(row, storedSessionId) && ownsRow(row)
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
+    // A search-result row carries no lineage ids; the loaded row does.
+    lineageIds = removed?._lineage_ids ?? rowsAtStart.find(matchesRemoved)?._lineage_ids ?? []
+    // Taken before the request: the journal is shared across profiles and revisions, so only the
+    // edit this deletion saw is its own to drop once the RPC lands. The route the DELETE uses names
+    // the owner, which a listed/search row can omit.
+    const route = typeof owner === 'object' && owner ? owner : undefined
+    const ownerProfile = route ? (route.targetProfile ?? route.profile) : typeof owner === 'string' ? owner : undefined
+    pinEdits = capturePinEdits(
+      {
+        ...removed,
+        connection_id: route?.connectionId ?? removed?.connection_id,
+        id: removed?.id ?? storedSessionId,
+        profile: ownerProfile?.trim() || removed?.profile?.trim() || getApiRequestProfile() || undefined
+      } as SessionInfo,
+      installIdForConnection
+    )
     const mutationIds = removedIds.filter((id): id is string => Boolean(id && canClearId(id)))
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const previousPins = $pinnedSessionIds.get()
@@ -250,9 +394,9 @@ function ownerScopedDeletion(
       return { store, removedRows }
     })
 
-    tombstoneSessions(mutationIds)
+    tombstoneSessions(mutationIds, removed ?? owner)
     beginSessionMutation(mutationIds)
-    $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id)))
+    withoutPinIntent(() => $pinnedSessionIds.set(previousPins.filter(id => !removedPins.includes(id))))
 
     const rollback = () => {
       for (const { store, removedRows } of snapshots) {
@@ -264,14 +408,31 @@ function ownerScopedDeletion(
 
           const current = target.get()
 
-          if (!current.some(existing => sessionMatchesStoredId(existing, row.id) && ownsRow(existing))) {
+          // `ownsRow` folds two routes to one gateway, which is right for removal but wrong here:
+          // the `direct` row restored just now would stand in for the `ssh` row's copy, and a
+          // failed delete would lose that route's row. Only the exact owner (connection +
+          // profile + id) means this particular row is already back.
+          const alreadyRestored = current.some(existing => {
+            if (!sessionMatchesStoredId(existing, row.id)) {
+              return false
+            }
+
+            const back = rowOwner(existing)
+            const removedOwner = rowOwner(row)
+
+            return back && removedOwner ? sameSessionOwner(back, removedOwner) : back === removedOwner
+          })
+
+          if (!alreadyRestored) {
             target.set([row, ...current])
           }
         }
       }
 
-      untombstoneSessions(mutationIds)
-      $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      untombstoneSessions(mutationIds, removed ?? owner)
+      withoutPinIntent(() =>
+        $pinnedSessionIds.set([...new Set([...$pinnedSessionIds.get(), ...removedPins.filter(canClearId)])])
+      )
 
       // The listed lookup may now resolve a surviving twin; usage belongs to the deleted row.
       return removed
@@ -289,6 +450,11 @@ function ownerScopedDeletion(
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write (a twin keeps its own).
+    removedIds
+      .filter((id): id is string => Boolean(id && canClearId(id)))
+      .forEach(id => forgetPinSyncState(id, pinEdits))
+
     // With no twin claiming the id, sweep every scope (#94914: the save-path and delete-path
     // scopes derive from different sources); a twin keeps its own tail.
     if (canClearId(storedSessionId)) {
@@ -303,7 +469,7 @@ function ownerScopedDeletion(
       Boolean(id && ownsRuntime(id, storedSessionId) && canClearId(id))
     )
 
-    untombstoneSessions(mutationIds.filter(id => id && !canClearId(id)))
+    untombstoneSessions(mutationIds.filter(id => id && !canClearId(id)), owner)
 
     if (cleanupIds.length !== removedIds.filter(Boolean).length) {
       // A global tombstone would hide the surviving twin. Refresh the tree
@@ -313,6 +479,7 @@ function ownerScopedDeletion(
 
     forgetSessionUnread(cleanupIds, typeof owner === 'string' ? owner : (owner?.targetProfile ?? owner?.profile))
     purgeInFlightTurnJournals([...cleanupIds, ...cleanupRuntimeIds])
+    dropPendingSubmissions([...cleanupIds, ...cleanupRuntimeIds, ...lineageIds.filter(canClearId)])
 
     for (const id of cleanupIds) {
       clearQueuedPrompts(id)
@@ -333,7 +500,7 @@ function ownerScopedDeletion(
       tiles.every(tile => {
         const tileOwner = tile.ownerRoute ?? tile.ownerProfile
 
-        return tileOwner ? sameSessionOwner(owner, tileOwner) : ownsRuntime(tile.runtimeId, storedSessionId)
+        return tileOwner ? sameDeletionOwner(owner, tileOwner) : ownsRuntime(tile.runtimeId, storedSessionId)
       })
     ) {
       closeSessionTile(storedSessionId)
@@ -351,6 +518,8 @@ function ownerScopedDeletion(
       clearSessionGoal(id)
       resetSessionBackground(id)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId, cleanup, ownsRuntime, removeRows }
@@ -359,13 +528,28 @@ function ownerScopedDeletion(
 /** Main's delete: the list shows one profile, so a stored id names one session and every
  *  id-keyed cache for it goes. */
 function idScopedDeletion(profile: string | undefined, listed: ListedSession): SessionDeletion {
+  // The pre-request pin journal snapshot, taken by removeRows for cleanup to bound its clear to.
+  let pinEdits: CapturedPinSync | undefined
+  // Every id a compressed chat has had: a send is journaled under the tip of its time.
+  let lineageIds: readonly string[] = []
+
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const previousPinned = $pinnedSessionIds.get()
     const previousArchived = $archivedSessions.get()
+    // Classic shares the connection-scoped journal across profiles too: only the edit this
+    // deletion saw is its own to drop once the RPC lands.
+    pinEdits = capturePinEdits({
+      ...removed,
+      id: removed?.id ?? storedSessionId,
+      profile:
+        removed?.profile?.trim() || (removed?.connection_id ? 'default' : profile?.trim() || getApiRequestProfile() || undefined)
+    } as SessionInfo)
     // Pins are keyed on the durable lineage-root id; the stored id may be the
     // live tip after compression. Drop both so the pin can't linger.
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
+    // Only the row's own: the listed row may be another profile's chat with this id.
+    lineageIds = removed?._lineage_ids ?? []
 
     dropListedSession(storedSessionId)
     $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))
@@ -373,9 +557,11 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // still lists it until its next refresh), so grouped + flat views drop the
     // row in lockstep. Pin the tombstone against the projects.tree prune while
     // the delete RPC is in flight, so a racing refresh can't flash it back.
-    tombstoneSessions(removedIds)
+    tombstoneSessions(removedIds, removed ?? profile)
     beginSessionMutation(removedIds)
-    $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    withoutPinIntent(() =>
+      $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== removedPinId))
+    )
 
     const rollback = () => {
       if (listed) {
@@ -385,8 +571,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       // Restore the archived-view row too (no-op when it wasn't archived).
       $archivedSessions.set(previousArchived)
 
-      untombstoneSessions(removedIds)
-      $pinnedSessionIds.set(previousPinned)
+      untombstoneSessions(removedIds, removed ?? profile)
+      withoutPinIntent(() => $pinnedSessionIds.set(previousPinned))
 
       return findListedSession(storedSessionId)?.session
     }
@@ -401,6 +587,9 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     runtimeByStoredId,
     statesByRuntimeId
   }: DeletionCleanup): void => {
+    // A deleted chat's journaled pin edits have nothing left to write (another profile's or a
+    // newer one keeps its own).
+    removedIds.filter((id): id is string => Boolean(id)).forEach(id => forgetPinSyncState(id, pinEdits))
     dropTranscriptTailEverywhere(storedSessionId)
     // Only after the RPC lands — the optimistic eviction above can roll
     // back, and a rolled-back row must keep its watermark/marker.
@@ -413,6 +602,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // the delete holds: the stored tip, the row id, the lineage root, and
     // the closing runtime id — the journal keys on the stored id.
     purgeInFlightTurnJournals([...removedIds, closingRuntimeId])
+    // Its sends' records hold the same prompts under the same ids.
+    dropPendingSubmissions([...removedIds, closingRuntimeId, ...lineageIds])
 
     // Preview tabs are session-owned: drop them with the session (pinned
     // tabs survive — they belong to the workspace, not the session).
@@ -450,14 +641,18 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
       clearSessionGoal(sid)
       resetSessionBackground(sid)
     }
+
+    clearLatestSessionMessagesPrefetch()
   }
 
   return { canClearId: () => true, cleanup, ownsRuntime: () => true, removeRows }
 }
 
 const idScopedPolicy: SessionDeletionPolicy = {
-  row: (storedId, _explicit, listed) =>
-    listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
+  // The clicked row (a search-only hit included) is the only copy that names its owner; fall back
+  // to the listed/archived row only when the caller has none.
+  row: (storedId, explicit, listed) =>
+    explicit ?? listed ?? $archivedSessions.get().find(session => sessionMatchesStoredId(session, storedId)),
   route: (removed, profile) =>
     removed?.connection_id ? { connectionId: removed.connection_id, profile: removed.profile || 'default' } : profile,
   owner: (_owner, profile, listed) => idScopedDeletion(profile, listed),

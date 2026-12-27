@@ -16,7 +16,7 @@
 }
 
 .agent-config-card > div {
-  padding-inline: 1rem;
+  padding-inline: 0;
 }
 
 .agent-config-card > div + div {

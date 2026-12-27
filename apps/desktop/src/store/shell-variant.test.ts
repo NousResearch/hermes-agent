@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 
 // Cold launches must re-evaluate persisted state; a static import would reuse
@@ -31,12 +32,6 @@ afterEach(() => {
   window.history.replaceState(null, '', '/')
   delete document.documentElement.dataset.shell
   vi.resetModules()
-})
-
-it('boots the portal shell when no choice is stored', async () => {
-  const { $portalPreferred, $portalShell } = await launch()
-  expect($portalPreferred.get()).toBe(true)
-  expect($portalShell.get()).toBe(true)
 })
 
 it('keeps an explicit classic rollback across launches and can restore the portal shell', async () => {

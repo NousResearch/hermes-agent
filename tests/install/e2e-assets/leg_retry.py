@@ -1,7 +1,7 @@
-"""Run one install/update E2E leg, and run the whole leg once more if it fails.
+"""Run one install/update E2E leg, and run the whole leg once more if a network fault failed it.
 
 Every OS's leg calls this one helper instead of running its driver directly, so a one-off
-runner or network flake clears inside its own job instead of waiting for the whole
+network or service flake clears inside its own job instead of waiting for the whole
 Stable Release run to finish before GitHub lets anyone rerun it.
 
 A pass is the driver command run once per ``--phase`` (``{phase}`` in the command is
@@ -15,14 +15,28 @@ record-stop finds them), files the first pass created at an ``--absent`` path ar
 and each ``--user-env`` variable gets back its value from before the first pass. Then every
 phase runs again from the first one.
 
-Only a nonzero exit retries. A driver that classifies an exact historical failure
-(tests/install/KNOWN_FAILURES.md) exits 0 and writes ``known_failure=<id>`` to its step
-output, so a known failure is never retried; the remaining phases of that pass are
-skipped, as the workflows skipped the stamp check before. Each phase writes its step
-outputs to a private file, and only the deciding pass's outputs reach GITHUB_OUTPUT.
+Only a nonzero exit whose failing phase names a transient network or service fault in its
+last lines retries; the patterns are scripts/build/transient-failures.json, the definition
+the desktop build's own download retries use. Any other failure is deterministic until shown
+otherwise: retrying it only doubles the time to the same red (a whole Windows leg is 10-40
+minutes), so it fails at once and its log says why it was not retried. Each phase's console
+output still streams to the job log; it is also kept to be judged. A driver that classifies
+an exact historical failure (tests/install/KNOWN_FAILURES.md) exits 0 and writes
+``known_failure=<id>`` to its step output, so a known failure is never retried; the remaining
+phases of that pass are skipped, as the workflows skipped the stamp check before. Each phase
+writes its step outputs to a private file, and only the deciding pass's outputs reach
+GITHUB_OUTPUT.
 
 The leg passes only when one whole pass passes. A pass on the second try is printed as
 a FLAKY warning in the job log and the step summary, so flakes stay visible.
+
+Two clocks keep a hung leg from riding the job's timeout: ``--pass-timeout SECONDS`` stops a
+pass whose phases together run longer (a hang is judged like any other non-network failure:
+it fails at once, and its last lines are still judged, so a download stuck on a dead host whose
+own timeout fired just before is retried), and ``--budget SECONDS`` is the whole leg's: a retry
+only starts while the budget still holds as long again as the failed pass took, and its pass
+timeout is cut to what is left. A leg that cannot finish inside the job then fails with its own
+reason instead of GitHub's "cancelled" on the job timeout.
 
 A phase's processes are known by how they were started, never by their command text: on
 POSIX each phase leads its own session and process group, and the cleanup kills those
@@ -45,11 +59,13 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -58,6 +74,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from hermes_cli._subprocess_compat import pid_exists_stdlib, process_start_time_stdlib
 
 _POWERSHELL = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+_TRANSIENT_FAILURES = Path(__file__).resolve().parents[3] / "scripts" / "build" / "transient-failures.json"
+# The failing phase's last lines hold its error and the logs a driver prints on failure (the
+# bootstrap installer's, the update handoff's). Earlier lines carry routine retry warnings of
+# downloads that went on to succeed.
+_JUDGED_LINES = 600
 
 
 def _parse(argv: list[str]) -> argparse.Namespace:
@@ -72,8 +93,19 @@ def _parse(argv: list[str]) -> argparse.Namespace:
                         help="Windows user-scope variable restored before the retry")
     parser.add_argument("--gateway-home", action="append", default=[], type=Path,
                         help="HERMES_HOME whose recorded gateway is stopped before the retry")
+    parser.add_argument("--pass-timeout", type=float, default=None, metavar="SECONDS",
+                        help="stop a pass whose phases run longer than this")
+    parser.add_argument("--budget", type=float, default=None, metavar="SECONDS",
+                        help="the whole leg's time: a retry starts only when it still fits")
+    parser.add_argument("--job-deadline", type=float, default=None, metavar="EPOCH",
+                        help="wall-clock time (Unix seconds) the leg must end by: the job's own "
+                             "timeout less evidence upload; cuts --budget to what is left")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    if args.job_deadline is not None:
+        # Setup ran on the job's clock before this started: the leg gets only what is left.
+        left = max(args.job_deadline - time.time(), 1.0)
+        args.budget = left if args.budget is None else min(args.budget, left)
     if args.command[:1] == ["--"]:
         args.command = args.command[1:]
     if not args.command:
@@ -133,12 +165,13 @@ class _WindowsJobs:
             raise self._ctypes.WinError(self._ctypes.get_last_error())
         return result
 
-    def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
+    def start(self, argv: list[str], env: dict[str, str], console) -> tuple[subprocess.Popen, int]:
         job = self._check(self._kernel32.CreateJobObjectW(None, None))
         process = handle = None
         try:
             # Suspended until it is in the job: a phase that spawns at once cannot outrun the assignment.
-            process = subprocess.Popen(argv, env=env, creationflags=self._CREATE_SUSPENDED)
+            process = subprocess.Popen(argv, env=env, stdout=console, stderr=subprocess.STDOUT,
+                                       creationflags=self._CREATE_SUSPENDED)
             access = self._PROCESS_SET_QUOTA | self._PROCESS_TERMINATE | self._PROCESS_SUSPEND_RESUME
             handle = self._check(self._kernel32.OpenProcess(access, False, process.pid))
             self._check(self._kernel32.AssignProcessToJobObject(job, handle))
@@ -182,8 +215,8 @@ class _PosixGroups:
     """Each phase leads its own session and process group; killing the group stops every
     process still in it, including the ones whose parent already exited."""
 
-    def start(self, argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int]:
-        process = subprocess.Popen(argv, env=env, start_new_session=True)
+    def start(self, argv: list[str], env: dict[str, str], console) -> tuple[subprocess.Popen, int]:
+        process = subprocess.Popen(argv, env=env, stdout=console, stderr=subprocess.STDOUT, start_new_session=True)
         return process, process.pid
 
     def stop(self, group: int) -> None:
@@ -193,30 +226,120 @@ class _PosixGroups:
             pass  # the whole group already exited
 
 
-def run_pass(command: list[str], phases: list[str], scratch: Path, owners) -> tuple[int, str, Path, list[int]]:
+class _Echo(threading.Thread):
+    """Copy a phase's console file to the job log while the phase writes it.
+
+    A file, not a pipe: a process that escapes the phase (the detached gateway) may keep the
+    phase's stdout open for the rest of the job, and a pipe would then never reach EOF.
+    """
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(daemon=True)
+        self._path = path
+        self._done = threading.Event()
+        # Where the copy stops: what the phase wrote by the time it exited. A process that
+        # escaped it and keeps writing would otherwise keep the copy, and the group, going.
+        self._end: int | None = None
+        self._last = b"\n"
+
+    def run(self) -> None:
+        sink = sys.stdout.buffer
+        with self._path.open("rb") as source:
+            while True:
+                # Sampled before the read: the phase's last write can land between an empty
+                # read and the check, and only a read after finish() is bounded by its end.
+                end = self._end if self._done.is_set() else None
+                chunk = source.read(1 << 16 if end is None else max(0, min(1 << 16, end - source.tell())))
+                if chunk:
+                    sink.write(chunk)
+                    sink.flush()
+                    self._last = chunk[-1:]
+                elif end is not None:
+                    return
+                else:
+                    self._done.wait(0.2)
+
+    def finish(self) -> None:
+        """Copy what the phase wrote before it exited, then stop on a line boundary, so the
+        ``::endgroup::`` that follows starts a line of its own."""
+        self._end = self._path.stat().st_size
+        self._done.set()
+        self.join(timeout=60)
+        if self.is_alive():
+            print("\n::warning title=install/update leg::the phase's output did not finish copying", flush=True)
+        elif self._last != b"\n":
+            sys.stdout.buffer.write(b"\n")
+            sys.stdout.buffer.flush()
+
+
+# The exit code of a pass its --pass-timeout stopped, as coreutils timeout(1) reports one.
+TIMED_OUT = 124
+
+
+def _wait(process: subprocess.Popen, owners, owner: int, deadline: float | None) -> int:
+    """The phase's exit code; past the deadline its processes are stopped and TIMED_OUT returned."""
+    try:
+        return process.wait(timeout=None if deadline is None else max(0.0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        owners.stop(owner)
+        process.wait()
+        print("\n::error title=install/update leg::the pass ran past its --pass-timeout; its processes "
+              "were stopped", flush=True)
+        return TIMED_OUT
+
+
+def run_pass(command: list[str], phases: list[str], scratch: Path, owners,
+             deadline: float | None = None) -> tuple[int, str, Path, list[int], Path]:
     """One whole leg: (exit code, phase it stopped in, the pass's merged step outputs, the
-    owner handle of each phase's processes)."""
+    owner handle of each phase's processes, the console output of the phase it stopped in).
+    A pass still running at ``deadline`` (time.monotonic) is stopped and exits TIMED_OUT."""
     merged = scratch / "outputs"
     merged.write_text("", encoding="utf-8")
     started: list[int] = []
     for phase in phases or [""]:
         output = scratch / f"output-{phase or 'leg'}"
         output.write_text("", encoding="utf-8")
+        console = scratch / f"console-{phase or 'leg'}"
         argv = [part.replace("{phase}", phase) for part in command]
         print(f"::group::leg phase {phase or 'all'}: {' '.join(argv)}", flush=True)
         try:
-            process, owner = owners.start(argv, {**os.environ, "GITHUB_OUTPUT": str(output)})
-            started.append(owner)
-            code = process.wait()
+            # Append: a child that reopens its stdout by path must not truncate what is judged.
+            with console.open("ab") as sink:
+                echo = _Echo(console)
+                echo.start()
+                try:
+                    process, owner = owners.start(argv, {**os.environ, "GITHUB_OUTPUT": str(output)}, sink)
+                    code = _wait(process, owners, owner, deadline)
+                    if code != TIMED_OUT:  # a timed-out phase's owner is already stopped and released
+                        started.append(owner)
+                finally:
+                    echo.finish()
         finally:
             print("::endgroup::", flush=True)
         with merged.open("a", encoding="utf-8") as sink:
             sink.write(output.read_text(encoding="utf-8-sig"))
         if code != 0:
-            return code, phase, merged, started
+            return code, phase, merged, started, console
         if _outputs(output).get("known_failure"):
-            return 0, phase, merged, started
-    return 0, "", merged, started
+            return 0, phase, merged, started, console
+    return 0, "", merged, started, console
+
+
+def transient_signature(console: Path) -> str | None:
+    """The last line among the failing phase's last lines that names a transient network fault.
+
+    A line that announces a retry is skipped: it reports a fault some download went on to
+    survive, not the one the phase failed on.
+    """
+    definition = json.loads(_TRANSIENT_FAILURES.read_text(encoding="utf-8"))
+    patterns = [re.compile(pattern, re.IGNORECASE) for pattern in definition["patterns"]]
+    # Split as the JS side does: a progress meter's bare \r does not end a line.
+    # read_text's universal newlines would turn each bare \r into a line of its own.
+    lines = re.split(r"\r?\n", console.read_bytes().decode("utf-8", errors="replace"))[-_JUDGED_LINES:]
+    hits = [line.strip() for line in lines
+            if "retrying" not in line.lower() and any(pattern.search(line) for pattern in patterns)]
+    # Signed asset URLs make the line long; the annotation needs only its start.
+    return hits[-1][:300] if hits else None
 
 
 def _kept(name: str, keep: set[str]) -> bool:
@@ -352,19 +475,51 @@ def _clean(args: argparse.Namespace, fresh: list[Path], user_env: dict[str, str 
         _restore_user_env(name, value)
 
 
+def _deadline(start: float, args: argparse.Namespace) -> float | None:
+    """When a pass that starts now must end: its own timeout, cut to what the budget leaves."""
+    ends = [end for end in ((time.monotonic() + args.pass_timeout) if args.pass_timeout else None,
+                            (start + args.budget) if args.budget else None) if end is not None]
+    return min(ends) if ends else None
+
+
+def _not_retried(failure: str, code: int, started: list[int], owners, why: str) -> int:
+    # Not retried, but the failed phases' processes still go, as a retry's cleanup would.
+    for owner in started:
+        owners.stop(owner)
+    note = f"{failure}; not retried: {why}"
+    print(f"::error title=install/update leg::{note}", flush=True)
+    _append("GITHUB_STEP_SUMMARY", f"\nInstall/update leg {note}.\n")
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse(sys.argv[1:] if argv is None else argv)
     fresh = [path for path in args.absent if not (path.exists() or path.is_symlink())]
     user_env = {name: _user_env(name) for name in args.user_env}
     owners = _WindowsJobs() if os.name == "nt" else _PosixGroups()
-    with tempfile.TemporaryDirectory(prefix="leg-retry-") as scratch:
+    start = time.monotonic()
+    # A process that escaped a phase can still hold its console file open, which Windows will
+    # not let the cleanup delete.
+    with tempfile.TemporaryDirectory(prefix="leg-retry-", ignore_cleanup_errors=True) as scratch:
         first, second = Path(scratch) / "attempt-1", Path(scratch) / "attempt-2"
         first.mkdir()
         second.mkdir()
-        code, phase, outputs, started = run_pass(args.command, args.phase, first, owners)
+        code, phase, outputs, started, console = run_pass(args.command, args.phase, first, owners,
+                                                          _deadline(start, args))
         if code == 0:
             return _passed(outputs, None)
-        failure = f"Attempt 1 failed in phase '{phase or 'all'}' (exit {code})"
+        took = time.monotonic() - start
+        failure = f"Attempt 1 failed in phase '{phase or 'all'}' (exit {code}{', timed out' if code == TIMED_OUT else ''})"
+        signature = transient_signature(console)
+        if signature is None:
+            return _not_retried(failure, code, started, owners,
+                                f"its last {_JUDGED_LINES} lines name no transient network fault "
+                                "(scripts/build/transient-failures.json), so a retry would repeat it")
+        failure = f"{failure} on a network fault: {signature}"
+        left = None if args.budget is None else args.budget - took
+        if left is not None and left < took:
+            return _not_retried(failure, code, started, owners,
+                                f"the leg's --budget leaves {left:.0f}s, less than the {took:.0f}s the failed pass took")
         print(f"::warning title=install/update leg retry::{failure}; rerunning every phase from a clean "
               "workroot", flush=True)
         try:
@@ -373,7 +528,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"::error title=install/update leg::{failure}; not retried: {error}", flush=True)
             _append("GITHUB_STEP_SUMMARY", f"\nInstall/update leg {failure}; not retried: {error}.\n")
             return code
-        retry, retry_phase, outputs, _started = run_pass(args.command, args.phase, second, owners)
+        retry, retry_phase, outputs, _started, _console = run_pass(args.command, args.phase, second, owners,
+                                                                   _deadline(start, args))
         if retry == 0:
             return _passed(outputs, failure)
     note = f"failed on both attempts. {failure}, attempt 2 in phase '{retry_phase or 'all'}' (exit {retry})"

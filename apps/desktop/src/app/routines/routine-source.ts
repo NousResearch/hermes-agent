@@ -1,14 +1,20 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { $cronJobs, getCronJobsSnapshotScope, invalidateCronJobsRequests } from '@/store/cron'
+import {
+  $cronJobs,
+  $cronJobsLoadFailure,
+  $cronJobsSnapshotScope,
+  invalidateCronJobsRequests
+} from '@/store/cron'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
-import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
+import { mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 
 import { $heldRoutine } from './routine-held-delete'
@@ -30,8 +36,9 @@ export interface RoutineSource {
   /** Owner scope for creating a routine in `profile`. */
   createScope: (profile: string) => CronOwnerScope
   refresh: () => Promise<void>
-  /** Run a change, then re-read; null when a connection or profile switch made the answer stale. */
-  mutate: <T>(change: () => Promise<T>) => Promise<null | T>
+  /** Run a change, then re-read. Check isCurrent after an await before dispatching a write.
+   * A stale scope or replaced owner suppresses the result, errors and follow-up refresh. */
+  mutate: <T>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean) => Promise<null | T>
 }
 
 /** The machine a routine lives on: `null`/empty means this window's own, which the ambient route names
@@ -66,10 +73,13 @@ export function useRailRoutineSource(): RoutineSource {
 function useWindowRoutineSource(): RoutineSource {
   const { t } = useI18n()
   const jobs = useStore($cronJobs)
+  const snapshotScope = useStore($cronJobsSnapshotScope)
+  const failure = useStore($cronJobsLoadFailure)
+  const apiScope = useStore($apiRequestScope)
   const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
-  // A snapshot taken for another scope (or wiped by a switch) is no answer for this one.
-  const [answered, setAnswered] = useState(() => getCronJobsSnapshotScope() === cronRequestScope(listProfile))
-  const [error, setError] = useState<unknown>(null)
+  const requestScope = `${apiScope.connectionId ?? ''}\u0000${listProfile}`
+  const hasSnapshot = snapshotScope === requestScope
+  const storeFailed = failure?.scope === requestScope
 
   const refresh = useCallback(async () => {
     const { refreshError, stale } = await refreshCronJobs(listProfile)
@@ -77,9 +87,6 @@ function useWindowRoutineSource(): RoutineSource {
     if (stale) {
       return
     }
-
-    setError(refreshError)
-    setAnswered(true)
 
     if (refreshError) {
       notifyError(refreshError, t.cron.failedLoad)
@@ -96,8 +103,8 @@ function useWindowRoutineSource(): RoutineSource {
   }, [refresh])
 
   const mutate = useCallback(
-    async <T,>(change: () => Promise<T>): Promise<null | T> => {
-      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change)
+    async <T,>(change: (isCurrent: () => boolean) => Promise<T>, ownsAction?: () => boolean): Promise<null | T> => {
+      const { refreshError, stale, value } = await mutateAndRefreshCronJobs(listProfile, change, ownsAction)
 
       if (refreshError) {
         notifyError(refreshError, t.cron.failedLoad)
@@ -111,9 +118,9 @@ function useWindowRoutineSource(): RoutineSource {
   return {
     connectionId: null,
     createScope: profile => ({ profile }),
-    error,
+    error: storeFailed ? (failure.error ?? new Error(t.cron.failedLoad)) : null,
     jobs,
-    loading: !answered && jobs.length === 0,
+    loading: !hasSnapshot && !storeFailed && jobs.length === 0,
     mutate,
     refresh,
     scopeFor: job => ({ profile: job.profile ?? null })

@@ -22,13 +22,16 @@ export function ToolsetDetail({
   toolCalls,
   onConfiguredChange,
   profile,
-  configure = true
+  configure = true,
+  embedded = false
 }: {
   toolset: ToolsetInfo
   toolCalls: Record<string, number>
   onConfiguredChange?: () => void
   profile?: ProfileScope
   configure?: boolean
+  /** Inside a list row that already shows the name, description and tools: only the settings below them. */
+  embedded?: boolean
 }) {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -39,12 +42,14 @@ export function ToolsetDetail({
   return (
     <>
       {/* "Configured" as a resting state is noise — only the warn state earns a pill. */}
-      <DetailHeader
-        description={asText(toolset.description) || t.skills.noDescription}
-        pills={!toolset.configured && <PanelPill tone="warn">{t.skills.needsKeys}</PanelPill>}
-        title={label}
-      />
-      {tools.length > 0 && (
+      {!embedded && (
+        <DetailHeader
+          description={asText(toolset.description) || t.skills.noDescription}
+          pills={!toolset.configured && <PanelPill tone="warn">{t.skills.needsKeys}</PanelPill>}
+          title={label}
+        />
+      )}
+      {!embedded && tools.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {tools.map(name => (
             <ToolChip key={name}>

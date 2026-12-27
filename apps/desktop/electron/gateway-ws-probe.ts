@@ -92,8 +92,8 @@ function probeGatewayWebSocket<T>(
   return new Promise<any>(resolve => {
     let settled = false
     let opened = false
-    let connectTimer = null
-    let graceTimer = null
+    let connectTimer: ReturnType<typeof setTimeout> | null = null
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
     let socket
 
     const clearTimers = () => {

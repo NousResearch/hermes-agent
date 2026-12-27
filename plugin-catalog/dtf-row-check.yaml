@@ -1,0 +1,15 @@
+name: dtf-row-check
+title: DTF Row Check
+repo: https://github.com/transfer305/dtf-row-check
+sha: "f013275a6bf816f8ae3615ebce5174088308d3f4"
+version: "0.2.0"
+description: "Compare DTF gang sheet and individual print subtotals, including mixed orders, using your own quotes. Check one row of identical prints. Runs locally without accounts or network access. Disclosure — made by Transfer305, a shop that sells DTF transfers; its README links to that shop. The tools use only the numbers you enter, make no network calls and place no orders."
+maintainer: transfer305
+tier: community
+category: tools
+readme: true
+capabilities:
+  provides_tools: [dtf_check_row, dtf_compare_quotes]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -117,14 +117,14 @@ def test_the_loader_graph_does_not_outlive_the_parse(monkeypatch, pure):
     here, so a loader that is still alive after ``_load`` returns is exactly the leak."""
     loaders = []
 
-    class _Recording(yaml.YAML):
+    class _Recording(yaml._BuiltinYAML):
         def load(self, stream):
             try:
                 return super().load(stream)
             finally:
                 loaders.append(weakref.ref(self._scanner))
 
-    monkeypatch.setattr(yaml, "YAML", _Recording)
+    monkeypatch.setattr(yaml, "_BuiltinYAML", _Recording)
     gc.collect()
     gc.disable()
     try:
@@ -145,3 +145,66 @@ def test_a_released_instance_can_load_again(pure):
     assert instance.load("one: 1\n") == {"one": 1}
     yaml._release_loader(instance)
     assert instance.load("two: 2\n") == {"two": 2}
+
+
+@pytest.mark.parametrize("opening", [
+    "a:   # note\n",
+    "a:   # note\n  # more\n",
+    "a:\n  # describe the entries\n",
+    "a:\n\n",
+    "top:\n  a:   # note\n",
+], ids=["key-comment", "key-comment-and-line", "comment-line", "blank-line", "nested"])
+def test_roundtrip_dump_keeps_items_after_an_empty_mapping_apart(opening):
+    """Stock ruamel leaves ``no_newline`` set after an empty ``{}`` that opens a commented block
+    list, so a no-op save fused the next two items: ``[{}, False, 1]`` reloaded as
+    ``[{}, 'false - 1']`` with no error anywhere."""
+    indent = "    " if opening.startswith("top") else "  "
+    original = f"{opening}{indent}- {{}}\n{indent}- false\n{indent}- 1\nz: 2\n"
+    editor = yaml.roundtrip_yaml()
+    stream = io.StringIO()
+    editor.dump(editor.load(original), stream)
+    assert stream.getvalue() == original
+    assert yaml.safe_load(stream.getvalue()) == yaml.safe_load(original)
+
+
+@pytest.mark.parametrize("empty", [
+    lambda doc: doc["sec"].pop("only"),
+    lambda doc: doc.__setitem__("sec", {}),
+    lambda doc: doc.__setitem__("sec", []),
+], ids=["key-removed-in-place", "fresh-mapping", "fresh-list"])
+def test_comment_lines_above_an_emptied_value_stay_after_it(empty):
+    """#164823: every round-trip writer (config migrations, ``config set``/``unset``, the plugin
+    selection rewrite in ``pm``) dumped the lines above a section's first entry, then the emptied
+    section's ``{}`` at column 0, and the next start could not read config.yaml."""
+    above = "  # backend: x      # strategy\n                     # continued\n\n  #   more\n"
+    editor = yaml.roundtrip_yaml()
+    doc = editor.load(f"sec:\n{above}  only: 1          # own\n  # after: 2\n# banner\nz: 1\n")
+    empty(doc)
+    stream = io.StringIO()
+    editor.dump(doc, stream)
+    text = stream.getvalue()
+    assert yaml.safe_load(text)["z"] == 1 and not yaml.safe_load(text)["sec"]
+    assert text.startswith(("sec: {}\n" + above, "sec: []\n" + above))
+
+
+def test_parsing_and_dumping_never_scan_the_ruamel_install_dir(monkeypatch):
+    """Ruamel looks for add-on types on disk in every constructor; only built-in types are used here."""
+    import glob
+    from io import StringIO
+
+    import hermes_yaml
+
+    from ruamel.yaml import YAML
+    assert hermes_yaml.YAML is YAML  # External callers retain plug-in discovery.
+    scans = []
+    real_glob = glob.glob
+    monkeypatch.setattr(glob, "glob", lambda *a, **kw: scans.append(a) or real_glob(*a, **kw))
+    assert hermes_yaml.safe_load("a: [1, on]") == {"a": [1, True]}
+    assert hermes_yaml.safe_load("[{url: http://h}]") == [{"url": "http://h"}]  # C rejection, re-read pure
+    assert hermes_yaml.text_load("v: 1.10") == {"v": "1.10"}
+    assert hermes_yaml.safe_dump({"a": "off"}) == "a: 'off'\n"
+    out = StringIO()
+    editor = hermes_yaml.roundtrip_yaml()
+    editor.dump(editor.load("a: 1  # keep\n"), out)
+    assert out.getvalue() == "a: 1  # keep\n"
+    assert scans == []

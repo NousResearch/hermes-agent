@@ -157,7 +157,7 @@ def _is_active(row: dict, now: float) -> bool:
     return session_is_active(row.get("ended_at"), last_active, now)
 
 
-def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
+def _encode_conditional_list(payload: dict | list) -> tuple[bytes, str]:
     """Serialize a list payload to compact UTF-8 JSON bytes and its raw SHA-256 hex digest.
 
     Encoded identically to FastAPI's default JSON response (trying ``json.dumps`` directly
@@ -191,7 +191,7 @@ def _conditional_response_from_encoded(request: Optional[Request], body: bytes, 
     return Response(content=body, media_type="application/json", headers=headers)
 
 
-def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
+def _conditional_list_response(request: Optional[Request], payload: dict | list) -> Response:
     """Serialize a list payload with a content ETag; honor If-None-Match (#165247).
 
     A reconnect refreshes session lists even when nothing moved. The ETag covers

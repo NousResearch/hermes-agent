@@ -488,6 +488,29 @@ def rate_limit_hold(
     return "rate_limit_cooldown" if (now - ended_at) < hold else None
 
 
+# Run-metadata marker on the ``blocked`` run the prev-worker guard's own escalation records.
+RESPAWN_GUARD_ESCALATION_KEY = "respawn_guard_escalation"
+
+
+def latest_ended_worker_run(conn: sqlite3.Connection, task_id: str) -> Optional[sqlite3.Row]:
+    """Newest ended run that can speak for the previous worker, or None.
+
+    The prev-worker guard's escalation blocks the card, and that records a run of its own. No
+    worker ever ran in it, so it says nothing about the worker that caused the hold: reading it as
+    the latest attempt would drop the hold on a plain unblock and put a takeover ack on the wrong
+    run. Only that marked, never-claimed run is skipped; every other ended run counts.
+    """
+    for row in conn.execute(
+        "SELECT id, metadata, started_at, outcome, claim_lock, worker_pid FROM task_runs "
+        "WHERE task_id = ? AND ended_at IS NOT NULL ORDER BY id DESC",
+        (task_id,),
+    ):
+        never_ran = row["claim_lock"] is None and row["worker_pid"] is None
+        if not (never_ran and _kb._json_dict(row["metadata"]).get(RESPAWN_GUARD_ESCALATION_KEY)):
+            return row
+    return None
+
+
 def check_respawn_guard(
     conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
     board: Optional[str] = None,

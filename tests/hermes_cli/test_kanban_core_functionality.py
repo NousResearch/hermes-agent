@@ -2250,13 +2250,8 @@ def test_respawn_guard_cross_host_takeover_lifecycle_unblocks_and_respawns(
     5. The very next dispatch tick spawns the card -- it does NOT see
        ``prev_worker_cross_host_unknown`` again and does NOT re-escalate.
 
-    (The READY lane's own escalation incidentally synthesizes a fresh
-    ``blocked`` run with no prev-worker metadata, which happens to become
-    the new "latest ended run" the guard reads next -- masking the original
-    evidence as a side effect of ``block_task``, not a deliberate retirement.
-    The REVIEW lane cannot do that (``block_task`` never touches a
-    ``review`` row), so it is the faithful reproduction of the reviewer's
-    complaint and the case ``--takeover`` exists for.)
+    (The READY lane's escalation also records a ``blocked`` run of its own,
+    which the guard skips; the ``*_after_escalation_*`` tests cover it.)
     """
     import hermes_cli.config as cfgmod
 
@@ -2492,3 +2487,116 @@ def test_takeover_refuses_a_same_host_alive_prev_worker(
         except Exception:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def _drive_ready_lane_to_escalation(conn, tid):
+    """Tick the dispatcher until the prev-worker guard escalates ``tid`` to
+    ``blocked`` through its own ``block_task`` call (the real path, not a
+    hand-written block)."""
+    for _tick in range(kbd._PREV_WORKER_ALIVE_ESCALATE_AFTER):
+        res = kbd.dispatch_once(
+            conn, spawn_fn=lambda *a, **k: (_ for _ in ()).throw(
+                AssertionError("must not spawn while guarded"),
+            ),
+        )
+        assert tid in dict(res.respawn_guarded)
+    task = kb.get_task(conn, tid)
+    assert (task.status, task.block_kind) == ("blocked", "needs_input")
+
+
+def test_respawn_guard_still_holds_after_escalation_and_plain_unblock(
+    kanban_home, all_assignees_spawnable,
+):
+    """The guard's own escalation closes a ``blocked`` run of its own. That
+    run must not hide the evidence that caused it: after a plain ``unblock``
+    (no ``--takeover``) the next tick must still refuse to spawn beside the
+    live worker, and must spawn normally once that worker has exited."""
+    proc = _spawn_stand_in_worker()
+    try:
+        with kbc.connect() as conn:
+            tid = kb.create_task(conn, title="escalate-then-unblock", assignee="alice")
+            run_id = kb.claim_task(conn, tid).current_run_id
+            kbd._set_worker_pid(conn, tid, proc.pid)
+            _end_run_as_reclaimed(conn, tid)
+            _drive_ready_lane_to_escalation(conn, tid)
+
+            assert kb.unblock_task(conn, tid) is True
+            assert kb.get_task(conn, tid).status == "ready"
+
+            spawned: list[int] = []
+            def spawn(*a, **k):
+                spawned.append(1)
+                return 999
+
+            res = kbd.dispatch_once(conn, spawn_fn=spawn)
+            assert proc.poll() is None, "test setup: the worker must still be alive"
+            assert not spawned, "spawned beside a live previous worker"
+            assert dict(res.respawn_guarded).get(tid) == "prev_worker_alive"
+            assert kbd._prev_worker_alive_guard_info(conn, tid)["run_id"] == run_id
+
+            proc.terminate()
+            proc.wait(timeout=5)
+            res = kbd.dispatch_once(conn, spawn_fn=spawn)
+            assert tid in [s[0] for s in res.spawned], "a dead worker must not hold the card"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_takeover_after_escalation_is_refused_while_worker_alive(
+    kanban_home, all_assignees_spawnable,
+):
+    """``unblock --takeover`` on a card the guard itself escalated must still
+    see the live same-host pid and refuse, exactly as it does before the
+    escalation."""
+    proc = _spawn_stand_in_worker()
+    try:
+        with kbc.connect() as conn:
+            tid = kb.create_task(conn, title="escalate-then-takeover", assignee="alice")
+            kb.claim_task(conn, tid)
+            kbd._set_worker_pid(conn, tid, proc.pid)
+            _end_run_as_reclaimed(conn, tid)
+            _drive_ready_lane_to_escalation(conn, tid)
+
+        out = run_slash(f"unblock {tid} --takeover")
+        assert "Unblocked" not in out
+        assert str(proc.pid) in out and "still alive" in out.lower(), out
+
+        with kbc.connect() as conn:
+            assert kb.get_task(conn, tid).status == "blocked"
+            assert [e for e in kb.list_events(conn, tid) if e.kind == "prev_worker_ack"] == []
+            assert kbd.check_respawn_guard(conn, tid) == "prev_worker_alive"
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_takeover_after_escalation_acks_the_run_that_holds_the_evidence(
+    kanban_home, all_assignees_spawnable,
+):
+    """Ready-lane cross-host hold: the ``--takeover`` ack must land on the
+    crashed run whose evidence held the card, with that hold's reason, not on
+    the escalation's own ``blocked`` run. The next tick then spawns."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="cross-host-ready-takeover", assignee="alice")
+        kb.claim_task(conn, tid)
+        run_id = _end_run_as_reclaimed(conn, tid)
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE task_runs SET metadata = ? WHERE id = ?",
+                (json.dumps({"prev_worker_pid": 424242, "prev_worker_host": "otherbox"}), run_id),
+            )
+        _drive_ready_lane_to_escalation(conn, tid)
+
+    out = run_slash(f"unblock {tid} --takeover")
+    assert "Unblocked" in out, out
+
+    with kbc.connect() as conn:
+        acks = [e.payload for e in kb.list_events(conn, tid) if e.kind == "prev_worker_ack"]
+        assert acks == [{"run_id": run_id, "reason": "prev_worker_cross_host_unknown"}]
+        acked = [r.id for r in kb.list_runs(conn, tid) if (r.metadata or {}).get("prev_worker_ack")]
+        assert acked == [run_id]
+
+        res = kbd.dispatch_once(conn, spawn_fn=lambda *a, **k: 999)
+        assert tid in [s[0] for s in res.spawned]

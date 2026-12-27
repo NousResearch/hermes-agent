@@ -1845,16 +1845,13 @@ def _prev_worker_alive_guard_info(
     through to "no guard"), and the guard behaves as it always has when it
     cannot find a pid: it returns ``None``.
 
-    Only the latest ended ``task_runs`` row is consulted — an older run's pid
+    Only the latest ended ``task_runs`` row is consulted (skipping the guard's
+    own escalation runs, see :func:`latest_ended_worker_run`) — an older run's pid
     must never block a task whose latest attempt already ended cleanly. A
     pid that fails the identity check on THIS host (recycled/unrelated
     process) does NOT block — spawn proceeds exactly as if the pid were dead.
     """
-    run_row = conn.execute(
-        "SELECT id, metadata, started_at, outcome FROM task_runs WHERE task_id = ? AND ended_at IS NOT NULL "
-        "ORDER BY id DESC LIMIT 1",
-        (task_id,),
-    ).fetchone()
+    run_row = latest_ended_worker_run(conn, task_id)
     if run_row is None:
         return None
     run_id = run_row["id"]
@@ -2047,11 +2044,7 @@ def acknowledge_prev_worker_guard(
     was not actually guard-held -- e.g. a pre-emptive ack), or ``None`` when
     there is no closed run to acknowledge at all.
     """
-    run_row = conn.execute(
-        "SELECT id, metadata FROM task_runs WHERE task_id = ? AND ended_at IS NOT NULL "
-        "ORDER BY id DESC LIMIT 1",
-        (task_id,),
-    ).fetchone()
+    run_row = latest_ended_worker_run(conn, task_id)
     if run_row is None:
         return None
     run_id = run_row["id"]
@@ -2587,6 +2580,7 @@ def _dispatch_lane_task(
                     )
                     blocked = _kb.block_task(
                         conn, task_id, reason=reason_text, kind="needs_input",
+                        run_metadata={RESPAWN_GUARD_ESCALATION_KEY: True},
                     )
                     if not blocked:
                         # block_task's UPDATE only matches
@@ -3388,4 +3382,6 @@ from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
-from hermes_cli.kanban_db_respawn_guard import _record_rate_limit_reset, check_respawn_guard
+from hermes_cli.kanban_db_respawn_guard import (
+    RESPAWN_GUARD_ESCALATION_KEY, _record_rate_limit_reset, check_respawn_guard, latest_ended_worker_run,
+)

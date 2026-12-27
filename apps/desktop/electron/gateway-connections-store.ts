@@ -274,7 +274,8 @@ export function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOu
     }
 
     // The rename keeps this file's mtime and DACL: reading our own write back needs no second icacls.
-    const writtenMtimeMs = tightened ? fs.statSync(temp).mtimeMs : null
+    // Windows only: elsewhere the check is a cheap chmod, and loosening a file does not move its mtime.
+    const writtenMtimeMs = tightened && process.platform === 'win32' ? fs.statSync(temp).mtimeMs : null
     fs.renameSync(temp, file)
 
     if (writtenMtimeMs !== null) {

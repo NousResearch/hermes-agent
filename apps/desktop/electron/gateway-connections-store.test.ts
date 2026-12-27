@@ -657,6 +657,18 @@ test('on win32 this process reads its own sign-in write back without a second ic
   }
 })
 
+test.skipIf(process.platform === 'win32')('a sign-in file loosened right after a save is private again once read', () => {
+  const { root, userData } = scratch()
+  const io = storeFor(root, userData).nativeTokenIo()
+  const tokens = path.join(root, GATEWAY_CONNECTION_TOKENS_FILE)
+  io.writeStoreText(
+    JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('posix')) } })
+  )
+  fs.chmodSync(tokens, 0o644)
+  assert.match(io.readStoreText(), /hand\.example/)
+  assert.equal(fs.statSync(tokens).mode & 0o777, 0o600)
+})
+
 test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)

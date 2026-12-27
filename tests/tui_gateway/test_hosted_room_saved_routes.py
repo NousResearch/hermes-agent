@@ -1,5 +1,6 @@
 """What the home may conclude, and do, when a member's saved machine refuses or does not answer a room call."""
 from contextlib import nullcontext
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -181,3 +182,20 @@ def test_a_machine_that_hangs_while_connecting_costs_a_caller_only_its_own_budge
 def test_no_caller_or_catalog_can_name_a_saved_machine_as_an_address():
     with pytest.raises(ValueError):
         validate_room_link_url(saved_machine_url("member", "default"))
+
+
+def test_an_idle_route_is_renewed_before_it_lapses_and_a_healthy_one_is_left_alone(room):
+    member = Member()
+    r = room(member)
+    r.service.route_status = lambda key: "ready"
+    r.service.runtime = SimpleNamespace(wakeup=lambda: None)
+    r.routes._keep_route(KEY)
+    assert r.invites == []
+
+    soon = issue_room_grant(
+        b"s" * 32, grant_id="soon", room_id="room-1", home_install_id="home", authority_gateway_id="home",
+        authority_epoch=1, member_id="reviewer", target_install_id="member", target_profile="default",
+        ttl_seconds=3600, status_ttl_seconds=30 * 86400)
+    r.service.peer_routes[KEY] = replace(_route("old", "a"), grant=soon)
+    r.routes._keep_route(KEY)
+    assert r.invites == [soon] and member.sent == []

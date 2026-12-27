@@ -30,8 +30,8 @@ _stores: list[tuple[Any, Optional[ContextManager], Optional[Callable[[Any], obje
 _handlers: list[Callable[[str], None]] = []
 _users: list[Callable[[str], bool]] = []
 _agents: weakref.WeakKeyDictionary[Any, str] = weakref.WeakKeyDictionary()
-_lock = threading.Lock()  # _agents and _pending
-_release_lock = threading.Lock()  # one release at a time: a plugin's unload runs once
+_lock = threading.Lock()  # _agents, _pending and _releasing
+_releasing: dict[str, threading.Lock] = {}  # per home: a plugin that hangs while it unloads holds up its own home only
 # home key -> (every spelling its keys may use, releases still to do). The second release takes what a request that
 # was already under way put back after the first.
 _pending: dict[str, tuple[frozenset[str], int]] = {}
@@ -120,7 +120,9 @@ def renew(home: str | Path) -> None:
 
 
 def _release(key: str, *, last: bool = False) -> bool:
-    with _release_lock:  # also makes a serve wait for a release of its home that is under way
+    with _lock:
+        releasing = _releasing.setdefault(key, threading.Lock())
+    with releasing:  # also makes a serve wait for a release of its home that is under way
         with _lock:
             entry = _pending.pop(key, None)
             if entry is None:

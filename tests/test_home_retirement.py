@@ -6,6 +6,7 @@ import os
 import random
 import shutil
 import sys
+import threading
 import weakref
 from contextlib import contextmanager
 
@@ -170,6 +171,33 @@ def test_one_owner_failing_does_not_keep_the_rest(tmp_path, monkeypatch):
     home_retirement.retire(home)
     home_retirement.release_idle()
     assert leftovers(home) == []
+
+
+def test_a_plugin_that_hangs_while_unloading_holds_up_its_own_home_only(tmp_path, monkeypatch):
+    import home_retirement
+    stuck, other = hermes_home_key(tmp_path / "stuck"), hermes_home_key(tmp_path / "other")
+    hanging, free, released = threading.Event(), threading.Event(), []
+
+    def unload(key):
+        if key == stuck:
+            hanging.set()
+            free.wait(30)
+        released.append(key)
+    monkeypatch.setattr(home_retirement, "_handlers", [unload])
+    monkeypatch.setattr(home_retirement, "_stores", [])
+    home_retirement.retire(stuck)
+    first = threading.Thread(target=home_retirement.release_soon, args=(stuck,), daemon=True)
+    first.start()
+    try:
+        assert hanging.wait(10)
+        home_retirement.retire(other)
+        second = threading.Thread(target=home_retirement.renew, args=(other,), daemon=True)
+        second.start()
+        second.join(10)
+        assert released == [other]
+    finally:
+        free.set()
+        first.join(10)
 
 
 def test_a_job_still_running_keeps_the_plugins_of_a_home_cron_left(tmp_path, monkeypatch):

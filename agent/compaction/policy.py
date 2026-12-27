@@ -184,8 +184,13 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r">\s*(\d{4,})\s*(?:max|limit|token)",  # "250000 tokens > 200000 maximum"
     r"(\d{4,})\s*(?:max(?:imum)?)\b",  # "200000 maximum"
     r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
-    # llama.cpp "available context size (N tokens)" / "max context size (N tokens)"
-    r"context\s*(?:length|size|window)\s*\(\s*(\d{4,})\s*tokens?\b",
+    # llama.cpp "context size (N tokens)", Kimi "context length (N tokens)", LM Studio "context length of only N tokens"
+    r"context\s*(?:length|size|window)\s*(?:\(|of\s+only\s)\s*(\d{4,})\b",
+    r"\bn_ctx\s*[:=(]\s*(\d{4,})",  # LM Studio "(n_keep: 14558 >= n_ctx: 8192)", "n_keep (15028) >= n_ctx (7424)"
+    r"max(?:imum)?(?:\s+allowed)?\s+input\s+length\s+(?:of\s+)?(\d{4,})",  # Together, DeepInfra
+    r"less\s+than\s+max_seq_len\s*\(\s*(\d{4,})",  # SiliconFlow
+    r"range\s+of\s+input\s+length\s+should\s+be\s*\[\s*\d+\s*,\s*(\d{4,})\s*\]",  # DashScope
+    r"`inputs`\s+must\s+have\s+less\s+than\s+(\d{4,})\s+tokens",  # HF TGI
 )))
 
 # A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI

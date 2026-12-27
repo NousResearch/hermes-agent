@@ -353,8 +353,17 @@ def _reply_turn_start_candidates(
     """Visible text-bearing assistant rows in the same logical reply turn as ``end_pos``, earliest first."""
     from agent.conversation_compression import _message_text
 
-    if is_real_user is not None and sum(1 for m in messages[end_pos + 1:] if is_real_user(m)) > 1:
-        return [end_pos]
+    if is_real_user is not None:
+        followers = messages[end_pos + 1:]
+        real_user_offsets = [idx for idx, m in enumerate(followers) if is_real_user(m)]
+        if len(real_user_offsets) > 1 or (
+            len(real_user_offsets) == 1
+            and any(
+                isinstance(m, dict) and m.get("role") in ("assistant", "tool")
+                for m in followers[real_user_offsets[0] + 1:]
+            )
+        ):
+            return [end_pos]
     starts = [end_pos]
     for i in range(end_pos - 1, lower_bound - 1, -1):
         msg = messages[i]
@@ -490,7 +499,12 @@ def _insert_missing_reply_slice(
             skip_reason = "alternation"
             continue
         rough_out = estimate_messages_tokens_rough(compressed)
-        if rough_out < rough_in < rough_out + estimate_messages_tokens_rough(anchors):
+        anchor_tokens = estimate_messages_tokens_rough(anchors)
+        reclaimed = rough_in - rough_out
+        if rough_out < rough_in and (
+            rough_out + anchor_tokens > rough_in
+            or (len(anchors) > 1 and reclaimed > 0 and anchor_tokens > max(4_000, int(reclaimed * 0.25)))
+        ):
             skip_reason = "shrink"
             continue
         for anchor in anchors:

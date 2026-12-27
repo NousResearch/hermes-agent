@@ -468,3 +468,71 @@ def test_no_follower_reply_restored_after_plugin_summary_not_older_twin(opener):
 
     assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is not None
     assert [m["content"] for m in compressed] == [opener, "Done.", SUMMARY, "Checking", "ok", "Done."]
+
+
+def test_mid_turn_compaction_does_not_reinsert_prior_autonomous_turn():
+    """Mid-turn compaction: when a real user turn is already followed by active assistant/tool work,
+    the reply anchor must not walk back across an already-completed autonomous turn and undo compaction."""
+    from agent.compaction.transcript_anchors import _reply_turn_start_candidates
+
+    prev_turn: list[dict] = [{"role": "user", "content": "Previous autonomous task"}]
+    for i in range(40):
+        cid = f"prev_{i}"
+        prev_turn.append({
+            "role": "assistant",
+            "content": f"Step {i} progress." if i % 10 == 0 else None,
+            "tool_calls": [{"id": cid, "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+        })
+        prev_turn.append({"role": "tool", "content": "x" * 2000, "tool_call_id": cid})
+    prev_turn.append({"role": "assistant", "content": "Previous task finished."})
+    end_pos = len(prev_turn) - 1
+
+    active_turn: list[dict] = [{"role": "user", "content": "New autonomous task"}, *_tool_chain("cur_1", "cur_2")]
+    original = prev_turn + active_turn
+
+    candidates = _reply_turn_start_candidates(
+        original, end_pos, lambda m: False, is_real_user=lambda m: m.get("role") == "user",
+    )
+    assert candidates == [end_pos]
+
+    compressed = [{"role": "user", "content": SUMMARY}, *active_turn]
+    inserted = _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+    assert inserted is None or len(inserted) <= 1
+    assert len(compressed) <= len(active_turn) + 2
+    _assert_no_same_role_adjacency(compressed)
+
+
+def test_idle_compaction_rejects_oversized_multi_row_reply_eating_reclaim():
+    """Idle compaction after a huge multi-row autonomous turn: a multi-row slice that eats >25% of
+    reclaimed tokens (and >4,000 tokens) must fall back to the compact closer instead of undoing compaction."""
+    old_history = [
+        {"role": "user", "content": f"old q {i} " + "a" * 2000}
+        if i % 2 == 0 else {"role": "assistant", "content": f"old a {i} " + "b" * 2000}
+        for i in range(20)
+    ]
+    huge_turn: list[dict] = [{"role": "user", "content": "Run full audit"}]
+    for i in range(20):
+        cid = f"huge_{i}"
+        huge_turn.append({
+            "role": "assistant",
+            "content": f"Batch {i}." if i % 5 == 0 else None,
+            "tool_calls": [{"id": cid, "type": "function", "function": {"name": "dump", "arguments": "{}"}}],
+        })
+        huge_turn.append({"role": "tool", "content": "Z" * 4000, "tool_call_id": cid})
+    closer = {"role": "assistant", "content": "Audit complete."}
+    huge_turn.append(closer)
+    follower = {"role": "user", "content": FOLLOWER}
+
+    original = old_history + huge_turn + [follower]
+    compressed = [{"role": "user", "content": SUMMARY}, follower]
+
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    reclaimed = estimate_messages_tokens_rough(original) - estimate_messages_tokens_rough(compressed)
+    inserted = _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+    assert inserted is not None
+    assert len(inserted) < len(huge_turn) - 1
+    assert estimate_messages_tokens_rough(inserted) <= max(4_000, int(reclaimed * 0.25))
+    assert not any(m.get("content") == "Batch 0." for m in inserted)
+    assert inserted[-1]["content"] == closer["content"]
+    _assert_no_same_role_adjacency(compressed)

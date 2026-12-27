@@ -522,7 +522,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         stopped = sorted(getattr(restart, "stopped_unmapped_pids", None) or ())
         stopped_mapped = getattr(restart, "stopped_mapped_gateways", None) or {}
         record_followup("gateway_restart", _owed_restart_reason(
-            restart, stopped, gateway_owed=_gateway_owed, stale_serves=_stale_serves_owed,
+            restart, sorted({*stopped, *stopped_mapped}), gateway_owed=_gateway_owed, stale_serves=_stale_serves_owed,
             down_serves=set(_dashboards_down or ())))
         with _best_effort('Fleet restart inventory not recorded: %s'):
             _record_owed_gateway_inventory(_pre_update_plan, stopped, stopped_mapped=stopped_mapped)

@@ -508,3 +508,27 @@ def test_only_the_launchd_job_this_updater_runs_inside_is_restart_pending(
     pending: set[int] = set()
     assert fleet._restart_launchd_gateway_after_update(self_restart_pending=pending) == restarted
     assert pending == expected_pending
+
+
+def test_owed_restart_reason_names_profile_mapped_stops(monkeypatch, tmp_path):
+    """The follow-up names every gateway this update stopped, whether or not its profile is known."""
+    from hermes_cli import main, update_cmd, update_cmd_fleet as fleet, update_cmd_fleet_verify as fleet_verify
+    from hermes_cli import update_receipt
+
+    monkeypatch.setattr(main, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(fleet_verify, "_print_legacy_units_warning", lambda: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_maint._refresh_dashboard_after_update", lambda **kw: None)
+    monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [])
+    monkeypatch.setattr(update_receipt, "collect_fleet_versions", lambda **kw: [])
+    monkeypatch.setattr(fleet_verify, "_record_owed_gateway_inventory", lambda *a, **kw: None)
+    reasons = []
+    monkeypatch.setattr(update_receipt, "record_followup", lambda step, reason: reasons.append(reason))
+    out = fleet._GatewayRestartOutcome(
+        incomplete=True, phase_errors=[], pre_restart_gateway_pids=[101, 202], restarted_services=[],
+        failed_or_stale_units=[], relaunched_profiles=[], externally_supervised_profiles=[],
+        killed_pids={101, 202}, stopped_unmapped_pids={202}, stopped_mapped_gateways={101: "default"},
+    )
+    fleet_verify._verify_fleet_after_update(out, _pre_update_plan=_plan([]), _windows_gateway_resume=None,
+                                            update_complete=True)
+    assert len(reasons) == 1
+    assert "stopped PIDs 101, 202" in reasons[0]

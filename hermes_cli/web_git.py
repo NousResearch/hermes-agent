@@ -384,13 +384,53 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
     return {"ok": True}
 
 
+def _head_has(cwd: str, target: list[str]) -> bool:
+    """Does HEAD carry anything matching this pathspec?"""
+    code, _, err = _git_write(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if code == 1 and not err.strip():
+        return False  # Unborn HEAD: there is nothing to restore.
+    if code == 0:
+        code, out, err = _git_write(cwd, ["ls-tree", "--name-only", "HEAD", *target])
+    if code != 0:
+        raise RuntimeError(err.strip() or "git could not read HEAD")
+    return bool(out.strip())
+
+
+def _is_other_file(old: str, new: str) -> bool:
+    """Something of its own sits at *old*. On a case-insensitive disk ``Foo.txt`` finds ``foo.txt`` itself."""
+    try:
+        found = os.lstat(old)
+    except OSError:
+        return False
+    try:
+        return not os.path.samestat(found, os.lstat(new))
+    except OSError:
+        return True
+
+
 def review_revert(cwd: str, file_path: str | None) -> dict:
     """Discard changes back to the committed state (restore tracked, remove untracked)."""
     if _git_argv0_unusable(["git"], cwd=cwd):
         raise RuntimeError("git is not available")
-    target = ["--", file_path or "."]
-    _git_write(cwd, ["checkout", "HEAD", *target])
-    _git_write(cwd, ["clean", "-fd", *target])
+    paths = [file_path or "."]
+    if file_path:
+        cwd = repo_root(cwd) or cwd  # rows are named from the top of the repository
+        # A staged rename is one row named after its new path: put the old file back too, unless
+        # something new already sits there (that is its own row).
+        _, out, _ = _git_write(cwd, ["diff", "--cached", "-M", "--diff-filter=R", "--name-status", "-z", "HEAD"])
+        fields = out.split("\0")
+        paths += [old for old, new in zip(fields[1::3], fields[2::3])
+                  if new == file_path and not _is_other_file(os.path.join(cwd, old), os.path.join(cwd, new))]
+    # Literal: a row named ``[id].tsx`` must never also discard ``i.tsx``.
+    literal = "--literal-pathspecs"
+    # Unstage first: a *staged* new file is invisible to both commands below. ``checkout HEAD``
+    # can't restore what HEAD never had, and ``clean`` skips it as tracked. Clean before restoring:
+    # after a case-only rename both names are one file on a case-insensitive disk.
+    _git_ok(cwd, [literal, "reset", "-q", "--", *paths])
+    _git_ok(cwd, [literal, "clean", "-fd", "--", paths[0]])
+    for path in paths:
+        if _head_has(cwd, ["--", path]):
+            _git_ok(cwd, [literal, "checkout", "HEAD", "--", path])
     return {"ok": True}
 
 

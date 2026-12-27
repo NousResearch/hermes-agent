@@ -1180,3 +1180,36 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+test('reviewRevert discards a staged new file and a staged rename, and nothing else', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'untouched\n')
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'new\n')
+  execFileSync('git', ['add', 'new.txt'], { cwd: dir })
+  await reviewRevert(dir, 'new.txt', 'git')
+  assert.equal(fs.existsSync(path.join(dir, 'new.txt')), false)
+
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  await reviewRevert(dir, 'renamed.txt', 'git')
+  assert.equal(execFileSync('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8' }), '?? other.txt\n')
+  assert.equal(fs.existsSync(path.join(dir, 'tracked.txt')), true)
+})
+
+test('reviewRevert keeps a file that reuses the old name, and names rows from the repository root', async () => {
+  const dir = makeRepo()
+
+  execFileSync('git', ['mv', 'tracked.txt', 'renamed.txt'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'new implementation\n')
+  await reviewRevert(dir, 'renamed.txt', 'git')
+  assert.equal(fs.existsSync(path.join(dir, 'renamed.txt')), false)
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'new implementation\n')
+
+  fs.mkdirSync(path.join(dir, 'sub'))
+  fs.writeFileSync(path.join(dir, 'README.md'), 'draft\n')
+  fs.writeFileSync(path.join(dir, 'sub', 'README.md'), 'draft\n')
+  execFileSync('git', ['add', '-A'], { cwd: dir })
+  await reviewRevert(path.join(dir, 'sub'), 'README.md', 'git')
+  assert.equal(fs.existsSync(path.join(dir, 'README.md')), false)
+  assert.equal(fs.existsSync(path.join(dir, 'sub', 'README.md')), true)
+})

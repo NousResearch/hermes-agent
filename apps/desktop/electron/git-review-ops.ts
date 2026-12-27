@@ -577,18 +577,65 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
   return { ok: true }
 }
 
+// Does HEAD carry anything matching this pathspec? An unborn HEAD has nothing
+// to restore; a real ls-tree failure still reaches the renderer.
+async function headHas(git, target) {
+  const head = await git.raw(['rev-parse', '--verify', '--quiet', 'HEAD'])
+
+  return Boolean(head.trim() && (await git.raw(['ls-tree', '--name-only', 'HEAD', ...target])).trim())
+}
+
 // Discard changes back to the committed state. Destructive — the renderer
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, requireGit(gitBin))
+  const bin = requireGit(gitBin)
+  const paths = [filePath || '.']
+  let git = gitFor(cwd, bin)
 
   if (filePath) {
-    await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
-    await git.raw(['clean', '-fd', '--', filePath]).catch(() => undefined)
-  } else {
-    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw(['clean', '-fd']).catch(() => undefined)
+    // Rows are named from the top of the repository.
+    const root = (await git.raw(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '')
+
+    git = gitFor(root, bin)
+
+    // A staged rename is one row named after its new path: put the old file back too, unless
+    // something new already sits there (that is its own row).
+    const renames = await git
+      .raw(['diff', '--cached', '-M', '--diff-filter=R', '--name-status', '-z', 'HEAD'])
+      .catch(() => '')
+
+    const fields = renames.split('\0')
+
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const old = fields[i + 1]
+
+      if (fields[i + 2] === filePath) {
+        // On a case-insensitive disk `Foo.txt` finds the renamed `foo.txt` itself.
+        const stat = file => fs.lstat(path.join(root, file), { bigint: true }).catch(() => null)
+        const [found, renamed] = [await stat(old), await stat(filePath)]
+
+        if (!found || (renamed && found.ino === renamed.ino && found.dev === renamed.dev)) {
+          paths.push(old)
+        }
+      }
+    }
+  }
+
+  // Literal: a row named `[id].tsx` must never also discard `i.tsx`.
+  const literal = '--literal-pathspecs'
+
+  // Unstage first: a *staged* new file is invisible to both commands below.
+  // `checkout HEAD` can't restore what HEAD never had, and `clean` skips it as tracked.
+  // Clean before restoring: after a case-only rename both names are one file on a
+  // case-insensitive disk.
+  await git.raw([literal, 'reset', '-q', '--', ...paths])
+  await git.raw([literal, 'clean', '-fd', '--', paths[0]])
+
+  for (const file of paths) {
+    if (await headHas(git, ['--', file])) {
+      await git.raw([literal, 'checkout', 'HEAD', '--', file])
+    }
   }
 
   return { ok: true }

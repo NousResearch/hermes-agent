@@ -505,8 +505,8 @@ def test_browser_exec_steers_a_stuck_script_and_allows_a_different_probe(respons
     assert result["final_response"] == "MODEL-ANSWERED" and "guardrail" not in result
 
 
-@pytest.mark.parametrize("changing", [False, True])
-def test_browser_exec_replay_checks_the_attached_screenshot(changing):
+@pytest.mark.parametrize(("frame", "expected"), [("same", 5), ("changing", 7), ("path_only", 7)])
+def test_browser_exec_replay_checks_the_attached_screenshot(frame, expected):
     """A script can overwrite the same file with a new frame while printing the same path."""
     agent = _make_agent("browser_exec")
     calls = [{"code": "print(page.screenshot('page.png'))"}] * 7
@@ -514,12 +514,13 @@ def test_browser_exec_replay_checks_the_attached_screenshot(changing):
     frames = [{
         "_multimodal": True, "text_summary": summary,
         "content": [{"type": "text", "text": summary},
-                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,AAA{i if changing else 0}"}}],
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,AAA{i if frame == 'changing' else 0}"}}],
     } for i in range(len(calls))]
 
-    result, dispatched, contents = _run_scripted_calls(agent, "browser_exec", calls, frames)
-    assert dispatched == (7 if changing else 5)
-    assert sum("idempotent_no_progress_steer" in c for c in contents) == (0 if changing else 2)
+    response = summary if frame == "path_only" else frames
+    result, dispatched, contents = _run_scripted_calls(agent, "browser_exec", calls, response)
+    assert dispatched == expected
+    assert sum("idempotent_no_progress_steer" in c for c in contents) == len(calls) - expected
     assert result["final_response"] == "MODEL-ANSWERED"
 
 

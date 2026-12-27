@@ -804,6 +804,9 @@ def _browser_replay_hash(result: Any) -> str | None:
     data = safe_json_loads(summary) if isinstance(summary, str) else None
     if not isinstance(data, dict) or data.get("success") is not True:
         return None
+    # A text-only response can name the same file after every new frame.
+    if isinstance(result, str) and data.get("screenshot_path"):
+        return None
     output = data.get("output")
     if not isinstance(output, str) or not output.strip():
         return None

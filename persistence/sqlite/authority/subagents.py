@@ -73,9 +73,15 @@ _INDEXES = (
 
 
 def ensure_subagent_indexes(conn) -> None:
-    """The ledger's table step (``_ledger_setup``): the indexes its writes look records up by."""
-    for name, columns in _INDEXES:
-        conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON resumable_subagents{columns}")
+    """The ledger's table step (``_ledger_setup``): the indexes its writes look records up by. They only save time, so
+    a disk with no room for them must not refuse writes that still fit; the next writer connection tries again."""
+    try:
+        for name, columns in _INDEXES:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON resumable_subagents{columns}")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_FULL:
+            raise
+        logger.warning("No disk space for the subagent lookup indexes; subagent writes stay slower until there is")
 
 
 def _record(row) -> SubagentRecord:

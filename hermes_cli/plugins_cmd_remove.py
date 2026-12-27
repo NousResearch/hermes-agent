@@ -259,26 +259,15 @@ def _removed_targets(path: Path, before: dict, installations: list) -> dict[str,
     return targets
 
 
-def _configured_category_keys(path: Path) -> set[str]:
-    """Recover exact child keys even after a rescan has dropped a missing child."""
-    from hermes_cli.config import load_config
-    from hermes_cli.plugin_identity import is_skipped_plugin_dir
-    from pm.plugin_declarations import native_manifest_file
-
-    # Discovery descends one level under a manifest-less top-level directory.
-    if (path.parent.resolve() != _pc()._plugins_dir().resolve() or not path.is_dir()
-            or is_skipped_plugin_dir(path.name) or native_manifest_file(path) is not None
-            or (path / "plugin.json").exists()):
-        return set()
-    config = load_config().get("plugins")
-    if not isinstance(config, dict):
-        return set()
-    keys: set[str] = set()
-    for field, kind in (("enabled", list), ("disabled", list), ("entries", dict)):
-        values = config.get(field)
-        if isinstance(values, kind):
-            keys.update(key for key in values if isinstance(key, str))
-    return {key for key in keys if key.startswith(path.name + "/") and key.count("/") == 1 and not key.endswith("/")}
+def _observed_removal_paths(manager, path: Path) -> dict[str, Path]:
+    """Recover owners seen before a rescan, without claiming an unseen project's keys."""
+    removed = path.parent.resolve() / path.name
+    link_targets: dict[Path, Path | None] = {}
+    observed: dict[str, Path] = {}
+    for key, found in manager._directory_plugin_paths.items():
+        if _path_traverses(found, removed, link_targets):
+            observed[key] = found
+    return observed
 
 
 def _removed_config_names(
@@ -316,7 +305,7 @@ def _remove_and_unload(
         installations = list(_native_installations(manager, path))
         before = resolve_manifest_winners(manifests)
         targets = _removed_targets(path, before, installations)
-        configured = _configured_category_keys(path)
+        observed = _observed_removal_paths(manager, path)
         if unlink:
             path.unlink()
         else:
@@ -336,7 +325,9 @@ def _remove_and_unload(
             else:
                 manager.unload(key)
         # Never infer a bare alias or take an exact key from a surviving owner.
-        aliases.update(configured - before.keys() - remaining.keys())
+        aliases.update(observed.keys() - before.keys() - remaining.keys())
+        for key in observed:
+            del manager._directory_plugin_paths[key]
         aliases, keep_disabled = _removed_config_names(aliases, before, targets, remaining)
         # Entry points and broken installs may only appear in the CLI inventory.
         aliases -= inventory - before.keys()
@@ -394,11 +385,20 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if not force:
         _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
     memory_owner = _pc()._selected_memory_owner()
+
+    def finish(
+        aliases: set[str], keep_disabled: frozenset[str] = frozenset(), mcp_servers: set[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        clear_memory, memory_disabled = _pc()._memory_after_removal(memory_owner, aliases)
+        keep_disabled |= memory_disabled
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+            aliases, mcp_servers, clear_memory=clear_memory, keep_disabled=keep_disabled,
+        )}
+
     if link.is_symlink():
         inventory = {e[5] for e in entries if not _installed_in(e, link)}
         aliases, keep_disabled = _remove_and_unload(link, manifests, {link.name}, inventory, unlink=True)
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            aliases, memory_owner=memory_owner, keep_disabled=keep_disabled)}
+        return finish(aliases, keep_disabled)
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -436,8 +436,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if entry and key not in remaining:
         aliases.add(key)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-        aliases, memory_owner=memory_owner, mcp_servers=owned_mcp_servers, keep_disabled=keep_disabled)}
+    return finish(aliases, keep_disabled, mcp_servers=owned_mcp_servers)
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

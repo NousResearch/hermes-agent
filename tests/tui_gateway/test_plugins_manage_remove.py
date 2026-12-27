@@ -143,16 +143,21 @@ def test_remove_category_unloads_a_missing_child_only_with_its_own_category(
     _check_missing_child_removal(tmp_path, monkeypatch, category_link, rescan=rescan)
 
 
-def test_remove_category_forgets_only_unowned_child_keys(tmp_path, monkeypatch):
+def test_remove_category_preserves_unobserved_child_keys(tmp_path, monkeypatch):
     from hermes_cli.config import load_config, save_config
+    from hermes_cli.plugins import discover_plugins
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
     home = tmp_path / "home"
+    other_project = tmp_path / "other-project"
     _write_tool_plugin(tmp_path / ".hermes/plugins/group/keep-probe", "keep-probe", "kept_probe_tool")
     _write_tool_plugin(home / "plugins/group/second-probe", "second-probe", "second_probe_tool")
-    kept = ["group/keep-probe", "group2/other"]
-    chat = _start_gateway(home, monkeypatch, [*kept, "group/missing", "group/second-probe"])
+    _write_tool_plugin(other_project / ".hermes/plugins/group/missing", "remove-probe", "missing_probe_tool")
+    _write_tool_plugin(other_project / ".hermes/plugins/group2/other", "second-probe", "other_probe_tool")
+    _write_tool_plugin(other_project / ".hermes/plugins/group/grant-only", "keep-probe", "grant_only_probe_tool")
+    kept = ["group/keep-probe", "group/missing", "group2/other"]
+    chat = _start_gateway(home, monkeypatch, [*kept, "group/second-probe"])
     assert {"kept_probe_tool", "second_probe_tool"} <= chat()
     config = load_config()
     grant = {"allow_tool_override": True}
@@ -163,9 +168,122 @@ def test_remove_category_forgets_only_unowned_child_keys(tmp_path, monkeypatch):
 
     saved = load_config()["plugins"]
     assert sorted(saved["enabled"]) == kept
-    assert saved["entries"] == {key: grant for key in kept}
+    assert saved["entries"] == {key: grant for key in [*kept, "group/grant-only"]}
     assert "kept_probe_tool" in chat()
     assert "second_probe_tool" not in chat()
+
+    monkeypatch.chdir(other_project)
+    discover_plugins(force=True)
+    assert {"missing_probe_tool", "other_probe_tool"} <= chat()
+    assert "grant_only_probe_tool" not in chat()
+    assert load_config()["plugins"]["entries"] == saved["entries"]
+
+
+@pytest.mark.parametrize("category_link", [False, True], ids=["directory", "symlink"])
+@pytest.mark.parametrize("force", [False, True], ids=["ordinary-discovery", "forced-discovery"])
+def test_remove_category_preserves_the_last_project_owner(tmp_path, monkeypatch, category_link, force):
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    home = tmp_path / "home"
+    group = home / "plugins/group"
+    target = home / "plugins/__checkout__/group" if category_link else group
+    child = target / "remove-probe"
+    _write_tool_plugin(child, "remove-probe", "removed_probe_tool")
+    if category_link:
+        group.symlink_to(target, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    chat = _start_gateway(home, monkeypatch, ["group/remove-probe"])
+    assert "removed_probe_tool" in chat()
+    child.rename(tmp_path / "moved")
+
+    project = tmp_path / "project"
+    project_child = project / ".hermes/plugins/group/remove-probe"
+    _write_tool_plugin(project_child, "remove-probe", "project_probe_tool")
+    monkeypatch.chdir(project)
+    config = load_config()
+    enabled, disabled = ["remove-probe"], ["group/remove-probe"]
+    grants = {"group/remove-probe": {"allow_tool_override": True}}
+    config["plugins"].update(enabled=enabled, disabled=disabled, entries=grants)
+    save_config(config)
+
+    def rescan():
+        if not force:
+            get_plugin_manager().unload()
+        discover_plugins(force=force)
+
+    rescan()
+    manager = get_plugin_manager()
+    assert manager._installed_manifests["group/remove-probe"].path == str(project_child)
+    assert "project_probe_tool" not in chat()
+    monkeypatch.chdir(tmp_path)
+    rescan()
+    rescan()
+
+    assert _remove("group")["result"]["ok"]
+    assert not group.exists()
+    saved = load_config()["plugins"]
+    assert saved["enabled"] == enabled
+    assert saved["disabled"] == disabled
+    assert saved["entries"] == grants
+    assert project_child.is_dir()
+
+    monkeypatch.chdir(project)
+    rescan()
+    assert "project_probe_tool" not in chat()
+
+
+@pytest.mark.parametrize(("project_scope", "previously_seen"), [
+    ("visible", True), ("other-cwd", False), ("other-cwd", True), ("opt-out", False), ("opt-out", True),
+])
+def test_remove_empty_home_category_preserves_project_selection(
+    tmp_path, monkeypatch, project_scope, previously_seen,
+):
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.plugins import discover_plugins
+
+    project = tmp_path / "project"
+    home = tmp_path / "home"
+    group = home / "plugins/group"
+    group.mkdir(parents=True)
+    _write_tool_plugin(project / ".hermes/plugins/group/remove-probe", "remove-probe", "removed_probe_tool")
+    _write_tool_plugin(project / ".hermes/plugins/group/second-probe", "second-probe", "second_probe_tool")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    enabled = ["remove-probe", "group/second-probe"]
+    disabled = ["group/remove-probe"]
+    if not previously_seen:
+        if project_scope == "other-cwd":
+            monkeypatch.chdir(tmp_path)
+        else:
+            monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS")
+    chat = _start_gateway(home, monkeypatch, enabled, disabled=disabled)
+    assert ("second_probe_tool" in chat()) == previously_seen
+    assert "removed_probe_tool" not in chat()
+    config = load_config()
+    grants = {key: {"allow_tool_override": True} for key in [*disabled, "group/second-probe"]}
+    config["plugins"]["entries"] = grants
+    save_config(config)
+
+    if project_scope == "other-cwd":
+        monkeypatch.chdir(tmp_path)
+    elif project_scope == "opt-out" and previously_seen:
+        monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS")
+    discover_plugins(force=True)
+    discover_plugins(force=True)
+    assert _remove("group")["result"]["ok"]
+    assert not group.exists()
+    saved = load_config()["plugins"]
+    assert saved["enabled"] == enabled
+    assert saved["disabled"] == disabled
+    assert saved["entries"] == grants
+
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    discover_plugins(force=True)
+    assert "second_probe_tool" in chat()
+    assert "removed_probe_tool" not in chat()
 
 
 @pytest.mark.platforms("posix")
@@ -198,6 +316,7 @@ def _check_missing_child_removal(tmp_path, monkeypatch, category_link, *, rescan
     assert _remove("keep-probe")["result"]["ok"]
     assert tools <= new_chat_tools()
     if rescan:
+        discover_plugins(force=True)
         discover_plugins(force=True)
         assert "removed_probe_tool" not in new_chat_tools()
         assert "second_probe_tool" in new_chat_tools()

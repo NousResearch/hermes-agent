@@ -59,7 +59,13 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
         <RemoteSetupFields disabled={applying} setup={setup} welcomeUrlLabel={light?.gateway} />
         {error ? <div className="mt-3 text-sm text-destructive">{error}</div> : null}
       </div>
-      <div className={light ? 'mt-4 flex flex-wrap items-center justify-end gap-2' : 'mt-7 flex flex-wrap items-center justify-between gap-3'}>
+      <div
+        className={
+          light
+            ? 'mt-4 flex flex-wrap items-center justify-end gap-2'
+            : 'mt-7 flex flex-wrap items-center justify-between gap-3'
+        }
+      >
         <Button disabled={applying} onClick={onBack} size={size} variant="ghost">
           {light ? t.common.back : copy.backToSetup}
         </Button>
@@ -120,7 +126,9 @@ export function FirstRunRemoteSetup({ allowPortal, lightWelcome, onBack }: First
                 {fields}
               </LightPortalConnect>
             </DialogPortalContainerContext.Provider>
-          ) : fields}
+          ) : (
+            fields
+          )}
         </div>
       </div>
     </div>,

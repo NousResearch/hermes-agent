@@ -126,27 +126,54 @@ describe('useComposerQueue park integration', () => {
   it('admits native Queue through submit and retains an uncertain draft without a local replay', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
     const draftRef = { current: 'durable queue' }
-    const clearDraft = vi.fn(() => { draftRef.current = '' })
+    const clearDraft = vi.fn(() => {
+      draftRef.current = ''
+    })
     const onSubmit = vi.fn<ChatBarProps['onSubmit']>().mockResolvedValue(false)
 
-    const hook = renderHook(({ busy }) => useComposerQueue({
-      activeQueueSessionKey: SESSION_KEY, attachments: [], busy, clearDraft, draftRef,
-      focusInput: () => undefined, loadIntoComposer: () => undefined, onCancel: vi.fn(), onSteer: undefined,
-      onSubmit, queueEditRef: { current: null }, queueSessionKey: SESSION_KEY, sessionId: 'rt-session-queue-hook'
-    }), { initialProps: { busy: true } })
+    const hook = renderHook(
+      ({ busy }) =>
+        useComposerQueue({
+          activeQueueSessionKey: SESSION_KEY,
+          attachments: [],
+          busy,
+          clearDraft,
+          draftRef,
+          focusInput: () => undefined,
+          loadIntoComposer: () => undefined,
+          onCancel: vi.fn(),
+          onSteer: undefined,
+          onSubmit,
+          queueEditRef: { current: null },
+          queueSessionKey: SESSION_KEY,
+          sessionId: 'rt-session-queue-hook'
+        }),
+      { initialProps: { busy: true } }
+    )
 
     try {
-      await act(async () => { await hook.result.current.queueCurrentDraft() })
-      expect(onSubmit).toHaveBeenCalledWith('durable queue', expect.objectContaining({ fromQueue: true, storedSessionId: SESSION_KEY }))
+      await act(async () => {
+        await hook.result.current.queueCurrentDraft()
+      })
+      expect(onSubmit).toHaveBeenCalledWith(
+        'durable queue',
+        expect.objectContaining({ fromQueue: true, storedSessionId: SESSION_KEY })
+      )
       expect(draftRef.current).toBe('durable queue')
       expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
       onSubmit.mockResolvedValue(true)
-      await act(async () => { await hook.result.current.queueCurrentDraft() })
+      await act(async () => {
+        await hook.result.current.queueCurrentDraft()
+      })
       expect(clearDraft).toHaveBeenCalledTimes(1)
       hook.rerender({ busy: false })
-      await act(async () => { await Promise.resolve() })
+      await act(async () => {
+        await Promise.resolve()
+      })
       expect(onSubmit).toHaveBeenCalledTimes(2)
-    } finally { $connection.set(null) }
+    } finally {
+      $connection.set(null)
+    }
   })
 
   it('removes only the queued file occurrence when an edit beats the ACK', async () => {
@@ -157,17 +184,32 @@ describe('useComposerQueue park integration', () => {
     const clearDraft = vi.fn()
     const editorRevisionRef = { current: 1 }
     mainComposerScope.$attachments.set([sent])
-    const hook = renderHook(() => useComposerQueue({
-      activeQueueSessionKey: SESSION_KEY, attachments: [sent], busy: true, clearDraft, editorRevisionRef,
-      draftRef: { current: 'queued' }, focusInput: vi.fn(), loadIntoComposer: vi.fn(), onCancel: vi.fn(),
-      onSteer: undefined, onSubmit: () => ack.promise, queueEditRef: { current: null },
-      queueSessionKey: SESSION_KEY, sessionId: 'rt-session-queue-hook'
-    }))
+    const hook = renderHook(() =>
+      useComposerQueue({
+        activeQueueSessionKey: SESSION_KEY,
+        attachments: [sent],
+        busy: true,
+        clearDraft,
+        editorRevisionRef,
+        draftRef: { current: 'queued' },
+        focusInput: vi.fn(),
+        loadIntoComposer: vi.fn(),
+        onCancel: vi.fn(),
+        onSteer: undefined,
+        onSubmit: () => ack.promise,
+        queueEditRef: { current: null },
+        queueSessionKey: SESSION_KEY,
+        sessionId: 'rt-session-queue-hook'
+      })
+    )
     try {
       const pending = hook.result.current.queueCurrentDraft()
       editorRevisionRef.current++
       mainComposerScope.$attachments.set([sent, added])
-      await act(async () => { ack.resolve(true); await pending })
+      await act(async () => {
+        ack.resolve(true)
+        await pending
+      })
       expect(clearDraft).not.toHaveBeenCalled()
       expect(mainComposerScope.$attachments.get()).toEqual([added])
     } finally {
@@ -182,19 +224,43 @@ describe('useComposerQueue park integration', () => {
     const clearDraft = vi.fn()
     const draftRef = { current: 'same text' }
 
-    const hook = renderHook(({ key }) => useComposerQueue({
-      activeQueueSessionKey: key, attachments: [], busy: true, clearDraft, draftRef,
-      focusInput: () => undefined, loadIntoComposer: () => undefined, onCancel: vi.fn(), onSteer: undefined,
-      onSubmit: () => new Promise<boolean>(resolve => { accept = resolve }), queueEditRef: { current: null }, queueSessionKey: key, sessionId: key
-    }), { initialProps: { key: 'outgoing' } })
+    const hook = renderHook(
+      ({ key }) =>
+        useComposerQueue({
+          activeQueueSessionKey: key,
+          attachments: [],
+          busy: true,
+          clearDraft,
+          draftRef,
+          focusInput: () => undefined,
+          loadIntoComposer: () => undefined,
+          onCancel: vi.fn(),
+          onSteer: undefined,
+          onSubmit: () =>
+            new Promise<boolean>(resolve => {
+              accept = resolve
+            }),
+          queueEditRef: { current: null },
+          queueSessionKey: key,
+          sessionId: key
+        }),
+      { initialProps: { key: 'outgoing' } }
+    )
 
     try {
       let pending: boolean | Promise<boolean> = false
-      act(() => { pending = hook.result.current.queueCurrentDraft() })
+      act(() => {
+        pending = hook.result.current.queueCurrentDraft()
+      })
       hook.rerender({ key: 'incoming' })
-      await act(async () => { accept(true); await pending })
+      await act(async () => {
+        accept(true)
+        await pending
+      })
       expect(clearDraft).not.toHaveBeenCalled()
-    } finally { $connection.set(null) }
+    } finally {
+      $connection.set(null)
+    }
   })
 
   it('reschedules rejected foreground drains to a bounded stop and keeps manual recovery', async () => {
@@ -328,7 +394,7 @@ describe('useComposerQueue park integration', () => {
 
   // The composer's key is the chat's lineage root; a compressed chat's pause is marked under the id its
   // runtime shows (the compression tip).
-  it('holds a compressed chat\'s queue while its reply is paused under its tip id', async () => {
+  it("holds a compressed chat's queue while its reply is paused under its tip id", async () => {
     $sessions.set([{ _lineage_root_id: SESSION_KEY, id: 'compression-tip' } as SessionInfo])
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'after the continuation' })
     markReplyPaused('compression-tip')
@@ -628,49 +694,52 @@ describe('useComposerQueue park integration', () => {
       expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
     })
 
-    it.each(['accepted', 'refused'])('steers a message the gateway holds and never stops the turn (%s)', async answer => {
-      $queuedPromptsBySession.set({
-        [SESSION_KEY]: [
-          {
-            attachments: [],
-            id: 'adm-1',
-            queuedAt: 1,
-            serverControls: ['steer', 'replace'],
-            serverStatus: 'queued',
-            text: 'what day is it'
-          }
-        ]
-      })
-
-      const request = vi.fn(async (_method: string, _params?: unknown) => {
-        if (answer === 'refused') {
-          throw new JsonRpcGatewayError('runtime_draining', { data: { reason: 'runtime_draining' } })
-        }
-
-        return {}
-      })
-
-      setPrimaryGateway({ request } as unknown as HermesGateway)
-      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
-
-      try {
-        const { hook, onCancel } = renderQueueHook({ busy: true, onSteer: vi.fn(async () => true) })
-
-        await act(async () => {
-          expect(await hook.result.current.deliverQueuedNow('adm-1')).toBe(answer === 'accepted')
+    it.each(['accepted', 'refused'])(
+      'steers a message the gateway holds and never stops the turn (%s)',
+      async answer => {
+        $queuedPromptsBySession.set({
+          [SESSION_KEY]: [
+            {
+              attachments: [],
+              id: 'adm-1',
+              queuedAt: 1,
+              serverControls: ['steer', 'replace'],
+              serverStatus: 'queued',
+              text: 'what day is it'
+            }
+          ]
         })
 
-        expect(request).toHaveBeenCalledTimes(1)
-        expect(request.mock.calls[0].slice(0, 2)).toEqual([
-          'prompt.steer_queued',
-          expect.objectContaining({ admission_id: 'adm-1' })
-        ])
-        expect(onCancel).not.toHaveBeenCalled()
-      } finally {
-        setPrimaryGateway(null)
-        $sessions.set([])
+        const request = vi.fn(async (_method: string, _params?: unknown) => {
+          if (answer === 'refused') {
+            throw new JsonRpcGatewayError('runtime_draining', { data: { reason: 'runtime_draining' } })
+          }
+
+          return {}
+        })
+
+        setPrimaryGateway({ request } as unknown as HermesGateway)
+        $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+        try {
+          const { hook, onCancel } = renderQueueHook({ busy: true, onSteer: vi.fn(async () => true) })
+
+          await act(async () => {
+            expect(await hook.result.current.deliverQueuedNow('adm-1')).toBe(answer === 'accepted')
+          })
+
+          expect(request).toHaveBeenCalledTimes(1)
+          expect(request.mock.calls[0].slice(0, 2)).toEqual([
+            'prompt.steer_queued',
+            expect.objectContaining({ admission_id: 'adm-1' })
+          ])
+          expect(onCancel).not.toHaveBeenCalled()
+        } finally {
+          setPrimaryGateway(null)
+          $sessions.set([])
+        }
       }
-    })
+    )
 
     it('falls back to send-now (interrupt) when the live turn refuses the steer', async () => {
       const other = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'older' })!
@@ -817,7 +886,13 @@ describe('useComposerQueue scope', () => {
           onSubmit: vi.fn(async () => true),
           queueEditRef: { current: null }
         }),
-      { initialProps: { activeQueueSessionKey: 'session-a', queueSessionKey: 'session-a', sessionId: 'session-a' } as Scope }
+      {
+        initialProps: {
+          activeQueueSessionKey: 'session-a',
+          queueSessionKey: 'session-a',
+          sessionId: 'session-a'
+        } as Scope
+      }
     )
 
     expect(hook.result.current.queuedPrompts.map(entry => entry.text)).toEqual(['for A'])
@@ -884,7 +959,11 @@ describe('useComposerQueue scope', () => {
       { admission_id: 'adm-1', status: 'queued', user: 'old words', controls: ['steer', 'replace'] }
     ])
     const reply = deferred()
-    const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued: () => reply.promise })
+    const { draftRef, hook } = renderQueueHook({
+      busy: true,
+      draft: 'my draft',
+      replaceServerQueued: () => reply.promise
+    })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
     draftRef.current = 'new words'
@@ -907,8 +986,10 @@ describe('useComposerQueue scope', () => {
     ])
     clearNotifications()
     const replies = [deferred(), deferred(), deferred()]
-    const replaceServerQueued = vi.fn((_admissionId: string, _text: string, _submissionId: string) =>
-      replies[replaceServerQueued.mock.calls.length - 1]!.promise)
+    const replaceServerQueued = vi.fn(
+      (_admissionId: string, _text: string, _submissionId: string) =>
+        replies[replaceServerQueued.mock.calls.length - 1]!.promise
+    )
     const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
@@ -970,7 +1051,11 @@ describe('useComposerQueue scope', () => {
       { admission_id: 'adm-1', status: 'queued', user: 'old words', controls: ['steer', 'replace'] }
     ])
     const reply = deferred()
-    const { draftRef, hook } = renderQueueHook({ busy: true, draft: 'my draft', replaceServerQueued: () => reply.promise })
+    const { draftRef, hook } = renderQueueHook({
+      busy: true,
+      draft: 'my draft',
+      replaceServerQueued: () => reply.promise
+    })
 
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
     draftRef.current = 'new words'

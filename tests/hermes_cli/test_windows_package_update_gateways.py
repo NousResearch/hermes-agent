@@ -289,13 +289,20 @@ def start(tmp_path, monkeypatch):
     def _start(exe: str, seconds: float) -> subprocess.Popen:
         if not (folder / exe).exists():
             shutil.copy(shutil.which("sleep") or "/bin/sleep", folder / exe)
-        # Exec the copy by path but keep argv[0] as "sleep". A multicall binary
-        # (coreutils ships one on the CI images) dispatches on argv[0] and exits
-        # with "unknown program" once its own name changes, so the copy would die
-        # before the test can observe it.
+        # A multicall binary (coreutils ships one on the CI images) picks the program it
+        # runs from the name it was EXECUTED under, not from argv[0], so the copy under its
+        # new name exits with "unknown program" before the test can observe it. Exec the
+        # copy through an alias symlink named after the program instead: the kernel reports
+        # the alias as the executed name, while /proc/<pid>/exe still resolves to the copy
+        # inside the package folder, which is the path the code under test looks at.
+        alias_dir = tmp_path / "alias" / exe
+        alias_dir.mkdir(parents=True, exist_ok=True)
+        alias = alias_dir / "sleep"
+        if not alias.exists():
+            os.symlink(folder / exe, alias)
         procs.append(
             subprocess.Popen(
-                ["sleep", str(seconds)], executable=str(folder / exe), stdin=subprocess.DEVNULL
+                ["sleep", str(seconds)], executable=str(alias), stdin=subprocess.DEVNULL
             )
         )
         return procs[-1]
@@ -311,10 +318,11 @@ def test_the_spawned_package_process_runs_the_copy_under_its_own_program_name(st
     """The fixture's process must run the copied image while still being *that* program.
 
     The copy is renamed to sit in the package folder, and the host's ``sleep`` may be a
-    multicall binary that dispatches on ``argv[0]``: run under the new name it refuses
-    to start ("unknown program"), so the process is gone before the update-wait can see
-    it. Spawning the copy by path with ``argv[0]`` left as the program name keeps the
-    dispatch working, and the copy is still the process the tests look for.
+    multicall binary that dispatches on the name it was EXECUTED under: run under the
+    new name it refuses to start ("unknown program"), so the process is gone before the
+    update-wait can see it. Executing the copy through an alias symlink named after the
+    program keeps the dispatch working, and the copy is still the process the tests
+    look for.
     """
     import psutil
 

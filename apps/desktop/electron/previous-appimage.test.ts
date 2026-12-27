@@ -150,8 +150,10 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
     const old = put('Hermes.AppImage', 'old')
     connects(path.basename(put('H-0.25.0.AppImage', 'ran beside it')))
     updateInApp('new', old)
-
     expect(images()).toMatchObject({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new' })
+
+    connects('Hermes.AppImage')
+    expect(images()).toEqual({ 'H-0.25.0.AppImage': 'ran beside it', 'Hermes.AppImage': 'new' })
   })
 
   it('is the installed one when a copy beside it never connected and updates itself', () => {
@@ -285,9 +287,54 @@ describe.skipIf(process.platform === 'win32')('the AppImage an update replaced',
       const copy = put('Side.AppImage', 'unknown')
       updateInApp('new', copy)
       upgradeFromDownload('new', copy, at('Hermes.AppImage'))
-
       expect(Object.values(images()).sort()).toEqual(['new', 'unknown', 'works'])
+
+      connects('Hermes.AppImage')
+      expect(images()).toEqual({ 'Hermes.AppImage': 'new' })
     })
+  })
+
+  it.each(['the update that replaced both', 'the one after it'])('goes with a second copy that was replaced too: %s', connecting => {
+    // Both are from before the record.
+    updateInApp('new', put('Side.AppImage', 'side'))
+    upgradeFromDownload('new', at('Side.AppImage'), put('Hermes.AppImage', 'old'))
+    starts('Hermes.AppImage')
+    expect(images()).toEqual({ 'Hermes-previous.AppImage': 'old', 'Hermes.AppImage': 'new', 'Side-previous.AppImage': 'side' })
+    expect(previousAppImage()).toBe(at('Hermes-previous.AppImage'))
+
+    if (connecting === 'the one after it') {
+      updateInApp('next', at('Hermes.AppImage'))
+    }
+
+    connects('Hermes.AppImage')
+    expect(Object.keys(images())).toEqual(['Hermes.AppImage'])
+  })
+
+  it('goes with every copy that was replaced by opening the same download again', () => {
+    for (const name of ['A.AppImage', 'B.AppImage', 'C.AppImage']) {
+      upgradeFromDownload('new', put('H-0.25.0.AppImage', 'new'), put(name, `old ${name}`))
+    }
+
+    connects('C.AppImage')
+    expect(images()).toEqual({ 'A.AppImage': 'new', 'B.AppImage': 'new', 'C.AppImage': 'new' })
+  })
+
+  it('leaves a file put at the path of a second copy alone', () => {
+    updateInApp('new', put('Side.AppImage', 'side'))
+    upgradeFromDownload('new', at('Side.AppImage'), put('Hermes.AppImage', 'old'))
+    fs.renameSync(at('Side-previous.AppImage'), at('saved'))
+    put('Side-previous.AppImage', 'mine')
+    connects('Hermes.AppImage')
+
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new', 'Side-previous.AppImage': 'mine' })
+  })
+
+  it('is not a second copy that was opened from where it was kept', () => {
+    updateInApp('new', put('Side.AppImage', 'new'))
+    upgradeFromDownload('new', at('Side.AppImage'), put('Hermes.AppImage', 'old'))
+    connects('Side-previous.AppImage')
+
+    expect(images()).toEqual({ 'Hermes.AppImage': 'new', 'Side-previous.AppImage': 'new' })
   })
 
   it('stays when a version not known to work is installed again', () => {

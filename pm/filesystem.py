@@ -281,6 +281,47 @@ def inherit_parent_acl(path: Path, *, staging: bool = False) -> bool:
     return api.set_dacl(path, [_allow_ace(user, mask)]) if mask else True
 
 
+def denies_standard_user(path: Path) -> bool:
+    """Windows: whether *path*'s own access rules stop this user's non-elevated processes from reading
+    and running it. False off Windows and whenever the kernel cannot be asked."""
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    token = api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(path)
+        granted = None if descriptor is None else api._check(descriptor, token, _FILE_READ_EXECUTE)
+        return granted is not None and granted & _FILE_READ_EXECUTE != _FILE_READ_EXECUTE
+    finally:
+        api.kernel32.CloseHandle(token)
+
+
+def grant_user_access_of_folder(path: Path, folder: Path) -> bool:
+    """Windows: let this user's non-elevated processes use the file *path* as they may use *folder*.
+
+    For a file still in its private staging folder, about to be moved into *folder*: there this
+    process may always change its rules, which *folder*'s own entries need not allow. Adds one entry
+    for the user, with the access they have on *folder* itself, and none when they cannot read and
+    run what is in it. Never raises; returns whether the entry was added, always False off Windows.
+    """
+    if os.name != "nt":
+        return False
+    api = _AclApi()
+    user, token = api.token_user_sid(), api.standard_user_token()
+    if token is None:
+        return False
+    try:
+        descriptor = api._descriptor(folder)
+        mask = None if descriptor is None else api._check(descriptor, token, _MAXIMUM_ALLOWED)
+    finally:
+        api.kernel32.CloseHandle(token)
+    if user is None or mask is None or mask & _FILE_READ_EXECUTE != _FILE_READ_EXECUTE:
+        return False
+    return api.set_dacl(path, [_allow_ace(user, mask)])
+
+
 _ACCESS_ALLOWED = 0
 _OBJECT_INHERIT, _CONTAINER_INHERIT = 0x01, 0x02
 _FILE_READ_EXECUTE = 0x001200A9  # FILE_GENERIC_READ | FILE_GENERIC_EXECUTE

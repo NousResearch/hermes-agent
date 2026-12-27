@@ -870,24 +870,32 @@ export function MemoryCollection({ owner }: { owner: AgentRouteOwner }) {
           retryLabel={copy.retry}
         />
       )}
-      <PageSection heading="h3" title={copy.on}>
-        <PageCard className="agent-overview-card">
-          {items.map(item => (
-            <div className="agent-collection-row" key={item.id}>
-              <span className="agent-collection-row-text">
-                <span className="agent-collection-row-title">{item.name}</span>
-                {item.description && <span className="agent-collection-row-description">{item.description}</span>}
-              </span>
-              <Switch
-                aria-label={`${item.name}: ${enabled(item.id) ? copy.on : copy.off}`}
-                checked={enabled(item.id)}
-                disabled={pending === item.id || !config.data}
-                onCheckedChange={checked => void flip(item.id, checked)}
-              />
-            </div>
-          ))}
-        </PageCard>
-      </PageSection>
+      {[true, false].map(state => {
+        const rows = items.filter(item => enabled(item.id) === state)
+
+        return (
+          rows.length > 0 && (
+            <PageSection heading="h3" key={String(state)} title={state ? copy.on : copy.off}>
+              <PageCard className="agent-overview-card">
+                {rows.map(item => (
+                  <div className="agent-collection-row" key={item.id}>
+                    <span className="agent-collection-row-text">
+                      <span className="agent-collection-row-title">{item.name}</span>
+                      {item.description && <span className="agent-collection-row-description">{item.description}</span>}
+                    </span>
+                    <Switch
+                      aria-label={`${item.name}: ${state ? copy.on : copy.off}`}
+                      checked={state}
+                      disabled={pending === item.id || !config.data}
+                      onCheckedChange={checked => void flip(item.id, checked)}
+                    />
+                  </div>
+                ))}
+              </PageCard>
+            </PageSection>
+          )
+        )
+      })}
       <button className="agent-sheet-more" onClick={() => navigate(agentSettingsFullHref(owner, 'memory'))} type="button">
         {copy.moreSettings}
         <Codicon aria-hidden name="chevron-right" />

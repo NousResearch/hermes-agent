@@ -186,16 +186,53 @@ class _BatchAbandoned(BaseException):
     so ``except Exception`` handlers in the middleware chain can't swallow it."""
 
 
-def _parse_tool_arguments(raw_arguments: Any) -> tuple[dict, Optional[str]]:
-    """Parse model-emitted arguments without repairing or coercing them."""
+# Sentinel: distinguishes "json.loads raised" from "json.loads returned None" (a literal
+# ``null`` argument) in ``_parse_tool_arguments``'s shape gate.
+_ARGS_UNDECODABLE = object()
+
+
+def _parse_tool_arguments(raw_arguments: Any, tool_name: str = "?") -> tuple[dict, Optional[str]]:
+    """Parse model-emitted arguments — the shape gate runs BEFORE execution.
+
+    Undecodable JSON gets one deterministic repair pass (the stream-assembly and send-path
+    boundaries usually repaired it already; this is defence in depth for dispatch paths that
+    skip turn validation). Valid JSON that is not an object is refused here too, with the
+    actual type named in the complaint so the error result carries it back to the model
+    (#125368 informed re-ask)."""
     try:
         arguments = json.loads(raw_arguments)
     except (json.JSONDecodeError, TypeError):
-        arguments = None
+        arguments = _ARGS_UNDECODABLE
+        if isinstance(raw_arguments, str) and raw_arguments.strip():
+            from agent.message_sanitization import _net_delimiter_counts, _repair_tool_call_arguments
+
+            repaired = _repair_tool_call_arguments(raw_arguments, tool_name)
+            # Adopt the repair only when the structure is complete or in EXCESS — never
+            # unclosed — counted net and string-aware: either net count > 0 means openers
+            # with no closers (``{"a": [1, {"b": 2}`` nets +1 brace AND +1 bracket: cut
+            # mid-array), so an endswith(("}", "]")) completeness test adopted a silently
+            # completed document. Excess-closer shapes (both counts <= 0, e.g.
+            # ``{"a": 1}}``) trim back to a parseable document and are adopted — the base
+            # behaviour the exact-(0, 0) equality check had wrongly refused.
+            net_braces, net_brackets = _net_delimiter_counts(raw_arguments)
+            if repaired != "{}" and net_braces <= 0 and net_brackets <= 0:
+                try:
+                    arguments = json.loads(repaired)
+                except (json.JSONDecodeError, TypeError):
+                    pass
     if isinstance(arguments, dict):
         return arguments, None
+    if arguments is _ARGS_UNDECODABLE:
+        message = "Tool arguments must be a valid JSON object; tool was not executed."
+        reason = "arguments did not decode as JSON"
+    else:
+        message = (f"Tool arguments must be a valid JSON object "
+                   f"(got {type(arguments).__name__}); tool was not executed.")
+        reason = f"valid JSON {type(arguments).__name__}, not an object"
+    # Every rejection names the tool — including blank/undecodable args that skip repair.
+    logger.warning("Shape gate rejected tool-call arguments for %s: %s", tool_name, reason)
     return {}, json.dumps(
-        {"error": "Invalid tool arguments", "message": "Tool arguments must be a valid JSON object; tool was not executed."},
+        {"error": "Invalid tool arguments", "message": message},
         ensure_ascii=False,
     )
 
@@ -455,7 +492,7 @@ class _ParsedCall:
 
 def _parse_tool_call(agent, tool_call, *, flatten_probe: bool = False) -> _ParsedCall:
     name = _canonical_tool_name(tool_call.function.name)
-    args, parse_error = _parse_tool_arguments(tool_call.function.arguments)
+    args, parse_error = _parse_tool_arguments(tool_call.function.arguments, name)
     scope_block = None
     if parse_error is None:
         name, args, scope_block = _unwrap_tool_search_call(agent, name, args, flatten_probe=flatten_probe)

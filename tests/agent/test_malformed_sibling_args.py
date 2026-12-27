@@ -108,7 +108,8 @@ def test_write_sibling_is_never_run_and_recovery_pairs_errors_by_id():
     assert recovery.action == "continue"
     results = {m["tool_call_id"]: m["content"] for m in messages if m.get("role") == "tool"}
     assert list(results) == ["call_w", "call_good", "call_bad"]
-    assert results["call_bad"].startswith("Error: Invalid JSON arguments.")
+    # The complaint rides next to the bad call and names its tool (#125368 informed re-ask).
+    assert results["call_bad"].startswith("Error: Invalid JSON arguments for 'read_file'.")
     assert results["call_good"].startswith("Skipped:") and results["call_w"].startswith("Skipped:")
 
 

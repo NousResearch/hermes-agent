@@ -62,9 +62,10 @@ def _append_tool_error_results(messages, tool_calls, content_for) -> None:
         })
 
 
-def _invalid_json_error(err: str) -> str:
+def _invalid_json_error(err: str, tool_name: str = "") -> str:
+    target = f" for '{tool_name}'" if tool_name else ""
     return (
-        f"Error: Invalid JSON arguments. {err}. "
+        f"Error: Invalid JSON arguments{target}. {err}. "
         f"For tools with no required parameters, use an empty object: {{}}. "
         f"Please retry with valid JSON."
     )
@@ -281,9 +282,17 @@ def _recover_invalid_json_args(
         # end the turn with a typed failure, not a loop until the iteration budget is gone.
         agent._flush_status_buffer()
         agent._vprint(
-            f"{agent.log_prefix}❌ Tool arguments for '{tool_name}' still invalid after "
-            f"{_MAX_MALFORMED_ARGS_RECOVERIES} recovery rounds. Stopping.",
+            f"{agent.log_prefix}❌ Tool-call arguments still invalid after "
+            f"{_MAX_MALFORMED_ARGS_RECOVERIES} recovery rounds this turn. Stopping.",
             force=True, diagnostic=True,
+        )
+        # Health-walk line: bounded-retry exhaustion (#125368). The retry budget is turn-wide, so
+        # the turn — not the last response's first malformed call — is what was exhausted; the
+        # first offender of that response is named as context only.
+        logger.warning(
+            "Retry budget exhausted this turn: tool-call arguments still invalid after %d recovery rounds "
+            "(first malformed call of the last response: '%s' — %s) — ending the turn with malformed_tool_call",
+            _MAX_MALFORMED_ARGS_RECOVERIES, tool_name, error_msg,
         )
         agent._malformed_args_recoveries = 0
         agent._cleanup_task_resources(effective_task_id)
@@ -296,6 +305,11 @@ def _recover_invalid_json_args(
     # Instead of returning partial, inject tool error results so the model can recover.
     # Using tool results (not user messages) preserves role alternation.
     agent._buffer_vprint("⚠️  Injecting recovery tool results for invalid JSON...")
+    # Health-walk line: the shape gate rejecting a call, with the complaint the model receives.
+    logger.warning(
+        "Gate rejected tool-call arguments for '%s' (recovery round %d/%d): %s — error result sent back to the model",
+        tool_name, agent._malformed_args_recoveries, _MAX_MALFORMED_ARGS_RECOVERIES, error_msg,
+    )
     # Append the assistant message with its (broken) tool_calls, then one
     # error result per call.
     append_message(messages, agent._build_assistant_message(assistant_message, finish_reason))
@@ -304,7 +318,7 @@ def _recover_invalid_json_args(
         err = invalid_json_args.get(coalesce_tool_call_id(tc))
         if err is None:
             return "Skipped: other tool call in this response had invalid JSON."
-        return _invalid_json_error(err)
+        return _invalid_json_error(err, tc.function.name)
 
     _append_tool_error_results(messages, tool_calls, _json_error_result)
     return "continue", None

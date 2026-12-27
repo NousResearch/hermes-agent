@@ -53,6 +53,17 @@ class TestRepairToolCallArguments:
         result = _repair_tool_call_arguments('{"code": "}", "x": 1', "t")
         assert json.loads(result) == {"code": "}", "x": 1}
 
+    def test_excess_closer_trim_is_string_aware(self):
+        # Regression pin for the string-aware excess-closer trim: the loop decides on NET
+        # delimiters counted OUTSIDE strings (_net_delimiter_counts), so a "}" riding inside
+        # a value never reads as an extra closer. Pinned shape: brace-inside-string payload
+        # with a trailing comma — the strip pass removes the comma, then the loop trims the
+        # excess closer. (Round-4 mutant check: swapping raw fixed.count arithmetic back
+        # into the loop left this file green and diverged on 0 of 1,095 structured shapes —
+        # the pin guards the shape class, not a mutation the suite could kill.)
+        result = _repair_tool_call_arguments('{"code": "}", "x": 1,}}', "t")
+        assert json.loads(result) == {"code": "}", "x": 1}
+
     def test_truncated_nested_array_closes_in_stack_order(self):
         # {"items": [{"n": 1}, {"n": 2 needs "}]} appended (stack order), not "}}" —
         # count-based appending grouped all braces before all brackets and never parsed.
@@ -78,7 +89,6 @@ class TestRepairToolCallArguments:
 
     # -- Valid JSON passthrough (this path is via except, but still works) --
 
-
     # -- Combined repairs --
 
 
@@ -94,3 +104,32 @@ class TestRepairToolCallArguments:
     # -- Stage 4: control-char escape fallback --
 
 
+class TestRepairFloorAndHappyPath:
+    """What the rulebook does NOT heal (loud '{}'), what pass 0 canonicalises untouched,
+    and the control-char repair. The missing-comma / unquoted-key expansion (passes 4a/4b)
+    was withdrawn pending a maintainer-recorded exception on the AGENTS.md rubric line —
+    see the PR body's withdrawal note; the counters shipped here quantify the fault rate
+    that would bring those passes back."""
+
+    def test_bare_value_stays_unrepaired(self):
+        # A bare value is not a fault class the rulebook heals (quoting it would be a guess
+        # about intent); no surviving pass touches it → loud '{}' + WARNING.
+        assert _repair_tool_call_arguments('{"query": x}', "t") == "{}"
+
+    def test_trailing_unterminated_string_stays_unrepairable(self):
+        # Same philosophy as _rebalance_json_closers' None: an open string is unrecoverable —
+        # no pass guesses its content, even ahead of a repairable structural slip.
+        assert _repair_tool_call_arguments('{a: "val', "t") == "{}"
+
+    # -- Happy path: byte-identical passthrough (no corruption of a good document) --
+
+    def test_valid_documents_are_canonicalised_by_pass_zero(self):
+        raw = '{"query": "hermes", "limit": 5, "nested": {"a": [1, 2]}}'
+        result = _repair_tool_call_arguments(raw, "t")
+        # Pass 0 (strict parse + compact re-serialisation) owns valid documents; the
+        # structural passes only run when parsing failed, so this is canonical output.
+        assert result == json.dumps(json.loads(raw), separators=(",", ":"))
+
+    def test_literal_control_chars_in_strings_are_escaped(self):
+        raw = '{"text": "line1\nline2\ttab"}'  # real newline + tab inside the string
+        assert json.loads(_repair_tool_call_arguments(raw, "t")) == {"text": "line1\nline2\ttab"}

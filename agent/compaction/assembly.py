@@ -988,7 +988,8 @@ def _orphan_recovery(name: str, notices: tuple) -> tuple:
 def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
     Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
-    rewritten as orphan-recovery notices, since the effect may have happened."""
+    rewritten as orphan-recovery notices, since the effect may have happened. A read-only block whose call
+    turn carries the compaction summary is kept the same way, so the handoff survives resume."""
     if not agent_history:
         return agent_history
     cleaned: list[dict[str, Any]] = []
@@ -1002,7 +1003,9 @@ def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[di
             tool_results = agent_history[i + 1:j]
             if any(is_interrupted_tool_result(m.get("content", "")) for m in tool_results):
                 calls = msg.get("tool_calls") or []
-                if _any_side_effecting(calls):
+                # A compaction summary merged onto the call turn is the only copy of the handoff: dropping
+                # the block would drop it too, so keep the block and rewrite the interrupted results.
+                if _any_side_effecting(calls) or _turns._is_context_summary_message(msg):
                     call_names = {_call_id(call): _call_name(call) for call in calls}
                     cleaned.append(msg)
                     for tool_result in tool_results:
@@ -1028,6 +1031,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
     """Strip a trailing ``assistant(tool_calls)`` with NO answers — a call that killed the gateway itself
     (``docker restart``) left zero ``tool`` rows, invisible to ``strip_interrupted_tool_tails``. A partially
     answered block still resumes. Read-only tails are dropped; side-effecting ones get UNKNOWN-effect results.
+    A read-only tail that carries the compaction summary gets did-not-complete results instead of being dropped.
 
     On resume the model sees an unanswered tool call at the tail and naturally re-issues it — which restarts
     the gateway again, producing the infinite reboot loop in #49201. ``strip_interrupted_tool_tails`` does
@@ -1039,7 +1043,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
     if not (isinstance(last, dict) and last.get("role") == "assistant" and last.get("tool_calls")):
         return agent_history
     tool_calls = last.get("tool_calls") or []
-    if _any_side_effecting(tool_calls):
+    if _any_side_effecting(tool_calls) or _turns._is_context_summary_message(last):
         recovered = list(agent_history)
         for call in tool_calls:
             name = _call_name(call) or "unknown"
@@ -1047,7 +1051,7 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
             notice = make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition)
             notice["_projected_orphan"] = True
             recovered.append(notice)
-        logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
+        logger.warning("Recovered dangling tool call(s) as orphan-recovery results instead of erasing them")
         return recovered
     logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
     return agent_history[:-1]

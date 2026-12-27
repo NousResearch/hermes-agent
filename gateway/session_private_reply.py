@@ -86,7 +86,8 @@ async def send_result_notice(adapter, source, asker, chat_id, text, *, metadata=
         await adapter.send(chat_id, text, metadata=metadata)
 
 
-def _asked_privately(adapter, payload):
+def asked_privately(adapter, payload):
+    """Whether *payload*'s answer is for its asker only."""
     envelope = payload.get('native_text_v1')
     if envelope is None or not callable(getattr(adapter, 'reply_is_private', None)):
         return False
@@ -104,7 +105,7 @@ def _asked_privately(adapter, payload):
 def bind_later_lane(adapter, payload, event):
     """Before *event*'s row is answered by a process that did not receive it: put the asker's lane on the event.
     False when the reply is private and the adapter has no lane left for it."""
-    if not _asked_privately(adapter, payload):
+    if not asked_privately(adapter, payload):
         return True
     find = getattr(adapter, 'private_reply_lane', None)
     event._admission_raw = find(event) if callable(find) else None

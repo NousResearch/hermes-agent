@@ -534,7 +534,8 @@ def _build_project_tree(
         hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
         is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
         only_project_id=only_project_id, include_lane_counts=include_lane_counts,
-        collect_sessions=collect_sessions)
+        collect_sessions=collect_sessions,
+        suppress_git_auto=not bool(_repo_discovery_policy().get("enabled", True)))
     return tree, active_id
 
 

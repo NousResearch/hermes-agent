@@ -861,3 +861,78 @@ def test_tree_reuses_cwd_lookups_only_within_one_build():
         tree = pt.build_tree([], sessions, [], probes.append)
         assert tree["projects"][0]["sessionCount"] == len(sessions)
     assert probes == ["/work/folder", "/work/folder"]
+
+
+def test_suppress_git_auto_keeps_explicit_projects_and_skips_git_auto():
+    # The permanent kill switch: git-derived AUTO projects (session-rooted or
+    # disk-scanned) vanish, while explicit user projects and non-git cwd
+    # grouping survive. Users who keep repos as backups shouldn't see git lanes.
+    project = _project("p_app", "App", ["/work/app"])
+    resolve = _resolver(
+        {
+            "/work/app": ("/work/app", "/work/app"),
+            "/work/repo": ("/work/repo", "/work/repo"),
+        }
+    )
+    sessions = [
+        _session("/work/app", branch="main", repo_root="/work/app"),   # owned by explicit project
+        _session("/work/repo", branch="main", repo_root="/work/repo"), # would mint an auto repo project
+        _session("/work/notes"),                                       # non-git legacy cwd grouping
+    ]
+    discovered = [{"root": "/work/fresh", "label": "fresh", "sessions": 0, "last_active": 5}]
+
+    tree = pt.build_tree(
+        [project], sessions, discovered, resolve,
+        hydrate=True, suppress_git_auto=True,
+    )
+
+    ids = {p["id"] for p in tree["projects"]}
+    # Explicit project survives.
+    assert "p_app" in ids
+    # Git-derived auto projects are suppressed (repo-rooted + disk-scanned).
+    assert "/work/repo" not in ids
+    assert "/work/fresh" not in ids
+    # The non-git legacy cwd grouping survives (not git noise).
+    assert "/work/notes" in ids
+
+
+def test_suppress_git_auto_flat_lane_keeps_counts_when_not_hydrated():
+    # The sidebar overview builds with hydrate=False, which empties lane rows. The flat
+    # lane must still count the project's sessions instead of reporting 0.
+    project = _project("p_app", "App", ["/work/app"])
+    resolve = _resolver({"/work/app": ("/work/app", "/work/app")})
+    sessions = [
+        _session("/work/app", branch="main", repo_root="/work/app"),
+        _session("/work/app", branch="dev", repo_root="/work/app"),
+    ]
+
+    for hydrate in (False, True):
+        tree = pt.build_tree(
+            [project], sessions, [], resolve,
+            hydrate=hydrate, include_lane_counts=True, suppress_git_auto=True,
+        )
+        node = next(p for p in tree["projects"] if p["id"] == "p_app")
+        assert node["sessionCount"] == 2
+        assert len(node["repos"]) == 1
+        repo = node["repos"][0]
+        assert repo["sessionCount"] == 2
+        assert len(repo["groups"]) == 1
+        assert repo["groups"][0]["sessionCount"] == 2
+        assert len(repo["groups"][0]["sessions"]) == (2 if hydrate else 0)
+
+
+def test_default_mode_keeps_repo_labels_for_project_inside_shared_repo():
+    # Without the kill switch the tree must look exactly as before: a project folder
+    # nested inside a larger repo keeps the repo's own label.
+    project = _project("p_emma", "Emma", ["/home/t/workspaces/emma"])
+    resolve = _resolver(
+        {"/home/t/workspaces/emma": ("/home/t/workspaces", "/home/t/workspaces")}
+    )
+    session = _session(
+        "/home/t/workspaces/emma", branch="main", repo_root="/home/t/workspaces"
+    )
+
+    tree = pt.build_tree([project], [session], [], resolve, hydrate=True)
+
+    node = next(p for p in tree["projects"] if p["id"] == "p_emma")
+    assert [r["label"] for r in node["repos"]] == ["workspaces"]

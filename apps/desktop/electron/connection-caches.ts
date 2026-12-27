@@ -24,6 +24,35 @@ export const sshInventoryAttemptedAt = new Map<string, number>()
  */
 export const connectionInstallIds = new Map<string, { id?: string; ts: number }>()
 
+/**
+ * Read an ssh machine's agents over an open session, and `announce` when they are new or different: a roster
+ * asked for while this read ran was answered with the placeholder agent, and nothing else would ask again.
+ */
+export async function readSshInventory(
+  connectionId: string,
+  read: { profiles: () => Promise<string[]>; installId: () => Promise<string | undefined>; announce: () => void }
+): Promise<void> {
+  const profiles = await read.profiles()
+  const known = sshRosterCache.get(connectionId)
+
+  // An empty answer is not an inventory: the next probe retries.
+  if (profiles.length > 0) {
+    sshRosterCache.set(connectionId, profiles)
+  }
+
+  try {
+    // Backend identity, on the session we already have open: without it an ssh connection has no
+    // install id at all, so two addresses for one machine never collapse into one roster row
+    // (#88828 wired this for remote/local only, through /api/status).
+    connectionInstallIds.set(connectionId, { id: await read.installId(), ts: Date.now() })
+  } finally {
+    // Last, so the roster asked for next has both.
+    if (profiles.length > 0 && known?.join('\n') !== profiles.join('\n')) {
+      read.announce()
+    }
+  }
+}
+
 /** Last logged roster failure per connection, so repeat polls do not spam the log. */
 export const rosterSourceErrors = new Map<string, string>()
 

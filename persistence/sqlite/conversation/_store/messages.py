@@ -15,6 +15,7 @@ from session_rules.turns import (
     restates_inflight_request, sidecar_steer_text, stamp_message_uid, STEER_DISPLAY_KIND,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
+from persistence.sqlite._state.packed_rows import fetch_rows
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
@@ -1487,7 +1488,7 @@ def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], c
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view). *since*: only rows from that id on."""
     sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f" AND active = 0 AND compacted = 0 AND id >= {int(since)}")
-    removed = conn.execute(sql, tuple(session_ids)).fetchall() if conn is not None else holder._read_all(sql, tuple(session_ids))
+    removed = fetch_rows(conn, sql, tuple(session_ids)) if conn is not None else holder._read_all(sql, tuple(session_ids))
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 
 
@@ -1495,9 +1496,8 @@ def _display_set(holder: StoreHolder, sql: str, session_ids: list[str]) -> list[
     """*sql*'s rows (bound to *session_ids*) with the removed rows' identities, in ONE read transaction:
     a compaction committing between the two reads marks a row removed after it was read live, so the
     removed read would hide the message while the live read never saw its new copy."""
-    def read(conn):
-        return _with_removed_identities(holder, conn.execute(sql, tuple(session_ids)).fetchall(), session_ids, conn)
-    return _in_one_read(holder, read)
+    return _in_one_read(holder, lambda conn: _with_removed_identities(
+        holder, fetch_rows(conn, sql, tuple(session_ids)), session_ids, conn))
 
 
 def get_messages_as_conversation(holder: StoreHolder, session_id: str, include_ancestors: bool = False,

@@ -139,6 +139,7 @@ def test_isolated_gemini_session_uses_only_this_calls_brief(client, two_profiles
 
 
 @pytest.mark.parametrize("override", [
+    {"isolated_instructions": None},
     {"isolated_instructions": "  "}, {"isolated_instructions": "x" * 4001},
     {"history": [{"role": "user", "content": "previous conversation"}]},
     {"resume_handle": "previous-session"}, {"resume_handle": "invalid handle!"},

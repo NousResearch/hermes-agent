@@ -208,6 +208,9 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     from speech.voice.live_auth import KeyRejected
     from speech.voice.live_engines import LiveSessionRequest, create_live_session
     from speech.voice.live_policy import MissingLiveCredential
+    # Only omission means a personal call. LiveSessionRequest loses that distinction.
+    if "isolated_instructions" in payload.model_fields_set and payload.isolated_instructions is None:
+        raise HTTPException(status_code=400, detail="isolated_instructions must be a non-blank string")
     # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
     # including the trailing CRLF (a stripped offer answers 400 "failed to unmarshal SDP: EOF").
     request = LiveSessionRequest(

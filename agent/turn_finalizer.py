@@ -322,52 +322,6 @@ def _store_rewrite_on_tail(agent, messages, raw, final) -> None:
     tail["content"] = final
 
 
-def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) -> None:
-    """Post-turn micro-compaction: absorb the oldest uncompacted exchange into the
-    rolling summary before persist, amortizing compression across turns."""
-    try:
-        _compressor = getattr(agent, "context_compressor", None)
-        # Strict `is True` + callable gates: plugin context engines and MagicMock
-        # compressors pass duck checks and would wipe the transcript. Never run while
-        # compression.checkpoint_required is armed (no checkpoint hook here), nor for
-        # persistence-isolated agents (background review fork): that burns an aux-LLM
-        # call on a throwaway transcript and could compact the CANONICAL session rows.
-        if (
-            _compressor
-            and getattr(_compressor, '_micro_compact_enabled', False) is True
-            and callable(getattr(_compressor, '_micro_compact', None))
-            and final_response
-            and getattr(agent, "compression_checkpoint_required", False) is not True
-            and not getattr(agent, "_persist_disabled", False)
-        ):
-            _before = len(messages)
-            if callable(_adopt := getattr(_compressor, "adopt_main_credential", None)):
-                _adopt(agent)  # this turn may have rotated the agent's key; never summarize on the old copy
-            # A rotating compaction earlier in this turn may have moved the agent to a child session.
-            _compacted = _compressor._micro_compact(
-                messages, turn_session_id=getattr(agent, "_inflight_turn_session_id", None),
-            )
-            # Defrag rewrites the newest MICRO marker in place and pops _db_persisted;
-            # the compressor flags us to invalidate the flush-scan cursor, else the
-            # rewritten row is identity-skipped (stale).
-            if getattr(_compressor, "_flush_scan_cursor_invalidated", False):
-                _compressor._flush_scan_cursor_invalidated = False
-                agent._db_flush_scan_prefix = None
-            if isinstance(_compacted, list) and _compacted:
-                _spliced = _compacted is not messages  # no-op and defrag passes return the input
-                messages[:] = _compacted
-                if _spliced:
-                    # The splice summarized tool results away: a repeat read must serve them
-                    # again, not an "unchanged" stub pointing at a body that is gone (#32106).
-                    from agent.conversation_compression import _reset_read_dedup_caches
-
-                    _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
-            if _before != len(messages):
-                logger.info("Micro-compaction: %d -> %d messages", _before, len(messages))
-    except Exception as _mc_err:
-        logger.info("Micro-compaction failed: %s", _mc_err)
-
-
 def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger) -> None:
     """Always INFO so agent.log captures WHY every turn ended; WARNING when the last
     message is a tool result (the "just stops" scenario)."""
@@ -788,7 +742,7 @@ def finalize_turn(
     # Persist only after the transcript tail is shaped and scaffolding removed. Each
     # sub-step runs in the same order as the original inline block, and the
     # stream-recovered ``final_response`` is rebound the moment it is computed — BEFORE
-    # the fallible tail-shaping / override / micro-compaction / persist calls — so a
+    # the fallible tail-shaping / override / persist calls — so a
     # raise in any of them can't drop text the user already saw (#95514, #8049).
     saved = False  # stays False when the step raises: those rows are not proven written either
 
@@ -807,8 +761,6 @@ def finalize_turn(
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
-        if not interrupted and not failed and not vetoed:
-            _micro_compact_after_turn(agent, messages, final_response, logger, effective_task_id)
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None

@@ -852,7 +852,7 @@ def archive_and_compact(holder: StoreHolder, session_id: str, compacted_messages
     the transaction. *lock_holder*: verified
     in-txn so a reclaimed lease fails instead of clobbering the winner. *tail_count*: the LAST N compacted
     rows are the verbatim carried tail; *carried_messages* names exact durable originals carried forward
-    verbatim when they are not a contiguous suffix (micro-compaction's prefix + marker + suffix shape).
+    verbatim when they are not a contiguous suffix (a retained prefix + marker + suffix shape).
     They are resolved inside this transaction by uid and version. Those originals and the clones' originals are superseded duplicates and get rewind flags
     (``active=0, compacted=0``) so search doesn't return each carried message once per compaction.
     ``held_for_cas``: the caller's held message dicts for the lease-less staleness gate — re-verified

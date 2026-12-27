@@ -16,7 +16,7 @@ from typing import Any
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from agent.compaction.context_compressor_tail import _lean_recovery_stub
+from agent.compaction.attempt import _lean_recovery_stub
 from agent.compaction.stubs import _extract_pruned_skill_names, _skill_pruned_marker
 from agent.compaction.skills import (
     _PRUNED_SKILLS_SECTION_HEADING,

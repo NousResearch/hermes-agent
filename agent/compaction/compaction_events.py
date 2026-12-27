@@ -1,8 +1,7 @@
 """Content-free ``hermes.compaction`` v1 records for every history rewrite, and their fan-out.
 
 One record per ``compress_context`` attempt (built from the attempt telemetry seam), per
-micro-compaction pass, per committed proactive tool-result prune, and per Codex-native thread
-compaction Hermes observes. A persistence-detached fork (background review) shares the live session id
+committed proactive tool-result prune, and per Codex-native thread compaction Hermes observes. A persistence-detached fork (background review) shares the live session id
 but rewrites only its own throwaway transcript, so it publishes nothing. The payload is flat because OpenTelemetry exporters flatten only top-level
 keys; every categorical field except the free-form ``summarizer_provider`` / ``summarizer_model`` identifiers
 comes from a closed set with an ``other`` fallback; no field carries message, summary, focus-topic, error or
@@ -35,7 +34,7 @@ COMPACTION_MARK = "compaction"
 ATTEMPT_MARK = "compaction.attempt"
 
 # The v1 sets list only values this module emits. Later versions may add request-scope truncation kinds.
-_KINDS = frozenset({"summarize", "micro_summarize", "prune_tool_results", "provider_native"})
+_KINDS = frozenset({"summarize", "prune_tool_results", "provider_native"})
 _SCOPES = frozenset({"history", "provider"})
 _METHODS = frozenset({
     "llm_summary", "aux_fallback_main", "deterministic_fallback", "deterministic_prune", "provider", "none",
@@ -58,20 +57,16 @@ _SPLIT_STATUSES = frozenset({
 })
 _TOKEN_COUNT_METHODS = frozenset({"estimate_rough"})
 # Attempt classes beyond the shared-metrics closed set: guards, Codex route exits, lease races, an engine's
-# empty transcript, and the micro-compaction pass outcomes.
+# empty transcript, and summary-model failures.
 _EXTRA_FAILURE_CLASSES = frozenset({
     "blocked:cooldown", "blocked:structural_backoff", "blocked:ineffective", "blocked:unknown",
     "codex_auto_native", "codex_auto_off", "codex_no_thread", "codex_compaction_failed",
     "session_ownership_lost", "session_ownership_unreadable", "cooldown_state_unreadable", "empty_transcript",
     "summary_model_benched", "summary_server_failure",
-    "summarize_failed", "exchange_skipped", "defrag_failed", "stale_generation", "watermark_unavailable",
 })
 # An aborted attempt the compressor ran but deliberately did not commit; other aborts are failures.
 _ABORTED_CLASSES = frozenset({"would_grow", "no_progress", "commit_fence_cancelled"})
 _COMMIT_MODES = frozenset({"in_place_committed", "rotated_committed"})
-_MICRO_OUTCOMES = {
-    "absorbed": "committed", "defrag": "committed", "stale_generation": "skipped", "watermark_unavailable": "skipped",
-}
 
 # Every v1 key, so consumers see a stable shape; unknown values stay null.
 _FIELDS = (
@@ -203,23 +198,6 @@ def attempt_payload(record: dict[str, Any], *, compression_count: Any = None) ->
     if codex:
         values["cache_break"] = None  # the Codex thread's provider cache is not Hermes's prompt cache
     return _payload(**values)
-
-
-def micro_payload(record: dict[str, Any]) -> dict[str, Any]:
-    """Map one micro-compaction telemetry record onto the v1 schema."""
-    outcome = _MICRO_OUTCOMES.get(record.get("outcome"), "failed")
-    before, after = _int(record.get("tokens_before")), _int(record.get("tokens_after"))
-    return _payload(
-        kind="micro_summarize", scope="history", official=False, trigger="between_turns", outcome=outcome,
-        method="llm_summary" if outcome == "committed" else "none",
-        failure_class="none" if outcome == "committed" else failure_class(record.get("outcome")),
-        session_id=record.get("session_id"), tokens_before=before, tokens_after=after,
-        tokens_reclaimed=before - after if before is not None and after is not None else None,
-        token_count_method="estimate_rough", messages_before=_int(record.get("messages_before")),
-        messages_after=_int(record.get("messages_after")), duration_ms=_int(record.get("duration_ms")),
-        threshold_tokens=_int(record.get("threshold_tokens")), context_limit=_int(record.get("context_limit")),
-        summarizer_model=record.get("aux_model") or None,
-    )
 
 
 def prune_payload(
@@ -410,12 +388,6 @@ def publish_attempt(agent: Any, record: dict[str, Any]) -> None:
         _publish(lambda: attempt_payload(
             record, compression_count=getattr(getattr(agent, "context_compressor", None), "compression_count", None),
         ), turn_session_id=_turn_session_id(agent), live_session_id=getattr(agent, "session_id", None))
-
-
-def publish_micro(record: dict[str, Any], *, turn_session_id: str | None = None) -> None:
-    """Publish one micro-compaction pass record. The finalizer never runs micro-compaction for a fork, and passes
-    the session its turn started in (``_turn_session_id``) because the pass may run in a rotated child."""
-    _publish(micro_payload, record, turn_session_id=turn_session_id)
 
 
 def publish_prune(agent: Any, messages: list, pruned: list, tool_results_pruned: int) -> None:

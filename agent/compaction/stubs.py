@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Callable, Optional
 
-from agent.compaction.context_compressor_tail import is_demoted_stub, without_skill_safety_rule
+from agent.compaction.attempt import is_demoted_stub, without_skill_safety_rule
 
 # The elision-marker half is imported by light, widely used modules (tools/calls.py, the LSP reporter,
 # platform adapters, CLI helpers), so the heavy dependencies (message metadata, tool-result archives,
@@ -640,7 +640,7 @@ class ProactivePruneMixin:
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         from tools.results import archive_pruned_originals, discard_archives
-        from agent.compaction.context_compressor_tail import with_pruned_row_skill_safety_rule
+        from agent.compaction.attempt import with_pruned_row_skill_safety_rule
         pruned_msgs, archives, unarchived = archive_pruned_originals(messages, pruned_msgs, session_id)
         pruned_msgs = with_pruned_row_skill_safety_rule(messages, pruned_msgs)
         pruned_count -= unarchived
@@ -710,7 +710,7 @@ class ProactivePruneMixin:
                 # point at these archives, so they stay; the reference-aware retention sweep reclaims unused ones.
                 logger.warning("Proactive tool-result prune DB commit failed; keeping the original transcript: %s", exc)
                 return messages, 0
-            # Shared post-commit stamp site with the in-place commit and micro-compaction sync.
+            # Shared post-commit stamp site with the in-place commit.
             # See #98450. The in-place rewrite wrote no new rows, so only already-durable messages
             # carry the marker; unwritten ones reach the DB through the next flush.
             stamp_db_persisted_markers = _cc_.stamp_db_persisted_markers

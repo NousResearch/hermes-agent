@@ -4,14 +4,13 @@ The handoff scan folds every row up to the newest in-transcript handoff into the
 tail walk charged that handoff, a summary row that alone pushed the transcript over the soft ceiling ended
 the walk on itself: the planned window held only the handoff and compress() returned the
 ``empty_post_handoff_window`` no-op at every trigger (live: four no-ops in a row, prompt 47k -> 66.7k on a
-64k window, after a manual compress followed by one automatic compaction). Rolling micro-compaction plans
-its window with the same walk, so the same marker stalled it: no exchange after the marker was ever absorbed.
+64k window, after a manual compress followed by one automatic compaction).
 """
 
 from unittest.mock import patch
 
 from agent.context_compressor import ContextCompressor, _estimate_msg_budget_tokens
-from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY, SUMMARY_PREFIX
+from session_rules.turns import COMPRESSED_SUMMARY_METADATA_KEY, SUMMARY_PREFIX
 
 
 def _compressor() -> ContextCompressor:
@@ -57,22 +56,4 @@ def test_leading_handoff_does_not_collapse_the_window_to_itself():
     assert cc._last_compression_made_progress is True
     assert len(result) < len(messages)
     assert sum(1 for m in result if cc._is_context_summary_message(m)) == 1
-    assert result[-1]["content"] == messages[-1]["content"]
-
-
-def test_rolling_micro_compaction_absorbs_the_exchange_after_its_marker():
-    cc = _compressor()
-    cc._micro_compact_enabled = True
-    # Under the defrag threshold, yet large enough to break the soft ceiling on its own.
-    marker = _handoff(body_words=500, role="assistant", **{MICRO_COMPACT_MARKER_KEY: True})
-    head = [{"role": "system", "content": "system prompt"}, {"role": "user", "content": "first request"}]
-    messages = _over_ceiling_only_with(cc, marker, head=head)
-
-    with patch.object(cc, "_micro_summarize_one", return_value="ROLLING SUMMARY"):
-        result = cc._micro_compact([dict(m) for m in messages])
-
-    contents = [str(m.get("content")) for m in result]
-    assert not any(c.startswith("answer 0 ") for c in contents)
-    assert any("question 0 " in c for c in contents)  # user text is never absorbed
-    assert sum(1 for m in result if m.get(MICRO_COMPACT_MARKER_KEY)) == 1
     assert result[-1]["content"] == messages[-1]["content"]

@@ -241,3 +241,53 @@ def test_short_attachment_names_are_usable_and_stable_after_replay(tmp_path):
     original = copy.deepcopy(live)
     shorten_attachment_notes([original])
     assert original == live
+
+
+def test_shared_attachment_lines_keep_original_names_and_full_basenames(tmp_path):
+    """Hosted document lines carry only the path, so wire shortening must keep the basename."""
+    from agent.image_replay import shorten_attachment_notes
+    from gateway.session_ingress_media import HOSTED_DOCUMENT_LINE, short_media_path
+
+    shared_bytes = b"year,amount\n2025,100\n"
+    names = [
+        "budget-2025.csv",
+        "budget-2026.csv",
+        "summary [final]",
+        "release. Its notes.csv",
+    ]
+    paths = []
+    for name in names:
+        staged = tmp_path / name
+        staged.write_bytes(shared_bytes)
+        paths.append(Path(capture_native_media([staged])[0]["path"]))
+
+    stored = (
+        "one line on each of these files, please"
+        + "".join(HOSTED_DOCUMENT_LINE + str(path) + "\n" for path in paths)
+        + f"\n```text\n[Shared attachment] file: {paths[0]}\n```"
+    )
+    row = {"role": "user", "content": stored}
+    shorten_attachment_notes([row])
+
+    aliases = [short_media_path(path) for path in paths]
+    assert all(alias is not None and alias.read_bytes() == shared_bytes for alias in aliases)
+    assert len({str(alias) for alias in aliases}) == len(names)
+    expected = (
+        "one line on each of these files, please"
+        + "".join(f"{HOSTED_DOCUMENT_LINE}{alias} ({name})\n" for name, alias in zip(names, aliases))
+        + f"\n```text\n[Shared attachment] file: {paths[0]}\n```"
+    )
+    assert row["content"] == expected
+    assert "native-inputs" in stored
+
+    # End-of-string shared line without trailing newline.
+    eof_row = {"role": "user", "content": f"[Shared attachment] file: {paths[0]}"}
+    shorten_attachment_notes([eof_row])
+    assert eof_row["content"] == f"[Shared attachment] file: {aliases[0]} ({names[0]})"
+
+    # Unshortenable alias keeps the original full path unchanged.
+    aliases[0].unlink()
+    aliases[0].write_bytes(b"replaced")
+    fallback_row = {"role": "user", "content": f"[Shared attachment] file: {paths[0]}\n"}
+    shorten_attachment_notes([fallback_row])
+    assert fallback_row["content"] == f"[Shared attachment] file: {paths[0]}\n"

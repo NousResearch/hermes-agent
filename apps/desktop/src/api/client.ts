@@ -15,6 +15,7 @@ import {
   type ServerRequestHandler,
   type UserDeviceDeclaration
 } from '@hermes/shared'
+import type { SharedControlRespondResponse } from '@hermes/shared/gateway-types'
 import { atom, map, type MapStore } from 'nanostores'
 
 import type { HermesApiRequest, HermesConnection, HermesLocalFileUploadRequest } from '@/global'
@@ -79,6 +80,13 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 }
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
+
+// A retry after a lost reply can also be "already resolved". The receipt doesn't say which choice won.
+function reportApprovalReceipt(choice: unknown, receipt: SharedControlRespondResponse | null) {
+  if (receipt?.status === 'already_resolved') {
+    void import('@/store/notifications').then(({ notifyAnsweredApproval }) => notifyAnsweredApproval(choice === 'always'))
+  }
+}
 
 // Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
 // permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
@@ -965,6 +973,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
       )) as T
 
       this.requireConnectionGeneration(generation)
+
+      // Live cards and restored approvals share this path, even after the card has closed.
+      if (method === 'approval.respond') {
+        reportApprovalReceipt(prepared.choice, settled as SharedControlRespondResponse)
+      }
 
       if (method === 'session.resume') {
         this.rememberResumedOwner(params, prepared.profile, settled as { session_id?: unknown })

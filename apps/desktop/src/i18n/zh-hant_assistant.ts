@@ -345,6 +345,8 @@ export const zhHantAssistant = {
     approval: {
       gatewayDisconnected: 'Hermes 閘道未連線',
       sendFailed: '無法傳送核准回應',
+      alreadyAnswered: '此要求已有回覆，無法確認這次的選擇是否生效。',
+      permanentUnconfirmed: '此要求已有回覆，無法確認永久授權是否生效。',
       run: '執行',
       command: '指令',
       moreOptions: '更多核准選項',

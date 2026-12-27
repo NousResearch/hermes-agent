@@ -3,6 +3,8 @@ import type { ApprovalCopy } from './types_approval'
 export const deApproval: Partial<ApprovalCopy> = {
   gatewayDisconnected: 'Hermes-Gateway ist nicht verbunden',
   sendFailed: 'Genehmigungsantwort konnte nicht gesendet werden',
+  alreadyAnswered: 'Diese Anfrage wurde bereits beantwortet. Ihre Auswahl wurde nicht bestätigt.',
+  permanentUnconfirmed: 'Diese Anfrage wurde bereits beantwortet. Der dauerhafte Zugriff wurde nicht bestätigt.',
   reconnect: 'Neu verbinden',
   timedOutSystemLine:
     'Die Freigabe ist abgelaufen — der Befehl wurde nicht ausgeführt. Bitten Sie Hermes, es erneut zu versuchen, oder erhöhen Sie das Limit unter Einstellungen → Sicherheit → Freigabe-Timeout.',

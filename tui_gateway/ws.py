@@ -138,7 +138,6 @@ _WS_OWNER_READ_METHODS = frozenset({
 _WS_CHAT_METHODS = frozenset({
     "prompt.submit",  # admits into this chat's queue
     "shell.exec",  # one captured ``!cmd`` in this chat's folder
-    "session.save",  # writes this chat's transcript to a new file
     "session.resume",  # attaches to a chat already loaded; adopting an unloaded one stays in the chain
     "file.attach", "image.attach_bytes", "media.attach_bytes",  # staged for this chat's next submit
 })
@@ -682,10 +681,11 @@ class _WSDispatchLanes:
         self.held_dropped: set[str] = set()
         # The unfinished ordered frames, oldest first. ``last``: the newest one of each chat, by session id,
         # the chain (None) and what may change a setting (``_WS_CHANGES``). ``compressing``: per chat, its
-        # unfinished manual compress and what that waits for. All three also sit in ``held_lanes``.
+        # newest unfinished manual compress, and what a read and an open of the chat wait for meanwhile: never
+        # for a summary, a repeated compress included. All three also sit in ``held_lanes``.
         self.frames: dict[asyncio.Task, Any] = {}
         self.last: dict[Any, asyncio.Task] = {}
-        self.compressing: dict[Any, tuple[asyncio.Task, set[asyncio.Task]]] = {}
+        self.compressing: dict[Any, tuple[asyncio.Task, set[asyncio.Task], set[asyncio.Task]]] = {}
         # Server monotonic receipt stamps ``(received_at, seq)`` for queued cross-lane-ordered frames,
         # keyed by id(req) so the wire dict is never mutated and bare object() transports stay untouched.
         self._received_at: dict[int, tuple[float, int] | float] = {}
@@ -789,10 +789,13 @@ class _WSDispatchLanes:
             self._concurrent_read(req, method) and self._runs_beside(req, method))
         holds = {sid} if harmless else {sid, None} if reads else {sid, None, _WS_CHANGES}
         waits = {self.last[key] for key in holds | {_WS_CHANGES} if key in self.last}
-        summary, before = self.compressing.get(sid, (None, set())) if sid else (None, set())
-        if summary and (self._concurrent_read(req, method)
-                        or (method in _WS_COMPRESS_OVERTAKERS and self.last.get(sid) is summary)):
-            return waits - {self.last.get(sid)} | before, holds - {sid}
+        summary, read_waits, open_waits = self.compressing.get(sid, (None, set(), set())) if sid else (None, set(), set())
+        if summary:
+            newest = {self.last.get(sid)}
+            if self._concurrent_read(req, method):
+                return waits - newest | read_waits, holds - {sid}
+            if method in _WS_COMPRESS_OVERTAKERS and newest == {summary}:
+                return waits - newest | open_waits, holds - {sid}
         # A manual compress and what queues behind it hold only their own chat: the summary takes minutes.
         return waits, {sid} if summary or _starts_compress(req) else holds
 
@@ -841,9 +844,13 @@ class _WSDispatchLanes:
         self.frames[task] = req
         self.held_lanes.add(task)
         task.add_done_callback(self._frame_done)
-        self.last.update(dict.fromkeys(holds, task))
         if _starts_compress(req):
-            self.compressing.update(dict.fromkeys(holds, (task, waits)))
+            for sid in holds:
+                running, read_waits, open_waits = self.compressing.get(sid, (None, waits, waits))
+                # Asked for again: reads still answer from before the first summary, and so does an open
+                # unless something else was queued in between.
+                self.compressing[sid] = (task, read_waits, open_waits if running is self.last.get(sid) else waits)
+        self.last.update(dict.fromkeys(holds, task))
         # A client sends ``client.hello`` first and other requests before its answer; those depend on what it
         # declares (capabilities, the replay cursors ``session.resume`` reads), so it runs alone.
         hello = method == "client.hello"

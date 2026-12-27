@@ -1,7 +1,7 @@
 name: go-whatsapp
 repo: https://github.com/anpicasso/hermes-go-whatsapp
-sha: d643c57324d37097aeb68979c833b2d77edbddd1
-version: "1.0.0"
+sha: 44c4e8937365db904b32618208345fcf6dbb0b24
+version: "1.0.1"
 requires_hermes: ">=0.23.1"
 title: Go WhatsApp
 description: >-
@@ -16,15 +16,16 @@ description: >-
   Opt-in calls require a dedicated account and instance: experimental VoIP is
   server-wide. Restrict tools to trusted users: reminders and live calls no
   longer have a separate operator approval. Use fixed recipients or optional
-  saved contacts. Local voice adapters execute code. Profile voice providers
-  may receive call audio and transcripts. Incoming calls are off by default;
-  manual or automatic answers require a signed webhook and a caller list
-  (explicit wildcard allows all individual callers). No automatic redial.
+  saved contacts. Local voice adapters execute code. Voice providers may receive
+  audio and transcripts. The profile text model may check transcript pairs
+  for mutual goodbyes. Incoming calls are off by default; manual or automatic
+  answers require a signed webhook and a caller list (explicit wildcard allows
+  all individual callers). No automatic redial.
 maintainer: anpicasso
 tier: community
 category: tools
-docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/d643c57324d37097aeb68979c833b2d77edbddd1/README.md
-image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/d643c57324d37097aeb68979c833b2d77edbddd1/docs/banner.png
+docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/44c4e8937365db904b32618208345fcf6dbb0b24/README.md
+image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/44c4e8937365db904b32618208345fcf6dbb0b24/docs/banner.png
 platforms:
   - linux
   - macos

@@ -89,6 +89,9 @@ _OP_MARKERS: list[tuple[OperationType, re.Pattern]] = [
     (OperationType.DELETE, re.compile(r'\*\*\*\s*Delete\s+File:\s*(.+)')),
     (OperationType.MOVE, re.compile(r'\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)'))]
 _HINT_RE = re.compile(r'@@\s*(.+?)\s*@@')
+# Codex apply_patch lines inside an Update block that are not hunk content.
+_EOF_MARKER = re.compile(r'^\*\*\*\s*End\s+of\s+File\s*$')
+_MOVE_TO_MARKER = re.compile(r'^\*\*\*\s*Move\s+to:\s*(.*)$')
 
 
 def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[str]]:
@@ -104,6 +107,7 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             end_idx = i
             break
     operations: list[PatchOperation] = []
+    parse_errors: list[str] = []
     current_op: Optional[PatchOperation] = None
     current_hunk: Optional[Hunk] = None
 
@@ -131,6 +135,13 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             if kind in (OperationType.DELETE, OperationType.MOVE):
                 operations.append(current_op)
                 current_op = None
+        elif _EOF_MARKER.match(line):
+            continue
+        elif move_to := _MOVE_TO_MARKER.match(line):
+            src, dst = current_op.file_path if current_op else "<src>", move_to.group(1).strip()
+            parse_errors.append(
+                f"'*** Move to: {dst}' is not supported; rename with '*** Move File: {src} -> {dst}' "
+                "and put any edits in their own '*** Update File:' block")
         elif line.startswith('@@'):
             if current_op:
                 _flush_hunk()
@@ -146,7 +157,6 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
             elif line[0] != '\\':  # "\ No newline at end of file" marker is skipped
                 current_hunk.lines.append(HunkLine(' ', line))  # implicit context line
     _flush()
-    parse_errors: list[str] = []
     for op in operations:
         if not op.file_path:
             parse_errors.append("Operation with empty file path")

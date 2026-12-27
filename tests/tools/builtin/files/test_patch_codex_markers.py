@@ -38,3 +38,26 @@ def test_a_bare_anchor_still_appends_at_the_end(run, tmp_path):
     (tmp_path / "io.py").write_text(_CLASSES)
     assert not run("*** Update File: @D@/io.py\n@@ \n+    z = 3").get("error")
     assert (tmp_path / "io.py").read_text() == _CLASSES + "    z = 3\n"
+
+
+def test_end_of_file_marker_is_not_hunk_content(run, tmp_path):
+    (tmp_path / "f.txt").write_text("x = 1\ny = 2\n")
+    result = run("*** Update File: @D@/f.txt\n@@\n x = 1\n-y = 2\n+y = 3\n*** End of File")
+    assert not result.get("error"), result
+    assert (tmp_path / "f.txt").read_text() == "x = 1\ny = 3\n"
+
+
+@pytest.mark.parametrize("body", [
+    "*** Move to: @D@/b.txt\n*** Update File: @D@/a.txt\n@@\n-x\n+z",
+    "*** Delete File: @D@/a.txt\n*** Move to: @D@/b.txt",
+    "*** Update File: @D@/a.txt\n*** Move to: @D@/b.txt",
+], ids=["before-any-header", "after-delete", "rename-only"])
+def test_a_move_to_line_that_cannot_be_honoured_is_refused_with_the_form_to_use(run, tmp_path, body):
+    (tmp_path / "a.txt").write_text("x\n")
+    assert "*** Move File: " in run(body)["error"]
+    assert (tmp_path / "a.txt").read_text() == "x\n" and not (tmp_path / "b.txt").exists()
+
+
+def test_marker_text_inside_content_is_untouched(run, tmp_path):
+    assert not run("*** Add File: @D@/n.md\n+*** End of File\n+*** Move to: elsewhere").get("error")
+    assert (tmp_path / "n.md").read_text() == "*** End of File\n*** Move to: elsewhere"

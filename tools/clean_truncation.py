@@ -31,11 +31,14 @@ def truncate_middle(text: str, max_chars: int, hide: Hide, *, label: str = "OUTP
     return join_cut(text[:head], notice, text[start:], secret, hide)
 
 
-def capped_spill(raw: str, total_chars: int, limit: int, hide: Hide) -> str:
-    """A saved output's text at its size *limit*. The collector writes a little more, to see a secret there whole."""
-    if total_chars <= limit:
-        return raw
-    return raw[:clean_cut(raw, limit, hide, keep="head")] + "\n... [spill capped at 5,000,000 chars] ...\n"
+def capped_spill(saved: str, after: str, notice: str, hide: Hide) -> str:
+    """*saved*, a file's text that ends with *notice* where its size cap cut it, without the part of a secret
+    that goes on in *after*, the text behind the cap."""
+    if not after or not saved.endswith(notice):
+        return saved
+    text = saved.removesuffix(notice)
+    after = after.replace("\r\n", "\n").replace("\r", "\n")  # as reading the file did
+    return text[:clean_cut(text + after, len(text), hide, keep="head")] + notice
 
 
 def captured_stream(payload: dict[str, Any], name: str) -> str:

@@ -27,6 +27,7 @@ LONG_RUN_CHARS = 65_536
 # (``ghp_Q7...VbNm``) and than the name in front of one (``Proxy-Authorization: Bearer ``).
 _MARGIN_CHARS = 32
 _PRIVATE_KEY_CUES = ("PRIVATE KEY", "Private-Lines:")
+SPILL_CAP_NOTICE = "\n... [spill capped at 5,000,000 chars] ...\n"  # ends a saved terminal output at its limit
 CUT_LINE_MARK = "... [truncated]"  # ends a line that ``read_file`` cut at its length limit
 _BREAK_RE = re.compile(r"[\s,;&{}()\[\]<>|]")
 _MAX_STEPS = 24

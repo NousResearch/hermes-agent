@@ -15,7 +15,8 @@ _REAL_SCALE = 1 << 22
 _SMALL_REALS = ((2.0 ** -9, 71), (2.0, 61), (1024.0, 52))
 # The REAL columns of sessions and messages rows, and the activity times the listings compute.
 _REALS = frozenset({
-    "timestamp", "started_at", "ended_at", "last_activity_at", "last_read_at", "last_active", "_effective_last_active",
+    "timestamp", "started_at", "ended_at", "turn_started_at", "last_activity_at", "last_read_at", "last_active",
+    "_effective_last_active",
     "estimated_cost_usd", "actual_cost_usd", "compression_failure_cooldown_until", "compression_recovery_deadline",
 })
 # Not valid JSONB: packing it fails, and the read falls back to row by row.

@@ -4,7 +4,9 @@ import sqlite3
 
 import pytest
 
-from persistence.sqlite._state.bulk_rows import fetch_all
+from persistence.sqlite._state.bulk_rows import _REALS, fetch_all
+from persistence_assembly import open_persistence, profile_scope
+from tests.persistence_sqlite.conftest import profile_home
 
 SQL = "SELECT * FROM t WHERE k = ? ORDER BY id"
 
@@ -32,6 +34,20 @@ def test_matches_the_row_by_row_read(values):
 
     assert [repr(tuple(row)) for row in rows] == [repr(tuple(row)) for row in expected]
     assert [row.keys() for row in rows] == [row.keys() for row in expected]
+
+
+def test_every_real_column_of_sessions_and_messages_is_read_in_one_step():
+    home = profile_home("reals")
+    with open_persistence(profile_scope(home=home), eager=True):
+        pass
+    conn = sqlite3.connect(home / "state.db")
+    try:
+        declared = {row[1] for table in ("sessions", "messages")
+                    for row in conn.execute(f"PRAGMA table_info({table})") if row[2].upper() == "REAL"}
+    finally:
+        conn.close()
+    assert "started_at" in declared
+    assert declared <= _REALS
 
 
 class _Statements:

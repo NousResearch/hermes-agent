@@ -132,6 +132,7 @@ describe('shouldAttemptSecondaryBundleHandoff', () => {
     expect(facing(makeStableStamp({ tag: 'v0.24.0', commit: 'fedcba0987654', baseVersion: '0.24.0' }))).toBe(true)
     expect(facing(makeStableStamp({ tag: 'v0.26.0', commit: '0123456789abc', baseVersion: '0.26.0' }))).toBe(true)
     expect(facing(makeStableStamp())).toBe(false)
+    expect(facing(makeStableStamp({ tag: null, commit: 'fedcba0987654', payload: 'bootstrap' }))).toBe(false)
     expect(facing(null)).toBe(false)
   })
 })
@@ -145,10 +146,9 @@ describe.skipIf(process.platform !== 'linux')('readLinuxProcessInstallStamp', ()
     fs.copyFileSync(process.execPath, path.join(mount, 'Hermes Agent'))
     fs.chmodSync(path.join(mount, 'Hermes Agent'), 0o755)
     const owner = spawn(path.join(mount, 'Hermes Agent'), ['-e', 'setInterval(() => {}, 1000)'], { env: {}, stdio: 'ignore' })
+    await once(owner, 'spawn')
 
     try {
-      await once(owner, 'spawn')
-
       expect(readLinuxProcessInstallStamp(owner.pid!)).toEqual(stamp)
     } finally {
       owner.kill('SIGKILL')

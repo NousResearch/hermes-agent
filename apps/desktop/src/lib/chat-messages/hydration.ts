@@ -40,21 +40,16 @@ import {
 } from './tool-parts'
 import type { ChatMessage, ChatMessagePart } from './types'
 
-// agent/context_references.py appends a token-counted block or an on-disk
-// reference. A standalone header followed by ordinary prose isn't a payload.
-const ATTACHED_CONTEXT_MARKER_RE =
-  /(?:^|\n)--- Attached Context ---[ \t]*\r?\n(?:\r?\n)?(?=📎 |[^\r\n]+ \(\d+ tokens\))/g
+// How each block and warning list appended by agent/context_references.py opens, up to
+// the reference it is about. A header line over anything else is the user's own text.
+const CONTEXT_FOOTER_RE =
+  /(?:^|\n)--- (?:Attached Context ---\s*\n(?:📄|🧾|📎|📁|🌐|📌) (\S.*?)(?: \(| — )|Context Warnings ---\s*\n- (\S.*?): )/gu
+const ATTACHED_CONTEXT_HEADER_RE = /(?:^|\n)--- Attached Context ---[ \t]*\r?\n/
 // A background-process heartbeat wake persisted by a backend older than the
 // one that types those rows `display_kind=hidden`. It is model scaffolding,
 // not something the user wrote, so it never paints as a bubble.
 const LEGACY_HEARTBEAT_ROW_RE = /^\[Background process \S+ heartbeat #\d+ /
-const CONTEXT_WARNINGS_MARKER_RE = /(?:^|\n)--- Context Warnings ---[ \t]*\r?\n- /g
 const CONTEXT_REF_RE = /@(file|folder|url|image|tool|terminal):(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)/g
-
-const TRAILING_PERSISTED_MEDIA_RE =
-  /(?:\r?\n(?:\r?\n)?(?:@image:(?:"[^"\n]+"|'[^'\n]+'|`[^`\n]+`|\S+)|\[(?:Image|Audio|Video) attached(?: at)?: [^\r\n]+\]|\[(?:screenshot|image|audio)\]|data:image\/[^\r\n]+))+\s*$/
-const GENERATED_BLOCK_HEAD_RE = /^(?:📎 [^\r\n]+|[^\r\n]+ \(\d+ tokens\))$/
-const UNFENCED_GENERATED_HEAD_RE = /^(?:🌐|📌|📁) /
 
 // Native ingress persists the image-routing hints followed by one placeholder
 // per flattened image part. Recognize that suffix only, not quoted caption prose.
@@ -211,156 +206,34 @@ function codexMessageItemText(message: SessionMessage): { commentary: string[]; 
   return { commentary, reply: replies.join('') }
 }
 
-function hasUnclosedFence(text: string): boolean {
-  return Boolean(splitFencedCode(text).at(-1)?.code)
-}
+/**
+ * Where the generated footer of a stored prompt starts, or undefined when it has none. The headers are
+ * plain text, so the user can quote them, and an attached file can contain them. A real footer follows
+ * the reference it expands, which tells it from a quote; rows from older gateways lost those references,
+ * so outside code the first footer counts either way. Inside code it must name one: that is a real
+ * footer below a fence the user never closed.
+ */
+function contextFooterStart(text: string): number | undefined {
+  const footers = [...text.matchAll(CONTEXT_FOOTER_RE)].map(match => {
+    const before = text.slice(0, match.index)
+    const ref = match[1] ?? match[2]
 
-function consumeUnfencedBlock(lines: readonly string[], start: number, balanced: boolean): null | number {
-  let end = start + 1
-
-  while (end < lines.length && !(lines[end - 1] === '' && GENERATED_BLOCK_HEAD_RE.test(lines[end]))) {
-    end += 1
-  }
-
-  const bodyEnd = end < lines.length && lines[end - 1] === '' ? end - 1 : end
-  const inner = lines.slice(start + 1, bodyEnd).join('\n')
-
-  return balanced && hasUnclosedFence(inner) ? null : bodyEnd
-}
-
-function consumeFencedBlock(
-  lines: readonly string[],
-  start: number,
-  balanced: boolean,
-  checkRest: (next: number) => boolean
-): boolean {
-  if (start + 1 >= lines.length) {
-    return true
-  }
-
-  if (lines[start + 1] === '' && GENERATED_BLOCK_HEAD_RE.test(lines[start + 2] ?? '')) {
-    return checkRest(start + 2)
-  }
-
-  if (!/^```[A-Za-z0-9_+-]*$/.test(lines[start + 1])) {
-    return false
-  }
-
-  for (let close = lines.length - 1; close > start + 1; close--) {
-    if (lines[close] !== '```') {
-      continue
+    return {
+      index: match.index,
+      inCode: Boolean(splitFencedCode(before).at(-1)?.code),
+      expandsRef:
+        before.includes(ref) ||
+        (ref.startsWith('git ') && /@(?:diff|staged|git:)/.test(before)) ||
+        ref.startsWith('@ context injection ')
     }
+  })
 
-    const atEnd = close === lines.length - 1
-    const beforeNext =
-      close + 2 < lines.length && lines[close + 1] === '' && GENERATED_BLOCK_HEAD_RE.test(lines[close + 2])
+  const footer =
+    footers.find(({ expandsRef, inCode }) => expandsRef && !inCode) ??
+    footers.find(({ inCode }) => !inCode) ??
+    footers.find(({ expandsRef }) => expandsRef)
 
-    if ((!atEnd && !beforeNext) || (balanced && hasUnclosedFence(lines.slice(start + 2, close).join('\n')))) {
-      continue
-    }
-
-    if (atEnd || checkRest(close + 2)) {
-      return true
-    }
-  }
-
-  return false
-}
-
-function consumeGeneratedBlocks(
-  lines: readonly string[],
-  start: number,
-  balanced: boolean,
-  failed: Set<number>
-): boolean {
-  let index = start
-
-  while (index < lines.length && lines[index] === '') {
-    index += 1
-  }
-
-  if (index >= lines.length) {
-    return start > 0
-  }
-
-  if (failed.has(index) || !GENERATED_BLOCK_HEAD_RE.test(lines[index])) {
-    return false
-  }
-
-  const checkRest = (next: number) => consumeGeneratedBlocks(lines, next, balanced, failed)
-  let ok = false
-
-  if (lines[index].startsWith('📎 ')) {
-    ok = index + 1 >= lines.length || (lines[index + 1] === '' && checkRest(index + 2))
-  } else if (UNFENCED_GENERATED_HEAD_RE.test(lines[index])) {
-    const next = consumeUnfencedBlock(lines, index, balanced)
-
-    ok = next !== null && (next >= lines.length || (lines[next] === '' && checkRest(next + 1)))
-  } else {
-    ok = consumeFencedBlock(lines, index, balanced, checkRest)
-  }
-
-  if (!ok) {
-    failed.add(index)
-  }
-
-  return ok
-}
-
-function isAttachedPayload(rawPayload: string, balanced: boolean): boolean {
-  const payload = rawPayload.replace(TRAILING_PERSISTED_MEDIA_RE, '').trimEnd()
-
-  return Boolean(payload) && consumeGeneratedBlocks(payload.replace(/\r\n/g, '\n').split('\n'), 0, balanced, new Set())
-}
-
-// Validate that the suffix through EOF is composed of gateway-generated blocks.
-// Prefer a boundary outside fences; when the user left an unclosed fence, accept
-// a trailing payload whose inner bodies do not carry an unmatched closing fence.
-function attachedContextFooter(text: string) {
-  const matches = [...text.matchAll(ATTACHED_CONTEXT_MARKER_RE)]
-
-  for (let i = matches.length - 1; i >= 0; i--) {
-    const match = matches[i]
-    const index = match.index
-    const end = index + match[0].length
-
-    if (!hasUnclosedFence(text.slice(0, index)) && isAttachedPayload(text.slice(end), false)) {
-      return { index, end }
-    }
-  }
-
-  for (let i = matches.length - 1; i >= 0; i--) {
-    const match = matches[i]
-    const index = match.index
-    const end = index + match[0].length
-
-    if (isAttachedPayload(text.slice(end), true)) {
-      return { index, end }
-    }
-  }
-
-  return undefined
-}
-
-function contextWarningsFooter(prose: string) {
-  const matches = [...prose.matchAll(CONTEXT_WARNINGS_MARKER_RE)]
-
-  for (let i = matches.length - 1; i >= 0; i--) {
-    const match = matches[i]
-    const index = match.index
-
-    if (!hasUnclosedFence(prose.slice(0, index))) {
-      return { index, end: index + match[0].length }
-    }
-  }
-
-  const last = matches.at(-1)
-
-  if (last && hasUnclosedFence(prose)) {
-    return { index: last.index, end: last.index + last[0].length }
-  }
-
-  return undefined
+  return footer?.index
 }
 
 function displayContentForMessage(role: SessionMessage['role'], content: unknown): string {
@@ -381,16 +254,16 @@ function displayContentForMessage(role: SessionMessage['role'], content: unknown
     return invocation
   }
 
-  const marker = attachedContextFooter(textContent)
-  const prose = textContent.slice(0, marker?.index)
-  const warning = contextWarningsFooter(prose)
-  const visibleText = prose.slice(0, warning?.index).trim()
+  const start = contextFooterStart(textContent)
+  const visibleText = textContent.slice(0, start).trim()
+  const footer = start === undefined ? '' : textContent.slice(start)
+  const header = ATTACHED_CONTEXT_HEADER_RE.exec(footer)
 
-  if (!marker) {
+  if (!header) {
     return visibleText
   }
 
-  const attachedContext = textContent.slice(marker.end)
+  const attachedContext = footer.slice(header.index + header[0].length)
   const refs = [...new Set(Array.from(attachedContext.matchAll(CONTEXT_REF_RE)).map(match => match[0]))]
 
   // The prose keeps the `@file:` token the user typed, so it already chips in

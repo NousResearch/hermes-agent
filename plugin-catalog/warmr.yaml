@@ -1,0 +1,21 @@
+name: warmr
+title: Warmr
+repo: https://github.com/krug-mikhail/warmr-mcp
+sha: 2e4914dd8863edb72671219a890265be70ed0b74
+subdir: hermes
+version: "1.0.0"
+description: "Warmr (https://warmr.pt-pro.ch/en/) social media scheduling through its hosted MCP server (Streamable HTTP at https://warmr.pt-pro.ch/app/mcp, OAuth, 18 tools): draft, schedule and publish posts on Instagram, TikTok, LinkedIn and YouTube Shorts, read the calendar and statistics, and answer Instagram comments. Bundles two workflow skills. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Disclosure — hosted-only connector with no local code: every tool call, with post texts, times and uploaded files, goes to warmr.pt-pro.ch (Pro Digital Services Sàrl, Switzerland) and needs a Warmr account (free plan: 12 posts a month per network). Publishing tools post to the user's connected accounts and comment replies are public; the server refuses to schedule, reschedule or reply until the call repeats what the user confirmed, and the package marks the server untrusted, so Hermes asks before each tool that can change something and refuses them in unattended runs. A scheduled post goes out from Warmr's servers without a further prompt. A media tool returns a one-time upload link the agent can use with curl. Hermes stores the token and the package never reads it. The sign-in step adds a same-name config.yaml entry, which replaces the package entry, so the README's entry also sets trust: untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: PT-PRO
+tier: community
+category: tools
+docs_url: https://warmr.pt-pro.ch/en/ai-assistant
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: add the warmr entry from the plugin README (url, auth: oauth, trust: untrusted) to config.yaml, then run hermes mcp login warmr and sign in in the browser."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

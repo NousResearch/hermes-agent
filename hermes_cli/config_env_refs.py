@@ -206,19 +206,38 @@ def one_override_scope_per_read(read: _F) -> _F:
 
 
 def _preserve_env_ref_list(current, raw, loaded, restore):
-    """Restore each row from the raw row it came from: unchanged rows first, then moved ones, then by position."""
+    """Restore each row from the raw row it came from: unchanged rows first, then moved ones. A row that was
+    also edited takes the unclaimed raw row that restores the most references, its own position on a tie."""
     expanded = _expand_env_vars(raw)
-    fixed = {i for i, (item, row) in enumerate(zip(current, expanded)) if item == row}
-    unused = [j for j in range(len(raw)) if j not in fixed]
-    result = []
+    source = {i: i for i, (item, row) in enumerate(zip(current, expanded)) if item == row}
+    unused = [j for j in range(len(raw)) if j not in source]
     for i, item in enumerate(current):
-        j = i
-        if i not in fixed:
-            candidates = [k for k in unused if item == expanded[k]]
-            if candidates:
-                j = candidates[0]
-                unused.remove(j)
+        if i not in source and (moved := next((j for j in unused if item == expanded[j]), None)) is not None:
+            source[i] = moved
+            unused.remove(moved)
+
+    def restored(i, j):
         # A loaded value only describes the raw row at its own index.
         old = loaded[i] if i == j and isinstance(loaded, list) and i < len(loaded) else None
-        result.append(restore(item, raw[j], old) if j < len(raw) else item)
+        return restore(current[i], raw[j], old) if j < len(raw) else current[i]
+
+    result = []
+    for i in range(len(current)):
+        if i not in source:
+            source[i] = max((i, *(j for j in unused if j != i)),
+                            key=lambda j: len(_ENV_REF_RE.findall(str(restored(i, j)))))
+            if source[i] in unused:
+                unused.remove(source[i])
+        result.append(restored(i, source[i]))
     return result
+
+
+def with_legacy_fallback_rows(raw, current):
+    """*raw* with every fallback row *current* keeps under ``fallback_providers`` listed there too: ``hermes
+    fallback`` folds the legacy ``fallback_model`` into that list, where its references would not be found."""
+    if not isinstance(current.get("fallback_providers"), list):
+        return raw
+    keys = ("fallback_providers",) if "fallback_model" in current else ("fallback_providers", "fallback_model")
+    rows = [row for key in keys if (value := raw.get(key))
+            for row in (value if isinstance(value, list) else [value])]
+    return {**raw, "fallback_providers": rows}

@@ -162,3 +162,24 @@ def test_save_config_keeps_a_literal_that_equals_another_rows_env_ref(monkeypatc
     save_config(config)
 
     assert yaml.safe_load(_read_config(tmp_path))["fallback_providers"] == [rows[0], dict(rows[1], model="c")]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["fallback_providers", "legacy-fallback_model"])
+def test_fallback_remove_keeps_the_remaining_entrys_env_ref(monkeypatch, tmp_path, legacy):
+    """The kept entry changes place (or config key) and loses its trailing slash in one save."""
+    from hermes_cli import fallback_cmd, setup
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("ROW_KEY_A", "fake-row-key-a")
+    monkeypatch.setenv("ROW_KEY_B", "fake-row-key-b")
+    first, kept = ({"provider": "custom", "model": m, "base_url": f"http://{m}.example/v1/", "api_key": f"${{ROW_KEY_{m.upper()}}}"}
+                   for m in "ab")
+    _write_config(tmp_path, yaml.safe_dump(
+        {"fallback_providers": [first], "fallback_model": kept} if legacy else {"fallback_providers": [first, kept]}))
+    monkeypatch.setattr(setup, "_curses_prompt_choice", lambda *a, **k: 0)
+
+    fallback_cmd.cmd_fallback_remove(None)
+
+    saved = yaml.safe_load(_read_config(tmp_path))
+    assert saved["fallback_providers"] == [dict(kept, base_url="http://b.example/v1")]
+    assert "fallback_model" not in saved

@@ -170,6 +170,44 @@ describe('bounded direct history runtime', () => {
     }
   })
 
+  it('restores a refused live edit without replacing a newer edit or the main draft', async () => {
+    const mounted = mount()
+    const { thread } = mounted.runtime
+    const prompt: ChatMessage = {
+      id: 'user-live',
+      role: 'user',
+      submissionId: 'live',
+      parts: [{ type: 'text', text: 'original' }]
+    }
+
+    act(() => {
+      mounted.view.$messages.set([prompt])
+      thread.composer.setText('main draft')
+    })
+    const editor = thread.getMessageById(prompt.id).composer
+
+    await act(async () => {
+      editor.beginEdit()
+      editor.setText('correction')
+      await editor.send()
+    })
+
+    expect(editor.getState().isEditing).toBe(false)
+    const [, attempt] = mounted.mutations.onEdit.mock.calls[0]
+    act(() => {
+      attempt.restore('live')
+    })
+    expect(editor.getState()).toMatchObject({ isEditing: true, text: 'correction' })
+
+    act(() => {
+      editor.setText('newer')
+      attempt.restore('live')
+    })
+    expect(attempt.current('live')).toBe(false)
+    expect(editor.getState().text).toBe('newer')
+    expect(thread.composer.getState().text).toBe('main draft')
+  })
+
   it('keeps the edit composer available after a rail jump selects a history page', async () => {
     vi.spyOn(window.hermesDesktop, 'api').mockResolvedValue(page(40))
     const mounted = mount()

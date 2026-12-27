@@ -111,10 +111,19 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const editorRef = useRef<HTMLDivElement | null>(null)
   const touchPointer = useStore($touchPointer)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])
-  // Capture the original draft immediately before the first edit. The runtime
-  // may hydrate composer.text after this component's first render, so taking a
-  // mount-time snapshot can incorrectly classify every later blur as dirty.
-  const initialDraftRef = useRef<string | null>(null)
+  // Normally capture the baseline at first input: composer.text can hydrate after mount.
+  // A refused live edit may reopen with an unsent correction already populated. No
+  // input event preceded that correction: blur must still compare to the original.
+  const original = useAuiState(s => {
+    const meta = s.message.metadata?.custom
+
+    if (!meta?.submissionId || meta.rowId !== undefined) {
+      return null
+    }
+
+    return s.message.content.map(part => (part.type === 'text' ? part.text : '')).join('')
+  })
+  const initialDraftRef = useRef<string | null>(original)
   const draftRef = useRef(draft)
   useEffect(
     () => trackUnsentInput(() => initialDraftRef.current !== null && draftRef.current !== initialDraftRef.current),

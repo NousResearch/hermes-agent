@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Callable
 
-from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, hidden_near, join_cut, seal
+from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, SPILL_CAP_NOTICE, Hide, hidden_near, join_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 from agent.terminal_env_provider import ProcessHandle
 from hermes_constants import get_hermes_home
@@ -53,6 +53,7 @@ class OutputCut:
     head_chars: int
     after_head: str
     before_tail: str
+    after_spill: str = ""  # what followed the saved file's cap; never in the file
 
     def sealed(self, output: str, hide: Hide) -> str:
         """*output* without the part of a secret either cut went through, and the notice counting it."""
@@ -129,9 +130,12 @@ class _BoundedOutputCollector:
         self._spill_fh: IO[str] | None = None
         self._spill_chars = 0
         self._spill_capped = False
+        self._after_spill: str | None = None  # collected once the cap is reached, for ``cut``
 
     def _maybe_spill(self, text: str) -> None:
         """Tee ``text`` to the spill file (opened lazily on first overflow)."""
+        if self._after_spill is not None and (missing := CONTEXT_CHARS - len(self._after_spill)) > 0:
+            self._after_spill += text[:missing]
         if self._spill_path is None or self._spill_capped:
             return
         try:
@@ -145,10 +149,13 @@ class _BoundedOutputCollector:
                 backlog = "".join(self._head) + "".join(self._tail)
                 self._spill_fh.write(backlog)
                 self._spill_chars = len(backlog)
-            budget = self._SPILL_CAP_CHARS + CONTEXT_CHARS - self._spill_chars  # cut by ``clean_truncation.capped_spill``
+            budget = self._SPILL_CAP_CHARS - self._spill_chars
             if budget <= 0 or len(text) > budget:
-                self._spill_fh.write(text[:max(0, budget)])
+                budget = max(0, budget)
+                self._spill_fh.write(text[:budget])
+                self._spill_fh.write(SPILL_CAP_NOTICE)
                 self._spill_capped = True
+                self._after_spill = text[budget:budget + CONTEXT_CHARS]
             else:
                 self._spill_fh.write(text)
             self._spill_chars += len(text)
@@ -394,7 +401,8 @@ class _BoundedOutputCollector:
             if final:
                 self._settle_seen(head_chars, self._total_chars - len(rendered_tail))
             self.cut = OutputCut(notice, omitted, self._total_chars, head_chars, head[head_chars:] + self._after_head,
-                                 "".join(self._before_tail) + tail[:len(tail) - len(rendered_tail)])
+                                 "".join(self._before_tail) + tail[:len(tail) - len(rendered_tail)],
+                                 self._after_spill or "")
             return head[:head_chars] + notice[:available] + rendered_tail + suffix
 
     def held_back(self) -> str:

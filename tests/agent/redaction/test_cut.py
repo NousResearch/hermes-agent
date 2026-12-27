@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import sys
 import urllib.error
 from pathlib import Path
 
@@ -71,6 +72,38 @@ def test_saved_terminal_output_at_its_size_limit(monkeypatch, tmp_path):
         saved = (tmp_path / "spill.txt").read_text()
         assert_no_part(saved)
         assert saved.endswith("\n... [spill capped at 5,000,000 chars] ...\n")
+
+
+@pytest.mark.parametrize("tool", ["terminal", "execute_code"])
+def test_saved_output_ends_at_its_limit_whatever_the_line_ends(tool, monkeypatch, tmp_path):
+    from terminal_backends.environment_output import _BoundedOutputCollector
+    from tools import code_kernel
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(_BoundedOutputCollector, "_SPILL_CAP_CHARS", 4000)
+    limit, mark = (4000, "\n... [spill capped") if tool == "terminal" else (5_000_000, "\n\n[... spill capped")
+
+    def saved(text: str) -> str:
+        if tool == "terminal":
+            terminal(text, monkeypatch, tmp_path)
+            return (tmp_path / "spill.txt").read_text(encoding="utf-8")
+        (tmp_path / "in.txt").write_bytes(text.encode())
+        reply = json.loads(code_kernel.execute_in_session_kernel(
+            f"import sys; _ = sys.stdout.write(open({str(tmp_path / 'in.txt')!r}, encoding='utf-8', newline='').read())",
+            task_id="cut", mode="strict", child_python=sys.executable, child_cwd=str(tmp_path), sandbox_tools=frozenset(),
+            timeout=60, max_tool_calls=1, reset=False, is_interrupted=lambda: False))
+        return Path(reply["stdout_spill_path"]).read_text(encoding="utf-8")
+
+    try:
+        for row in ("abcdefg\r\n", "abcdefgh\r", "\u00e9\u6f22\U0001f642bc\r\n"):
+            text = row * (limit // len(row) + 2000)
+            as_saved = text[:limit].replace("\r\n", "\n").replace("\r", "\n")
+            assert saved(text).split(mark)[0] == as_saved
+            secret = saved(text[:limit - 20] + "\r\n" + TOKEN + "\r\n" + text[limit:])
+            assert_no_part(secret)
+            assert mark in secret and len(secret.split(mark)[0]) < len(as_saved)
+    finally:
+        code_kernel.shutdown_all_kernels()
 
 
 @pytest.mark.parametrize("reader", ["notice", "list", "receipt", "log"])

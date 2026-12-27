@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent import redact as _redact
+from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from terminal_backends.environment_output import _BoundedOutputCollector
 from tools.clean_truncation import capped_spill, truncate_middle
 from tools.user_device.routes import current_machine_shell
 from utils.text import strip_ansi
@@ -191,7 +191,7 @@ def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Opti
     return None
 
 
-def _redact_spill_file(path, total_chars, hide) -> tuple[list[tuple[str, Any]], bool]:
+def _redact_spill_file(path, total_chars, hide, after="") -> tuple[list[tuple[str, Any]], bool]:
     """``(result fields, whether the whole output holds no secret)``. The spill handle
     lets the model read the omitted middle instead of
     re-running. The collector wrote it raw; redact it with the same pass so no
@@ -202,9 +202,9 @@ def _redact_spill_file(path, total_chars, hide) -> tuple[list[tuple[str, Any]], 
     try:
         from utils.spill_safety import write_text_exclusive
         whole = Path(path).read_text(encoding="utf-8-sig", errors="replace")
-        raw_spill = strip_ansi(capped_spill(whole, total_chars or 0, _BoundedOutputCollector._SPILL_CAP_CHARS, hide))
+        raw_spill = strip_ansi(capped_spill(whole, after, SPILL_CAP_NOTICE, hide))
         redacted = hide(raw_spill)
-        clean = redacted == raw_spill and len(whole) >= (total_chars or 0)
+        clean = redacted == raw_spill and not after and len(whole) >= (total_chars or 0)
         # lstat-checked unlink + exclusive create: the redacted copy can't
         # be diverted through a symlink planted since the collector's write.
         write_text_exclusive(Path(path), redacted, private=True, overwrite=True, errors="replace")
@@ -263,7 +263,8 @@ def finalize_foreground_result(
     output = result.get("output", "")
     returncode = result.get("returncode", 0)
     # The capture window cut the raw output; what is left of a secret at a cut no longer looks like one.
-    spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide)
+    spill_fields, no_secret = _redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), hide,
+                                                 result["cut"].after_spill if result.get("cut") else "")
     cut_length = 0
     if (cut := result.get("cut")) and not no_secret:
         output = cut.sealed(output, hide)

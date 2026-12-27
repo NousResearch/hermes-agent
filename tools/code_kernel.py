@@ -46,7 +46,7 @@ from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fi
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
-from tools.clean_truncation import captured_stream
+from tools.clean_truncation import capped_spill, captured_stream
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -66,10 +66,10 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 _RUNNER_SPILL_CHARS = 5_000_000
 
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
-# plus 8192 characters as UTF-8 (<= 4 bytes each), so anything larger at that
+# characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
-_CELL_SPILL_READ_CAP = 4 * (_RUNNER_SPILL_CHARS + 8192)
+_CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 
 # The reply and raw stderr arrive through two pipes. How long a settled cell waits for the rest of its
 # stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
@@ -318,7 +318,9 @@ def _spill(text, spill_name):
             os.close(fd)
             raise
         with f:
-            f.write(text[:_SPILL_CAP + 8192])  # the host cuts at the cap, and sees a secret there whole
+            f.write(text[:_SPILL_CAP])
+            if len(text) > _SPILL_CAP:
+                f.write("\\n\\n[... spill capped ...]")
         return spill_path
     except Exception:
         return ""
@@ -352,6 +354,7 @@ def main():
             _spill(full_stdout, "cell_%06d_stdout.txt" % execution_count)
             if payload["stdout_clipped"] else ""
         )
+        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + 8192]  # for the host, never in the file
         _reply(payload)
         if payload["status"] == "exit":
             break
@@ -1046,7 +1049,7 @@ def _with_stderr(stdout_text: str, stderr_text: str) -> str:
     return stdout_text + "\n--- stderr ---\n" + stderr_text
 
 
-def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
+def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str, after: str = "") -> str:
     """Re-publish a runner-side stdout spill through the host spill writer: read the raw
     file (confined to the kernel tmpdir, non-blocking, regular files only, size-capped),
     hand it to ``_spill_full_stdout`` for the same ANSI-strip + redaction the inline
@@ -1088,6 +1091,7 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
                 if fd >= 0:
                     os.close(fd)
             from tools.code_execution_tool import _spill_full_stdout
+            raw = capped_spill(raw, after, "\n\n[... spill capped ...]", redact_code_output)
             return _spill_full_stdout(raw) or ""
         finally:
             # Drop the raw tmpdir copy either way; through dir_fd when we have one so
@@ -1145,7 +1149,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     # leaving a path the warning never mentions.
     cell_spill = str(payload.get("stdout_spill_path", "") or "")
     if cell_spill and payload.get("stdout_clipped"):
-        published = _sanitize_cell_spill(kernel, cell_spill)
+        published = _sanitize_cell_spill(kernel, cell_spill, str(payload.get("stdout_spill_after") or ""))
         if published:
             result["stdout_spill_path"] = published
             result["warning"] = (

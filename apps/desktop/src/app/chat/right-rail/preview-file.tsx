@@ -1012,8 +1012,9 @@ function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | '
 
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
 // never images, binaries, files whose tail was truncated, or files that are not UTF-8.
-function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState) {
+function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState, writing: boolean) {
   return (
+    !writing &&
     isText &&
     !isImage &&
     !blockedByTarget &&
@@ -1089,6 +1090,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const [dirty, setDirty] = useState(false)
   const [editorKey, setEditorKey] = useState(0)
   const [saving, setSaving] = useState(false)
+  // The file whose write has not answered yet, even when its editor was closed meanwhile. It cannot be
+  // edited again before that: the new edit would start on the text from before the save.
+  const [writingPath, setWritingPath] = useState<null | string>(null)
   const [saveError, setSaveError] = useState<null | string>(null)
   const [conflict, setConflict] = useState(false)
   const [selfReload, setSelfReload] = useState(0)
@@ -1124,8 +1128,6 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       renameAbortErrorRef.current = false
       setSaveError(null)
       setConflict(false)
-      draftRef.current = ''
-      baselineRef.current = ''
     },
     () => {
       setForcedPath(previous => (previous === null ? null : filePath))
@@ -1265,7 +1267,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   }, [isPdf, state.dataUrl])
 
   const sourceLanguage = shikiLanguageForFilename(filePath) || state.language || 'text'
-  const canEdit = canEditTextPreview(isText, isImage, blockedByTarget, state)
+  const canEdit = canEditTextPreview(isText, isImage, blockedByTarget, state, writingPath === filePath)
 
   // Per-keystroke: update the draft ref (no render) and only set `dirty` when it
   // actually changes — React bails on an identical value, so a long typing run
@@ -1372,6 +1374,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     setSaveError(null)
 
     const savePath = filePath
+    const closedMeanwhile = () => !editingRef.current && filePathRef.current === savePath
+    let closedByThisSave = false
+    setWritingPath(savePath)
 
     try {
       const outcome = await runCoordinatedFileSave({
@@ -1386,6 +1391,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         sessionId,
         source: state.source
       })
+
+      if (closedMeanwhile()) {
+        notifyWorkspaceChanged()
+
+        return
+      }
 
       if (outcome.kind === 'conflict') {
         setConflict(true)
@@ -1403,6 +1414,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         setDirty(true)
       } else {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
+        closedByThisSave = true
         flushSync(() => {
           setDirty(false)
           closeAndReload()
@@ -1416,6 +1428,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
       setSaving(false)
+      setWritingPath(path => (path === savePath ? null : path))
+
+      // Cancel came first: what is on disk now is only known from a new read.
+      if (!closedByThisSave && closedMeanwhile()) {
+        closeAndReload()
+      }
     }
   }
 

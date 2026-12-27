@@ -178,7 +178,7 @@ def decide_media_input_mode(
         # an image-description route and never decides where a video goes.
         from agent.image_routing import _lookup_supports_vision
 
-        extra = {"requested_provider": requested_provider} if requested_provider else {}
+        extra: dict[str, Any] = {"requested_provider": requested_provider} if requested_provider else {}
         return "native" if _lookup_supports_vision(provider, model, cfg, **extra) is True else "text"
     if kind == "audio":
         verdict = lookup_supports_audio(provider, model, cfg, requested_provider=requested_provider)

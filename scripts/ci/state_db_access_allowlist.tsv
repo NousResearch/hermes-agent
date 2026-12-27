@@ -1,3 +1,5 @@
 # Files outside persistence/ allowed to keep raw state.db access: path<TAB>reason.
 # A new line needs a persistence-owner review (see Making storage changes in the session storage guide).
 hermes_cli/backup_sqlite.py	integrity check of the emergency snapshot copy; stdlib-only so Desktop runs it without app imports
+optional-skills/migration/hermes-machine-migration/scripts/extract_source.py	cross-machine session migration extractor; stdlib-only (sqlite3/argparse/os) so it runs without app imports - same class as hermes_cli/backup_sqlite.py
+optional-skills/migration/hermes-machine-migration/scripts/migrate_target.py	cross-machine session migration merger/remapper; stdlib-only so it runs without app imports - same class as hermes_cli/backup_sqlite.py

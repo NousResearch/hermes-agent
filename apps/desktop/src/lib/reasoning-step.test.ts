@@ -34,7 +34,7 @@ describe('stepReasoningEffort', () => {
   })
 
   it("steps only through a model's declared levels (#164122), joining them from an undeclared one", () => {
-    const qwen = ['low', 'high', 'xhigh']
+    const qwen = ['none', 'low', 'high', 'xhigh']
 
     expect(stepReasoningEffort('low', 1, undefined, qwen)).toBe('high')
     expect(stepReasoningEffort('high', -1, undefined, qwen)).toBe('low')
@@ -44,6 +44,19 @@ describe('stepReasoningEffort', () => {
     expect(stepReasoningEffort('', -1, undefined, qwen)).toBe('low')
     expect(stepReasoningEffort('xhigh', 1, undefined, qwen)).toBe('xhigh')
     expect(stepReasoningEffort('max', -1, undefined, ['low', 'high'])).toBe('high')
+  })
+
+  it('does not invent off when the declared effort list omits it', () => {
+    expect(stepReasoningEffort('low', -1, undefined, ['low', 'high'])).toBe('low')
+    expect(stepReasoningEffort('high', 1, undefined, ['low', 'high'])).toBe('high')
+    expect(stepReasoningEffort('medium', -1, undefined, ['none'])).toBe('none')
+    expect(stepReasoningEffort('none', 1, undefined, ['none'])).toBe('none')
+  })
+
+  it('makes stepping a no-op when the route declares no graded effort', () => {
+    expect(stepReasoningEffort('medium', 1, undefined, [])).toBe('medium')
+    expect(stepReasoningEffort('medium', -1, undefined, [])).toBe('medium')
+    expect(stepReasoningEffort('max', -1, undefined, [])).toBe('max')
   })
 
   it('resolves an unset or stale value through the fallback before stepping', () => {

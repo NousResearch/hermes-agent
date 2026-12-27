@@ -347,48 +347,113 @@ def declared_route_efforts(
     return declared if not declared or "none" in declared else ("none", *declared)
 
 
+def catalog_route_efforts(
+    provider: Optional[str], model: Optional[str],
+    config: Optional[dict[str, Any]] = None,
+) -> Optional[tuple[str, ...]]:
+    """Published effort levels, or None when models.dev has no declaration.
+
+    An empty tuple is a real declaration with no graded effort (for example a
+    budget-only route). ``none`` is included only when the catalog explicitly
+    provides an off mechanism (a toggle, ``none`` or JSON null).
+
+    The cache Hermes already maintains for context/pricing also publishes, per
+    provider route, the effort vocabulary that route serves (``hy4`` on
+    opencode-go: ``[none, high]``). Reading it here — below the user's explicit
+    declaration, above the generic fallback — means the entry clamp and the
+    menus stop offering (wire: ``ultra``, or any level the route never listed)
+    for catalogued routes, with no per-model config to maintain. Values are
+    normalized onto the wire vocabulary, so a catalogued ``ultra``/``default``
+    never becomes a wire level.
+
+    Routing aggregators are deliberately excluded: their live ``/v1/models``
+    catalog is the authority for what the route accepts, and their profiles
+    already clamp on the send path from it (OpenRouter's
+    ``supported_efforts``/``mandatory``). Forwarding a static catalog snapshot
+    for those routes would hide levels the aggregator demonstrably translates
+    and honors (#90412, #85246). Flat resellers (opencode-go/opencode) are NOT
+    routing aggregators — the predicate already excludes them — so their own
+    catalog entries apply. Nous Portal is absent from models.dev entirely, so
+    it resolves to None here and keeps its live-catalog behavior untouched.
+
+    Cache-only (``allow_network=False``): this runs on the per-request hot
+    path and in picker payloads, so a cold/absent cache simply yields None
+    (the generic vocabulary) until the background refresh lands — never a
+    blocking fetch, never a broken menu.
+    """
+    model_id = str(model or "").strip()
+    provider_id = str(provider or "").strip()
+    if not model_id or not provider_id or provider_id.lower() == "custom":
+        return None
+    try:
+        from hermes_cli.providers import is_routing_aggregator
+
+        if is_routing_aggregator(provider_id):
+            return None
+        from agent.models_dev import get_model_capabilities
+
+        caps = get_model_capabilities(provider_id, model_id, allow_network=False, config=config)
+    except Exception:  # a menu/request must never break on a catalog read
+        logging.getLogger(__name__).debug(
+            "models.dev reasoning_efforts lookup failed for %s/%s", provider_id, model_id, exc_info=True)
+        return None
+    if caps is None or caps.reasoning_efforts is None:
+        return None
+    levels = _normalize_declared_efforts(caps.reasoning_efforts)
+    if caps.can_disable_reasoning and "none" not in levels:
+        return ("none", *levels)
+    return levels
+
+
 def explicit_route_efforts(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     config: Optional[dict[str, Any]] = None,
-) -> tuple[str, ...]:
-    """The levels a route's model EXPLICITLY declares: the user's per-model ``reasoning_efforts``,
-    else the managed local catalog's chat-template list; ``()`` when neither names any (the route
-    then takes the generic vocabulary). The entry clamp and the Desktop/``/reasoning`` level menus
-    read this one answer, so a menu never offers a level the wire would remap."""
+) -> Optional[tuple[str, ...]]:
+    """Declared levels, or None when no source declares them.
+
+    An empty tuple is an explicit declaration of no graded effort, not an
+    invitation to fall back to the generic ladder. The entry clamp and all
+    picker payloads read this same answer."""
     declared = declared_route_efforts(provider, model, base_url, config)
     if declared:
         return declared
     from hermes_cli.local_runtime.capabilities import managed_reasoning_efforts
     local = managed_reasoning_efforts(provider or "", base_url or "", model or "")
     # llama-server turns thinking off for ``none`` itself, so a chat template never sees that level.
-    return ("none", *local) if local else ()
+    if local:
+        return ("none", *local)
+    return catalog_route_efforts(provider, model, config)
 
 
 def offered_effort_levels(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
     api_mode: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels ``/reasoning`` offers for the route: ``none`` plus the model's explicitly declared
-    levels (:func:`explicit_route_efforts`), else ``none`` plus the full ladder."""
+    """Levels ``/reasoning`` offers; an empty tuple means no effort controls.
+
+    ``none`` is offered only when the resolved declaration permits disabling.
+    Unknown metadata keeps the historical full ladder plus Thinking-off.
+    """
     from hermes_constants import VALID_REASONING_EFFORTS
     try:
         explicit = explicit_route_efforts(provider, model, base_url)
     except Exception:  # a menu must never break on a catalog read
         logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
-        explicit = ()
+        explicit = None
     from hermes_cli.reasoning_persistent import filter_persistent
-    levels = (lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit)
-    return ("none", *filter_persistent(levels, provider, model, base_url, api_mode))
+    available = ("none", *VALID_REASONING_EFFORTS)
+    levels = (lv for lv in available if explicit is None or lv in explicit)
+    return filter_persistent(levels, provider, model, base_url, api_mode)
 
 
 def route_supported_efforts(
     provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> tuple[str, ...]:
-    """Levels the (provider, model) route's ENTRY clamp accepts: a user-declared per-model
-    ``reasoning_efforts`` list, else the Codex/OpenAI Responses set per model generation, the
-    levels a managed local model's chat template accepts, else the widest OpenAI-compatible
-    vocabulary (narrower providers clamp again downstream, never upward). On the Codex app-server
+    """Levels the (provider, model) route's ENTRY clamp accepts: a user declaration,
+    the Codex/OpenAI Responses set, a managed template list, models.dev, or the widest
+    OpenAI-compatible vocabulary when no source declares one. An explicitly empty
+    declaration stays empty (no graded effort). On the Codex app-server
     runtime ``ultra`` is codex's own harness mode, accepted wherever the model's ladder reaches
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
@@ -401,18 +466,18 @@ def route_supported_efforts(
             extras += ("persistent",)
         return (*supported, *extras) if extras else supported
     explicit = explicit_route_efforts(provider, model, base_url)
-    if explicit:
+    if explicit is not None:
         return explicit
     if route_supports_persistent_reasoning(provider, model, api_mode, base_url):
         return (*codex_supported_efforts(model), "persistent")
     return OPENAI_COMPAT_WIRE_EFFORTS
 
 
-def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tuple[str, ...]:
-    """Levels an OpenAI-compatible chat request to ``base_url`` may carry for ``model``. The endpoint
-    decides, whatever provider name the route carries: the managed local server answers with the
-    levels the model's chat template accepts, every other endpoint with the OpenAI-compatible set."""
-    return route_supported_efforts("custom", model, "chat_completions", base_url)
+def chat_endpoint_efforts(
+    model: Optional[str], base_url: Optional[str], *, provider: Optional[str] = "custom",
+) -> tuple[str, ...]:
+    """Levels the actual provider route may carry on Chat Completions."""
+    return route_supported_efforts(provider, model, "chat_completions", base_url)
 
 
 def route_effort_overrides(
@@ -429,8 +494,11 @@ def route_effort(
     base_url: Optional[str] = None,
 ) -> Optional[str]:
     """The level the (provider, model) route is sent for a requested one."""
-    return clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url),
-                        route_effort_overrides(provider, model, base_url))
+    supported = route_supported_efforts(provider, model, api_mode, base_url)
+    if not any(level != "none" for level in supported):
+        requested = str(effort or "").strip().lower()
+        return requested if requested == "none" and "none" in supported else None
+    return clamp_effort(effort, supported, route_effort_overrides(provider, model, base_url))
 
 
 # The accepted-level list llama-server's chat-template check names ('reasoning_effort "medium" is
@@ -470,6 +538,8 @@ def effort_display_label(
     ``ultra`` (#61634) is never presented as a distinct wire level the route does not have."""
     requested = str(effort or "").strip().lower()
     clamped = route_effort(requested, provider, model, api_mode, base_url)
+    if requested and clamped is None:
+        return f"{requested} (uses route default)"
     return requested if not requested or clamped == requested else f"{requested} (sends {clamped} on this route)"
 
 
@@ -534,8 +604,11 @@ def clamp_reasoning_config(
     reasoning_config: Optional[dict], supported: Sequence[str] = OPENAI_COMPAT_WIRE_EFFORTS,
     overrides: Optional[dict[str, str]] = None,
 ) -> Optional[dict]:
-    """Return ``reasoning_config`` with its ``effort`` clamped onto ``supported`` (non-dicts and
-    configs without an effort pass through untouched), ``overrides`` first as in ``clamp_effort``.
+    """Return ``reasoning_config`` with its ``effort`` clamped onto ``supported``.
+
+    With no declared graded levels, preserve only an explicitly supported
+    disable and otherwise return None for the route default. Otherwise
+    ``overrides`` is consulted first as in ``clamp_effort``.
 
     The entry clamp for an OpenAI-compatible chat-completions request builder: Hermes-internal
     ``ultra`` never reaches a wire (#89503 main transport, #112010 aux/MoA), while provider
@@ -544,15 +617,25 @@ def clamp_reasoning_config(
     if not isinstance(reasoning_config, dict):
         return reasoning_config
     effort = str(reasoning_config.get("effort") or "").strip().lower()
+    if not any(level != "none" for level in supported):
+        # A declared toggle/budget-only route has no graded field to clamp to.
+        # Preserve an allowed disable; otherwise omit reasoning parameters and
+        # let the route apply its default instead of leaking the stale level.
+        disabled = reasoning_config.get("enabled") is False or effort == "none"
+        return reasoning_config if disabled and "none" in supported else None
     clamped = clamp_effort(effort, supported, overrides) if effort else effort
     return {**reasoning_config, "effort": clamped} if clamped != effort else reasoning_config
 
 
-def clamp_chat_reasoning(reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str]) -> Optional[dict]:
-    """``reasoning_config`` as an OpenAI-compatible chat request to ``base_url`` may carry it for
-    ``model``: the entry clamp of the main transport and of auxiliary calls."""
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url),
-                                  route_effort_overrides("custom", model, base_url))
+def clamp_chat_reasoning(
+    reasoning_config: Optional[dict], model: Optional[str], base_url: Optional[str],
+    *, provider: Optional[str] = "custom",
+) -> Optional[dict]:
+    """Clamp a Chat Completions reasoning config for the actual provider route."""
+    return clamp_reasoning_config(
+        reasoning_config, chat_endpoint_efforts(model, base_url, provider=provider),
+        route_effort_overrides(provider, model, base_url),
+    )
 
 
 def thinking_toggle_extras(

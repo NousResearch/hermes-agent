@@ -2,11 +2,17 @@
 
 import random
 
+import pytest
+
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store import messages
 from persistence.sqlite.conversation._store.sessions import create_session
 
 SUMMARY = {"role": "user", "content": "[CONTEXT COMPACTION — REFERENCE ONLY] s", "_compressed_summary": True}
+
+
+# The key check runs on a pooled WAL reader; without one the write walks the whole chat, as before.
+pytestmark = pytest.mark.requires_wal
 
 
 def _turns(start, count):

@@ -418,6 +418,19 @@ def test_a_clone_that_fails_is_tried_again_but_a_timeout_is_not(
     assert (len(tried), len(waits)) == (clones, clones - 1)
 
 
+def test_ci_hands_the_admission_checks_a_read_only_token_and_no_secret():
+    """ci.yaml's own token can write to the pull request; these jobs run submitted plugin code."""
+    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8"))
+    call = ci["jobs"]["plugin-catalog-ci"]
+    assert call["permissions"] == {"contents": "read"} and "secrets" not in call
+    called = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    assert called["permissions"] == {"contents": "read"}
+    for name, job in called["jobs"].items():
+        assert "permissions" not in job, name
+        checkouts = [step for step in job["steps"] if "/checkout@" in step.get("uses", "")]
+        assert checkouts and all(step["with"]["persist-credentials"] is False for step in checkouts), name
+
+
 # ── changed-entries step ──────────────────────────────────────────────────────
 
 def _write(repo: Path, files: dict[str, str]) -> None:

@@ -501,6 +501,8 @@ export const arChat = {
     regenerateFailed: 'فشلت إعادة التوليد',
     editFailed: 'فشل التحرير',
     editTurnUnavailable: 'هذه الجولة لم تعد في سجل الخادم (ربما أزيلت بالضغط).',
+    rewindTargetUnknown:
+      'لم يعثر Hermes على هذه الرسالة في المحادثة المحفوظة، لذلك لم يتغير شيء. حاول مرة أخرى بعد قليل.',
     resumeFailed: 'فشل الاستئناف',
     readOnlyTranscriptTitle: 'فُتحت للقراءة فقط',
     readOnlyTranscriptBody:

@@ -170,9 +170,12 @@ describe('bounded direct history runtime', () => {
     }
   })
 
-  it('restores a refused live edit without replacing a newer edit or the main draft', async () => {
+  it('reopens a refused edit with the typed text, but never over a newer edit', async () => {
     const mounted = mount()
     const { thread } = mounted.runtime
+    const refusals: ((outcome: false) => void)[] = []
+    mounted.mutations.onEdit.mockImplementation(() => new Promise(resolve => refusals.push(resolve)))
+
     const prompt: ChatMessage = {
       id: 'user-live',
       role: 'user',
@@ -186,24 +189,35 @@ describe('bounded direct history runtime', () => {
     })
     const editor = thread.getMessageById(prompt.id).composer
 
-    await act(async () => {
-      editor.beginEdit()
-      editor.setText('correction')
-      await editor.send()
-    })
+    const send = (text: string) =>
+      act(async () => {
+        if (!editor.getState().isEditing) {
+          editor.beginEdit()
+        }
 
+        editor.setText(text)
+        editor.send()
+      })
+
+    await send('correction')
     expect(editor.getState().isEditing).toBe(false)
-    const [, attempt] = mounted.mutations.onEdit.mock.calls[0]
-    act(() => {
-      attempt.restore('live')
-    })
+    await act(async () => refusals[0](false))
     expect(editor.getState()).toMatchObject({ isEditing: true, text: 'correction' })
 
+    // The reply ends: the prompt's stored copy takes over under another id, and the text moves with it.
+    act(() => mounted.view.$messages.set([{ ...prompt, id: 'stored-row', rowId: 15 }]))
+    expect(thread.getMessageById('stored-row').composer.getState()).toMatchObject({ isEditing: true, text: 'correction' })
     act(() => {
-      editor.setText('newer')
-      attempt.restore('live')
+      thread.getMessageById('stored-row').composer.cancel()
+      mounted.view.$messages.set([prompt])
     })
-    expect(attempt.current('live')).toBe(false)
+
+    await send('correction')
+    act(() => {
+      editor.beginEdit()
+      editor.setText('newer')
+    })
+    await act(async () => refusals[1](false))
     expect(editor.getState().text).toBe('newer')
     expect(thread.composer.getState().text).toBe('main draft')
   })

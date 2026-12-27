@@ -2023,6 +2023,7 @@
     "desktop.resumeRetry",
     "desktop.resumeStrandedBody",
     "desktop.resumeStrandedTitle",
+    "desktop.rewindTargetUnknown",
     "desktop.savingImage",
     "desktop.sessionBusy",
     "desktop.sessionExportFailed",

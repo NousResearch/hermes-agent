@@ -4436,6 +4436,8 @@ export const jaOverrides = {
     regenerateFailed: '再生成に失敗しました',
     editFailed: '編集に失敗しました',
     editTurnUnavailable: 'このターンはサーバー履歴にありません（圧縮で削除された可能性があります）。',
+    rewindTargetUnknown:
+      '保存済みのチャットにこのメッセージが見つからなかったため、何も変更していません。少し待ってからもう一度お試しください。',
     resumeFailed: '再開に失敗しました',
     readOnlyTranscriptTitle: '読み取り専用で開きました',
     readOnlyTranscriptBody:

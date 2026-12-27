@@ -4545,6 +4545,8 @@ export const ruOverrides = {
     regenerateFailed: 'Повторная генерация не удалась',
     editFailed: 'Изменение не удалось',
     editTurnUnavailable: 'Этого хода больше нет в истории сервера (возможно, он был сжат).',
+    rewindTargetUnknown:
+      'Hermes не нашёл это сообщение в сохранённом чате, поэтому ничего не изменено. Повторите попытку чуть позже.',
     resumeFailed: 'Возобновление не удалось',
     machineUnreachable: machine => (machine ? `Нет связи с ${machine}` : 'Нет связи с машиной'),
     chatUpdatesPaused: 'Обновления и отправка приостановлены',

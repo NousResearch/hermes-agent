@@ -293,7 +293,7 @@ describe('wait row under a running tool', () => {
   // The wait rows only: the running tool's own spinner is a status too.
   const waits = () =>
     [
-      ...document.querySelectorAll(
+      ...globalThis.document.querySelectorAll(
         '[data-slot="aui_response-loading"], [data-state="active"][data-slot="aui_turn-activity"]'
       )
     ].map(row => row.getAttribute('aria-label'))
@@ -308,7 +308,7 @@ describe('wait row under a running tool', () => {
     $activeSessionId.set(sessionId)
     $currentModel.set('anthropic/claude-opus-4.6')
     $turnStartedAt.set(Date.now() - 1_680_000)
-    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
     $busy.set(true)
   })
 

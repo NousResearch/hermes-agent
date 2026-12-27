@@ -32,6 +32,13 @@ from agent.compaction.guard import (
     trigger_class,
 )
 from agent.compaction.policy import CompactionPolicy, compute_tail_budget, compute_threshold, stated_window
+# Re-exported API; in-tree callers import agent.compaction._engine_bindings directly (its docstring says why).
+from agent.compaction._engine_bindings import (
+    close_context_engine_session_db,
+    context_engine_persistence,
+    context_engine_session_db,
+    finalize_context_engine_compression_notification,
+)
 
 if TYPE_CHECKING:
     from agent.context_engine.contract import ContextEngine

@@ -65,6 +65,14 @@ from session_rules.recovery import DANGLING_NOTICES
 from session_rules.tool_outcomes import is_interrupted_tool_result
 from session_rules.voice_transcripts import without_voice_transcript
 from tools.results import strip_archive_list, tool_may_have_side_effect
+# Re-exported API; in-tree callers import agent.compaction._scaffolding directly (its docstring says why).
+from agent.compaction._scaffolding import (
+    close_todo_snapshot,
+    has_scaffolding_flag,
+    is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+    without_merged_todo_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -994,7 +1002,7 @@ class HandoffAndInflightMixin:
             # Runtime scaffolding (a task-list snapshot, a nudge): it is the restatement from now on, so a later
             # snapshot refresh strips only its stale block and keeps the frame.
             from agent.compaction.attempt import _append_text_to_content
-            from agent.compaction.conversation_compression_scaffolding import _SYNTHETIC_USER_FLAGS
+            from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS
             for flag in _SYNTHETIC_USER_FLAGS:
                 following.pop(flag, None)
             following["content"] = _append_text_to_content(following.get("content"), restated + "\n\n", prepend=True)

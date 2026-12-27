@@ -838,11 +838,10 @@ class TestCodexBuildKwargs:
         headers = kw["extra_headers"]
 
         assert headers["x-test"] == "1"
-        # session_id header carries the raw physical id untouched regardless
-        # of length (#57012); x-client-request-id mirrors the body's
-        # effective (already-bounded) prompt_cache_key.
-        assert headers["session_id"] == session_id
-        assert headers["x-client-request-id"] == kw["prompt_cache_key"]
+        # Codex cache-affinity headers carry the bounded logical thread id (a long
+        # physical id hashes to pck_*, matching x-client-request-id exactly).
+        assert headers["session-id"] == headers["thread-id"] == headers["x-client-request-id"]
+        assert headers["originator"]
         assert len(headers["x-client-request-id"]) <= 64
 
     def test_codex_cache_scope_headers_normalize_cron_session_id(self, transport):
@@ -871,9 +870,9 @@ class TestCodexBuildKwargs:
             is_codex_backend=True,
         )["extra_headers"]
 
-        assert first_run["session_id"] == "cron_job42_20260801_090000"
-        assert second_run["session_id"] == "cron_job42_20260802_090000"
-        assert first_run["x-client-request-id"].startswith("pck_")
+        assert first_run["session-id"] == "cron_job42"
+        assert second_run["session-id"] == "cron_job42"
+        assert first_run["thread-id"] == first_run["x-client-request-id"] == "cron_job42"
         assert first_run["x-client-request-id"] == second_run["x-client-request-id"]
         assert first_run["x-client-request-id"] != other_job["x-client-request-id"]
 

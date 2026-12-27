@@ -77,8 +77,9 @@ def test_cron_backend_headers_and_legacy_scope(transport, execution_context, ove
         current = build(sid)
         assert _cache_scope_from_session_id(sid) == "cron_job42"
         assert current["prompt_cache_key"] == legacy["prompt_cache_key"]
-        assert current["extra_headers"]["session_id"] == sid
-        assert current["extra_headers"]["x-client-request-id"] == current["prompt_cache_key"]
+        assert current["extra_headers"]["session-id"] == "cron_job42"
+        assert current["extra_headers"]["thread-id"] == "cron_job42"
+        assert current["extra_headers"]["x-client-request-id"] == "cron_job42"
         assert current["instructions"] == messages[0]["content"]
         assert current["input"] == legacy["input"]
         assert current["tools"] == legacy["tools"]
@@ -118,9 +119,9 @@ def test_cron_compression_rotation_resolves_admitted_scope(transport, execution_
         after = build()
 
     assert before["prompt_cache_key"] == after["prompt_cache_key"]
-    assert before["extra_headers"]["session_id"] == root
-    assert after["extra_headers"]["session_id"] == rotated
-    assert after["extra_headers"]["x-client-request-id"] == after["prompt_cache_key"]
+    assert before["extra_headers"]["session-id"] == after["extra_headers"]["session-id"] == "cron_job42"
+    assert before["extra_headers"]["thread-id"] == after["extra_headers"]["thread-id"] == "cron_job42"
+    assert after["extra_headers"]["x-client-request-id"] == "cron_job42"
 
 
 @pytest.mark.parametrize("sid,admission", [

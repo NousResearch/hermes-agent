@@ -831,6 +831,56 @@ class ResponsesApiTransport(ProviderTransport):
     # Wire models that 400'd on ``reasoning.context`` this session (the transport is cached per agent).
     _all_turns_rejected: frozenset = frozenset()
     _last_sent_all_turns: bool = False
+    # ``(turn_id, thread_scope, token)`` of the sticky Codex routing token received on the
+    # first response of the current turn. Sticky for the whole turn; a new turn never sees it.
+    _codex_turn_state: Optional[tuple[str, str, str]] = None
+
+    def record_codex_turn_state(self, *, turn_id: Optional[str], scope: Optional[str], token: Optional[str]) -> bool:
+        """Record ``x-codex-turn-state`` for ``(turn_id, thread_scope)`` (first value wins).
+
+        The Codex backend returns this sticky-routing token on the first response of a turn
+        and expects every later request of the SAME turn to replay it unchanged (retries,
+        tool-call continuations). A different turn or logical thread scope must not inherit it.
+        """
+        turn = str(turn_id or "")
+        thread_scope = str(scope or "")
+        value = str(token or "")
+        if not turn or not thread_scope or not value:
+            return False
+        current = getattr(self, "_codex_turn_state", None)
+        if isinstance(current, tuple) and len(current) == 3 and current[:2] == (turn, thread_scope):
+            return False
+        self._codex_turn_state = (turn, thread_scope, value)
+        return True
+
+    def _codex_turn_state_for(self, *, turn_id: Optional[str], scope: Optional[str]) -> Optional[str]:
+        turn = str(turn_id or "")
+        thread_scope = str(scope or "")
+        current = getattr(self, "_codex_turn_state", None)
+        if turn and isinstance(current, tuple) and len(current) == 3 and current[:2] == (turn, thread_scope):
+            return current[2]
+        return None
+
+    def _codex_affinity_headers(self, kwargs: dict, params: dict, cache_scope: str) -> dict[str, Any]:
+        """Codex cache-affinity headers: hyphenated ``session-id`` / ``thread-id`` carrying the
+        rotation-stable logical scope, ``x-client-request-id`` following the thread id, the client
+        identity unless a caller already set ``originator``, and this turn's routing token if captured.
+        """
+        thread_id = _bounded_prompt_cache_key(cache_scope)
+        headers: dict[str, Any] = {
+            "session-id": thread_id,
+            "thread-id": thread_id,
+            "x-client-request-id": thread_id,
+        }
+        existing = kwargs.get("extra_headers")
+        present = {str(name).lower() for name in existing} if isinstance(existing, dict) else set()
+        if "originator" not in present:
+            official = is_official_codex_base_url(str(params.get("base_url") or ""))
+            headers["originator"] = "hermes-agent" if official else "codex_cli_rs"
+        turn_state = self._codex_turn_state_for(turn_id=params.get("turn_id"), scope=thread_id)
+        if turn_state:
+            headers["x-codex-turn-state"] = turn_state
+        return {k: v for k, v in headers.items() if v}
 
     def reject_all_turns(self, error: Any) -> bool:
         """400 naming ``reasoning.context``/``all_turns`` on a request that carried the opt-in: omit it for that
@@ -905,21 +955,24 @@ class ResponsesApiTransport(ProviderTransport):
     ) -> dict[str, Any]:
         """Build Responses API kwargs (calls convert_messages/convert_tools internally).
 
-        params: instructions, reasoning_config ({effort, enabled}), session_id (transcript id;
-        Codex header; cache-scope fallback), cache_scope_id (rotation-stable scope for the
-        cache key / xAI conv header), max_tokens, timeout, request_overrides, provider, base_url,
+        params: instructions, reasoning_config ({effort, enabled}), session_id (transcript id),
+        cache_scope_id (rotation-stable logical scope for the cache key / Codex affinity headers /
+        xAI conv header), turn_id (current turn, keys the Codex sticky-routing token replay),
+        max_tokens, timeout, request_overrides, provider, base_url,
         is_codex_backend, is_xai_responses, profile_reasoning, context_management,
         replay_encrypted_reasoning. Endpoint quirks (item-id replay, cache key, issuer stamp, reasoning
         shape) are resolved from ``base_url`` via ``responses_endpoint_quirks``.
 
         params: instructions: str — system prompt (extracted from messages[0] if not given)
         reasoning_config: dict | None — {effort, enabled} session_id: str | None — transcript/session id;
-        drives the Codex ``session_id`` header (a delegated child sends its siblings' shared scope there
-        instead, see ``prompt_cache_scope.sibling_cache_scope``), and is the cache-scope fallback when no ``cache_scope_id``
-        is given cache_scope_id: str | None — rotation-stable logical scope id (compression-lineage root;
+        used for the cache-scope fallback when no ``cache_scope_id`` is given — the Codex
+        ``session-id`` / ``thread-id`` affinity headers never carry it
+        cache_scope_id: str | None — rotation-stable logical scope id (compression-lineage root;
         see agent/prompt_cache_scope.py). Preferred over session_id when deriving the prompt_cache_key
-        content hash and the xAI x-grok-conv-id header; the Codex x-client-request-id header mirrors the
-        resulting body key. Keeps the cache warm across context-compression session rotation (#79017)
+        content hash, the Codex ``session-id`` / ``thread-id`` / ``x-client-request-id`` headers and the
+        xAI x-grok-conv-id header. Keeps the cache warm across context-compression session rotation (#79017)
+        turn_id: str | None — the current turn's id; the Codex ``x-codex-turn-state`` token captured for
+        this turn is replayed only for the same turn and thread scope
         max_tokens: int | None — max_output_tokens timeout: float | None — per-request timeout forwarded to
         the SDK request_overrides: dict | None — extra kwargs merged in provider: str | None — provider name
         for backend-specific logic base_url: str | None — endpoint URL base_url_hostname: str | None —
@@ -1068,17 +1121,10 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs.pop("timeout", None)
 
         if is_codex_backend:
-            # SDK kwarg -> HTTP headers. ``session_id`` = raw physical id (transcript
-            # identity); ``x-client-request-id`` mirrors the body cache key so both agree.
-            # The backend only matches its prompt cache inside one ``session_id``, so sibling
-            # subagents send the scope they share instead of their own id.
-            from agent.prompt_cache_scope import is_sibling_cache_scope
-            header_session_id = _cache_scope if is_sibling_cache_scope(_cache_scope) else session_id
-            headers = {
-                "session_id": str(header_session_id) if header_session_id else None,
-                "x-client-request-id": kwargs.get("prompt_cache_key") or _bounded_prompt_cache_key(_cache_scope),
-            }
-            headers = {k: v for k, v in headers.items() if v}
+            # SDK kwarg -> HTTP headers. The ChatGPT Codex subscription backend derives prompt-cache
+            # affinity from the hyphenated ``session-id`` / ``thread-id`` headers (official Codex CLI
+            # shape); an underscore ``session_id`` is dropped by edge proxies and misses the cache.
+            headers = self._codex_affinity_headers(kwargs, params, _cache_scope)
             if headers:
                 _merge_extra_headers(kwargs, **headers)
         elif params.get("max_tokens") is not None:

@@ -314,10 +314,19 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     expect(screen.getByTestId('route-path').textContent).toBe(sessionRoute('parent-chat'))
   })
 
-  it('does not render a fork divider between turns in a compression continuation', async () => {
+  it.each([
+    // A listed chat after a live refresh: the list's chain plus the fetched row's own parent.
+    ['refreshed', { _lineage_ids: ['root-chat', 'continued-chat'], _lineage_root_id: 'root-chat' }, 0],
+    // Opened by id: no chain, only the gateway's word that this is a continuation.
+    ['opened by id', { continuation_kind: 'compression' as const }, 0],
+    // An older gateway sends neither, but the refresh kept the list's root.
+    ['older gateway', { _lineage_root_id: 'root-chat' }, 0],
+    // An unmarked fork (API, ACP) that was compacted later is still a fork of a chat outside its chain.
+    ['compacted fork', { _lineage_ids: ['fork-root', 'continued-chat'], _lineage_root_id: 'fork-root' }, 1]
+  ])('draws a fork divider in a compacted chat only for a real fork (%s)', async (_shape, lineage, dividers) => {
     const parent = makeSessionInfo({ id: 'root-chat', started_at: 100, title: 'Original chat' })
     const continuation = makeSessionInfo({
-      _lineage_root_id: 'root-chat',
+      ...lineage,
       id: 'continued-chat',
       parent_session_id: 'root-chat',
       started_at: 200,
@@ -339,10 +348,8 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
       await new Promise<void>(resolve => window.setTimeout(resolve, 0))
     })
 
-    const content = container.querySelector('[data-slot="aui_thread-content"]')!
-
-    expect(content.querySelectorAll('[data-slot="aui_message-group"]')).toHaveLength(2)
-    expect(content.querySelector('[data-slot="branch-fork-marker"]')).toBeNull()
+    expect(container.querySelectorAll('[data-slot="aui_message-group"]')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-slot="branch-fork-marker"]')).toHaveLength(dividers)
   })
 
   it('falls back cleanly to top of branch when no inherited messages are loaded yet', async () => {

@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 import sys
-sys.path.insert(0, r"C:/Users/corek/AppData/Local/hermes/skills/personal-knowledge/episodic-memory/tools")
+import os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from episodic_memory import memory_store
 
 memories = [

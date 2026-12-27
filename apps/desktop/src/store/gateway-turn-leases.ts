@@ -19,6 +19,19 @@ export function cancelTurnLeaseRelease(key: string): void {
   }
 }
 
+/** True while a running turn holds a whole-turn lease on this route scope. */
+export function hasTurnLeaseForScope(scope: string): boolean {
+  const prefix = `${scope}\u0000`
+
+  for (const key of gatewayState().turnLeases.keys()) {
+    if (key.startsWith(prefix)) {
+      return true
+    }
+  }
+
+  return false
+}
+
 export function releaseTurnLeasesForScope(scope: string): void {
   const prefix = `${scope}\u0000`
   const { turnLeaseReleaseTimers, turnLeases } = gatewayState()

@@ -87,6 +87,19 @@ export interface Secondary {
   /** Consecutive automatic dials that stalled (slot wait / dial timeout)
    *  rather than failing fast; see SECONDARY_STALLED_DIAL_BUDGET. */
   stalledDials: number
+  /** Consecutive automatic dials of a kept route that failed fast (a refused dial, or a socket that
+   *  opened and died inside the stable-open window); see SECONDARY_FAST_DIAL_BUDGET. */
+  fastDials: number
+  /** Parked because the fast-failure budget ran out (not a stall, not a refusal). Automatic nudges
+   *  leave such a scope to the slow keeper retry; a person's Reconnect or open still re-arms it. */
+  fastParked: boolean
+  /** Revives a parked scope that a running turn still holds after the keeper let go of it. */
+  stallReviveTimer: ReturnType<typeof setTimeout> | null
+  /** When a person's revived dial last STARTED on this scope; paces PERSON_REVIVE_MIN_INTERVAL_MS. */
+  personReviveAt: null | number
+  /** True from a revival of a parked scope until its next park, open or explicit re-arm: the one dial it
+   *  allowed may park the scope again even when the keeper no longer keeps the route. */
+  revivedFromPark: boolean
   /** Consecutive stall parkings since the last open; paces the keeper's slow retry. */
   stallParks: number
   /** When the keeper may retry a stall-parked scope; null when not stall-parked. */

@@ -13,6 +13,7 @@ import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
+import { stopPin, USER_STOP } from '@/api/pending-stops'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -27,17 +28,27 @@ import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { publishActiveConnection, publishRider, republishPrimaryConnection } from '@/store/gateway-active-connection'
 import {
+  armStallReviveTimer,
   backgroundDialCoolingDown,
+  clearStallReviveTimer,
   connectionDialCoolingDown,
   forgetStallParks,
+  isMissingConnectionError,
+  isMissingProfileError,
   isStalledDialError,
+  noteFastDialFailure,
+  notePersonDialStarted,
   noteSecondaryCloudOutcome,
   parkStalledSecondary,
   permanentDialLoss,
+  type PersonRevival,
   recordDialFailure,
   recordSecondaryDisconnect,
   resetDialBudget,
+  restoreUnattemptedRevival,
   reviveDueStallPark,
+  revivePersonRequest,
+  reviveStallParkNow,
   SECONDARY_STALLED_DIAL_BUDGET
 } from '@/store/gateway-dial-failures'
 import { isKeptRoute } from '@/store/gateway-kept-routes'
@@ -78,6 +89,7 @@ import {
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import {
   cancelTurnLeaseRelease,
+  hasTurnLeaseForScope,
   releaseTurnLeasesForScope,
   retainGatewayForSessionTurnNow,
   turnLeaseKey
@@ -649,7 +661,29 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
   }
 }
 
-function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'): void {
+/**
+ * True only for a clicked Stop: `session.interrupt` whose USER_STOP marker is `true` (what the Stop
+ * button and a tile's Stop set; see stop-turn.ts) or the pin object the routing layer swaps in for it
+ * before this point (pinStopBeforeLookup, gateway-shared-route.ts, which runs first on this path). A
+ * missing marker, `false`, a string or any other value is not a person. The method name alone proves
+ * nothing: a bot round's or a session removal's interrupt carries no marker. This is a guard against
+ * mistakes and loops, not a trust boundary: any code in the renderer can set the marker. A prompt is
+ * revived only by its own lease retain (retainGatewayForAgent with userTurn). Steer and redirect carry
+ * no person marker in this build, so they meet the park like any request.
+ */
+function isPersonRequest(method: string, params: Record<string, unknown>): boolean {
+  return (
+    method === 'session.interrupt' &&
+    ((params as Record<PropertyKey, unknown>)[USER_STOP] === true || stopPin(params) !== null)
+  )
+}
+
+/** Returns what a person's request revived of a parked scope (its one dial must be counted by the caller), or null. */
+function rearmSecondary(
+  entry: Secondary,
+  priority: SpawnPriority = 'foreground',
+  personRequest = false
+): null | PersonRevival {
   const reauthError = g.reauthFailures.get(entry.scope)?.error
 
   if (priority !== 'foreground') {
@@ -657,11 +691,20 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
       throw reauthError
     }
 
+    // A person's marked Stop, steer or redirect, or a prompt's lease retain, revives a parked scope for
+    // ONE dial, at most once per PERSON_REVIVE_MIN_INTERVAL_MS, instead of waiting out the park. Polls
+    // and unmarked requests still meet the park, and a scope parked for a refusal stays parked.
     if (!entry.wantOpen) {
+      const revival = personRequest ? revivePersonRequest(entry) : null
+
+      if (revival) {
+        return revival
+      }
+
       throw new Error(`Backend for "${entry.profile}" is parked; open it to retry.`)
     }
 
-    return
+    return null
   }
 
   // Polling must not lift parking or refill the retry budget.
@@ -669,6 +712,8 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
   g.dialFailures.delete(entry.scope)
 
   resetDialBudget(entry, true)
+
+  return null
 }
 
 /** Dial a request's secondary if it is down. Both request paths (a plain profile via
@@ -677,7 +722,11 @@ function rearmSecondary(entry: Secondary, priority: SpawnPriority = 'foreground'
  *  a scope whose socket accepts and then dies redialed once per tick (session.control.read on a
  *  cross-profile session, #121865). After a failure, background callers fail fast and leave
  *  redialing to scheduleReconnect; a user action (foreground) still dials at once. */
-async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPriority): Promise<void> {
+async function openSecondaryForRequest(
+  entry: Secondary,
+  spawnPriority: SpawnPriority,
+  onDialStarted?: () => void
+): Promise<void> {
   if (isOpen(entry.gateway)) {
     return
   }
@@ -690,6 +739,7 @@ async function openSecondaryForRequest(entry: Secondary, spawnPriority: SpawnPri
   }
 
   try {
+    onDialStarted?.()
     await openSecondary(entry, spawnPriority === 'foreground')
   } catch (error) {
     recordDialFailure(entry, error)
@@ -774,7 +824,12 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
           `[gateway] parking scope="${entry.scope}" after ${entry.stalledDials} stalled dials; the keeper retries it slowly`
         )
         parkStalledSecondary(entry)
+        armLeasedReviveTimer(entry)
       }
+    } else if (!wake && noteFastDialFailure(entry)) {
+      // A fast failure of an automatic redial of a kept route (the user's Reconnect is `wake`) used
+      // the budget up. The keeper revives the route; a running turn's lease revives it too.
+      armLeasedReviveTimer(entry)
     }
     // Still wantOpen → fall through to the backoff below.
   } finally {
@@ -784,6 +839,81 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
       scheduleReconnect(entry)
     }
   }
+}
+
+/**
+ * The dial a person's request made after reviving a parked scope failed: count it, so the scope parks
+ * again and a loop of failing requests cannot dial once per request. Refusals are left alone (the dial
+ * already parked the scope for the user, or the ladder disposes it).
+ */
+function countFailedPersonDial(entry: Secondary, error: unknown): void {
+  if (
+    isGatewayReauthRequired(error) ||
+    isPermanentLocalGatewayEnsureError(error) ||
+    isMissingProfileError(error) ||
+    (entry.connectionId && isMissingConnectionError(error))
+  ) {
+    return
+  }
+
+  if (isStalledDialError(error)) {
+    entry.stalledDials += 1
+
+    if (entry.wantOpen && entry.stalledDials >= SECONDARY_STALLED_DIAL_BUDGET) {
+      parkStalledSecondary(entry)
+      armLeasedReviveTimer(entry)
+    }
+
+    return
+  }
+
+  if (noteFastDialFailure(entry)) {
+    armLeasedReviveTimer(entry)
+  }
+}
+
+/**
+ * A person's revived request failed. Failed AFTER a dial started: count it, so the scope parks again.
+ * Failed BEFORE any dial (a cooldown, a sleeping Cloud machine): nothing was tried, so the park is
+ * restored exactly and the person-revival interval is not spent.
+ */
+function settlePersonRevival(
+  entry: Secondary,
+  revival: null | PersonRevival,
+  dialStarted: boolean,
+  error: unknown
+): void {
+  if (!revival) {
+    return
+  }
+
+  if (dialStarted) {
+    countFailedPersonDial(entry, error)
+
+    return
+  }
+
+  clearTimer(entry) // the cooldown branch may have scheduled a ladder retry for the revived scope
+  restoreUnattemptedRevival(entry, revival)
+  armLeasedReviveTimer(entry)
+}
+
+/** A parked scope (fast-failure or stall park) that a running turn holds is revived on its own timer, so a keeper that has let go of the route cannot strand the turn. */
+function armLeasedReviveTimer(entry: Secondary): void {
+  if (g.secondaries.get(entry.scope) !== entry) {
+    return // disposed or replaced: never arm a timer for an entry that has left the map
+  }
+
+  armStallReviveTimer(entry, () => {
+    if (g.secondaries.get(entry.scope) !== entry || entry.wantOpen || !hasTurnLeaseForScope(entry.scope)) {
+      return
+    }
+
+    // The timer is the retry falling due; reviving by clock again could miss by a millisecond.
+    if (reviveStallParkNow(entry)) {
+      void reconnectSecondary(entry)
+    }
+  })
 }
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
@@ -815,6 +945,11 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     livenessProbeFailures: 0,
     livenessReprobeTimer: null,
     stalledDials: 0,
+    fastDials: 0,
+    fastParked: false,
+    stallReviveTimer: null,
+    personReviveAt: null,
+    revivedFromPark: false,
     stallParks: 0,
     stallRetryAt: null,
     reconnecting: false,
@@ -852,6 +987,10 @@ function createSecondary(profile: string, connectionId: null | string = null): S
       clearTimer(entry)
     } else if (state === 'closed' || state === 'error') {
       recordSecondaryDisconnect(entry)
+
+      if (!entry.wantOpen && entry.stallRetryAt !== null) {
+        armLeasedReviveTimer(entry)
+      }
 
       // A transport drop does not settle a running turn. Its lease must keep
       // the route alive so reconnect can replay missed events and receive the
@@ -1083,12 +1222,25 @@ export async function requestGatewayForAgent<T>(
     entry.retained = true
   }
 
-  rearmSecondary(entry, spawnPriority)
+  const revival = rearmSecondary(entry, spawnPriority, isPersonRequest(method, params))
+  let dialStarted = false
   entry.activeRequests += 1
   let answered = false
 
   try {
-    await openSecondaryForRequest(entry, spawnPriority)
+    try {
+      await openSecondaryForRequest(entry, spawnPriority, () => {
+        dialStarted = true
+
+        if (revival) {
+          notePersonDialStarted(entry)
+        }
+      })
+    } catch (error) {
+      settlePersonRevival(entry, revival, dialStarted, error)
+
+      throw error
+    }
 
     const result = await (timeoutMs === undefined && signal === undefined
       ? entry.gateway.request<T>(method, params)
@@ -1310,7 +1462,7 @@ export async function retainGatewayForAgent(
     entry.retained = true
   }
 
-  rearmSecondary(entry, spawnPriority)
+  const revival = rearmSecondary(entry, spawnPriority, userTurn)
   entry.activeRequests += 1
 
   let released = false
@@ -1336,11 +1488,21 @@ export async function retainGatewayForAgent(
     }
   }
 
+  let dialStarted = false
+
   try {
     if (!isOpen(entry.gateway)) {
+      dialStarted = true
+
+      if (revival) {
+        notePersonDialStarted(entry)
+      }
+
       await openSecondary(entry, userTurn || spawnPriority === 'foreground')
     }
   } catch (error) {
+    settlePersonRevival(entry, revival, dialStarted, error)
+
     release()
     throw error
   }
@@ -1858,7 +2020,12 @@ function probeSecondaryLiveness(entry: Secondary): void {
 
 // Recovery signal: nudge every live secondary back open. Power-resume/network
 // signals can force sockets that still report open to retire before redialing.
-export function reconnectSecondaryGateways({ forceOpenSockets = false }: { forceOpenSockets?: boolean } = {}): void {
+export function reconnectSecondaryGateways({
+  explicit = false,
+  forceOpenSockets = false
+}: { explicit?: boolean; forceOpenSockets?: boolean } = {}): void {
+  // `explicit` is the person's own Retry. Focus, visibility, online and power-resume nudges are
+  // automatic: they never refill the fast-failure budget or redial a scope it has parked.
   for (const entry of g.secondaries.values()) {
     // A backend main retired for a foreground open stays parked: redialing it from a focus/wake
     // nudge would queue a background spawn for the slot the retirement just freed; so does a Cloud
@@ -1867,9 +2034,21 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
       continue
     }
 
+    if (!explicit && entry.fastParked) {
+      continue
+    }
+
     // A parked entry (stall budget spent) is still pinned by its surface, or the pruner would have
-    // removed it. This nudge is an explicit recovery signal (online / focus / wake): a fresh budget.
+    // removed it. This nudge is a recovery signal (online / focus / wake): a fresh stall budget.
+    const fastDials = entry.fastDials
+    const revivedFromPark = entry.revivedFromPark
+
     rearmSecondary(entry)
+
+    if (!explicit) {
+      entry.fastDials = fastDials
+      entry.revivedFromPark = revivedFromPark
+    }
 
     if (isOpen(entry.gateway)) {
       if (!forceOpenSockets) {
@@ -1907,6 +2086,7 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
  *  A request that threw (timeout, abort, drop, error reply) is never routine. */
 function disposeSecondary(entry: Secondary, reason: string, routine = false): void {
   retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
+  clearStallReviveTimer(entry)
 
   if (!entry.wantOpen) {
     return

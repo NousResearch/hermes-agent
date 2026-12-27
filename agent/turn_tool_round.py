@@ -172,6 +172,8 @@ def run_tool_round(
     # projection: emit interim commentary after the DB append.
     if not duplicate_previous_interim:
         agent._emit_interim_assistant_message(assistant_msg)
+    from agent.title_generator import note_title_progress
+    note_title_progress(agent, messages, assistant_msg)
 
     # Flush open streaming boxes before tools so early content doesn't wrap tool feed
     # lines. Display callback only — TTS (_stream_callback) must NOT receive None (EOS).

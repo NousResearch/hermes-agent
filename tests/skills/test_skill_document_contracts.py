@@ -13,6 +13,7 @@ from agent.skill_utils import parse_frontmatter, skill_matches_platform
 REPO = Path(__file__).resolve().parents[2]
 GITHUB = "skills/software-development/github"
 QUESTIONNAIRE = "optional-skills/productivity/decision-questionnaire"
+DOCKER = "optional-skills/devops/docker-management"
 ACTUAL = "optional-skills/devops/actual-setup"
 DARWINIAN = "optional-skills/research/darwinian-evolver"
 OSS_FORENSICS = "optional-skills/security/oss-forensics"
@@ -38,6 +39,9 @@ def test_required_references_are_present_and_routed(skill, references):
 
 @pytest.mark.parametrize("skill,required,forbidden", [
     (ACTUAL, ("--provider actual",), ("hermes config set providers.actual.api ", "key_env")),
+    # Pruning stopped containers or volumes deletes data; it was listed as "(safe)".
+    (DOCKER, ("# Can delete data",),
+     (r"cleanup \(safe\)", r"image prune && docker container prune")),
     # A git worktree isolates file edits, not the filesystem, network or credentials.
     (CLAUDE_CODE, ("it is not a filesystem, network or credential sandbox", "sandbox runtime",
                    "`bypassPermissions` is the same bypass as `--dangerously-skip-permissions`"),

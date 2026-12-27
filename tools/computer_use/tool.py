@@ -1017,7 +1017,7 @@ def _execute_plan(backend, args, target, steps, state, output, fence, session_id
         batch["capture_after"] = False  # one observation below, including after partial delivery
         report = json.loads(_do_run_steps(backend, batch, fence, session_id, expected_target=target,
                                           anchor=lookup(book.windows, target),
-                                          first_only=bool(book.page and not book.observed)))
+                                          first_only=not book.observed))
     fence()
     if report.get("completed") == len(steps) and report.get("ok", True):
         book.state = state

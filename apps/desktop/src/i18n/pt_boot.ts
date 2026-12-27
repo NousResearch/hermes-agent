@@ -50,7 +50,8 @@ export const ptBoot = {
       permission: 'O Hermes não conseguiu gravar na pasta de dados dele (problema de permissão).',
       diskFull: 'O disco está cheio, então o Hermes não pôde iniciar.',
       portInUse: 'Outro programa está usando a porta de rede de que o Hermes precisa.',
-      installMissing: 'Falta parte da instalação do Hermes. Escolha Reparar instalação para restaurá-la.'
+      installMissing: 'Falta parte da instalação do Hermes. Escolha Reparar instalação para restaurá-la.',
+      savedState: 'Esta versão do Hermes não consegue ler parte do seu trabalho salvo, então não iniciou.'
     },
     failure: {
       title: 'O Hermes não conseguiu iniciar',
@@ -72,6 +73,9 @@ export const ptBoot = {
       bundledReinstallHint:
         'Esta instalação empacotada não consegue se reparar de dentro do app — reinstale o app para restaurar o backend dele.',
       reinstallApp: 'Reinstalar o app',
+      savedStateGuide: 'Abrir o guia de recuperação',
+      savedStateHint:
+        'Se você mudou recentemente para uma versão mais antiga do Hermes, instale a mais recente de novo. Caso contrário, use o guia para restaurar as suas conversas de antes da atualização.',
       remoteSignInHint: signInLabel =>
         `Encerra a sessão salva do navegador remoto e depois abre ${signInLabel}. Use o gateway local para trocar para o backend empacotado.`,
       signOutAndSignIn: 'Sair e entrar',

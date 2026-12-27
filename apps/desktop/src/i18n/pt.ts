@@ -691,7 +691,7 @@ export const ptOverrides = {
       'composer.focus': 'Focar o composer',
       'composer.modelPicker': 'Abrir o seletor de modelos',
       'composer.voice': 'Iniciar / parar a conversa por voz',
-      'composer.dictate': 'Iniciar / parar a dictated',
+      'composer.dictate': 'Iniciar / parar o ditado',
       'composer.reasoningUp': 'Subir o nível de raciocínio',
       'composer.reasoningDown': 'Descer o nível de raciocínio',
       'view.toggleSidebar': 'Alternar a barra lateral de sessões',
@@ -1540,7 +1540,7 @@ export const ptOverrides = {
         instructions:
           'Como o Hermes deve falar com você em toda conversa de voz, nas suas palavras (idioma, detalhe, pronúncia). Enviado com cada turno falado e adicionado à personalidade de cada voz ao vivo; mensagens digitadas nunca os veem.',
         conciseResponses:
-          'Peça algumas frases curtas e faláveis (sem tabelas nem blocos de código) quando a resposta for lida em voz alta. Desligado, a dictated é tratada como texto digitado.',
+          'Peça algumas frases curtas e faláveis (sem tabelas nem blocos de código) quando a resposta for lida em voz alta. Desligado, o ditado é tratado como texto digitado.',
         gptLive: {
           model:
             'Modelo de voz ao vivo da OpenAI. Deixe vazio para usar gpt-live-1.2 nos créditos Nous e gpt-live-1.1 numa chave de API da OpenAI; um login do ChatGPT sempre usa o modelo dele. gpt-live-1 está obsoleto.',

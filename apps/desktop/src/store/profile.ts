@@ -1070,6 +1070,27 @@ function releaseWhenAborted(promise: Promise<void>, signal?: AbortSignal): Promi
   })
 }
 
+/** Whether the open foreground socket, the profile pointer and the published descriptor all name
+ *  this agent. Any one of them alone can lag the others (see `ensureGatewayProfile`). */
+function agentIsInFront(connectionId: string, target: string): boolean {
+  const descriptor = $connection.get()
+
+  if (
+    !descriptor ||
+    $gateway.get()?.connectionState !== 'open' ||
+    activeGatewayConnectionId() !== connectionId ||
+    (descriptor.connectionId || (descriptor.mode === 'local' ? 'local' : '')) !== connectionId ||
+    normalizeProfileKey($activeGatewayProfile.get()) !== target
+  ) {
+    return false
+  }
+
+  return (
+    normalizeProfileKey(activeGatewayProfileKey()) === target ||
+    (descriptor.sharedPrimary === true && normalizeProfileKey(descriptor.profile) === target)
+  )
+}
+
 export async function ensureGatewayAgent(
   connectionId: null | string,
   profile: string,
@@ -1087,6 +1108,19 @@ export async function ensureGatewayAgent(
   }
 
   profileSelectionRevision += 1
+
+  // Another chat of the agent already in front: nothing to activate. Re-running the switch asked
+  // main for the same descriptor and republished $connection, which redrew every mounted chat.
+  // A caller with a commit hook still gets its serialized section.
+  if (!gatewaySwitch && !beforeActivate && agentIsInFront(connection, target)) {
+    if (!preserveFailureRetry) {
+      dismissProfileSwitchFailure()
+    }
+
+    setComposerSelectionOwner(connection, target)
+
+    return
+  }
 
   // Serialize against any in-flight profile/agent switch (shared mutex). A
   // loop, not a single await: several waiters wake from the same settled

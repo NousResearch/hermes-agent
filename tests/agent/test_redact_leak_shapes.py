@@ -395,3 +395,16 @@ def test_egress_url_query_mask_covers_the_json_field_secret_names(name):
 def test_egress_url_query_mask_keeps_metadata_names(name):
     url = "https://x.example/y?" + name + "=Zo4q8vN3kPw2xR7tL&page=2"
     assert redact_for_egress(url, urls=True) == url
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+def test_quoted_env_value_is_masked_through_its_last_line(quote):
+    lines = ["Zo4q8vN3kPw2" + "xR7tL", "second" + "Half99Qx", "third" + "Part77Zz"]
+    out = redact_sensitive_text(f"A=1\nexport APP_SECRET={quote}" + "\n".join(lines) + f"{quote}\nPORT=8080\n", force=True)
+    assert not any(line in out for line in lines)
+    assert out.startswith("A=1\nexport APP_SECRET=") and out.endswith("\nPORT=8080\n")
+
+
+def test_unclosed_quote_does_not_swallow_the_next_assignments():
+    out = redact_sensitive_text('APP_SECRET="Zo4q8vN3kPw2xR7tL\nPORT=8080\nNAME="demo"\n', force=True)
+    assert "PORT=8080" in out and 'NAME="demo"' in out

@@ -239,6 +239,13 @@ _PREFIX_PATTERNS = [
 # and a bare ``password=…`` in a form body must not be swallowed greedily by ``\S+``. See #77484.
 _SECRET_ENV_NAMES = r"(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PW|CREDENTIAL|AUTH)"
 _ENV_ASSIGN_RE = re.compile(rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2")
+# The same assignment whose quoted value spans lines: ``\S+`` above stops at the first line and leaves
+# the rest of the secret visible. A later line that is itself ``NAME=`` means the quote never closed.
+_VALUE_NEWLINE = r"\n(?![ \t]*(?:export[ \t]+)?\w+=)"
+_ENV_ASSIGN_MULTILINE_RE = re.compile(
+    rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*"
+    rf"(?:\"(?=[^\"\n]*\n)((?:\\.|{_VALUE_NEWLINE}|[^\"\n\\]){{1,8192}}+)\""
+    rf"|'(?=[^'\n]*\n)((?:{_VALUE_NEWLINE}|[^'\n]){{1,8192}}+)')")
 # Command-line credentials. ``--password=…``, ``--token …`` and ``docker login -p …`` reach
 # the approval card and the chat egress verbatim because the ENV passes only look at
 # ``NAME=value`` (issue #143982). The flag name is kept so the reader still knows what was
@@ -1305,6 +1312,13 @@ def _redact_assignments(text: str, folded: FoldedText, *, mask_nonreusable: bool
             text = redact_cookie_assignments(text, mask)
         if "://" not in text and _CFG_SECRET_WORD_RE.search(text):  # before the ENV passes: their ``\S+``
             text = redact_spaced_cfg_assignments(text, mask)        # value stops at a quoted value's space
+        def _redact_multiline(m):
+            value = m[2] or m[3]
+            quote = '"' if m[2] else "'"
+            return (f"{m[1]}={quote}{mask(value)}{quote}"
+                    if _should_redact_assignment(m[1], value, check_keyword=True) else m[0])
+
+        text = _ENV_ASSIGN_MULTILINE_RE.sub(_redact_multiline, text)
         _redact_env = _assignment_sub(lambda g: f"{g[0]}={g[1]}{mask(g[2])}{g[1]}", check_keyword=True)
         text = _ENV_ASSIGN_RE.sub(_redact_env, text)
         if "://" not in text:  # lowercase names would match URL params

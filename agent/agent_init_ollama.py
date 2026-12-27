@@ -26,6 +26,16 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
                 agent._ollama_num_ctx = _detected
         except Exception as exc:
             _ra().logger.debug("Local server num_ctx detection failed: %s", exc)
+    # A route-specific window on a custom provider describes that provider, not the
+    # user's unrelated Ollama default. Do not inject that global num_ctx into an
+    # arbitrary OpenAI-compatible proxy (and never let it clamp the proxy's window).
+    if _override is not None and getattr(agent, "_custom_providers", None):
+        from hermes_cli.config import get_custom_provider_context_length
+        if get_custom_provider_context_length(
+            model=agent.model, base_url=agent.base_url,
+            custom_providers=agent._custom_providers,
+        ):
+            agent._ollama_num_ctx = None
     # Cap auto-detected num_ctx to the explicit context_length (GGUF metadata can advertise
     # 256K+ and Ollama would allocate that much VRAM); never override an explicit num_ctx.
     if (

@@ -5,29 +5,41 @@
 // session (the existing fresh-draft path, same copy as the turn-error card)
 // next to Retry. No lease/takeover touch: this only navigates away from the
 // stranded route; the failed session and its owner are left intact.
+import type { HistorySignIn } from '@/app/session/hooks/use-session-actions/transcript-reauth'
 import { Button } from '@/components/ui/button'
 import { ErrorState } from '@/components/ui/error-state'
 import { useI18n } from '@/i18n'
 import { requestFreshSession } from '@/store/profile'
 
 export function ResumeExhaustedOverlay({
+  historySignIn,
   onRetryResume,
   sessionId
 }: {
   onRetryResume: (sessionId: string) => void
   sessionId: string
+  historySignIn?: HistorySignIn
 }) {
   const { t } = useI18n()
 
   return (
     <div className="absolute inset-0 z-10 grid place-items-center bg-(--ui-chat-surface-background) px-8 py-10">
-      <ErrorState className="max-w-sm" description={t.desktop.resumeStrandedBody} title={t.desktop.resumeStrandedTitle}>
+      <ErrorState
+        className="max-w-sm"
+        description={historySignIn ? t.boot.errors.gatewaySignInRequiredDetail : t.desktop.resumeStrandedBody}
+        title={historySignIn ? t.boot.errors.gatewaySignInRequired : t.desktop.resumeStrandedTitle}
+      >
         <div className="grid justify-items-center gap-1.5">
           <Button onClick={() => requestFreshSession()} size="sm" variant="outline">
             {t.assistant.thread.errorStartNewSession}
           </Button>
-          <Button onClick={() => onRetryResume(sessionId)} size="sm" variant="outline">
-            {t.desktop.resumeRetry}
+          <Button
+            disabled={historySignIn?.pending}
+            onClick={historySignIn?.signIn ?? (() => onRetryResume(sessionId))}
+            size="sm"
+            variant="outline"
+          >
+            {historySignIn ? t.boot.errors.signInAgain : t.desktop.resumeRetry}
           </Button>
         </div>
       </ErrorState>

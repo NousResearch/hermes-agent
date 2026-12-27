@@ -5,6 +5,7 @@ import { beforeEach, test } from 'vitest'
 import {
   connectionInstallIds,
   evictConnectionCaches,
+  readSshInventory,
   rosterSourceErrors,
   sshInventoryAttemptedAt,
   sshRosterCache
@@ -72,4 +73,29 @@ test('evicting an unknown or empty id is a no-op', () => {
   assert.equal(sshInventoryAttemptedAt.size, 1)
   assert.equal(connectionInstallIds.size, 1)
   assert.equal(rosterSourceErrors.size, 1)
+})
+
+test('windows are told of an ssh inventory when it is first read or changes, and find it complete', async () => {
+  const told: unknown[] = []
+
+  const read = (profiles: string[], installId: () => Promise<string | undefined> = async () => 'aaa') =>
+    readSshInventory('spark', {
+      profiles: async () => profiles,
+      installId,
+      announce: () => told.push([sshRosterCache.get('spark'), connectionInstallIds.get('spark')?.id])
+    })
+
+  await read([]) // nothing learned: the next probe retries
+  assert.equal(sshRosterCache.has('spark'), false)
+  assert.deepEqual(told, [])
+
+  await read(['default', 'dixie'])
+  await read(['default', 'dixie'])
+  await read([])
+  assert.deepEqual(told, [[['default', 'dixie'], 'aaa']])
+
+  // The machine went away between the two reads: its agents are still news.
+  await assert.rejects(read(['default', 'dixie', 'new'], () => Promise.reject(new Error('gone'))), /gone/)
+  assert.deepEqual(told.at(-1), [['default', 'dixie', 'new'], 'aaa'])
+  assert.equal(told.length, 2)
 })

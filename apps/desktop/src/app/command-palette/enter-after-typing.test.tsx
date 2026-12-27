@@ -18,12 +18,13 @@ vi.mock('@/hermes', async importOriginal => ({
   getHermesConfigRecord: vi.fn(async () => ({})),
   listAllProfileSessions: vi.fn(async () => ({ sessions: [] }))
 }))
+const previewTheme = vi.hoisted(() => vi.fn())
 vi.mock('@/themes/context', () => ({
   useTheme: () => ({
     availableThemes: [],
     clearThemePreview: vi.fn(),
     mode: 'dark',
-    previewTheme: vi.fn(),
+    previewTheme,
     resolvedMode: 'dark',
     setMode: vi.fn(),
     setTheme: vi.fn(),
@@ -65,6 +66,7 @@ afterEach(() => {
   cleanup()
   dispose()
   ran.mockClear()
+  previewTheme.mockClear()
 })
 
 /** Mounts the open palette and returns ways to type and press a key as a browser does. */
@@ -116,6 +118,48 @@ it('runs the row for the typed text when Enter comes before that row is listed',
   press('Enter')
 
   expect(ran).toHaveBeenCalledExactlyOnceWith('Zeppelin')
+})
+
+it.each([
+  ['the row that came late to the top', 0, 'Zebra'],
+  ['the row picked with the arrows', 1, 'Zebra two']
+])('Enter runs %s', async (_name, downs, expected) => {
+  const { press, type } = await openPalette()
+  type('zebra')
+  await settle()
+
+  for (let i = 0; i < downs; i += 1) {
+    press('ArrowDown')
+    await settle()
+  }
+
+  const disposeLate = registry.registerMany([
+    { area: PALETTE_AREA, data: { id: 'test.late', label: 'Zebra', run: () => ran('Zebra') }, id: 'test.late' }
+  ])
+
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toBe('Zebra'))
+  await settle()
+  press('Enter')
+  disposeLate()
+
+  expect(ran).toHaveBeenCalledExactlyOnceWith(expected)
+})
+
+it('previews a color mode when it is picked, not when its page opens', async () => {
+  const { press, type } = await openPalette()
+  type('change color mode')
+  await settle()
+  press('Enter')
+  await vi.waitFor(() => expect(marked()?.textContent).toContain('Light'))
+  await settle()
+  expect(previewTheme).not.toHaveBeenCalled()
+
+  press('ArrowDown')
+  await settle()
+  expect(previewTheme).toHaveBeenLastCalledWith('nous', 'dark')
+  press('ArrowUp')
+  await settle()
+  expect(previewTheme).toHaveBeenLastCalledWith('nous', 'light')
 })
 
 it('marks the first row of a page opened with the arrows', async () => {

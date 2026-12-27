@@ -42,6 +42,7 @@ const STAMP: InstallStamp = {
 const roots: string[] = []
 
 afterEach(() => {
+  ipc.once.mockClear()
   vi.unstubAllEnvs()
   vi.restoreAllMocks()
 
@@ -208,12 +209,34 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     const { ino, size, mtimeMs } = fs.lstatSync(image)
     fs.writeFileSync(
       path.join(apps, '..', 'user-data', 'previous-appimage.json'),
-      JSON.stringify({ file: image, id: `${ino}:${size}:${mtimeMs}`, replacedBy: '0.26.0-broken' })
+      JSON.stringify({ file: image, id: `${ino}:${size}:${mtimeMs}`, replacedBy: '0.26.0-broken', connected: {} })
     )
 
     expect((await launch()).linuxGuardResult).toEqual({ action: 'continue', reason: 'upgraded' })
     windowConnects()
     expect(fs.existsSync(image)).toBe(true)
+  })
+
+  it('knows which file connected when a step after replacing the installed one failed', async () => {
+    const { image, oldBuild, launch } = updatedLaunch('H-0.25.0.AppImage')
+    const installed = path.join(path.dirname(image), 'Hermes.AppImage')
+    fs.writeFileSync(installed, 'the 0.24.0 image')
+    installedPayload(oldBuild, '0.24.0', installed)
+    vi.stubEnv('APPIMAGE_SILENT_INSTALL', undefined)
+    vi.stubEnv('HERMES_APPIMAGE_ROLLBACK_BACKUP', undefined)
+    const rename = fs.promises.rename
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (path.basename(String(to)) === 'complete.json' && !fs.existsSync(image)) {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+      }
+
+      await rename(from, to)
+    })
+
+    expect((await launch()).linuxGuardResult).toMatchObject({ reason: 'upgrade-failed', activeAppImage: installed })
+    expect(fs.readdirSync(path.dirname(image))).toContain('Hermes-previous.AppImage')
+    windowConnects()
+    expect(fs.readdirSync(path.dirname(image)).filter(name => !name.startsWith('.'))).toEqual(['Hermes.AppImage'])
   })
 
   it('does not leave the updater flag for the processes Hermes starts later', async () => {

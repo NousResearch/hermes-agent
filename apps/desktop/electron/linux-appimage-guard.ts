@@ -87,7 +87,11 @@ export type LinuxAppImageGuardResult =
         | 'user-declined'
       suppressCliProvision?: boolean
       error?: string
+      /** Where the running AppImage is now, when a step after moving it failed. */
+      activeAppImage?: string
     }
+
+type LinuxAppImageContinue = Extract<LinuxAppImageGuardResult, { action: 'continue' }>
 
 export interface LinuxAppImageGuardDeps {
   dialog: Pick<Dialog, 'showMessageBox'>
@@ -557,7 +561,7 @@ async function runPendingUpgradeRefresh(
   payloadRoot: string,
   previousPayloadDir: string | null,
   contextLabel: string
-): Promise<LinuxAppImageGuardResult | null> {
+): Promise<LinuxAppImageContinue | null> {
   try {
     await deps.refreshCliLinks?.(payloadRoot)
     const svcResult = await deps.refreshGatewayService?.(payloadRoot, previousPayloadDir)
@@ -596,7 +600,7 @@ async function finalizeLinuxUpgradeAfterSwap(
     activeAppImage: string
     prepared: { payloadRoot: string; buildDir: string }
   }
-): Promise<LinuxAppImageGuardResult | null> {
+): Promise<LinuxAppImageContinue | null> {
   const { existing, runningVersion, activeAppImage, prepared } = opts
 
   // Refresh CLI links and gateway services WHILE staged + stagedUpgrade stay durable on disk,
@@ -929,7 +933,7 @@ async function performLinuxUpgrade(
     })
 
     if (finalizeFailure) {
-      return finalizeFailure
+      return { ...finalizeFailure, activeAppImage }
     }
   }
 

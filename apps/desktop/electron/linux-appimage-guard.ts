@@ -36,7 +36,7 @@ import {
   pausePendingAppImageRollbackTimeout,
   pendingAppImageRollback
 } from './relaunch-target'
-import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
+import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp, readPayloadInstallStamp } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
   type StateCompatBlocked,
@@ -334,29 +334,21 @@ export async function detectInstalledLinuxStableBundle(opts: {
 }
 
 /**
- * Read the APPIMAGE path of a running Linux process from `/proc/<pid>/environ`
- * (used when a secondary AppImage starts while an older AppImage holds SingletonLock).
+ * The build a live process runs, from the stamp beside its executable. With a D-Bus session, as on
+ * any Linux desktop, Electron 44 leaves `/proc/<pid>/environ` blank, so APPIMAGE is not readable there.
  */
-export function readLinuxProcessAppImage(pid: number): string | null {
+export function readLinuxProcessInstallStamp(pid: number): Readonly<InstallStamp> | null {
   if (!Number.isInteger(pid) || pid <= 0) {
     return null
   }
 
   try {
-    const raw = fs.readFileSync(`/proc/${pid}/environ`, 'utf8')
+    const appDir = path.dirname(fs.readlinkSync(`/proc/${pid}/exe`))
 
-    for (const entry of raw.split('\0')) {
-      if (entry.startsWith('APPIMAGE=')) {
-        const value = entry.slice('APPIMAGE='.length).trim()
-
-        return value || null
-      }
-    }
+    return readPayloadInstallStamp(path.join(appDir, 'resources', 'agent-payload'))
   } catch {
-    // Process exited or /proc unreadable.
+    return null
   }
-
-  return null
 }
 
 /**

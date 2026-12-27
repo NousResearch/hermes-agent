@@ -68,6 +68,10 @@ _RUNNER_SPILL_CHARS = 5_000_000
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
 _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 
+# The reply and raw stderr arrive through two pipes. How long a settled cell waits for the rest of its
+# stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
+_STDERR_END_WAIT_S = 2.0
+
 # Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
@@ -286,6 +290,7 @@ def _start_parent_process_watchdog():
 _start_parent_process_watchdog()
 
 _real_stdout = sys.stdout
+_raw_stderr = os.dup(2)  # a cell may point fd 2 elsewhere
 
 {RUNNER_CELL_SOURCE}
 
@@ -314,6 +319,11 @@ def _spill(text, spill_name):
 
 
 def _reply(payload):
+    # Ends this cell's raw stderr: the host reads up to here before it settles the cell.
+    try:
+        os.write(_raw_stderr, _SENTINEL.encode("utf-8"))
+    except OSError:
+        pass
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     _real_stdout.buffer.write(("\\n" + _SENTINEL + " " + str(len(body)) + "\\n").encode("utf-8"))
     _real_stdout.buffer.write(body)
@@ -477,6 +487,7 @@ class SessionKernel:
         self.lost_why: str = ""
         self.response_q: queue.Queue[dict] = queue.Queue()
         self.raw, self.stderr = _BoundedBuffer(), _BoundedBuffer()
+        self.stderr_ended = threading.Event()  # this cell's raw stderr is all in ``stderr``
         self.execution_count, self.last_used = 0, time.monotonic()
         self.cell_authority: Optional[CellAuthority] = None
 
@@ -770,8 +781,18 @@ def _stderr_reader(kernel: SessionKernel) -> None:
     from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
     read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
+    marker, buf = kernel.sentinel.encode("utf-8"), b""
     while chunk := read1(4096):
-        kernel.stderr.append(chunk, MAX_STDERR_BYTES)
+        *ended, buf = (buf + chunk).split(marker)
+        for cell in ended:
+            kernel.stderr.append(cell, MAX_STDERR_BYTES)
+            kernel.stderr_ended.set()
+        # Hold back only what may be the start of a marker split across reads.
+        held = next(n for n in range(min(len(buf), len(marker) - 1), -1, -1) if buf.endswith(marker[:n]))
+        kernel.stderr.append(buf[:len(buf) - held], MAX_STDERR_BYTES)
+        buf = buf[len(buf) - held:]
+    kernel.stderr.append(buf, MAX_STDERR_BYTES)
+    kernel.stderr_ended.set()
 
 
 def _bind_rpc_socket(kernel: SessionKernel) -> str:
@@ -1240,6 +1261,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.tool_call_log.limit_error = None
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
+            kernel.stderr_ended.clear()
             kernel.cell_authority = authority
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
@@ -1247,6 +1269,8 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)
+            if status not in ("timeout", "interrupted"):
+                kernel.stderr_ended.wait(_STDERR_END_WAIT_S)
             result = _cell_result(
                 kernel, key, status, payload,
                 timeout=timeout, sandbox_tools=sandbox_tools, reused=reused,

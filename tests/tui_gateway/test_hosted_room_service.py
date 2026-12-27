@@ -389,6 +389,35 @@ def test_create_send_drive_publish_and_replay_without_client_transport(tmp_path:
     assert service.status("room-1")["working"] is False
 
 
+def test_idle_publication_reads_do_not_grow_with_retained_tasks(store):
+    from unittest.mock import patch
+    from tests.fixtures.storage_holder import raw_holder
+
+    service = HostedRoomService(_server(), store=store, placement="profile")
+    service.local_profiles = lambda: ("default", "ops")
+    created = service.create_room(room_id="room-1", name="Idle", members=[
+        {"member_id": name, "profile": name, "handle": name} for name in service.local_profiles()])
+    holder = raw_holder(store)
+
+    def idle_reads():
+        room = service._room("room-1")
+        service._policy_snapshot(room)
+        with patch.object(holder, "_read_ctx_with_timeout", wraps=holder._read_ctx_with_timeout) as reads:
+            assert not service._publish_terminal_tasks(room)
+        return reads.call_count
+
+    baseline = idle_reads()
+    for n in range(1, 9):
+        task = HostedTaskIdentity("room-1", f"task-{n}", "thread", f"turn-{n}")
+        store.hosted_room_driver.admit_task(task, placement="profile",
+            payload={"target_profile": "ops", "prompt": "hello", "source_event_seq": n})
+        store.hosted_room_driver.cancel_task(task, placement="profile", cancel_id=f"cancel-{n}", expected_cancel_generation=0)
+        _append_room_event(store, room_id="room-1", event_id=f"outcome-{n}", kind="turn.cancelled",
+            actor={"kind": "gateway", "id": created["authority_gateway_id"]}, payload={"task_id": task.task_id, "thread_id": "thread"},
+            authority_gateway_id=created["authority_gateway_id"], authority_epoch=created["authority_epoch"])
+    assert idle_reads() == baseline
+
+
 def test_restart_republishes_terminal_task_before_admitting_more(tmp_path: Path, store):
     service = HostedRoomService(_server(), store=store, placement="profile")
     service.local_profiles = lambda: ("default", "ops")

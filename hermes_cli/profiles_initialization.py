@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import hermes_yaml
+import home_retirement
 
 
 def clone_staging_dir(profile_dir: Path) -> Path:
@@ -45,6 +46,9 @@ def publish_staging(staging: Path, profile_dir: Path, exists_error: Callable[[],
         if not lost:
             raise
         raise exists_error() from exc
+    # Nobody reads the settings parsed under the staging name again.
+    home_retirement.retire(staging)
+    home_retirement.renew(staging)
 
 
 def discard_unpublished_vault_key(ref: Optional[dict]) -> None:

@@ -35,6 +35,7 @@ from tools.code_execution_rpc import (
     RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, in_flight_fields,
     tool_errors_since,
 )
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
 from tools.code_output_advice import saved_output_advice
 
@@ -97,7 +98,9 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]

@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import logging
+from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
@@ -29,6 +30,7 @@ from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
+from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
@@ -96,6 +98,12 @@ def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
     else:
         size = f"{file_size} bytes"
     return f"Binary file ({kind}, {size}) — cannot display as text."
+
+
+@dataclass
+class PageResult(ReadResult):
+    """A page some of whose lines were cut: line number -> what followed the shown part."""
+    _cut_lines: dict[int, str] = field(default_factory=dict)
 
 
 class FileOperations(ABC):
@@ -758,7 +766,7 @@ class ShellFileOperations(FileOperations):
         return ShellFileOperations._numbered_page(content, start_line)[0]
 
     @staticmethod
-    def _numbered_page(content: str, start_line: int) -> tuple[str, bool]:
+    def _numbered_page(content: str, start_line: int, cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
@@ -768,16 +776,20 @@ class ShellFileOperations(FileOperations):
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
         lines = content.removesuffix('\n').split('\n')
-        return ShellFileOperations._number_lines(lines, start_line)
+        return ShellFileOperations._number_lines(lines, start_line, cut_lines)
 
     @staticmethod
-    def _number_lines(lines: list[str], start_line: int) -> tuple[str, bool]:
-        """Number a private page list in place, retaining even the last selected blank row."""
+    def _number_lines(lines: list[str], start_line: int,
+                      cut_lines: Optional[dict[int, str]] = None) -> tuple[str, bool]:
+        """Number a private page list in place, retaining even the last selected blank row. *cut_lines*
+        collects what followed each clamped line, so the caller can find a secret the clamp split."""
         max_line_length = _results.get_max_line_length()
         truncated = False
         for index, line in enumerate(lines):
             if len(line) > max_line_length:
-                line = line[:max_line_length] + '... [truncated]'
+                if cut_lines is not None:
+                    cut_lines[index + start_line] = line[max_line_length:max_line_length + CONTEXT_CHARS]
+                line = line[:max_line_length] + CUT_LINE_MARK
                 truncated = True
             lines[index] = f"{index + start_line}|{line}"
         return '\n'.join(lines), truncated
@@ -1036,8 +1048,10 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        numbered, truncated_lines = self._number_lines(page_lines, offset)
-        return ReadResult(
+        cut_lines: dict[int, str] = {}
+        numbered, truncated_lines = self._number_lines(page_lines, offset, cut_lines)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
             truncated_lines=True if truncated_lines else None)
@@ -1064,7 +1078,7 @@ class ShellFileOperations(FileOperations):
             return self._read_file_sequential(path, offset, limit)
 
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
         probe = self._exec(self._read_probe_cmd(path, offset, end_line, line_clamp_bytes, sentinel))
@@ -1191,7 +1205,7 @@ class ShellFileOperations(FileOperations):
             return self._image_redirect_result(file_size)
 
         from tools.results import get_max_line_length
-        clamp = 4 * get_max_line_length() + 1
+        clamp = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
 
         page: list[bytes] = []
@@ -1282,7 +1296,7 @@ class ShellFileOperations(FileOperations):
         reaches ``head``/``sed``. A missing path echoes ``MISSING_SENTINEL`` (a compound
         command only reports its last status). Every stage silences stderr: the local
         backend merges stderr into stdout and a stray diagnostic would land inside a
-        segment. The byte clamp is ``4 * max_line_length + 1``; see ``_read_file_sequential``."""
+        segment. The byte clamp is ``4 * max_line_length + 1`` plus the text the redaction check reads; see ``_read_file_sequential``."""
         arg = self._escape_shell_arg(path)
         mark = f"echo {sentinel}"
         return (
@@ -1355,7 +1369,7 @@ class ShellFileOperations(FileOperations):
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         read_result = self._exec(
             f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)}"
@@ -1416,8 +1430,10 @@ class ShellFileOperations(FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        numbered, truncated_lines = self._numbered_page(read_output, offset)
-        return ReadResult(
+        cut_lines: dict[int, str] = {}
+        numbered, truncated_lines = self._numbered_page(read_output, offset, cut_lines)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)

@@ -558,6 +558,12 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
         if not waiter.done():
             waiter.set_exception(AuthorityRefusal('runtime_draining'))
     authority.waiters.clear()
+    # Nothing outside may keep the retired owner: its grace timers would do nothing, for minutes.
+    from gateway.session_controls import release_siblings_of
+    from gateway.session_viewer_close import cancel_orphan_close
+    for session_id in list(getattr(authority, 'orphan_closes', ())):
+        cancel_orphan_close(authority, session_id)
+    release_siblings_of(authority)
     reference, authority.store_reference = getattr(authority, 'store_reference', None), None
     if reference is not None:
         reference.close()

@@ -173,8 +173,9 @@ def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceilin
 
 
 def test_hard_ceiling_still_enforced_when_idle_timeout_is_disabled(monkeypatch):
-    import agent.compaction.compression_facade as cf
+    import agent.compaction.turn.runtime_bridge as cf
     import agent.conversation_compression as cc
+    from agent import session_activity
     import agent.compaction.conversation_compression_deadline as ccd
     from types import SimpleNamespace
 
@@ -182,7 +183,7 @@ def test_hard_ceiling_still_enforced_when_idle_timeout_is_disabled(monkeypatch):
 
     monkeypatch.setattr(cc, "resolve_context_compression_timeouts", lambda: (0.0, 0.0))
     monkeypatch.setattr(ccd, "resolve_context_compression_hard_ceiling", lambda cfg=None: 5.0)
-    monkeypatch.setattr(cf, "compaction_persists_session_activity", lambda agent, trigger: False)
+    monkeypatch.setattr(session_activity, "compaction_persists_session_activity", lambda agent, trigger: False)
 
     def fake_run_under_timeout(agent, _run, messages, system_message, **kwargs):
         captured.update(kwargs)

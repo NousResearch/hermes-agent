@@ -264,39 +264,3 @@ def test_every_compaction_in_one_turn_is_marked_on_that_turn(relay, tmp_path, mo
     ]
     assert all(mark["handle"] is turn.handle for mark in marks)
     assert all(mark["data"]["split_status"] == "in_place_committed" for mark in marks)
-
-
-def test_a_post_turn_micro_compaction_after_a_compaction_is_marked_on_the_turn(relay, tmp_path, monkeypatch):
-    """The micro-compaction pass the finalizer runs after an in-place compaction, before the turn ends, is
-    marked on the live turn like the compaction itself."""
-    import logging
-
-    from agent.agent_runtime_helpers import note_turn_persisted, note_turn_start
-    from agent.turn_finalizer import _micro_compact_after_turn
-
-    fake, runtime, coordinator = relay
-    agent = _agent(tmp_path, monkeypatch, "live-session")
-    compressor = agent.context_compressor
-    compressor.tail_token_budget = 10
-    lease = coordinator.acquire_conversation(profile_key=runtime.profile_key, session_id="live-session", platform="cli")
-    turn = coordinator.begin_turn(lease, turn_id="t1", task_id="task")
-    note_turn_start(agent, "t1")
-    try:
-        with patch.object(compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
-            compacted, _ = agent._compress_context(
-                [{"role": "system", "content": "sys"}, *_transcript(0)], "sys", approx_tokens=80_000,
-                trigger="turn_start_threshold",
-            )
-        compressor._micro_compact_enabled = True
-        with patch.object(compressor, "_micro_summarize_one", return_value="ROLLING SUMMARY"):
-            _micro_compact_after_turn(
-                agent, compacted + _transcript(10), "done", logging.getLogger(__name__), "task",
-            )
-    finally:
-        note_turn_persisted(agent)
-        coordinator.end_turn(turn, outcome="success")
-        agent.close()
-
-    assert agent.session_id == "live-session"
-    micro = [event for event in fake.scope.events if event["data"].get("kind") == "micro_summarize"]
-    assert [(mark["data"]["session_id"], mark["handle"]) for mark in micro] == [("live-session", turn.handle)]

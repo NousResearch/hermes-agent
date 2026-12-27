@@ -460,20 +460,6 @@ def test_the_real_user_anchor_folded_into_scaffolding_keeps_the_anchors_uid():
     assert "_absorbed_message_uids" not in compressed[-1]
 
 
-def test_micro_compactions_adjacent_user_merge_records_the_witness():
-    from types import SimpleNamespace
-
-    from agent.compaction.micro_compaction import MicroCompactionMixin
-
-    first = {"role": "user", "content": "one", "message_uid": "1" * UID_LEN}
-    second = {"role": "user", "content": "two", "message_uid": "2" * UID_LEN}
-    merged = MicroCompactionMixin._merge_adjacent_user_turns(SimpleNamespace(), [first, second])
-
-    assert merged == [first] and first["content"] == "one\n\ntwo"
-    assert first["message_uid"] == "1" * UID_LEN
-    assert first["_absorbed_message_uids"] == ["2" * UID_LEN]
-
-
 def test_an_assistant_merge_rewrite_persists_the_unioned_tool_call_uids(db):
     """Alternation repair unions two flushed assistant turns' tool calls; the survivor's row-addressed
     rewrite must carry the unioned uid map (it follows ``tool_calls``), and a restore must return it."""

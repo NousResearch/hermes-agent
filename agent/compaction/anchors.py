@@ -1,8 +1,14 @@
-"""Extract and rank exact identifiers for lean compaction summaries."""
+"""Extract and rank exact identifiers for lean compaction summaries.
+
+Also re-exports the transcript anchors (``agent.compaction.transcript_anchors``) and the context accounting
+helpers (``agent.compaction.context_accounting``) under the compaction anchor surface.
+"""
 
 import heapq
+import importlib
 import re
 from collections.abc import Callable, Iterator
+from typing import Any
 
 _FILE = re.compile(r"\b[\w./-]+/[\w.-]+\.(?:py|ts|tsx|js|rs|md|yaml|yml|json|toml|sh)\b")
 _PATH_RUN = re.compile(r"[\w./-]+")
@@ -124,3 +130,42 @@ def build_anchor_index(text: str) -> str:
         + "\n(Exact identifiers from the compacted region — use these verbatim, "
         "and as session_search query anchors to recover their full context.)"
     )
+
+
+# Re-exports, resolved on first use so importing the index stays light. In-repo callers import these names
+# from their defining module: a process that outlived the update may hold a copy of this module from before
+# the re-exports existed, and a name imported through it would fail there.
+_REEXPORTS: dict[str, str] = {
+    "CompressedUserTurnOutcome": "agent.compaction.transcript_anchors",
+    "UsageAnchor": "agent.compaction.context_accounting",
+    "agent_context_marker": "agent.compaction.context_accounting",
+    "agent_context_suffix": "agent.compaction.context_accounting",
+    "anchored_context_tokens": "agent.compaction.context_accounting",
+    "anchored_reading": "agent.compaction.context_accounting",
+    "capture_usage_anchor": "agent.compaction.context_accounting",
+    "configured_context_length_for_runtime": "agent.compaction.context_accounting",
+    "context_pin_suffix": "agent.compaction.context_accounting",
+    "context_window_marker": "agent.compaction.context_accounting",
+    "context_window_suffix": "agent.compaction.context_accounting",
+    "conversation_history_after_compression": "agent.compaction.transcript_anchors",
+    "is_context_pinned": "agent.compaction.context_accounting",
+    "is_fallback_context_length": "agent.compaction.context_accounting",
+    "message_fingerprint": "agent.compaction.context_accounting",
+    "persist_usage_anchor": "agent.compaction.context_accounting",
+    "persisted_anchor_tokens": "agent.compaction.context_accounting",
+    "release_discarded_reply": "agent.compaction.context_accounting",
+    "repriced_usage_anchor": "agent.compaction.context_accounting",
+    "restore_usage_anchor": "agent.compaction.context_accounting",
+    "set_usage_anchor": "agent.compaction.context_accounting",
+    "unpriced_delta": "agent.compaction.context_accounting",
+    "warn_once_on_pin_disagreement": "agent.compaction.context_accounting",
+}
+
+
+def __getattr__(name: str) -> Any:
+    module = _REEXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value

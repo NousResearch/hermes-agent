@@ -79,7 +79,7 @@ def _attempt_seed(
 
 
 def _log_attempt_record(payload: dict[str, Any]) -> None:
-    """The one attempt log line; ``scripts/micro_compaction_report.py`` parses this prefix."""
+    """The one attempt log line (stable prefix: log tooling parses it)."""
     logger.info("context compression attempt telemetry: %s", json.dumps(payload, sort_keys=True, separators=(",", ":")))
 
 

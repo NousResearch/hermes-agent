@@ -396,7 +396,7 @@ def repair_message_sequence_with_cursor(agent, messages: list[dict]) -> int:
     if repairs > 0:
         # A stamped survivor that lost its marker was mutated in place by a merge/prune pass; the
         # bounded flush scan would skip past it inside the identity-matched prefix, so force a
-        # full re-scan (same contract as the compressor's _flush_scan_cursor_invalidated).
+        # full re-scan.
         if stamped_ids and any(
             id(m) in stamped_ids and not m.get(_DB_PERSISTED_MARKER) for m in messages
         ):
@@ -1779,7 +1779,7 @@ def _resolve_switch_context_length(agent, snapshot):
     custom_providers = None
     try:
         from hermes_cli.config import get_compatible_custom_providers, load_config
-        from agent.compaction.context_pin import configured_context_length_for_runtime
+        from agent.compaction.context_accounting import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over
@@ -1840,7 +1840,7 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
         raise
     # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
     # clamp lands before the first compaction on the new window, not after it (#114707).
-    from agent.compaction.conversation_compression_feasibility import revalidate_compression_feasibility
+    from agent.compaction._feasibility import revalidate_compression_feasibility
     revalidate_compression_feasibility(agent)
 
 

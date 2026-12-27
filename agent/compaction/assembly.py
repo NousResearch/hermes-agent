@@ -1,25 +1,36 @@
-"""Summary handoff, tool-pair sanitization, tail-cut, and in-flight task replay mixin for ``agent/compaction/``."""
+"""Compaction assembly: summary handoff, tail cut, in-flight task replay, and replay-history cleanup.
+
+One owner for how a compacted transcript is put back together and how a stored transcript is made safe to
+replay. Three sections:
+
+* Handoff assembly (``HandoffAndInflightMixin``): summary prefixes and provenance, tool-pair sanitization,
+  token-budget tail cut with its user/assistant anchors, and restating an unfinished user task after the
+  handoff.
+* Handoff drive: whether a reference-only handoff would drive the next model call (#80622).
+* Replay cleanup, shared by EVERY resume surface (messaging gateway, TUI/WebUI gateway): a turn that died
+  mid-tool-loop (restart command, stale timeout, interrupt before the result was written) persists a
+  dangling ``assistant(tool_calls)`` or interrupted ``assistant->tool`` tail; on resume the model re-issues
+  the unanswered call, an endless "thinking"/reboot loop. The pure helpers below strip those tails and
+  expire stale dangerous confirmations.
+
+Old module names (``agent.replay_cleanup`` and the handoff-drive names) forward here, and a process
+updated in place imports them while it still holds its pre-update modules. So module-level imports stay
+on names every supported release already has: the token-budget helpers (which pull in media, audio and
+model metadata) are imported inside the methods that price rows.
+"""
 
 from __future__ import annotations
 
 import logging
+import math
 import re
+import time
 from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.stubs import elide
-from agent.compaction.context_compressor_budget import (
-    _append_text_to_content,
-    _authored_request_text,
-    _estimate_msg_budget_tokens,
-    _is_text_only_content,
-    _redact_compaction_text,
-    _request_text_as_typed,
-    _restated_request_text,
-    _tc_get,
-)
-from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
+from agent.compaction.attempt import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
 from agent.compaction.cut_plan import (
     align_boundary_backward as _cut_align_boundary_backward,
     align_boundary_forward as _cut_align_boundary_forward,
@@ -45,8 +56,23 @@ from session_rules.turns import (
     _content_text_for_contains,
     carry_summary_into_replay_sidecars,
     drop_stale_api_content,
+    drop_typed_ask,
+    is_compaction_summary_message,
 )
-from tools.results import strip_archive_list
+from agent.tool_dispatch_helpers import make_tool_result_message
+from hermes_cli.timefmt import coerce_epoch
+from session_rules.recovery import DANGLING_NOTICES
+from session_rules.tool_outcomes import is_interrupted_tool_result
+from session_rules.voice_transcripts import without_voice_transcript
+from tools.results import strip_archive_list, tool_may_have_side_effect
+# Re-exported API; in-tree callers import agent.compaction._scaffolding directly (its docstring says why).
+from agent.compaction._scaffolding import (
+    close_todo_snapshot,
+    has_scaffolding_flag,
+    is_user_role_scaffolding,
+    strip_stale_todo_snapshot_from_merge_prefix,
+    without_merged_todo_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +139,99 @@ def mark_rows_before_summary(rows: Sequence[Optional[dict[str, Any]]], summary: 
         else {**row, _BEFORE_SUMMARY_KEY: True}
         for row in rows
     ]
+
+
+def _is_steer_request(text: str) -> bool:
+    """True when a row's request text (see ``_turn_request_text``) is a mid-tool steer, not a turn's ask."""
+    from session_rules.turns import _STEER_MARKER_LEAD
+
+    return text.startswith(_STEER_MARKER_LEAD)
+
+
+@dataclass
+class _TurnRequests:
+    """The in-flight turn's requests: the row holding its opening ask, every whole request of the turn oldest
+    first (the ask, then each steer), and the rows they came from."""
+
+    ask: dict[str, Any]
+    units: list[str]
+    sources: list[dict[str, Any]]
+
+
+def _steer_block_re() -> re.Pattern[str]:
+    from session_rules.turns import STEER_MARKER_CLOSE, _STEER_MARKER_LEAD
+
+    return re.compile(re.escape(_STEER_MARKER_LEAD) + r".*?" + re.escape(STEER_MARKER_CLOSE), re.DOTALL)
+
+
+def _request_units(text: str) -> list[str]:
+    """*text* split into whole requests: each framed steer, and the plain words around them. Presence of a
+    request after the summary is decided on these, never by substring (an ask ``go`` is not in ``use gofmt``)."""
+    units: list[str] = []
+    pos = 0
+    for match in _steer_block_re().finditer(text or ""):
+        units += [u for u in (text[pos:match.start()].strip(), match.group(0).strip()) if u]
+        pos = match.end()
+    if rest := (text or "")[pos:].strip():
+        units.append(rest)
+    return units
+
+
+# An assistant row with one of these finish reasons or flags is an interim step of a turn that keeps going (a
+# length continuation, a stop gate's nudge, a dropped call), never the reply that ends it.
+_NON_FINAL_FINISH_REASONS = frozenset({
+    "incomplete", "length", "tool_calls", "verification_required", "verify_hook_continue",
+    "background_completion_pending", "kanban_terminal_required",
+})
+_INTERIM_ASSISTANT_FLAGS = ("_length_continuation_fragment", "_dropped_toolcall_nudge", "_kanban_stop_synthetic")
+
+
+def _closes_turn(message: dict[str, Any]) -> bool:
+    """True for an assistant reply that ends its turn: text, no tool calls, and a final (or no) finish reason."""
+    if message.get("tool_calls") or message.get("finish_reason") in _NON_FINAL_FINISH_REASONS:
+        return False
+    if any(message.get(flag) for flag in _INTERIM_ASSISTANT_FLAGS):
+        return False
+    return bool(_content_text_for_contains(message.get("content")).strip())
+
+
+def _insert_after_end_marker(content: Any, restated: str) -> Any:
+    """*content* with *restated* framed right after the summary end marker, ahead of any request already
+    there; a multimodal list changes only the text part holding the marker. None when no marker is found."""
+    from agent.compaction.attempt import _request_text_as_typed
+
+    def joined(text: str) -> Optional[str]:
+        head, marker, rest = text.rpartition(_SUMMARY_END_MARKER)
+        if not marker:
+            return None
+        rest = _request_text_as_typed(rest).strip()
+        return head + marker + "\n\n" + restated + (f"\n\n{rest}" if rest else "")
+
+    if isinstance(content, str):
+        return joined(content)
+    if isinstance(content, list):
+        for i in range(len(content) - 1, -1, -1):
+            part = content[i]
+            if isinstance(part, dict) and isinstance(part.get("text"), str) and _SUMMARY_END_MARKER in part["text"]:
+                text = joined(part["text"])
+                return None if text is None else [*content[:i], {**part, "text": text}, *content[i + 1:]]
+    return None
+
+
+def _next_visible_role(messages: list[dict[str, Any]], row: dict[str, Any]) -> Optional[str]:
+    """The template-visible role of the first row after *row* that has one."""
+    after = messages[messages.index(row) + 1:]
+    return next((role for role in map(_template_visible_role, after) if role is not None), None)
+
+
+def _mark_model_only_restatement(row: dict[str, Any]) -> None:
+    """Flag *row* as an in-flight restatement the model reads and display history skips (its sources show)."""
+    from agent.message_metadata import mark_inflight_restatement
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
+    metadata = row.get("display_metadata")
+    row["display_metadata"] = {**(metadata if isinstance(metadata, dict) else {}), MODEL_ONLY_DISPLAY_METADATA_KEY: True}
+    mark_inflight_restatement(row)
 
 
 def _typed_user_text(content: str) -> str:
@@ -252,6 +371,8 @@ class HandoffAndInflightMixin:
     @classmethod
     def _derive_auto_focus_topic(cls, messages: list[dict[str, Any]]) -> Optional[str]:
         """Infer a compact focus hint from the most recent real user turns."""
+        from agent.compaction.attempt import _redact_compaction_text
+
         candidates: list[str] = []
         for msg in reversed(messages):
             # display_kind notices are operational traffic, not user intent.
@@ -280,6 +401,7 @@ class HandoffAndInflightMixin:
         The summarizer must not invent the active-task anchor from a prompt example or a stale prior
         summary; this grounds it in the exact compacted turns."""
         # Reuse the runtime's real-user predicate so scaffolding rows can never anchor.
+        from agent.compaction.attempt import _authored_request_text, _redact_compaction_text
         from agent.conversation_compression import _is_real_user_message
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
@@ -361,6 +483,8 @@ class HandoffAndInflightMixin:
     @staticmethod
     def _get_tool_call_id(tc) -> str:
         """Canonical call ID for logging only; matching must use _tool_call_id_variants."""
+        from agent.compaction.attempt import _tc_get
+
         return (_tc_get(tc, "call_id") or _tc_get(tc, "id") or "").strip()
 
     @staticmethod
@@ -414,7 +538,7 @@ class HandoffAndInflightMixin:
         no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
         ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
         """
-        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        from agent.compaction.transcript_anchors import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx
@@ -565,9 +689,11 @@ class HandoffAndInflightMixin:
             # No handoff was emitted — nothing reordered the instruction.
             return compressed
 
+        from agent.compaction.row_kinds import is_real_user_message
+
         for msg in compressed[carrier_idx + 1:]:
-            if self._is_real_user_turn(msg):
-                # A real request already follows the summary.
+            if self._is_real_user_turn(msg) and is_real_user_message(msg):
+                # A real request already follows the summary (a runtime nudge is not one).
                 return compressed
 
         carrier = compressed[carrier_idx]
@@ -578,6 +704,10 @@ class HandoffAndInflightMixin:
             # The _force_user_leading layout keeps the live request on the
             # carrier itself, after the marker. Already actionable.
             return compressed
+
+        from agent.compaction.attempt import (
+            _append_text_to_content, _request_text_as_typed, _restated_request_text,
+        )
 
         # Keep any reply pointer: the restated task still needs its disambiguation.
         if not _restated_request_text(inflight.get("content")):
@@ -591,7 +721,7 @@ class HandoffAndInflightMixin:
             )
 
         last_visible_role = _last_template_visible_role(compressed)
-        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
+        from agent.message_metadata import mark_inflight_restatement, typed_ask_fields
         from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
         if self._has_merged_inflight_replay(inflight):
             # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
@@ -624,37 +754,13 @@ class HandoffAndInflightMixin:
         mark_inflight_restatement(replay)  # only the standalone row: the merged layout is already a summary
 
         if replay_uid := message_uid_or_none(replay):
-            before = len(compressed)
-            kept = list(compressed)
-            compressed[:] = [
-                msg
-                for msg in compressed
-                if not (
-                    msg is not carrier
-                    and msg.get("role") == "user"
-                    and msg.get(MESSAGE_UID) == replay_uid
-                )
-            ]
-            # When the removed row opened the window, the head's tool flow
-            # (assistant tool_calls) would now lead; native Gemini rejects a
-            # leading model functionCall turn. Open the window on the carrier.
-            first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
-            if len(compressed) != before and compressed[first].get("role") != "user":
-                if _template_visible_role(carrier) is None:
-                    # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
-                    # tool results. Keep the head row and append no replay: the tool results after the
-                    # summary keep the turn in flight, and one row holds the uid (#131104).
-                    compressed[:] = kept
-                    return compressed
-                compressed.insert(first, compressed.pop(compressed.index(carrier)))
-            # The summary role was picked against a head that ended on the row
-            # just removed: an assistant carrier would now open the visible
-            # sequence (or follow an assistant). Use the _force_user_leading
-            # layout instead — carrier role=user, request after its end marker.
-            if len(compressed) != before and _template_visible_role(carrier) == "assistant" and (
-                _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
-            ):
-                carrier["role"] = "user"
+            handed = self._drop_live_copies(compressed, carrier, replay_uid)
+            if handed is None:
+                # Carrier merged into a tail assistant(tool_calls) row: moving it would split it from its
+                # tool results. Keep the head row and append no replay: the tool results after the
+                # summary keep the turn in flight, and one row holds the uid (#131104).
+                return compressed
+            if handed:
                 last_visible_role = _last_template_visible_role(compressed)
 
         if last_visible_role == "user":
@@ -674,6 +780,286 @@ class HandoffAndInflightMixin:
             return compressed
 
         compressed.append(replay)
+        return compressed
+
+    @staticmethod
+    def _drop_live_copies(compressed: list[dict[str, Any]], carrier: dict[str, Any], uid: str) -> Optional[bool]:
+        """Remove every live user row (the carrier aside) holding *uid*, before a restatement takes that uid:
+        two active rows with one uid render the request twice after reload. Returns None, leaving *compressed*
+        as it was, when the window cannot be reopened validly; True when the carrier had to become user-role;
+        False otherwise."""
+        from agent.message_metadata import MESSAGE_UID
+
+        before = len(compressed)
+        kept = list(compressed)
+        compressed[:] = [
+            msg for msg in compressed
+            if not (msg is not carrier and msg.get("role") == "user" and msg.get(MESSAGE_UID) == uid)
+        ]
+        if len(compressed) == before:
+            return False
+        # When the removed row opened the window, the head's tool flow
+        # (assistant tool_calls) would now lead; native Gemini rejects a
+        # leading model functionCall turn. Open the window on the carrier.
+        first = next(i for i, msg in enumerate(compressed) if msg.get("role") != "system")
+        if compressed[first].get("role") != "user":
+            if _template_visible_role(carrier) is None:
+                compressed[:] = kept
+                return None
+            compressed.insert(first, compressed.pop(compressed.index(carrier)))
+        # The summary role was picked against a head that ended on the row
+        # just removed: an assistant carrier would now open the visible
+        # sequence (or follow an assistant). Use the _force_user_leading
+        # layout instead — carrier role=user, request after its end marker.
+        if _template_visible_role(carrier) == "assistant" and (
+            _last_template_visible_role(compressed[: compressed.index(carrier)]) != "user"
+        ):
+            carrier["role"] = "user"
+            return True
+        return False
+
+    @staticmethod
+    def _row_model_text(message: dict[str, Any]) -> str:
+        """The text the model reads for *message*: its ``api_content`` sidecar when set, else its content."""
+        sidecar = message.get("api_content")
+        if isinstance(sidecar, str) and sidecar and message.get("role") in ("user", "assistant"):
+            return sidecar
+        return _content_text_for_contains(message.get("content"))
+
+    @classmethod
+    def _turn_request_text(cls, message: dict[str, Any]) -> str:
+        """The user words a row carries as a request, read from the text the model gets (``_row_model_text``):
+        for a carrier only what follows its last end marker; for any row what follows its last replay frame."""
+        from agent.compaction.attempt import _request_text_as_typed
+
+        text = cls._row_model_text(message)
+        if cls._is_context_summary_message(message):
+            text = text.rpartition(_SUMMARY_END_MARKER)[2] if _SUMMARY_END_MARKER in text else ""
+        return _request_text_as_typed(text).strip()
+
+    @classmethod
+    def _find_inflight_turn_requests(
+        cls, messages: list[dict[str, Any]], inflight: Optional[dict[str, Any]],
+    ) -> Optional[_TurnRequests]:
+        """The in-flight turn's opening ask and every steer of it, oldest first, when its newest user words are a
+        mid-tool steer; else None.
+
+        ``_find_inflight_user_task`` returns the newest user words, so a steer stands in for the whole turn: the
+        ask it refines, and any earlier steer that corrected the ask, get no restatement. Walk back from the
+        steer over the turn's tool rounds, interim replies and runtime nudges to the request that opened it,
+        collecting each steer on the way. A final assistant reply means the turn ended. A summary means an
+        earlier pass folded what lies before it: its own words (a restated request after its end marker, or the
+        row it was merged into) are the turn's opening when they are not a steer.
+        """
+        from agent.compaction.row_kinds import is_real_user_message
+
+        if inflight is None:
+            return cls._carrier_turn_requests(messages)
+        units = _request_units(cls._turn_request_text(inflight))
+        if not units:
+            return None
+        if not _is_steer_request(units[0]):
+            # The newest request row already restates the ask with its steers (an earlier pass's restatement).
+            return _TurnRequests(inflight, units, [inflight]) if len(units) > 1 else None
+        idx = next((i for i, msg in enumerate(messages) if msg is inflight), -1)
+        sources = [inflight]
+        for msg in reversed(messages[:max(idx, 0)]):
+            if not isinstance(msg, dict):
+                continue
+            if cls._is_context_summary_message(msg):
+                if own := _request_units(cls._turn_request_text(msg)):
+                    # A request an earlier pass restated after the end marker (with any steers it carried).
+                    return None if _is_steer_request(own[0]) else _TurnRequests(msg, [*own, *units], [msg, *sources])
+                prior = _turns._strip_context_summary_handoff_message(msg)
+                if prior is None or prior.get("role") != "user" or not is_real_user_message(prior):
+                    return None
+                own = _request_units(cls._turn_request_text(prior))
+                return _TurnRequests(prior, [*own, *units], [prior, *sources]) if own and not _is_steer_request(own[0]) else None
+            role = msg.get("role")
+            if role == "assistant":
+                if _closes_turn(msg):
+                    return None
+            elif role == "user" and cls._is_real_user_turn(msg) and is_real_user_message(msg):
+                own = _request_units(cls._turn_request_text(msg))
+                units[:0] = own
+                sources.insert(0, msg)
+                if own and not _is_steer_request(own[0]):
+                    return _TurnRequests(msg, units, sources)
+        return None
+
+    @classmethod
+    def _carrier_turn_requests(cls, messages: list[dict[str, Any]]) -> Optional[_TurnRequests]:
+        """The turn an earlier pass left on the newest carrier as its own words (the ask and steers after its end
+        marker, or the steer row it was merged into) while no real user row follows it and no reply ended the
+        turn: no row is left for ``_find_inflight_user_task`` to find, yet the turn is still in flight."""
+        for msg in reversed(messages):
+            if not isinstance(msg, dict):
+                continue
+            if cls._is_context_summary_message(msg):
+                units = _request_units(cls._turn_request_text(msg))
+                return _TurnRequests(msg, units, [msg]) if units else None
+            if msg.get("role") == "assistant" and _closes_turn(msg):
+                return None
+        return None
+
+    @classmethod
+    def _requests_after_summary(cls, compressed: list[dict[str, Any]], carrier_idx: int) -> set[str]:
+        """Every whole request (see ``_request_units``) a user row states after the summary at *carrier_idx*,
+        counting a user-role carrier's own words (the row it was merged into, the request after its end marker)
+        but never the summary text between them, which quotes user messages as history."""
+        carrier = compressed[carrier_idx]
+        texts: list[str] = []
+        if carrier.get("role") == "user":  # words on an assistant-role carrier are not the user's to act on
+            texts.append(cls._turn_request_text(carrier))
+            prior = _turns._strip_context_summary_handoff_message(carrier)
+            if prior:
+                texts.append(cls._turn_request_text(prior))
+        texts += [cls._turn_request_text(m) for m in compressed[carrier_idx + 1:] if m.get("role") == "user"]
+        return {unit for text in texts for unit in _request_units(text)}
+
+    def _restate_inflight_turn_requests(
+        self, compressed: list[dict[str, Any]], turn: Optional[_TurnRequests],
+    ) -> list[dict[str, Any]]:
+        """Keep the in-flight turn actionable after the summary when a steer carries it: the summary prefix says
+        to act only on user messages after it, and a steer only refines the ask before it. The ask and every
+        steer that no longer stands after the summary are restated together, oldest first, in one frame, so a
+        correction ("do not push") is never dropped while the instruction it corrected comes back.
+
+        Placement, right after the summary and before the kept tail, never touching two user rows: after a
+        user-role carrier's end marker; else on a user row directly after the carrier (and its tool results);
+        else as a user row of its own.
+
+        Restored history shows each message once, from one row. So a row's ``content`` only ever restates the
+        ask alone, as an exact framed copy that takes over the ask's identity (its uid, or the carrier's record
+        of it as absorbed), the way every in-flight restatement does; the ask's other live copy is dropped. The
+        whole restatement, steers included, goes in the row's model-facing ``api_content``. A row that keeps
+        an identity of its own (a carrier already restating a request, a kept steer) gets only the
+        ``api_content``; a runtime row taking the frame (a task-list snapshot) is model-only.
+        """
+        if turn is None or not compressed:
+            return compressed
+        carrier_idx = next(
+            (i for i in range(len(compressed) - 1, -1, -1) if self._is_context_summary_message(compressed[i])), -1)
+        if carrier_idx < 0:
+            return compressed
+        present = self._requests_after_summary(compressed, carrier_idx)
+        missing = [unit for unit in dict.fromkeys(turn.units) if unit not in present]
+        if not missing:
+            return compressed
+        restated = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + "\n\n".join(missing)
+        carrier = compressed[carrier_idx]
+        ask_copy = self._ask_copy_text(turn, missing)
+
+        def next_user_row() -> Optional[dict[str, Any]]:
+            idx = compressed.index(carrier) + 1
+            if carrier.get("tool_calls"):
+                while idx < len(compressed) and compressed[idx].get("role") == "tool":
+                    idx += 1
+            row = compressed[idx] if idx < len(compressed) else None
+            return row if row is not None and row.get("role") == "user" else None
+
+        def takes_copy() -> bool:
+            if carrier.get("role") == "user":
+                return not self._turn_request_text(carrier)
+            return next_user_row() is None
+
+        if ask_copy is not None and takes_copy():
+            from session_rules.turns import message_uid_or_none
+
+            if uid := message_uid_or_none(turn.ask):
+                kept, role = list(compressed), carrier.get("role")
+                if self._drop_live_copies(compressed, carrier, uid) is None or not takes_copy() or (
+                        carrier.get("role") != role and _next_visible_role(compressed, carrier) == "user"):
+                    compressed[:], carrier["role"] = kept, role  # a reopened window would join two user rows
+                    ask_copy = None
+        else:
+            ask_copy = None
+
+        if carrier.get("role") == "user":
+            model_text = _insert_after_end_marker(self._row_model_text(carrier), restated)
+            if model_text is None:
+                return compressed
+            if ask_copy is not None:
+                from agent.compaction.attempt import _append_text_to_content
+                from session_rules.turns import record_absorbed_message
+
+                suffix = "\n\n" + ask_copy
+                carrier["content"] = _append_text_to_content(carrier.get("content"), suffix)
+                carry_summary_into_replay_sidecars(carrier, suffix=suffix)
+                record_absorbed_message(carrier, turn.ask)
+            if model_text != self._row_model_text(carrier):
+                carrier["api_content"] = model_text
+            return self._logged_restatement(compressed)
+
+        following = next_user_row()
+        if following is not None:
+            if self._is_context_summary_message(following):
+                return compressed
+            from agent.compaction.row_kinds import is_real_user_message
+            if is_real_user_message(following):
+                following["api_content"] = restated + "\n\n" + self._turn_request_text(following)
+                return self._logged_restatement(compressed)
+            # Runtime scaffolding (a task-list snapshot, a nudge): it is the restatement from now on, so a later
+            # snapshot refresh strips only its stale block and keeps the frame.
+            from agent.compaction.attempt import _append_text_to_content
+            from agent.compaction._scaffolding import _SYNTHETIC_USER_FLAGS
+            for flag in _SYNTHETIC_USER_FLAGS:
+                following.pop(flag, None)
+            following["content"] = _append_text_to_content(following.get("content"), restated + "\n\n", prepend=True)
+            drop_stale_api_content(following)
+            _mark_model_only_restatement(following)
+            return self._logged_restatement(compressed)
+
+        insert_at = compressed.index(carrier) + 1
+        if carrier.get("tool_calls"):
+            while insert_at < len(compressed) and compressed[insert_at].get("role") == "tool":
+                insert_at += 1
+        compressed.insert(insert_at, self._standalone_restatement(turn, ask_copy, restated))
+        return self._logged_restatement(compressed)
+
+    def _ask_copy_text(self, turn: _TurnRequests, missing: list[str]) -> Optional[str]:
+        """The framed exact copy of the ask a restating row's content may hold, or None: the ask must be a row
+        of its own (not a carrier's words) and still missing after the summary."""
+        if self._is_context_summary_message(turn.ask):
+            return None
+        from agent.compaction.attempt import _request_text_as_typed
+
+        text = _request_text_as_typed(self._row_model_text(turn.ask)).strip()
+        units = _request_units(text)
+        if not units or units[0] != missing[0] or len(units) != 1:
+            return None
+        return _INFLIGHT_TASK_REPLAY_HEADER + "\n" + text
+
+    @staticmethod
+    def _standalone_restatement(turn: _TurnRequests, ask_copy: Optional[str], restated: str) -> dict[str, Any]:
+        """The user row restating the turn's lost requests: a framed copy of the ask with its identity (uid,
+        typed-ask stamp, client send ids) and the whole restatement as ``api_content``; model-only when it
+        cannot be the ask's copy."""
+        from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
+        from session_rules.turns import message_uid_or_none, submission_fields
+
+        if ask_copy is None:
+            # Nothing here may be shown: the ask's own row is still live (or gone with no copy to take over its
+            # identity) and the steers show from their originals. Display reads project the frame away, so the
+            # content is the bare frame and only the model-facing text restates the requests.
+            replay: dict[str, Any] = {"role": "user", "content": _INFLIGHT_TASK_REPLAY_HEADER, "api_content": restated}
+            _mark_model_only_restatement(replay)
+            return replay
+        replay = {"role": "user", "content": restated}
+        ask = turn.ask
+        replay["content"] = ask_copy
+        if ask_copy != restated:
+            replay["api_content"] = restated
+        if metadata := {**(typed_ask_fields(ask) or {}), **submission_fields(ask)}:
+            replay["display_metadata"] = metadata
+        if uid := message_uid_or_none(ask):
+            replay[MESSAGE_UID] = uid
+        mark_inflight_restatement(replay)
+        return replay
+
+    def _logged_restatement(self, compressed: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not self.quiet_mode:
+            logger.info("Restated the in-flight turn's ask and its steers after the compaction handoff")
         return compressed
 
     def _ensure_last_n_user_messages_in_tail(
@@ -717,8 +1103,8 @@ class HandoffAndInflightMixin:
             return False
 
     def _native_anthropic_budget(self):
-        """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
-        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
+        """Tail prices on a preserved-thinking native Anthropic route, else None (``agent.compaction.attempt``)."""
+        from agent.compaction.attempt import native_anthropic_tail_prices
         return native_anthropic_tail_prices(self)
 
     def _find_tail_cut_by_tokens(
@@ -728,8 +1114,10 @@ class HandoffAndInflightMixin:
         """Walk backward accumulating tokens until the budget; return the tail start index.
         Optional rows are bounded by a 1.5x soft ceiling. Required last-user/last-assistant (and
         multi-user) anchors and their atomic tool groups may exceed it; tool groups are never split.
-        ``allow_split_turn`` is disabled by rolling micro-compaction, which consumes complete
-        exchanges only; batch/manual compaction enables it so an oversized active turn can progress."""
+        ``allow_split_turn`` lets batch/manual compaction cut inside an oversized active turn so it can
+        progress; pass False to consume complete exchanges only."""
+        from agent.compaction.attempt import _estimate_msg_budget_tokens, _is_text_only_content
+
         use_lean_share = token_budget is None and getattr(self, "tail_mode", "lean") == "lean"
         if token_budget is None:
             token_budget = self.tail_token_budget
@@ -887,3 +1275,244 @@ class HandoffAndInflightMixin:
         scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan
 
+
+# ─── Handoff drive ───────────────────────────────────────────────────────────────────────────────────────
+
+
+def _handoff_carries_live_user_content(message: Any) -> bool:
+    """True when a summary-bearing row still carries a live user ask (pre-filter with ``is_compaction_summary_message``)."""
+    return isinstance(message, dict) and HandoffAndInflightMixin._strip_context_summary_handoff_message(message) is not None
+
+
+def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[str, Any]]]) -> bool:
+    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange."""
+    if not messages:
+        return False
+
+    last_driving_handoff = -1
+    for index, message in enumerate(messages):
+        if not is_compaction_summary_message(message):
+            continue
+        merged_completed_assistant = (
+            isinstance(message, dict) and message.get("role") == "assistant"
+            and HandoffAndInflightMixin.classify_summary_content(message.get("content"), paraphrased=True) == "merged"
+            and message.get("finish_reason") == "stop" and not message.get("tool_calls")
+        )
+        # Embedded live ask or pending tool_calls -> not a sole-handoff driver.
+        if not (_handoff_carries_live_user_content(message) and not merged_completed_assistant):
+            last_driving_handoff = index
+    if last_driving_handoff < 0:
+        return False
+    for message in messages[last_driving_handoff + 1 :]:
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if (
+            role == "tool" or (role == "assistant" and message.get("tool_calls"))
+            or HandoffAndInflightMixin._is_real_user_turn(message)
+            or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
+        ):
+            return False
+    return True
+
+
+# ─── Replay cleanup ──────────────────────────────────────────────────────────────────────────────────────
+
+# Orphan-recovery notices: (side-effecting, read-only) for an interrupted block vs a dangling tail.
+_INTERRUPTED_NOTICES = (
+    "[Orphan recovery: interrupted side-effecting tool may have executed; its effect is UNKNOWN. Inspect state before retrying.]",
+    "[Orphan recovery: interrupted read-only tool did not complete.]",
+)
+
+
+def _call_name(call: dict[str, Any]) -> str:
+    return str((call.get("function") or {}).get("name") or "")
+
+
+def _call_id(call: dict[str, Any]) -> str:
+    return str(call.get("id") or call.get("call_id") or "")
+
+
+def _any_side_effecting(calls: list[dict[str, Any]]) -> bool:
+    return any(tool_may_have_side_effect(_call_name(call)) for call in calls)
+
+
+def _orphan_recovery(name: str, notices: tuple) -> tuple:
+    """(effect_disposition, content) for an interrupted/dangling call named ``name``."""
+    if tool_may_have_side_effect(name):
+        return "unknown", notices[0]
+    return "none", notices[1]
+
+
+def strip_interrupted_tool_tails(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip interrupted assistant→tool blocks anywhere in history (a queued user message may follow one).
+    Read-only blocks are dropped; blocks with a side-effecting call are KEPT with the interrupted results
+    rewritten as orphan-recovery notices, since the effect may have happened. A read-only block whose call
+    turn carries the compaction summary is kept the same way, so the handoff survives resume."""
+    if not agent_history:
+        return agent_history
+    cleaned: list[dict[str, Any]] = []
+    i, n = 0, len(agent_history)
+    while i < n:
+        msg = agent_history[i]
+        if msg.get("role") == "assistant" and "tool_calls" in msg:
+            j = i + 1
+            while j < n and agent_history[j].get("role") == "tool":
+                j += 1
+            tool_results = agent_history[i + 1:j]
+            if any(is_interrupted_tool_result(m.get("content", "")) for m in tool_results):
+                calls = msg.get("tool_calls") or []
+                # A compaction summary merged onto the call turn is the only copy of the handoff: dropping
+                # the block would drop it too, so keep the block and rewrite the interrupted results.
+                if _any_side_effecting(calls) or _turns._is_context_summary_message(msg):
+                    call_names = {_call_id(call): _call_name(call) for call in calls}
+                    cleaned.append(msg)
+                    for tool_result in tool_results:
+                        if is_interrupted_tool_result(tool_result.get("content", "")):
+                            name = call_names.get(str(tool_result.get("tool_call_id") or ""), "")
+                            disposition, content = _orphan_recovery(name, _INTERRUPTED_NOTICES)
+                            tool_result = {**tool_result, "effect_disposition": disposition, "content": content}
+                        cleaned.append(tool_result)
+                else:
+                    logger.debug("Stripping interrupted read-only assistant→tool replay block (indices %d–%d, tool_results=%d)",
+                                 i, j - 1, len(tool_results))
+                i = j
+                continue
+        if msg.get("role") == "tool" and is_interrupted_tool_result(msg.get("content", "")):
+            logger.debug("Stripping orphan interrupted tool result from replay history")
+        else:
+            cleaned.append(msg)
+        i += 1
+    return cleaned
+
+
+def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip a trailing ``assistant(tool_calls)`` with NO answers — a call that killed the gateway itself
+    (``docker restart``) left zero ``tool`` rows, invisible to ``strip_interrupted_tool_tails``. A partially
+    answered block still resumes. Read-only tails are dropped; side-effecting ones get UNKNOWN-effect results.
+    A read-only tail that carries the compaction summary gets did-not-complete results instead of being dropped.
+
+    On resume the model sees an unanswered tool call at the tail and naturally re-issues it — which restarts
+    the gateway again, producing the infinite reboot loop in #49201. ``strip_interrupted_tool_tails`` does
+    not catch this because there is no tool result to inspect for an interrupt marker.
+    """
+    if not agent_history:
+        return agent_history
+    last = agent_history[-1]
+    if not (isinstance(last, dict) and last.get("role") == "assistant" and last.get("tool_calls")):
+        return agent_history
+    tool_calls = last.get("tool_calls") or []
+    if _any_side_effecting(tool_calls) or _turns._is_context_summary_message(last):
+        recovered = list(agent_history)
+        for call in tool_calls:
+            name = _call_name(call) or "unknown"
+            disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
+            notice = make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition)
+            notice["_projected_orphan"] = True
+            recovered.append(notice)
+        logger.warning("Recovered dangling tool call(s) as orphan-recovery results instead of erasing them")
+        return recovered
+    logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
+    return agent_history[:-1]
+
+
+def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Both strippers in canonical order (interrupted blocks, then dangling tail); same list object when nothing strips."""
+    if not agent_history:
+        return agent_history
+    return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
+
+
+def canonicalize_replay_history(
+    agent_history: list[dict[str, Any]], *, now: Optional[float] = None
+) -> list[dict[str, Any]]:
+    """Apply every destructive replay transform in the shared, fixed order.
+
+    Resume surfaces and the send path must serialize the same history bytes, or a
+    resumed request diverges in the middle of the cached prefix.
+
+    The input is never modified. ``now`` is the expiry clock; the send path passes the
+    turn's admission time so every request in one turn sees the same bytes.
+    """
+    if not agent_history:
+        return agent_history
+    if now is None:
+        now = time.time()
+    cleaned = strip_interrupted_tool_tails(agent_history)
+    cleaned = strip_dangling_tool_call_tail(cleaned)
+    return strip_stale_dangerous_confirmations(cleaned, now=now)
+
+
+# --- Stale dangerous-confirmation text expiry ---
+
+# Short on purpose: a dangerous confirmation must not survive any restart or resume gap.
+# ────────────────────────────────────────────────────────────────────── Stale dangerous-confirmation text
+# expiry (#59607) ──────────────────────────────────────────────────────────────────────
+_DANGEROUS_CONFIRMATION_EXPIRY_SECONDS = 60.0
+
+# Phrases that unlock destructive host actions; case-insensitive substring match so trailing punctuation /
+# extra context still matches. Includes i18n variants from the original incident.
+_DANGEROUS_CONFIRMATION_PATTERNS: tuple = (
+    "confirm forced restart", "confirm forced reboot", "confirm shutdown", "confirm reboot", "confirm power off",
+    "yes, delete everything", "confirm wipe", "confirm factory reset",
+    "確認強制重開機", "確認強制重開", "確認重啟",
+)
+
+# Redacting in place (not deleting the message) preserves strict user/assistant alternation in the replay.
+_EXPIRED_CONFIRMATION_SENTINEL = (
+    "[A high-risk confirmation previously given here has EXPIRED and must "
+    "not be acted on. Ask the user to re-confirm explicitly before "
+    "performing any destructive action.]"
+)
+
+
+def is_dangerous_confirmation(content: Any) -> bool:
+    """True if user-message text contains a known dangerous confirmation phrase."""
+    if not isinstance(content, str):
+        return False
+    lowered = content.strip().lower()
+    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
+
+
+def strip_stale_dangerous_confirmations(
+    agent_history: list[dict[str, Any]],
+    *,
+    now: float,
+    expiry_seconds: float = _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS,
+) -> list[dict[str, Any]]:
+    """Redact IN PLACE dangerous-confirmation text older than ``expiry_seconds`` in user messages: a confirmation
+    surviving a restart reads as a fresh re-confirmation minutes later. Untimestamped messages (legacy
+    transcripts, test scaffolding) are left untouched.
+
+    See #59607.
+    On the next inbound message — possibly a casual "are you there?" from the user minutes later — the LLM
+    sees the stale confirmation and may interpret the new turn as a fresh re-confirmation, re-executing the
+    destructive action. This is the failure mode reported in #59607.
+    """
+    if not agent_history:
+        return agent_history
+    cleaned: list[dict[str, Any]] = []
+    for msg in agent_history:
+        ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+            cleaned.append(msg)
+            continue
+        # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to
+        # the admission clock) is treated as expired: its age is unknowable, and keeping the
+        # text (plus its api_content sidecar) would replay a live confirmation.
+        ts_f = coerce_epoch(ts, field="message timestamp")
+        age = math.inf if ts_f is None else now - ts_f
+        if 0 <= age <= expiry_seconds:
+            cleaned.append(msg)
+            continue
+        logger.debug(
+            "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
+            age, expiry_seconds, (msg.get("content") or "")[:80],
+        )
+        redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
+        redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
+        # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
+        drop_stale_api_content(redacted)
+        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+        cleaned.append(redacted)
+    return cleaned

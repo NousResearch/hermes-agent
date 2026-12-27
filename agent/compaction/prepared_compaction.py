@@ -227,12 +227,37 @@ def _next_output_reserve(agent: Any) -> Optional[int]:
     return reserve if noted_for == _output_cap_inputs(agent) else None
 
 
+def _allow_tool_jump(agent: Any, compressor: Any, pressure: int) -> bool:
+    """The last accepted prompt predates this tool result. A cache clock alone cannot prove coverage."""
+    from agent.prompt_cache_clock import cache_certainly_warm, cache_window
+
+    if (getattr(agent, "compression_checkpoint_required", False) or getattr(agent, "_interrupt_requested", False)
+            or getattr(agent, "_steer_undispatched_rows", None) or pressure < compressor.threshold_tokens):
+        return False
+    if getattr(agent, "post_tool_latency_first", False) is True:
+        return True
+    usage = getattr(agent, "_last_turn_usage", None)
+    if not isinstance(usage, dict) or usage.get("prompt_tokens") != compressor.last_prompt_tokens:
+        return False
+    read = usage.get("cache_read_tokens")
+    # Conservative proxy for prefill cost, not a price guarantee: require an observed cache
+    # read covering at least three quarters of the *next* request and a still-warm route.
+    if not isinstance(read, int) or not 0 < read <= compressor.last_prompt_tokens or read * 4 < pressure * 3:
+        return False
+    try:
+        return cache_certainly_warm(cache_window(agent))
+    except Exception:
+        logger.debug("Cache window unavailable; keep post-tool compaction inline", exc_info=True)
+        return False
+
+
 def defer_for_running_prepared(
     agent: Any,
     messages: list[dict[str, Any]],
     request_tokens: Any,
     *,
     provider_overflow: bool = False,
+    start_after_jump: bool = False,
 ) -> bool:
     """Defer synchronous compression wait when a matching prepared pass is still running
     and the request fits the model window (reusing ``request_exceeds_model_window`` and
@@ -242,11 +267,25 @@ def defer_for_running_prepared(
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "prepared_compaction", None)
-    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
+    if not isinstance(prepared, PreparedCompaction) or (not start_after_jump and not prepared.has_running_pass()):
         return False
     session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
     if not isinstance(session_id, str) or not session_id:
         return False
+    reserve = _next_output_reserve(agent)
+    if (
+        reserve is None
+        or isinstance(request_tokens, bool)
+        or not isinstance(request_tokens, int)
+        or request_tokens < 0
+        or request_exceeds_model_window(agent, request_tokens + reserve) is not False
+    ):
+        return False
+    if start_after_jump:
+        if not _allow_tool_jump(agent, compressor, request_tokens):
+            return False
+        if maybe_prepare(agent, messages, origin="post-tool") is None:
+            return False
     plan_fn = getattr(compressor, "_plan_compaction_window", None)
     if callable(plan_fn):
         working, _pruned, start, _end = plan_fn(messages)
@@ -259,15 +298,6 @@ def defer_for_running_prepared(
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
 
-    reserve = _next_output_reserve(agent)
-    if (
-        reserve is None
-        or isinstance(request_tokens, bool)
-        or not isinstance(request_tokens, int)
-        or request_tokens < 0
-        or request_exceeds_model_window(agent, request_tokens + reserve) is not False
-    ):
-        return False
     agent._deferred_prepared_pass = (session_id, pending)
     return True
 
@@ -694,9 +724,8 @@ class PreparedCompaction:
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
             or native_compaction_enabled(agent)
-            or getattr(compressor, "_micro_compact_enabled", False)
         ):
-            return True  # another path owns compaction, or history is rewritten every turn
+            return True  # another path owns compaction
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
         if (
@@ -707,7 +736,8 @@ class PreparedCompaction:
             return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
         band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
-        if tokens <= 0 or compressor.threshold_tokens <= 0 or tokens < band_floor:
+        # A due pass only fills a missed band; never relaunch work declined inside it.
+        if tokens <= 0 or compressor.threshold_tokens <= 0 or (tokens < band_floor) != (origin == "post-tool"):
             return True
         now = time.monotonic()
         return now < compressor._summary_failure_cooldown_until or now < self._retry_after
@@ -722,6 +752,8 @@ class PreparedCompaction:
             self._count_unspliced()
             if self._blocked(agent, compressor, origin):
                 return None
+            if origin == "post-tool":
+                origin = "tool-batch"  # same metrics bucket as pre-tool preparation
             self.restore(compressor)
             if self._unchecked:
                 self._check_held(compressor, messages)
@@ -753,7 +785,7 @@ class PreparedCompaction:
                 token = self._pending = _PendingPass(window)
             # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
             # archives what it replaces once its summary is adopted (summarize first, archive after).
-            from agent.compaction.context_compressor_window import summary_view
+            from agent.compaction.attempt import summary_view
 
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the first copy

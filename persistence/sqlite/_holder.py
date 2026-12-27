@@ -403,6 +403,8 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        # Session id -> (highest id checked, ids still held, repairs counted); see reply_delivery.pending_reply_holds.
+        self.checked_reply_holds: dict[str, tuple[int, tuple[int, ...], Optional[str]]] = {}
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None

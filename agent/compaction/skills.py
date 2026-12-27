@@ -13,23 +13,23 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
-from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
-from agent.compaction.context_compressor_handoff import (
+from agent.compaction.attempt import _redact_compaction_text, _tc_get, is_demoted_stub
+from agent.compaction.assembly import (
     _ACTIVE_TASK_MAX_CHARS,
     OLD_QUOTE_LABEL,
     _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_tail import is_demoted_stub
 from agent.compaction.stubs import (
     ELISION_MARKER_MAX_LEN,
+    _dedupe_pruned_skill_markers,
     _extract_pruned_skill_names,
     _json_dict,
     _skill_pruned_marker,
     _skill_view_failed,
     elide,
 )
-from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.compaction._scaffolding import HOOK_WAKE_PREFIX
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.turns import _content_text_for_contains
 
@@ -96,9 +96,11 @@ _PRUNED_SKILLS_SECTION_HEADING = "## Pruned Skills"
 
 
 def _reinject_pruned_skill_markers(summary: str, skill_names: list[str]) -> str:
-    """Deterministically restore prune markers the summarizer dropped.
+    """Leave exactly one prune marker per skill: drop repeats (one stub per load of the same skill, or an
+    echoed previous summary), then restore the markers the summarizer lost.
     Presence is checked against the canonical marker string; the appended block is plain body text (no
     handoff prefix/scaffolding) and is redacted like all others."""
+    summary = _dedupe_pruned_skill_markers(summary)
     missing = [_skill_pruned_marker(name) for name in skill_names if _skill_pruned_marker(name) not in summary]
     if not missing:
         return summary

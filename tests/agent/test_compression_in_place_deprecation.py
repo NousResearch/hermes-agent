@@ -14,8 +14,8 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from agent.agent_init import _parse_compression_config
-from agent.compaction import in_place_config
-from agent.compaction.in_place_config import IN_PLACE_DEPRECATION_WARNING, in_place_compaction
+from agent.compaction import _in_place
+from agent.compaction._in_place import IN_PLACE_DEPRECATION_WARNING, in_place_compaction
 from hermes_cli.config import DEFAULT_CONFIG
 
 _FALSY = st.sampled_from([False, 0, "false", "False", "no", "off", "0", "", " false "])
@@ -38,7 +38,7 @@ def _deprecation_records(caplog):
 @pytest.fixture
 def fresh_process(monkeypatch):
     """Each case starts as a process that has not warned yet."""
-    monkeypatch.setattr(in_place_config, "_deprecation_warned", False)
+    monkeypatch.setattr(_in_place, "_deprecation_warned", False)
 
 
 def test_in_place_is_no_longer_a_shipped_default():
@@ -48,7 +48,7 @@ def test_in_place_is_no_longer_a_shipped_default():
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(value=_FALSY, other=_OTHER_KEYS, loads=st.integers(min_value=1, max_value=4))
 def test_legacy_false_migrates_to_in_place_with_one_warning(caplog, monkeypatch, value, other, loads):
-    monkeypatch.setattr(in_place_config, "_deprecation_warned", False)
+    monkeypatch.setattr(_in_place, "_deprecation_warned", False)
     caplog.clear()
     with caplog.at_level(logging.WARNING):
         results = [
@@ -64,7 +64,7 @@ def test_legacy_false_migrates_to_in_place_with_one_warning(caplog, monkeypatch,
 @settings(suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(value=_TRUTHY, present=st.booleans(), other=_OTHER_KEYS)
 def test_true_or_absent_in_place_stays_silent(caplog, monkeypatch, value, present, other):
-    monkeypatch.setattr(in_place_config, "_deprecation_warned", False)
+    monkeypatch.setattr(_in_place, "_deprecation_warned", False)
     cfg = {**other, **({"in_place": value} if present else {})}
     caplog.clear()
     with caplog.at_level(logging.WARNING):

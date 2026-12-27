@@ -21,6 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from agent.turn_lineage import mark_turn_child_env
 from gateway.session_kanban import _watch_submitter
+from hermes_cli.process_identity import host_service_pids, own_process_groups
 from terminal_backends.process_registry import process_registry
 
 SLEEP = [sys.executable, "-c", "import time; print(flush=True); time.sleep(120)"]
@@ -38,12 +39,34 @@ def job(persist):
     env = mark_turn_child_env(dict(os.environ))
     return process_registry._spawn_job(SimpleNamespace(), SLEEP, persist, env=env).pid
 
+def in_one_group(argv, env=None):
+    # A marked shell and argv beside it in the shell's group, as `argv & wait` runs.
+    shell, pid = start(["/bin/sh", "-c", '"$@" & echo $!; wait', "sh", *argv], env, start_new_session=True)
+    return shell.pid, int(pid)
+
+def supervised_service():
+    # The same in a running foreground command, whose group is supervised since its spawn.
+    shell, service = in_one_group(SERVICE)
+    own_process_groups([shell])
+    return shell, service
+
 other = dict(os.environ, HERMES_TURN_LINEAGE="another-attempt")
 board = sqlite3.connect(sys.argv[1], isolation_level=None)
 board.execute("CREATE TABLE task_runs (id, worker_pid, worker_started_at)")
 board.execute("INSERT INTO task_runs VALUES (1, NULL, NULL)")
 _watch_submitter(Path(sys.argv[1]), 1)
+shell, gateway = in_one_group(SERVICE)
+fg_shell, fg_gateway = supervised_service()
+mixed_shell, unmarked = in_one_group(["env", "-u", "HERMES_TURN_LINEAGE", "sleep", "120"])
+IGNORES_TERM = [sys.executable, "-c", "import signal, time; signal.signal(15, signal.SIG_IGN); print(flush=True); time.sleep(120)"]
 pids = {
+    "shell_beside_gateway": shell,
+    "KEEP gateway_in_shell_group": gateway,
+    "command_beside_gateway": fg_shell,
+    "KEEP gateway_in_command_group": fg_gateway,
+    "shell_beside_unmarked": mixed_shell,
+    "KEEP unmarked_in_shell_group": unmarked,
+    "ignores_term": start(IGNORES_TERM, start_new_session=True)[0].pid,
     "own_group": start(SLEEP, process_group=0)[0].pid,
     "own_session": start(SLEEP, start_new_session=True)[0].pid,
     "daemon": int(start(DAEMON)[1]),
@@ -52,6 +75,8 @@ pids = {
     "KEEP other_attempt": start(SLEEP, other, start_new_session=True)[0].pid,
     "KEEP host_gateway": start(SERVICE, start_new_session=True)[0].pid,
 }
+while not {gateway, fg_gateway, pids["KEEP host_gateway"]} <= host_service_pids():
+    time.sleep(.05)
 sys.__stdout__.write(json.dumps(pids) + "\\n")
 sys.__stdout__.flush()
 submitter = subprocess.Popen([sys.executable, "-c", ""])

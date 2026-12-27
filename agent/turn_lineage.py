@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Mapping, MutableMapping
+from contextlib import suppress
 
 from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
 
@@ -51,36 +52,64 @@ def outlive_attempt(env: MutableMapping[str, str]) -> None:
         env[TURN_LINEAGE_ENV] = "1"
 
 
+def _attempt_processes(services: set[int]) -> tuple[set[int], set, set[int]]:
+    """What this attempt started, as (groups that are all its own, processes in any other group), and the
+    groups that hold one of *services*. Windows has no groups: every process is on its own."""
+    import psutil
+    marked: dict[psutil.Process, int] = {}
+    shared, serving = {0}, set()
+    for proc in psutil.process_iter():
+        if proc.pid == os.getpid():
+            continue
+        try:
+            group = os.getpgid(proc.pid) if os.name != "nt" else 0
+            if proc.pid in services:
+                serving.add(group)
+                continue
+            try:
+                ours = proc.environ().get(TURN_LINEAGE_ENV) == _attempt
+            except psutil.AccessDenied:
+                ours = False
+            if ours:
+                marked[proc] = group
+            elif group and proc.status() != psutil.STATUS_ZOMBIE:  # a zombie has no environment left
+                shared.add(group)
+        except (psutil.Error, OSError, SystemError):  # gone
+            continue
+    shared |= serving
+    return {g for g in marked.values() if g not in shared}, {p for p, g in marked.items() if g in shared}, serving
+
+
 def end_attempt_processes() -> None:
     """Called by an attempt's process right before it exits: end what the attempt started, also
     background jobs, daemons and tools that opened their own group or session.
 
     The proof is the marker each process carries itself, so a reused pid or a stranger never matches.
     POSIX hands the groups to the owner-death supervisor (TERM, 3 s, KILL), which acts once we are gone
-    and can start nothing more. A host service one of the commands started serves everyone and stays."""
+    and can start nothing more. A host service one of the commands started serves everyone and stays: in a
+    group that holds one, or anything else without the marker, the marked processes are ended one by one."""
     import psutil
 
-    from hermes_cli.process_identity import host_service_pids, own_process_groups
+    from hermes_cli.process_identity import host_service_pids, own_process_groups, release_process_groups
     if not _attempt:
         return
-    spared = {os.getpid(), *host_service_pids()}
+    services = host_service_pids()
     handed: set[int] = set()
+    signalled: set[psutil.Process] = set()
     while True:
-        groups = set()
-        for proc in psutil.process_iter():
-            try:
-                if proc.pid in spared or proc.environ().get(TURN_LINEAGE_ENV) != _attempt:
-                    continue
-                if os.name == "nt":
-                    proc.kill()
-                else:
-                    groups.add(os.getpgid(proc.pid))
-            except (psutil.Error, OSError, SystemError):  # gone, a zombie, or another user's
-                continue
-        if groups <= handed:
-            return
+        groups, alone, serving = _attempt_processes(services)
+        release_process_groups(serving)  # the running command's group is supervised since its spawn
+        if groups <= handed and alone <= signalled:
+            break
         own_process_groups(groups)
+        for proc in alone - signalled:
+            with suppress(psutil.Error):
+                proc.terminate()
         handed |= groups  # once more: a command may have started another while we looked
+        signalled |= alone
+    for proc in psutil.wait_procs(signalled, timeout=3)[1]:
+        with suppress(psutil.Error):
+            proc.kill()
 
 
 def _carries_marker(environ: Mapping[str, str]) -> bool:

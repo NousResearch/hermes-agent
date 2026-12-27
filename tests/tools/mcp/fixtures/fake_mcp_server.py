@@ -166,6 +166,7 @@ class HttpFaultConfig:
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
+    tool_pages: dict[str, dict[str, Any]] = field(default_factory=dict)
     events_subscribe_error_code: int | None = None
     hold_stale_401_count: int = 0
     stale_401_rejected: int = 0
@@ -255,6 +256,13 @@ class _FaultASGIWrapper:
             except Exception:
                 return False
             return False
+
+        if rpc_method == "tools/list" and self._state.tool_pages:
+            payload = json.loads(raw_body)
+            cursor = (payload.get("params") or {}).get("cursor", "")
+            page = self._state.tool_pages[cursor]
+            await self._send_json(send, 200, {"jsonrpc": "2.0", "id": payload["id"], "result": page})
+            return True
 
         if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe"):
             payload = json.loads(raw_body.decode("utf-8"))

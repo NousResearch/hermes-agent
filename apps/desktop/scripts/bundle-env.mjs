@@ -1,9 +1,16 @@
 // Defaults must run before bundled modules resolve paths or feature flags.
 // An esbuild define would replace reads, not populate the child process env.
 // Match scripts/releases/bundle_env.py and the channel request decoder.
+// Two namespaces are live in the tree at once and both belong here: the banner
+// drives electron/data-paths.mjs, which reads OPENVERSE_*, while channel_build.py
+// still emits HERMES_* and the Python side (hermes_cli/auth_nous.py,
+// hermes_cli/install_state.py, hermes_cli/anon_auth.py) consumes those. Dropping
+// either set would break channel builds or the resolver, so accept both until
+// that split is resolved key by key.
 const ALLOWED_KEYS = new Set([
   'HERMES_HOME', 'HERMES_DATA_DIR_SUFFIX', 'HERMES_DESKTOP_USER_DATA_DIR',
-  'HERMES_SHARED_AUTH_DIR', 'HERMES_PREVIEW_FULL_CONNECTORS'
+  'HERMES_SHARED_AUTH_DIR', 'HERMES_PREVIEW_FULL_CONNECTORS',
+  'OPENVERSE_HOME', 'OPENVERSE_DATA_DIR_SUFFIX', 'OPENVERSE_DESKTOP_USER_DATA_DIR'
 ])
 
 /** Validate a bundle environment object: plain object of identifiers to

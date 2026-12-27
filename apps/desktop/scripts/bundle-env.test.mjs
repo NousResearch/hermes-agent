@@ -11,31 +11,31 @@ import { applyBundleEnvironment, environmentDefaultsBanner } from './bundle-env.
 test('explicit clears beat inherited homes and prevent Windows registry fallback before spawning', async () => {
   const root = mkdtempSync(join(tmpdir(), 'hermes-bundle-clear-'))
   const paths = fileURLToPath(new URL('../electron/data-paths.ts', import.meta.url))
-  const defaults = { HERMES_HOME: null, HERMES_DATA_DIR_SUFFIX: 'magic-test' }
+  const defaults = { OPENVERSE_HOME: null, OPENVERSE_DATA_DIR_SUFFIX: 'magic-test' }
   try {
     const entry = join(root, 'entry.mjs')
     writeFileSync(entry, `
-      import {resolveDesktopHermesHome} from ${JSON.stringify(paths)};
+      import {resolveDesktopOpenverseHome} from ${JSON.stringify(paths)};
       import {execFileSync} from 'node:child_process';
       let registryReads = 0;
-      const home = resolveDesktopHermesHome({
+      const home = resolveDesktopOpenverseHome({
         home: 'C:/Users/test', platform: 'win32', env: process.env,
         readWindowsHome: () => { registryReads++; return 'C:/old-hermes'; }
       });
-      console.log(JSON.stringify({cleared: process.env.HERMES_HOME, home, registryReads,
-        child: execFileSync(process.execPath, ['-p', 'process.env.HERMES_HOME'], {
-          env: {...process.env, HERMES_HOME: home}, encoding: 'utf8'
+      console.log(JSON.stringify({cleared: process.env.OPENVERSE_HOME, home, registryReads,
+        child: execFileSync(process.execPath, ['-p', 'process.env.OPENVERSE_HOME'], {
+          env: {...process.env, OPENVERSE_HOME: home}, encoding: 'utf8'
         }).trim()}));
     `)
     const outfile = join(root, 'bundle.mjs')
     await build({ entryPoints: [entry], bundle: true, platform: 'node', format: 'esm', outfile,
       banner: { js: environmentDefaultsBanner(JSON.stringify(defaults)) } })
-    const env = { ...process.env, HERMES_HOME: 'C:/old-hermes', LOCALAPPDATA: 'C:/Users/test/AppData/Local' }
-    delete env.HERMES_DATA_DIR_SUFFIX
-    delete env.HERMES_DESKTOP_USER_DATA_DIR
+    const env = { ...process.env, OPENVERSE_HOME: 'C:/old-hermes', LOCALAPPDATA: 'C:/Users/test/AppData/Local' }
+    delete env.OPENVERSE_DATA_DIR_SUFFIX
+    delete env.OPENVERSE_DESKTOP_USER_DATA_DIR
     const actual = JSON.parse(execFileSync(process.execPath, [outfile], { env, encoding: 'utf8' }))
-    expect(actual).toEqual({ cleared: '', home: 'C:\\Users\\test\\AppData\\Local\\hermesmagic-test',
-      child: 'C:\\Users\\test\\AppData\\Local\\hermesmagic-test', registryReads: 0 })
+    expect(actual).toEqual({ cleared: '', home: 'C:\\Users\\test\\AppData\\Local\\OPEN-VERSEmagic-test',
+      child: 'C:\\Users\\test\\AppData\\Local\\OPEN-VERSEmagic-test', registryReads: 0 })
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

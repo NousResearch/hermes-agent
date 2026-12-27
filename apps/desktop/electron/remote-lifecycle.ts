@@ -690,7 +690,10 @@ async function pidIsOurDashboard(
     `OPENVERSE_home=os.path.expanduser(${shq(hermesHome)}) if ${shq(hermesHome)} else ""\n` +
     'expected_entries={expected}\n' +
     'if OPENVERSE_home:\n' +
-    ' expected_entries.add(os.path.join(OPENVERSE_home,"hermes-agent","venv","bin","openverse"))\n' +
+    // The venv entrypoint is the console script pyproject.toml declares
+    // (`hermes = "hermes_cli.main:main"`), not a branded name: renaming this
+    // literal makes the ownership probe never match a real remote install.
+    ' expected_entries.add(os.path.join(OPENVERSE_home,"hermes-agent","venv","bin","hermes"))\n' +
     `expected_token=os.path.expanduser(${shq(ownershipId ? spawnTokenPath(ownershipId, spawnNonce) : '')})\n` +
     `expected_profile=${shq(profile)}\n` +
     `nonce=${shq(spawnNonce)}\n` +
@@ -891,7 +894,7 @@ pid=${pid}
 expected_creation=${py(lock.creationTime)}
 expected_path=os.path.expanduser(${py(lock.hermesPath)})
 OPENVERSE_home=os.path.expanduser(${py(lock.hermesHome)})
-expected_entries={expected_path,os.path.join(OPENVERSE_home,"hermes-agent","venv","bin","openverse")}
+expected_entries={expected_path,os.path.join(OPENVERSE_home,"hermes-agent","venv","bin","hermes")}
 expected_token=os.path.expanduser(${py(expectedToken)})
 expected_profile=${py(lock.profile)}
 nonce=${py(lock.spawnNonce)}

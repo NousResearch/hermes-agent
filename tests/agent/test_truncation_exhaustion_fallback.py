@@ -104,6 +104,22 @@ def test_chain_that_truncates_throughout_ends_after_every_route_was_asked(loop_a
         assert result["error"] == "Response remained truncated after 4 continuation attempts"
 
 
+@pytest.mark.parametrize("max_iterations, on_fallback, extra", [
+    (90, [_cut_tool_call() for _ in range(5)], ""),  # it tries a tool call and never completes one
+    (4, [_cut("part five.")], "\npart five."),  # the call budget ends after its first cut-off reply
+], ids=["tool-call", "budget"])
+def test_text_already_shown_survives_a_fallback_that_is_cut_off_too(loop_agent, max_iterations, on_fallback, extra):
+    from run_agent import IterationBudget
+    loop_agent.max_iterations, loop_agent.iteration_budget = max_iterations, IterationBudget(max_iterations)
+    result, reasons, _ = _run(loop_agent, [*[_cut(p) for p in PARTS], *on_fallback], fallbacks=1)
+
+    shown = "\n".join(PARTS) + extra
+    assert len(reasons) == 1 and result["completed"] is False
+    assert result["final_response"].startswith(shown)
+    # One settled reply, no unanswered "continue" nudge for the next turn to obey.
+    assert [m["content"] for m in result["messages"]] == ["write a report", shown]
+
+
 def test_no_fallback_and_full_window_keep_their_own_ending(loop_agent):
     """Controls, green before the fix too."""
     result, reasons, _ = _run(loop_agent, [_cut(p) for p in PARTS], fallbacks=0)

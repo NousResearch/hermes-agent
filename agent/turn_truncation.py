@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
 from agent.interrupt_control import note_model_response
+from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
@@ -248,6 +249,11 @@ class _Trunc(TruncationVerdict):
     def is_stub(self) -> bool:
         return getattr(self.response, "id", "") == PARTIAL_STREAM_STUB_ID
 
+    @property
+    def carries_earlier_route(self) -> bool:
+        """More fragments than this route's attempts: an exhausted route handed its text over."""
+        return len(self.truncated_response_parts) > self.length_continue_retries
+
 
 def _abort_reason(agent: Any, content: Any, has_tool_calls: bool) -> Optional[tuple]:
     """``(vprint, user response, error)`` when continuation must NOT be attempted:
@@ -353,8 +359,11 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
             note_model_response(agent)
 
     filled = st.window_filled
+    # The call budget can end before the fallback's attempts do; settle here, since the
+    # iteration-limit summary would replace the text this turn already showed.
+    out_of_calls = st.carries_earlier_route and not allows_another_model_call(agent, st.api_call_count)
     _dropped_tools = getattr(st.response, "_dropped_tool_names", None)
-    if n < 4 and filled is None:
+    if n < 4 and filled is None and not out_of_calls:
         if st.is_stub and _dropped_tools:
             agent._vprint(
                 f"{agent.log_prefix}↻ Stream interrupted mid "
@@ -484,11 +493,17 @@ def _retry_truncated_tool_call(st: _Trunc, api_kwargs: Any) -> TruncationVerdict
             force=True, diagnostic=True,
         )
         _final_response = _TRUNCATED_FINAL
+    _error = _final_response
+    if st.carries_earlier_route and (partial := collapse_continuation_trail(
+        agent, st.messages, st.current_turn_user_idx, finish_reason="length",
+    )):
+        # Text an earlier route already showed: keep it, as the text ending does.
+        _final_response = f"{partial}\n\n{_final_response}"
     agent._cleanup_task_resources(st.effective_task_id)
     # Prior tool batches can leave a tool-result tail; this path never reaches finalize_turn.
     close_interrupted_tool_sequence(st.messages, _final_response)
     return st.end_turn(
-        _final_response, cleanup=False,
+        _final_response, _error, cleanup=False,
         failure=(_failure, True),
     )
 

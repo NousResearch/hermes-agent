@@ -682,6 +682,10 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   width: 0.375rem;
   cursor: col-resize;
   -webkit-app-region: no-drag;
+  /* Without this the browser claims a moving finger as a scroll gesture and fires
+     pointercancel mid-drag, killing the resize/collapse a few pixels in (touch only —
+     mouse never scrolls from the strip). Mirrors the tree-split sash's `touch-none`. */
+  touch-action: none;
 }
 
 /* Yield to open narrow/medium sheet scrims (including narrow overlays inside layout-cover's
@@ -708,6 +712,19 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] [data-dragging='true'] .portal-nav-resize-handle::after {
   background: var(--portal-surface-brand);
+}
+
+/* Touch: the 6px strip is far below the ~48dp finger target, so a grab often lands on the
+   nav or the chat panel instead. Widen the invisible hit band on coarse pointers; the
+   visual hairline (::after) stays pinned at the seam. */
+@media (hover: none), (pointer: coarse) {
+  :root[data-shell='portal'] .portal-nav-resize-handle::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: -0.625rem;
+    width: 1.625rem;
+  }
 }
 
 /* Keep the edge at exactly 80px: the outline hugs the 80px column, matching the collapsed rail. */

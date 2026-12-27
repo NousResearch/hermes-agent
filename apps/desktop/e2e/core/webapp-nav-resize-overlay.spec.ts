@@ -338,3 +338,33 @@ test('global nav resize handle stays grabbable across full 6px width over route 
     }
   })
 })
+
+test('global nav resize handle opts out of browser touch gestures so a finger drag reaches collapse instead of pointercancel', async () => {
+  await withWebapp('nav-resize-touch-action', async (sandbox, _provider, browser) => {
+    seedUiPreferences(sandbox.hermesHome, {
+      'hermes-desktop-mode-v1': 'dark',
+      'hermes-desktop-tips-enabled-v1': 'false',
+      'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE)
+    })
+    const context = await browser.newContext({
+      reducedMotion: 'reduce',
+      viewport: { height: 860, width: 1280 }
+    })
+    try {
+      const page = await context.newPage()
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.locator('[data-slot="global-nav-resize-handle"]')).toBeVisible()
+      // Without `touch-action: none` the browser claims a moving finger as a scroll gesture and
+      // fires pointercancel mid-drag, so resize/collapse dies a few pixels in on touch devices.
+      // Mouse drags never scroll from the strip, which is why this went unnoticed on desktop.
+      const touchAction = await page.evaluate(() => {
+        const el = document.querySelector('[data-slot="global-nav-resize-handle"]')
+        return el ? getComputedStyle(el).touchAction : 'missing'
+      })
+      expect(touchAction).toBe('none')
+    } finally {
+      await context.close()
+    }
+  })
+})

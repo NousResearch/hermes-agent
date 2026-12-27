@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { diffProcessCpu, labelForProcess, sampleProcessCpu } from './perf/lib/processes.mjs'
+import idleBurn from './perf/scenarios/idle-burn.mjs'
 import idleCost from './perf/scenarios/idle-cost.mjs'
 
 describe('labelForProcess', () => {
@@ -16,13 +17,11 @@ describe('labelForProcess', () => {
   })
 })
 
-// Rows carry no pid in current Chromium, so pairing two samples must go by
-// label sums — mispairing by pid once put gpu's total on utility's delta and
-// reported a 55-core idle burn that /proc showed was ~1%. The delta is also
-// clamped at 0: a GPU child respawn between samples must read as "grew by its
-// own usage", never as a negative regression.
+// Processes are paired by the protocol's `id`. Rows without one can only be paired
+// by label sum: mispairing them once put gpu's total on utility's delta and
+// reported a 55-core idle burn that /proc showed was ~1%.
 describe('diffProcessCpu', () => {
-  it('pairs samples by label sum, not by pid', () => {
+  it('pairs samples without ids by label sum', () => {
     const before = [
       { pid: null, label: 'gpu', cpu: 10 },
       { pid: null, label: 'main', cpu: 2 }
@@ -45,10 +44,32 @@ describe('diffProcessCpu', () => {
     expect(diffProcessCpu(before, after)).toEqual({ renderer: 0 })
   })
 
+  it('counts what each process used, also when one exits or the GPU process restarts', async () => {
+    const sample = rows =>
+      sampleProcessCpu({
+        send: async () => ({ processInfo: rows.map(([id, type, cpuTime]) => ({ cpuTime, id, type })) })
+      })
+
+    const before = await sample([[1, 'renderer', 100], [2, 'renderer', 5], [3, 'GPU', 50]])
+    const after = await sample([[2, 'renderer', 15], [4, 'GPU', 2]])
+
+    expect(diffProcessCpu(before, after)).toEqual({ gpu: 2, renderer: 10 })
+  })
+
   it('a sample snapshot never invents pids when Chromium omits them', async () => {
     // sampleProcessCpu maps rows; without a transport it must return [] rather
     // than throw, so the scenario can report "unavailable" instead of guessing.
     await expect(sampleProcessCpu({}, {})).resolves.toEqual([])
+  })
+})
+
+describe('idle-burn', () => {
+  it('refuses to call a window quiet while a turn runs in it', async () => {
+    vi.stubGlobal('window', { __HERMES_SESSION_TILES__: { states: () => ({ a: { busy: true } }) } })
+    const page = { eval: async expression => globalThis.eval(expression), send: async () => ({ processInfo: [] }) }
+
+    await expect(idleBurn.run(page, { seconds: 2, 'settle-ms': 0 })).rejects.toThrow(/a turn is running/)
+    vi.unstubAllGlobals()
   })
 })
 

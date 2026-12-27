@@ -66,7 +66,8 @@ npm run perf -- cold-start stream keystroke transcript --spawn --prod --update-b
 `--update-baseline` writes only your own bucket — other platforms' numbers are
 preserved, so updating on a Windows box cannot take the reference away from the
 Mac CI gates against. Re-baseline a machine when you mean to re-baseline *that*
-machine.
+machine. The tuned `tolerances` at the top of the file belong to the scenarios and
+serve every platform.
 
 ## Why isolation matters
 

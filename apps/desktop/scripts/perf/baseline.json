@@ -7,14 +7,28 @@
     ],
     "updated": "2026-07-27T00:30:11.290Z"
   },
+  "tolerances": {
+    "stream": {
+      "tolFrac": 0.6,
+      "tolAbs": 5
+    },
+    "keystroke": {
+      "tolFrac": 0.6,
+      "tolAbs": 4
+    },
+    "transcript": {
+      "tolFrac": 0.75,
+      "tolAbs": 40
+    },
+    "cold-start": {
+      "tolFrac": 0.6,
+      "tolAbs": 150
+    }
+  },
   "platforms": {
     "darwin-arm64": {
       "scenarios": {
         "stream": {
-          "tolerance": {
-            "tolFrac": 0.6,
-            "tolAbs": 5
-          },
           "metrics": {
             "longtasks_n": 1,
             "longtask_max_ms": 67,
@@ -25,10 +39,6 @@
           }
         },
         "keystroke": {
-          "tolerance": {
-            "tolFrac": 0.6,
-            "tolAbs": 4
-          },
           "metrics": {
             "keystroke_p50_ms": 2.1,
             "keystroke_p95_ms": 8.7,
@@ -37,10 +47,6 @@
           }
         },
         "transcript": {
-          "tolerance": {
-            "tolFrac": 0.75,
-            "tolAbs": 40
-          },
           "metrics": {
             "transcript_mount_ms": 145,
             "transcript_longtask_ms": 82,
@@ -48,10 +54,6 @@
           }
         },
         "cold-start": {
-          "tolerance": {
-            "tolFrac": 0.6,
-            "tolAbs": 150
-          },
           "metrics": {
             "spawn_to_cdp_ms": 606,
             "spawn_to_driver_ms": 984,

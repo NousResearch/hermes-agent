@@ -110,7 +110,7 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
     setBusy(true)
 
     try {
-      await rejoinPeer(binding, room, member, roster(), methods)
+      await rejoinPeer(binding, room, member, roster(), methods, routes)
     } catch {
       // The row says why ($peerJoinErrors).
     } finally {
@@ -125,7 +125,7 @@ function PeerJoinRows({ binding, room, routes, methods, onChanged, onReplaced }:
     const attemptKey = peerJoinKey(binding, removing.member_id)
     const intent = intents[attemptKey]?.payload ? intents[attemptKey] : (intents[attemptKey] = {})
 
-    const next = await startAgainWithout(binding, room, removing.member_id, roster(), labels, intent, methods)
+    const next = await startAgainWithout(binding, room, removing.member_id, roster(), labels, intent, methods, routes)
       .finally(() => { if (intents[attemptKey] === intent && !intent.payload) {delete intents[attemptKey]} })
 
     const key = registerCanonicalGroup({ connectionId: binding.connectionId, profile: binding.profile }, next.room)

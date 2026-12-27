@@ -933,6 +933,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Seisiún athshocraithe go huathoibríoch — chuaigh an comhrá thar an uasmhéid comhthéacs agus níorbh fhéidir é a dhlúthú a thuilleadh. Tosóidh do chéad teachtaireacht eile seisiún úr."
     info_model: "◆ Samhail: `{model}`"
     info_provider: "◆ Soláthraí: {provider}"
+    info_provider_unavailable: "◆ Soláthraí: {provider} (níl sé ar fáil)"
     info_context: "◆ Comhthéacs: {tokens} comhartha ({source})"
     info_acting_model: "◆ Samhail ghníomhach (billeáilte don rith): {provider}:{model}"
     info_endpoint: "◆ Críochphointe: {url}"

@@ -933,6 +933,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Sessie outomaties herstel — die gesprek het die maksimum konteksgrootte oorskry en kon nie verder saamgepers word nie. Jou volgende boodskap sal 'n vars sessie begin."
     info_model: "◆ Model: `{model}`"
     info_provider: "◆ Verskaffer: {provider}"
+    info_provider_unavailable: "◆ Verskaffer: {provider} (nie beskikbaar nie)"
     info_context: "◆ Konteks: {tokens} tokens ({source})"
     info_acting_model: "◆ Handelende model (gefaktureer vir die lopie): {provider}:{model}"
     info_endpoint: "◆ Eindpunt: {url}"

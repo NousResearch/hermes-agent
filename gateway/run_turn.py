@@ -352,14 +352,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return self._format_session_info(source)
 
     def _format_session_info(self, source: Optional[SessionSource] = None) -> str:
-        """Model / provider / context-length / endpoint block so users can spot bad context detection.
-        With ``source``, the chat's ``channel_overrides`` route is reported (what its turn runs)."""
+        """Show the chat's route without probing the global endpoint for an unavailable override."""
         from gateway.run import _resolve_gateway_model_context
         from gateway.session_info_route import channel_override_route
         model, route, force_provider = channel_override_route(source and self._serving_channel_config(source), source)
-        resolved = _resolve_gateway_model_context(model=model, route=route)
         if force_provider:
-            resolved = dataclasses.replace(resolved, provider=force_provider)
+            unavailable = t("gateway.session.info_provider_unavailable", provider=force_provider)
+            return f"{t('gateway.session.info_model', model=model)}\n{unavailable}" if model else unavailable
+        resolved = _resolve_gateway_model_context(model=model, route=route)
         context_length = resolved.context_length
         ctx_source = {
             "config": "config",

@@ -954,6 +954,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Session auto-reset — the conversation exceeded the maximum context size and could not be compressed further. Your next message will start a fresh session."
     info_model: "◆ Model: `{model}`"
     info_provider: "◆ Provider: {provider}"
+    info_provider_unavailable: "◆ Provider: {provider} (unavailable)"
     info_context: "◆ Context: {tokens} tokens ({source})"
     info_acting_model: "◆ Acting model (billed for the run): {provider}:{model}"
     info_endpoint: "◆ Endpoint: {url}"

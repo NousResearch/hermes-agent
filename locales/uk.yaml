@@ -933,6 +933,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 Сеанс автоматично скинуто — розмова перевищила максимальний розмір контексту, і стиснути її далі не вдалося. Ваше наступне повідомлення почне новий сеанс."
     info_model: "◆ Модель: `{model}`"
     info_provider: "◆ Провайдер: {provider}"
+    info_provider_unavailable: "◆ Провайдер: {provider} (недоступний)"
     info_context: "◆ Контекст: {tokens} токенів ({source})"
     info_acting_model: "◆ Робоча модель (оплачується за цей запуск): {provider}:{model}"
     info_endpoint: "◆ Кінцева точка: {url}"

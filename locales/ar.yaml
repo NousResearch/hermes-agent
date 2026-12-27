@@ -933,6 +933,7 @@ gateway:
     auto_reset_context_exhausted: "\n\n🔄 أُعيد تعيين الجلسة تلقائيًا — تجاوزت المحادثة الحد الأقصى لحجم السياق ولم يكن بالإمكان ضغطها أكثر. ستبدأ رسالتك التالية جلسة جديدة."
     info_model: "◆ النموذج: `{model}`"
     info_provider: "◆ المزوّد: {provider}"
+    info_provider_unavailable: "◆ المزوّد: {provider} (غير متاح)"
     info_context: "◆ السياق: {tokens} رمزًا ({source})"
     info_acting_model: "◆ النموذج الفعلي (المحاسَب عليه في هذا التشغيل): {provider}:{model}"
     info_endpoint: "◆ نقطة النهاية: {url}"

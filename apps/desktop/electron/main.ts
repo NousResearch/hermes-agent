@@ -391,7 +391,6 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
-import { onLinuxSessionEnd } from './linux-session-end'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -623,6 +622,7 @@ import {
 } from './secret-storage-policy'
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
+import { onSessionEnd } from './session-end'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
 import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
@@ -16661,7 +16661,7 @@ app.whenReady().then(async () => {
   }
 
   // Ahead of the launch guards, which can wait on a dialog. At a session end nobody can answer the active-work question.
-  onLinuxSessionEnd({
+  onSessionEnd({
     powerMonitor,
     quit: () => app.quit(),
     settle: reason => {

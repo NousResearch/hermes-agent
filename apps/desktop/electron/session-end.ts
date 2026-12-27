@@ -4,7 +4,9 @@ import type { EventEmitter } from 'node:events'
 // seconds for apps that asked it to. A logout only sends signals, often while the display is already going away.
 // Electron turns those signals into a normal quit too, but the lost display can end the process before that starts,
 // so the exit has to be recorded before anything else.
-export interface LinuxSessionEndOptions {
+// macOS asks apps to quit instead, so only the signals matter there: closing the terminal, Ctrl-C or `kill`. The quit
+// Electron itself starts for a signal hangs on macOS once the teardown has held it.
+export interface SessionEndOptions {
   platform?: NodeJS.Platform
   /** Electron's powerMonitor. Its own types omit the `shutdown` event's argument. */
   powerMonitor: Pick<EventEmitter, 'on'>
@@ -15,14 +17,14 @@ export interface LinuxSessionEndOptions {
   signals?: { on(signal: 'SIGHUP' | 'SIGINT' | 'SIGTERM', listener: () => void): unknown }
 }
 
-export function onLinuxSessionEnd({
+export function onSessionEnd({
   platform = process.platform,
   powerMonitor,
   quit,
   settle,
   signals = process
-}: LinuxSessionEndOptions): void {
-  if (platform !== 'linux') {
+}: SessionEndOptions): void {
+  if (platform === 'win32') {
     return
   }
 
@@ -31,12 +33,14 @@ export function onLinuxSessionEnd({
     quit()
   }
 
-  // Electron ignores `shutdown` for logind's delay when it is powerMonitor's very first listener.
-  powerMonitor.on('resume', () => undefined)
-  powerMonitor.on('shutdown', (event: { preventDefault: () => void }) => {
-    event.preventDefault()
-    end('system shutdown')
-  })
+  if (platform === 'linux') {
+    // Electron ignores `shutdown` for logind's delay when it is powerMonitor's very first listener.
+    powerMonitor.on('resume', () => undefined)
+    powerMonitor.on('shutdown', (event: { preventDefault: () => void }) => {
+      event.preventDefault()
+      end('system shutdown')
+    })
+  }
 
   // `on`, not `once`: with no listener left, a repeated signal would kill Hermes while it quits.
   for (const signal of ['SIGTERM', 'SIGHUP'] as const) {

@@ -6,7 +6,7 @@
 //   `killed`) and the lifecycle reloaded it — the chat just blinks back;
 // - the previous run never reached a normal quit (crash, force-quit, power
 //   loss) — the next launch looks like any other. A Linux shutdown or logout
-//   is a normal quit (linux-session-end.ts).
+//   is a normal quit (session-end.ts).
 //
 // This module only RECORDS those facts and hands them to the renderer once.
 // It never uploads anything and never claims a cause it cannot know: Chromium's

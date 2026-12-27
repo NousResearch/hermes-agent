@@ -27,6 +27,7 @@ import {
   type OverlayState,
   type UiState
 } from './interfaces.js'
+import { canCancelCompress, cancelManualCompress } from './manualCompress.js'
 import {
   $isBlocked,
   $overlayState,
@@ -174,8 +175,12 @@ function runDoubleEsc(o: {
     return true
   }
 
-  return false
+  return !isBlocked && cancelManualCompress(live.sid, actions.sys)
 }
+
+/** What an idle Ctrl+C cancels instead of exiting: an armed edit whose text was erased, or a running /compress. */
+const cancelBeforeExit = (sid: null | string, sys: (text: string) => void) =>
+  cancelPendingRewind(sys) || cancelManualCompress(sid, sys)
 
 /** Backtrack Esc: the second one while primed opens browsing (or says there is nothing to edit);
  * otherwise an eligible Esc primes. True when it acted. */
@@ -192,7 +197,7 @@ function runBacktrackEsc(o: {
   // A transcript selection and a queue edit (even one whose text was erased) keep their Esc below:
   // clear the selection, cancel the queue edit.
   const eligible = shouldOpenRewindOnDoubleEsc({
-    blocked: o.isBlocked || o.hasSelection || cState.queueEditIdx !== null,
+    blocked: o.isBlocked || o.hasSelection || cState.queueEditIdx !== null || canCancelCompress(live.sid),
     busy: live.busy,
     canonical: gw.isCanonical,
     hasDraft: Boolean(cState.input || cState.inputBuf.length),
@@ -989,8 +994,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
         }, { userStop: true })
       }
 
-      // An armed edit whose text was erased: this press cancels it and never exits.
-      if (cancelPendingRewind(actions.sys)) {
+      if (cancelBeforeExit(live.sid, actions.sys)) {
         return
       }
 

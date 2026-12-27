@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Les Dépenses à distance nécessitent enc
 billing.stepUp.title: "Autoriser les Dépenses à distance"
 billing.stepUp.waitingForBrowser: "En attente de votre navigateur…"
 
+canonical.controls.compressCancelling: "Annulation de la compression..."
 canonical.controls.compressed: "✓ transcription compressée"
 canonical.controls.compressedStale: "transcription compressée obsolète ; rouvrez la session"
+canonical.controls.compressing: "Compression du contexte... (Ctrl+C pour annuler)"
 canonical.controls.identityUnavailable: "identité d'exécution de la session indisponible ; reconnectez-vous avant de modifier"
 canonical.controls.launchToolsets: "jeux d'outils fixés au lancement de la session : {0}"
 canonical.controls.modelUsage: "usage : /model <modèle> [--provider <fournisseur>] [--session]"

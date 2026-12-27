@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Tá cead fós de dhíth do Chaiteachas Cia
 billing.stepUp.title: "Ceadaigh Caiteachas Cianda"
 billing.stepUp.waitingForBrowser: "Ag fanacht le do bhrabhsálaí…"
 
+canonical.controls.compressCancelling: "An dlúthú á chealú..."
 canonical.controls.compressed: "✓ traschríbhinn comhbhrúite"
 canonical.controls.compressedStale: "tá an traschríbhinn chomhbhrúite as dáta; athoscail an seisiún"
+canonical.controls.compressing: "Ag dlúthú an chomhthéacs... (Ctrl+C chun cealú)"
 canonical.controls.identityUnavailable: "níl aitheantas forghníomhaithe an tseisiúin ar fáil; athcheangail sula ndéanann tú eagarthóireacht"
 canonical.controls.launchToolsets: "tacair uirlisí socraithe ag tús an tseisiúin: {0}"
 canonical.controls.modelUsage: "úsáid: /model <samhail> [--provider <soláthraí>] [--session]"

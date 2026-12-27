@@ -580,6 +580,7 @@ class CLIInitMixin:
         self._spinner_text = self._command_status = ""
         self._last_scrollback_tool: str = ""  # "new" mode dedup
         self._command_running = self._command_blocks_input = False
+        self._compress_cancel = None  # cancels the running /compress; set while one waits on the gateway
         # Petdex mascot (display.pet): kitty placeholders on kitty/Ghostty, half-blocks elsewhere.
         self._pet_renderer = self._pet_anim_thread = None
         self._pet_slug = self._pet_kitty_pending = ""

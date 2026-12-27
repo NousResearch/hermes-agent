@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import { cancelManualCompress, releaseManualCompress, trackManualCompress } from '../app/manualCompress.js'
 import { getOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 
@@ -384,4 +385,45 @@ it('a guarded switch re-asks with the effort riding the confirmed re-send', asyn
     { model: 'pricey', reasoning: 'max', confirm: 'tok-1' }
   ])
   expect(getUiState().info?.model).toBe('pricey')
+})
+
+it('a running /compress is cancelled once by the stop keys, which then get their usual meaning back', async () => {
+  const { ctx, request, slash } = harness()
+  let finish = (_: unknown) => {}
+  request.mockImplementation(async (method: string) => {
+    if (method === 'session.mutate') {
+      return new Promise(resolve => (finish = resolve)) as any
+    }
+
+    return { session_id: 'owner', revision: 8, execution_generation: 4, info, messages: [] } as any
+  })
+  const cancel = () => cancelManualCompress(getUiState().sid, ctx.transcript.sys)
+
+  expect(cancel()).toBe(false)
+  slash('/compress')
+  await flush()
+  expect(cancel()).toBe(true)
+  expect(request).toHaveBeenCalledWith('session.interrupt', { session_id: 'owner', execution_generation: 4 })
+  expect(cancel()).toBe(false)
+  finish({ session_id: 'owner', status: 'noop', summary: { headline: 'Compression cancelled: 2 messages preserved', noop: true } })
+  await flush()
+  await flush()
+  expect(ctx.transcript.sys).toHaveBeenCalledWith('Compression cancelled: 2 messages preserved')
+})
+
+it('a /compress cancelled before it was sent never starts, and another chat does not take over its cancel', async () => {
+  const { ctx, request, slash } = harness()
+  let read = (_: unknown) => {}
+  request.mockImplementation(async (method: string) =>
+    method === 'session.resume' ? (new Promise(resolve => (read = resolve)) as any) : ({} as any)
+  )
+
+  slash('/compress')
+  await flush()
+  releaseManualCompress('other', trackManualCompress({ request: vi.fn() as any }, 'other'))
+  expect(cancelManualCompress('owner', ctx.transcript.sys)).toBe(true)
+  read({ session_id: 'owner', revision: 8, execution_generation: 4, info, messages: [] })
+  await flush()
+  await flush()
+  expect(request.mock.calls.map(call => call[0])).not.toContain('session.mutate')
 })

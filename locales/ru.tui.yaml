@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! Удалённые платежи всё �
 billing.stepUp.title: "Разрешить удалённые платежи"
 billing.stepUp.waitingForBrowser: "Ожидаю ответа браузера…"
 
+canonical.controls.compressCancelling: "Отмена сжатия..."
 canonical.controls.compressed: "✓ транскрипт сжат"
 canonical.controls.compressedStale: "сжатый транскрипт устарел; откройте сеанс заново"
+canonical.controls.compressing: "Сжатие контекста... (Ctrl+C — отмена)"
 canonical.controls.identityUnavailable: "идентификатор выполнения сеанса недоступен; переподключитесь перед редактированием"
 canonical.controls.launchToolsets: "наборы инструментов зафиксированы при запуске сеанса: {0}"
 canonical.controls.modelUsage: "использование: /model <модель> [--provider <провайдер>] [--session]"

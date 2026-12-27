@@ -1034,6 +1034,7 @@ class CLISessionMixin:
                     print(t("cli.session.compress_focus", count=original_count, focus=request.focus_topic))
                 else:
                     print(t("cli.session.compress_plain", count=original_count))
+                self._compress_cancel = getattr(self.agent, "cancel_compress", None)  # ty: ignore[missing-attribute]
                 result = compress_now(self.agent, self.conversation_history, request,
                                       task_id=self.session_id or "default")
                 if result.status != "compressed":
@@ -1067,6 +1068,8 @@ class CLISessionMixin:
                 finalize_context_engine_compression_notification(self.agent, committed=False)
                 from hermes_cli.cli_chat_error_copy import refusal_text
                 print(f"  {t('cli.session.compress_failed', error=refusal_text(e))}")
+            finally:
+                self._compress_cancel = None
 
     def _persist_prompt_summary(self, icon: str, label: str, detail: str, outcome: str) -> None:
         """Print a one-line scrollback summary of a resolved modal prompt (approval/clarify

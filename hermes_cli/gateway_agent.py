@@ -767,6 +767,15 @@ class GatewayAgent:
     def hard_interrupt(self, message=None, tool_reason=None):
         self.interrupt(message)
 
+    def cancel_compress(self):
+        """Stop the manual ``/compress`` this session is running. Unlike ``interrupt`` it marks no turn stopped;
+        the waiting ``session.mutate`` answers with the owner's cancelled report."""
+        try:
+            self.connection.call("session.interrupt", session_id=self.session_id,
+                                 execution_generation=self._state().execution_generation, timeout=5)
+        except Exception as exc:  # health: allow BLE001 -- a lost cancel leaves the compress running, as before
+            logger.debug("compress cancel failed: %s", exc)
+
     def _unconfirmed_correction(self):
         from agent.i18n import t
         self._emit_print(t("cli.steer.unconfirmed"))

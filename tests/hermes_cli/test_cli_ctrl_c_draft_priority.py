@@ -6,6 +6,7 @@ follow-up must not kill the in-flight turn; the next press on an empty prompt in
 
 from __future__ import annotations
 
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -54,3 +55,20 @@ def test_draft_is_cleared_before_a_running_turn_is_interrupted(monkeypatch, hand
 
     getattr(cli, handler)(event)
     assert interrupts == [cli.agent] and not cli._should_exit
+
+
+@pytest.mark.parametrize("handler", ["_tui_handle_ctrl_c", "_tui_handle_ctrl_q"])
+def test_a_running_compress_is_cancelled_before_hermes_exits(handler):
+    """No turn runs under ``/compress``, so the key used to quit Hermes while the compaction still committed."""
+    cancelled = threading.Event()
+    cli = _Cli()
+    cli._agent_running, cli._compress_cancel = False, cancelled.set
+    app = SimpleNamespace(current_buffer=Buffer(), invalidate=lambda: None,
+                          exit=lambda: setattr(cli, "_should_exit", True))
+    event = SimpleNamespace(app=app)
+
+    getattr(cli, handler)(event)
+    assert cancelled.wait(5) and not cli._should_exit
+
+    getattr(cli, handler)(event)  # nothing left to cancel: the key keeps its usual meaning
+    assert cli._should_exit

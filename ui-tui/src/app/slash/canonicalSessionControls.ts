@@ -5,6 +5,7 @@ import { CANONICAL_REASONING_EFFORTS, TUI_SESSION_MODEL_FLAG } from '@hermes/sha
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'
 import { asRpcResult, rpcErrorMessage } from '../../lib/rpc.js'
+import { releaseManualCompress, type RunningCompress, trackManualCompress } from '../manualCompress.js'
 import { patchOverlayState } from '../overlayStore.js'
 import { getUiState, patchUiState } from '../uiStore.js'
 
@@ -172,7 +173,8 @@ export async function mutateCanonicalSession(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
   stale: () => boolean = () => false,
-  confirm?: string
+  confirm?: string,
+  onRead?: (snapshot: MutationSnapshot) => void
 ) {
   // `confirm`: the owner's one-time token for a guarded model target the user accepted. It keys a
   // separate retained request, so an ambiguous reply to the confirmed send retries that exact one.
@@ -181,7 +183,7 @@ export async function mutateCanonicalSession(
     ...(confirm ? { confirm } : {})
   }
 
-  const mutation = await mutateCanonical(gw, sid, operation, payload, stale)
+  const mutation = await mutateCanonical(gw, sid, operation, payload, stale, onRead)
 
   return mutation?.result ? { result: mutation.result, expectedGeneration: mutation.expectedGeneration } : undefined
 }
@@ -401,6 +403,17 @@ async function applyCompressResult(gw: MutationGateway, sid: string, result: Can
   printCompressSummary(result.summary as CompressSummary, ctx)
 }
 
+/** Say that a compress is running and how to stop it. `--preview` only reads, so it is not one. */
+function startCompress(operation: string, arg: string, ctx: SlashRunCtx, sid: string): null | RunningCompress {
+  if (operation !== 'compress' || /(^|\s)--(preview|dry-run)(\s|$)/.test(arg)) {
+    return null
+  }
+
+  ctx.transcript.sys(t('canonical.controls.compressing'))
+
+  return trackManualCompress(ctx.gateway.gw, sid)
+}
+
 export async function runCanonicalSessionControl(
   operation: 'model' | 'branch' | 'compress',
   arg: string,
@@ -414,7 +427,22 @@ export async function runCanonicalSessionControl(
       throw new Error(t('slashCmd.core.status.noActiveSession'))
     }
 
-    const mutation = await mutateCanonicalSession(gw, ctx.sid, operation, arg, ctx.stale, confirm)
+    const sid = ctx.sid
+    const compress = startCompress(operation, arg, ctx, sid)
+
+    const mutation = await mutateCanonicalSession(
+      gw,
+      sid,
+      operation,
+      arg,
+      () => ctx.stale() || Boolean(compress?.cancelled),
+      confirm,
+      snapshot => {
+        if (compress) {
+          compress.generation = snapshot.execution_generation
+        }
+      }
+    ).finally(() => compress && releaseManualCompress(sid, compress))
 
     if (!mutation) {
       return

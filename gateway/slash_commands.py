@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from agent.i18n import t
+from agent.interrupt_compat import request_hard_interrupt
 from gateway.chat_mute import any_mutes, clear_chat_mute, event_muted, format_remaining, parse_mute_duration, set_chat_mute
 from gateway.config import HomeChannel, Platform, PlatformConfig, persist_home_channel
 from gateway.platforms.base import BasePlatformAdapter, EphemeralReply, is_schedule_kind
@@ -624,6 +625,10 @@ class GatewaySlashCommandsMixin(
             await _stop(run_key, "stop_command_handler")
             return stopped_reply("gateway.stop.stopped", await process_kill if process_kill else 0)
 
+        # A manual /compress is no run, but it is what the user is waiting on; the chat keeps its history.
+        compressing = getattr(self, "_manual_compress_agents", {}).get(session_key)
+        if compressing is not None:
+            request_hard_interrupt(compressing)
         # No run under the caller's own key: a live turn in THIS chat may still carry a differently
         # shaped key. One scan feeds both tiers; the chat tier is a superset of the thread-sibling
         # tier (a sibling needs the caller's own thread slot, which satisfies the chat predicate), so
@@ -692,7 +697,7 @@ class GatewaySlashCommandsMixin(
         scheduled_idle = self._schedule_stop_durable_targets(idle_targets)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         killed = await stop_chat_processes(processes)
         await self._await_stop_durable_targets(scheduled_idle)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if killed or interrupted or revoked:
+        if killed or interrupted or revoked or compressing is not None:
             return stopped_reply("gateway.stop.stopped", killed)
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn

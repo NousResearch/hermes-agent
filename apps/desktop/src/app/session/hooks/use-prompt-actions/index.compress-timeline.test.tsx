@@ -1,12 +1,12 @@
-import { cleanup } from '@testing-library/react'
+import { cleanup, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
-import { clearNotifications } from '@/store/notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { setMessages, setSessions } from '@/store/session'
 import type { SessionMessage } from '@/types/hermes'
 
-import { actRender, Harness, type HarnessHandle, sessionInfo } from './index-test-utils'
+import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID, sessionInfo } from './index-test-utils'
 import { clearSingleFlightSessionResumeState } from './single-flight-resume'
 
 vi.mock('@/hermes', () => ({
@@ -101,5 +101,26 @@ describe('/compress transcript', () => {
       'latest prompt',
       'latest reply'
     ])
+  })
+
+  it('the progress notice cancels the running compression', async () => {
+    let finish: (value: never) => void = () => {}
+
+    const requestGateway = vi.fn(async (method: string, _params?: Record<string, unknown>, _timeoutMs?: number) =>
+      method === 'session.compress' ? await new Promise<never>(resolve => (finish = resolve)) : ({} as never)
+    )
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway as never} />
+    )
+
+    const sent = handle!.submitText('/compress')
+    await waitFor(() => expect($notifications.get().some(item => item.action?.label === 'Cancel')).toBe(true))
+    $notifications.get().find(item => item.action?.label === 'Cancel')!.action!.onClick()
+    expect(requestGateway).toHaveBeenCalledWith('session.interrupt', { session_id: RUNTIME_SESSION_ID })
+    finish({ status: 'noop', summary: { headline: 'Compression cancelled: 4 messages preserved', noop: true } } as never)
+    await sent
+    expect($notifications.get().map(item => item.message)).toEqual(['Compression cancelled: 4 messages preserved'])
   })
 })

@@ -100,8 +100,10 @@ billing.stepUp.stillNeedsApproval: "! 遠端消費仍需批准 — 執行 /billi
 billing.stepUp.title: "允許遠端消費"
 billing.stepUp.waitingForBrowser: "正在等待瀏覽器…"
 
+canonical.controls.compressCancelling: "正在取消壓縮…"
 canonical.controls.compressed: "✓ 對話記錄已壓縮"
 canonical.controls.compressedStale: "壓縮後的對話記錄已過時；請重新開啟工作階段"
+canonical.controls.compressing: "正在壓縮上下文… (Ctrl+C 取消)"
 canonical.controls.identityUnavailable: "工作階段執行身分無法使用；請重新連線後再編輯"
 canonical.controls.launchToolsets: "工具集已在工作階段啟動時固定：{0}"
 canonical.controls.modelUsage: "用法：/model <model> [--provider <provider>] [--session]"

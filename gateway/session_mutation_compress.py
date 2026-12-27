@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -53,6 +54,7 @@ async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, policy_scope
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
+    from agent.auxiliary_client import AuxiliaryExplicitCancellation, aux_interrupt_protection
     from agent.message_metadata import data_use_requirement
     from agent.model_metadata import estimate_request_tokens_rough
     from hermes_cli.partial_compress import (
@@ -88,10 +90,16 @@ async def prepare_compress(authority, live, payload, prepared):
     # engine's SessionDB lives on it until ``_end_engine``.
     owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route)
 
+    # Port of MiniMax Code 0.9.0 (cancel a manual compaction mid-flight): a Stop (``SessionAuthority.interrupt``)
+    # sets this while the summary is written. Nothing is committed before the summary returns, so the chat
+    # stays exactly as it was.
+    cancel = threading.Event()
+
     def summarize():
         # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.
         # A repeat compaction's window leaves the earlier summary's row out, so only the floor carries its data_use.
-        with policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)):
+        with (policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)),
+                aux_interrupt_protection(cancel_event=cancel)):
             from agent.conversation_compression import _pre_compress_memory_context
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
@@ -115,14 +123,22 @@ async def prepare_compress(authority, live, payload, prepared):
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
             return rejoin_compressed_head_and_tail(compressed, tail), compressor
-    compressed, compressor = await asyncio.to_thread(summarize)
+    live.compress_cancel = cancel
+    try:
+        compressed, compressor = await asyncio.to_thread(summarize)
+    except AuxiliaryExplicitCancellation:
+        return _cancelled_report(messages)
+    finally:
+        live.compress_cancel = None  # from here on the commit runs: a Stop no longer undoes it
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
     from agent.compaction.manual_compression_feedback import summarize_manual_compression
-    if compressed is None:
+    if compressed is None or cancel.is_set():
         if owner.owned:
             await asyncio.to_thread(_end_engine, owner, snapshot['target'], messages)
+        if cancel.is_set():  # the Stop landed after the last summary request (or the engine made none)
+            return _cancelled_report(messages)
         # Nothing removable (a short session keeps every message): main's read-only
         # "No changes from compression" report, estimated like main's (system prompt + tools).
         record = None if resident is not None else store.sessions.get(snapshot['target'])  # resident: row unused
@@ -139,6 +155,15 @@ async def prepare_compress(authority, live, payload, prepared):
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner)
+
+
+def _cancelled_report(messages):
+    """The read-only answer of a compress the user stopped: a ``noop`` every client already prints."""
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
+    from agent.model_metadata import estimate_request_tokens_rough
+    tokens = estimate_request_tokens_rough(messages)
+    return {'status': 'noop', 'summary': {**summarize_manual_compression(messages, messages, tokens, tokens),
+                                          'headline': f'Compression cancelled: {len(messages)} messages preserved'}}
 
 
 def _adopt_resident_prepared_summary(resident, compressor, session_id):

@@ -497,7 +497,8 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
     read after a good answer keeps it and leaves the cached stamp stale so the next pass re-reads (answer ->
     fallback -> answer would broadcast twice); otherwise the answer is ``fallback(mtime)``."""
     identity = _db_identity(db_path)
-    mtime = _newest_mtime_ns((db_path, db_path.with_name(f"{db_path.name}-wal")))
+    real = Path(os.path.realpath(db_path)) if db_path.is_symlink() else db_path  # SQLite keeps the WAL beside it
+    mtime = _newest_mtime_ns((db_path, real.with_name(f"{real.name}-wal")))
     cache_key = str(db_path)
     cached = cache.get(cache_key)
     if cached is not None and cached[0] == (identity, mtime):

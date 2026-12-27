@@ -1,6 +1,6 @@
 /** Regression coverage for #77429: native picker options must paint a readable surface. */
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -77,6 +77,80 @@ describe('QuickEntryApp', () => {
       fireEvent.keyDown(draft, { key: 'Enter' })
     })
     expect(submit).toHaveBeenCalledExactlyOnceWith({ target: 'current', text: 'review', windowAttachment: 'image' })
+  })
+
+  it('selects a region of the picked window; Escape keeps the whole window and sends nothing', async () => {
+    const cropWindow = vi.fn(async () => ({
+      attachmentId: 'region',
+      label: 'Mail',
+      ok: true,
+      preview: 'small',
+      region: { height: 300, width: 800 }
+    }))
+    const setRegionMode = vi.fn(async () => {})
+    const submit = vi.fn(async () => ({ ok: true }))
+    Object.assign(window.hermesDesktop!.quickEntry!, {
+      captureWindow: async () => ({ ok: true, attachmentId: 'full', label: 'Mail', preview: 'preview' }),
+      cropWindow,
+      inspectWindow: async () => ({ height: 1200, ok: true, preview: 'large', width: 1600 }),
+      listWindows: async () => ({ ok: true, windows: [{ id: 'one', label: 'Mail' }] }),
+      releaseWindow: vi.fn(),
+      setRegionMode,
+      submit
+    })
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 100,
+      height: 100,
+      left: 0,
+      right: 200,
+      top: 0,
+      width: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+    const { container } = render(<QuickEntryApp />)
+    act(() => pushState?.({ connected: true, sessions: [] }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'what is this' } })
+    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Mail' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Region…' }))
+    const regionImage = () =>
+      waitFor(() => {
+        const image = container.querySelector<HTMLImageElement>('[data-slot="quick-entry-region-select"] img')
+        if (!image) {
+          throw Error('no region preview yet')
+        }
+        return image
+      })
+    expect(await regionImage()).toBeTruthy()
+    const selector = container.querySelector('[data-slot="quick-entry-region-select"]')!
+    expect(setRegionMode).toHaveBeenLastCalledWith(true)
+
+    fireEvent.keyDown(selector, { key: 'Escape' })
+    expect(setRegionMode).toHaveBeenLastCalledWith(false)
+    expect(cropWindow).not.toHaveBeenCalled()
+    expect(submit).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Region…' })).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Region…' }))
+    const surface = (await regionImage()).parentElement!
+    fireEvent.pointerDown(surface, { clientX: 50, clientY: 50, pointerId: 1 })
+    fireEvent.pointerMove(surface, { clientX: 150, clientY: 75, pointerId: 1 })
+    fireEvent.pointerUp(surface, { pointerId: 1 })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Attach region' }))
+    })
+    expect(cropWindow).toHaveBeenCalledExactlyOnceWith('full', { height: 0.25, width: 0.5, x: 0.25, y: 0.5 })
+    expect(screen.getByText('Mail · 800×300')).toBeTruthy()
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' })
+    })
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      target: 'current',
+      text: 'what is this',
+      windowAttachment: 'region'
+    })
   })
 
   it('sends once under StrictMode and ignores a capture across blur and reactivation', async () => {

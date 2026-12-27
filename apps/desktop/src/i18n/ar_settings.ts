@@ -793,7 +793,13 @@ export const arSettings = {
       windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
       windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
       windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
-      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.',
+      regionSelect: 'منطقة…',
+      regionSource: 'من',
+      regionHint: 'اسحب فوق الجزء المراد إرساله. Enter يرفقه، وEsc يُبقي النافذة كاملة.',
+      regionAttach: 'إرفاق المنطقة',
+      regionCancel: 'إبقاء النافذة كاملة',
+      regionFailed: 'تعذّر قص هذه المنطقة. ما زالت النافذة كاملة مرفقة.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',

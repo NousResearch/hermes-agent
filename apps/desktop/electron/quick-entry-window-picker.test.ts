@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import { createScreenshotCapture } from './command-screenshot-capture'
-import { createQuickEntryWindowPicker } from './quick-entry-window-picker'
+import { createQuickEntryWindowPicker, type QuickEntryRegion } from './quick-entry-window-picker'
 import type { EnumeratedWindow } from './window-below'
 
 const SELF = 100
@@ -31,18 +31,23 @@ function setup(sources = [source('window:11:0'), source('window:12:0'), source('
   let clock = 1_000
   const windows = screenWindows.map(w => ({ ...w }))
   const getSources = vi.fn(async () => sources)
-  const save = vi.fn(async () => '/composer-images/window.png')
+  const save = vi.fn(async (_png: Uint8Array) => '/composer-images/window.png')
+  // A window on a 2x display: 800x600 points captured as 1600x1200 device pixels.
+  const cropped = new Uint8Array([1, 2, 3])
+  const crop = vi.fn((_png: Uint8Array, _rect: QuickEntryRegion) => cropped)
 
   const picker = createQuickEntryWindowPicker({
     capture: createScreenshotCapture({ getSources, hasScreenPermission: () => true }),
+    crop,
     enumerate: async () => windows.map(w => ({ ...w })),
     now: () => clock,
     preview: () => 'data:image/png;base64,AA==',
     save,
-    selfPid: SELF
+    selfPid: SELF,
+    size: data => (data === png ? { height: 1200, width: 1600 } : { height: 300, width: 400 })
   })
 
-  return { advance: (ms: number) => (clock += ms), getSources, picker, save, windows }
+  return { advance: (ms: number) => (clock += ms), crop, cropped, getSources, picker, save, windows }
 }
 
 describe('Quick Entry window picker', () => {
@@ -187,5 +192,45 @@ describe('Quick Entry window picker', () => {
 
     expect(await picker.capture(7, mail?.id)).toEqual({ ok: false, reason: 'unavailable' })
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it('sends only the selected rectangle, cut in captured pixels, and retires the full window', async () => {
+    const { crop, cropped, picker, save } = setup()
+    const listed = await picker.list(7)
+    const shot = listed.ok ? await picker.capture(7, listed.windows[1].id) : null
+    if (!shot?.ok) {
+      throw Error('capture failed')
+    }
+
+    // Malformed, out-of-bounds or stray-click selections change nothing.
+    for (const region of [
+      null,
+      { x: 0.5, y: 0.5, width: 0.6, height: 0.1 },
+      { x: 0, y: 0, width: 0.001, height: 0.5 }
+    ]) {
+      expect(picker.crop(7, shot.attachmentId, region)).toEqual({ ok: false, reason: 'unavailable' })
+    }
+    // Another renderer cannot crop this renderer's capture.
+    expect(picker.crop(8, shot.attachmentId, { x: 0, y: 0, width: 1, height: 1 })).toEqual({
+      ok: false,
+      reason: 'expired'
+    })
+    expect(crop).not.toHaveBeenCalled()
+
+    const region = picker.crop(7, shot.attachmentId, { x: 0.25, y: 0.5, width: 0.5, height: 0.25 })
+    expect(region).toMatchObject({
+      label: 'Mail \u2014 Invoice 2041.pdf',
+      ok: true,
+      region: { width: 800, height: 300 }
+    })
+    expect(crop).toHaveBeenCalledWith(png, { x: 400, y: 600, width: 800, height: 300 })
+
+    // The full-window handle is dead; only the region goes with the submit, once.
+    expect(await picker.claim(7, shot.attachmentId)).toBeNull()
+    expect(await picker.claim(7, region.ok ? region.attachmentId : '')).toMatchObject({
+      path: '/composer-images/window.png'
+    })
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledWith(cropped)
   })
 })

@@ -1183,6 +1183,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       windowX11Unavailable: string
       windowListFailed: string
       windowReattach: string
+      regionSelect: string
+      regionSource: string
+      regionHint: string
+      regionAttach: string
+      regionCancel: string
+      regionFailed: string
     }
     credentials: {
       pasteKey: string

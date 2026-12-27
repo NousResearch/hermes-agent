@@ -135,7 +135,13 @@ def parse_v4a_patch(patch_content: str) -> tuple[list[PatchOperation], Optional[
     current_hunk: Optional[Hunk] = None
 
     def _flush_hunk() -> None:
-        if current_op and current_hunk and current_hunk.lines:
+        if not (current_op and current_hunk and current_hunk.lines):
+            return
+        last = current_op.hunks[-1] if current_op.hunks else None
+        if last and last.context_hint and (last.context_hint, last.at_eof) == (current_hunk.context_hint, current_hunk.at_eof) \
+                and all(l.prefix == '+' for l in last.lines + current_hunk.lines):
+            last.lines += current_hunk.lines  # added under one anchor twice: keep the patch's order
+        else:
             current_op.hunks.append(current_hunk)
 
     def _flush() -> None:

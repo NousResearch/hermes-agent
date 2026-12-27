@@ -111,3 +111,9 @@ def test_a_later_hunk_sees_lines_an_earlier_hunk_added(run, tmp_path):
 
     assert not run("*** Update File: @D@/a.py\n@@ ANCHOR = 1\n+T = 30\n@@ T = 30\n+R = T").get("error")
     assert (tmp_path / "a.py").read_text() == "ANCHOR = 1\nT = 30\nR = T\n"
+
+
+def test_two_additions_under_one_anchor_keep_the_patch_order(run, tmp_path):
+    (tmp_path / "a.py").write_text("D = 0\nE = 0\n")
+    assert not run("*** Update File: @D@/a.py\n@@ D = 0\n+T = 30\n@@ D = 0\n+R = T").get("error")
+    assert (tmp_path / "a.py").read_text() == "D = 0\nT = 30\nR = T\nE = 0\n"

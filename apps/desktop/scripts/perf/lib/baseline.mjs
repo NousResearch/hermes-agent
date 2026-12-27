@@ -6,7 +6,9 @@
 // Every tracked metric is "lower is better" (longtask counts, frame/keystroke
 // percentiles, mount ms). A metric regresses when it exceeds
 // `baseline * (1 + tolFrac) + tolAbs`. tolAbs absorbs sub-millisecond jitter on
-// already-fast metrics so they don't false-positive.
+// already-fast metrics so they don't false-positive. Tuned tolerances belong to the
+// scenario, not to a machine: `tolerances` in baseline.json serves every platform,
+// and one stored with a platform's own numbers wins.
 //
 // PER-PLATFORM. Every number in here is a property of the machine that produced
 // it, not of the app alone — spawn, parse and mount costs are CPU- and
@@ -49,7 +51,10 @@ function readDoc(path) {
  */
 export function baselinePlatforms(doc) {
   if (doc?.platforms && typeof doc.platforms === 'object') {
-    return doc.platforms
+    // A bucket without scenarios holds nothing to compare against: no baseline.
+    return Object.fromEntries(
+      Object.entries(doc.platforms).filter(([, entry]) => Object.keys(entry?.scenarios ?? {}).length)
+    )
   }
 
   const legacyPlatform = doc?._meta?.platform
@@ -65,7 +70,7 @@ export function baselinePlatforms(doc) {
 /**
  * Load the baseline for `key`.
  *
- * Returns `{ _meta, scenarios, sourcePlatform, gated, availablePlatforms }`.
+ * Returns `{ _meta, tolerances, scenarios, sourcePlatform, gated, availablePlatforms }`.
  * `scenarios` is the bucket a caller compares against; `gated` is false when
  * this machine has no entry, which the runner reports rather than silently
  * treating every metric as an untracked "new" one.
@@ -77,6 +82,7 @@ export function loadBaseline(path, key = platformKey()) {
 
   return {
     _meta: doc._meta ?? {},
+    tolerances: doc.tolerances ?? {},
     scenarios: entry?.scenarios ?? {},
     sourcePlatform: key,
     gated: Boolean(entry),
@@ -90,7 +96,7 @@ export function loadBaseline(path, key = platformKey()) {
  */
 export function compareScenario(name, measured, baseline) {
   const base = baseline.scenarios?.[name]
-  const tol = { ...DEFAULT_TOLERANCE, ...(base?.tolerance ?? {}) }
+  const tol = { ...DEFAULT_TOLERANCE, ...(base?.tolerance ?? baseline.tolerances?.[name]) }
   const rows = []
   let regressed = false
 
@@ -131,11 +137,15 @@ export function compareScenario(name, measured, baseline) {
  * `--update-baseline` is run by whoever is iterating on a machine, so the write
  * must not reach past that machine: the darwin-arm64 numbers a Mac captured are
  * the reference the gate compares against and are not reproducible on the box
- * doing the update.
+ * doing the update. Without results the file is left alone.
  *
  * @returns {{ platform: string, scenarios: string[] }}
  */
 export function updateBaseline(path, results, key = platformKey()) {
+  if (!results.length) {
+    return { platform: key, scenarios: [] }
+  }
+
   const doc = readDoc(path)
   const platforms = { ...baselinePlatforms(doc) }
   const entry = platforms[key] ?? {}
@@ -164,6 +174,7 @@ export function updateBaseline(path, results, key = platformKey()) {
           node: process.version,
           platforms: Object.keys(platforms).sort()
         },
+        tolerances: doc.tolerances,
         platforms
       },
       null,

@@ -177,3 +177,33 @@ test('a legacy file round-trips: migrate, then add a second platform', () => {
   assert.equal(mac.scenarios.stream.metrics.frame_p95_ms, 22)
   assert.equal(loadBaseline(path, 'win32-x64').scenarios.stream.metrics.frame_p95_ms, 40)
 })
+
+test('a first capture on a new platform keeps the tuned tolerances', () => {
+  const committed = JSON.parse(readFileSync(new URL('./perf/baseline.json', import.meta.url), 'utf8'))
+  const path = writeDoc('b.json', committed)
+  const judge = (key, ms) => compareScenario('cold-start', { spawn_to_driver_ms: ms }, loadBaseline(path, key)).regressed
+
+  updateBaseline(path, [{ name: 'cold-start', metrics: { spawn_to_driver_ms: 984 } }], 'linux-x64')
+
+  for (const key of ['darwin-arm64', 'linux-x64']) {
+    assert.deepEqual([judge(key, 1279), judge(key, 2000)], [false, true], key)
+  }
+
+  // A tolerance stored with the platform's own numbers wins over the shared one.
+  const doc = readBack(path)
+  doc.platforms['linux-x64'].scenarios['cold-start'].tolerance = { tolFrac: 0.1, tolAbs: 0 }
+  writeDoc('b.json', doc)
+  assert.equal(judge('linux-x64', 1279), true)
+})
+
+test('an update without results writes nothing, and an empty bucket is no baseline', () => {
+  const path = writeDoc('b.json', legacyDoc())
+  const before = readFileSync(path, 'utf8')
+
+  assert.deepEqual(updateBaseline(path, [], 'win32-x64').scenarios, [])
+  assert.equal(readFileSync(path, 'utf8'), before)
+
+  const left = loadBaseline(writeDoc('left.json', { platforms: { 'win32-x64': { scenarios: {} } } }), 'win32-x64')
+
+  assert.deepEqual([left.gated, left.availablePlatforms], [false, []])
+})

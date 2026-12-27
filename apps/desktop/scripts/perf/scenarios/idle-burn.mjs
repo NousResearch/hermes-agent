@@ -25,6 +25,13 @@ const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
+/** A turn already running would be reported as the cost of an idle window. */
+async function requireNoRunningTurn(cdp) {
+  if (await cdp.eval('Object.values(window.__HERMES_SESSION_TILES__?.states() ?? {}).some(state => state.busy)')) {
+    throw new Error('a turn is running in this window: wait for it to end or stop it, then measure again')
+  }
+}
+
 export default {
   name: 'idle-burn',
   // Report-only until #128134's thresholds land: the scenario establishes the
@@ -42,11 +49,13 @@ export default {
     await sleep(settleMs)
 
     // ── phase 1: viewed-quiet ──────────────────────────────────────────────
+    await requireNoRunningTurn(cdp)
     const quietBefore = await sampleProcessCpu(cdp, { port })
     const quietStart = Date.now()
     await sleep(seconds * 1000)
     const quietAfter = await sampleProcessCpu(cdp, { port })
     const quietElapsed = (Date.now() - quietStart) / 1000
+    await requireNoRunningTurn(cdp)
     const quietDelta = diffProcessCpu(quietBefore, quietAfter)
 
     // ── phase 2: viewed-busy (silent streaming state) ──────────────────────

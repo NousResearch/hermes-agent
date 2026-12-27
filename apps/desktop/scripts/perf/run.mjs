@@ -217,7 +217,11 @@ async function main() {
   if (flags['update-baseline']) {
     const written = updateBaseline(BASELINE_PATH, results.filter(r => GATED.has(r.tier)), PLATFORM)
 
-    console.log(`\nupdated ${BASELINE_PATH} [${written.platform}]: ${written.scenarios.join(', ')}`)
+    console.log(
+      written.scenarios.length
+        ? `\nupdated ${BASELINE_PATH} [${written.platform}]: ${written.scenarios.join(', ')}`
+        : '\nbaseline unchanged: only ci and cold scenarios are stored, and none ran'
+    )
     return
   }
 

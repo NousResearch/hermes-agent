@@ -9,12 +9,14 @@
 // the tracker's rules ask for (CPU-time deltas over fixed windows, not %CPU).
 //
 // Two transports, tried in order:
-//   1. the page-scoped CDP connection the harness already holds — Electron
-//      serves the SystemInfo domain there too (fastest, needs nothing extra);
-//   2. a fresh WebSocket to the browser-level target from `/json/version`
+//   1. the page-scoped CDP connection the harness already holds (Electron 44
+//      refuses the domain there: "only supported on the browser target");
+//   2. a fresh connection to the browser-level target from `/json/version`
 //      (what the DevTools spec formally scopes the domain to).
 // A sample is `{ pid: number, label: string, cpu: number }[]`; cpu is cumulative
 // seconds since process start. Callers take two samples and diff them.
+
+import { CDP } from './cdp.mjs'
 
 /** How long to wait for a single CDP round-trip before giving up on a transport. */
 const CDP_TIMEOUT_MS = 5000
@@ -38,51 +40,22 @@ function withTimeout(promise, ms, what) {
   ])
 }
 
-/** One CDP command over a raw WebSocket, resolving `{ result, error }`. */
-function sendCdp(ws, method, params, idCounter) {
-  return new Promise(resolveFn => {
-    const id = ++idCounter.n
-    const onMessage = event => {
-      const data = JSON.parse(typeof event.data === 'string' ? event.data : String(event.data))
-      if (data.id === id) {
-        ws.removeEventListener('message', onMessage)
-        resolveFn(data)
-      }
-    }
-
-    ws.addEventListener('message', onMessage)
-    ws.send(JSON.stringify({ id, method, params: params ?? {} }))
-    // Id-mismatched replies leave the listener; the timeout below is the guard.
-  })
-}
-
 async function sampleViaBrowserTarget(port) {
   const version = await withTimeout(
-    (await fetch(`http://127.0.0.1:${port}/json/version`)).json(),
+    fetch(`http://127.0.0.1:${port}/json/version`).then(res => res.json()),
     CDP_TIMEOUT_MS,
     '/json/version'
   )
-  const ws = new WebSocket(version.webSocketDebuggerUrl)
+  const browser = await CDP.open(version.webSocketDebuggerUrl, { timeoutMs: CDP_TIMEOUT_MS })
 
   try {
-    await withTimeout(
-      new Promise((resolveFn, reject) => { ws.addEventListener('open', resolveFn, { once: true }); ws.addEventListener('error', reject, { once: true }) }),
-      CDP_TIMEOUT_MS,
-      'browser target open'
-    )
-    const res = await withTimeout(sendCdp(ws, 'SystemInfo.getProcessInfo', {}, { n: 0 }), CDP_TIMEOUT_MS, 'SystemInfo.getProcessInfo')
-
-    if (!res.result?.processInfo) {
-      throw new Error(res.error?.message || 'no processInfo')
-    }
-
-    return res.result.processInfo
+    return await withTimeout(processInfo(browser), CDP_TIMEOUT_MS, 'SystemInfo.getProcessInfo')
   } finally {
-    try { ws.close() } catch { /* already gone */ }
+    browser.close()
   }
 }
 
-async function sampleViaPageTarget(cdp) {
+async function processInfo(cdp) {
   if (typeof cdp?.send !== 'function') {
     throw new Error('not a CDP connection')
   }
@@ -110,7 +83,7 @@ export async function sampleProcessCpu(cdp, { port } = {}) {
   let rows = null
 
   try {
-    rows = await sampleViaPageTarget(cdp)
+    rows = await processInfo(cdp)
   } catch {
     if (port) {
       rows = await sampleViaBrowserTarget(port)
@@ -124,35 +97,42 @@ export async function sampleProcessCpu(cdp, { port } = {}) {
   return rows
     .filter(row => row.type !== 'other')
     .map(row => ({
-      pid: Number(row.processId ?? row.pid ?? 0) || null,
+      pid: Number(row.id) || null,
       label: labelForProcess(row),
       cpu: Number(row.cpuTime ?? 0)
     }))
 }
 
 /**
- * Diff two samples into CPU-second deltas per label. Rows carry no pid in
- * current Chromium (`processInfo.processId` is absent), so matching is by
- * label sums — which also nets per label across a GPU-child respawn.
+ * Diff two samples into CPU-second deltas per label. Counters are cumulative per
+ * process, so each process is subtracted on its own first: one that exits must not
+ * cancel what the others used, and a new one counts from zero. A label with a row
+ * that carries no id can only be compared by its sum.
  */
 export function diffProcessCpu(before, after) {
-  const sumBy = rows => {
+  const anonymous = new Set([...before, ...after].filter(proc => proc.pid === null).map(proc => proc.label))
+
+  const totals = rows => {
     const out = new Map()
 
-    for (const proc of rows) {
-      out.set(proc.label, (out.get(proc.label) ?? 0) + proc.cpu)
+    for (const { cpu, label, pid } of rows) {
+      const key = anonymous.has(label) ? label : pid
+      out.set(key, { cpu: (out.get(key)?.cpu ?? 0) + cpu, label })
     }
 
     return out
   }
 
-  const beforeByLabel = sumBy(before)
-  const afterByLabel = sumBy(after)
-  const out = new Map()
+  const earlier = totals(before)
+  const deltas = {}
 
-  for (const [label, cpu] of afterByLabel) {
-    out.set(label, Math.round(Math.max(0, cpu - (beforeByLabel.get(label) ?? 0)) * 100) / 100)
+  for (const [key, { cpu, label }] of totals(after)) {
+    deltas[label] = (deltas[label] ?? 0) + Math.max(0, cpu - (earlier.get(key)?.cpu ?? 0))
   }
 
-  return Object.fromEntries([...out.entries()].sort(([a], [b]) => a.localeCompare(b)))
+  return Object.fromEntries(
+    Object.entries(deltas)
+      .map(([label, delta]) => [label, Math.round(delta * 100) / 100])
+      .sort(([a], [b]) => a.localeCompare(b))
+  )
 }

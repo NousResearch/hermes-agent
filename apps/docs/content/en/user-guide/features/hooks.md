@@ -2239,6 +2239,18 @@ With `fail_closed: true`, each of these now **blocks** the tool call with `hook 
 
 `fail_closed` only applies to blocking-capable events (`pre_tool_call` today); setting it on any other event logs a warning at config-parse time and is ignored. `hermes hooks test` reflects these semantics — the `parsed` line shows exactly the block shape the dispatcher would receive.
 
+### Warm Python hooks [#warm-python-hooks]
+
+Every firing normally starts a new process, and for a Python script most of that time is the interpreter starting. Add this line near the top of a `.py` hook to have Hermes keep an interpreter for it and run the script there, with the same input, output and exit code:
+
+```python
+# hermes-shell-hook: warm
+```
+
+The `command` must be `<absolute path to python> <script.py> [args]`. Only add the line to a script that reads `sys.stdin`, writes to `sys.stdout` / `sys.stderr`, and ends with `sys.exit` or by returning. It must not start a child process that writes to the hook's own output, use `os._exit` or raw file descriptors 0 to 2, do work in a leftover thread or an `atexit` handler (what it prints there is lost), or change process-wide settings (signals, locale, umask) and leave them changed. Files it imports are loaded fresh each time.
+
+A script goes back to a new process per firing for ten minutes when it leaves a thread or an exit or logging handler behind, or loads a compiled extension module. Importing `logging`, `asyncio`, `yaml` or `requests` is enough to cause that, so the line only pays off in a script that sticks to light standard library modules such as `json`, `re` and `os`. `fail_closed` and `async_rewake` hooks always get their own process.
+
 ### Async rewake: wake an idle session [#async-rewake]
 
 A hook with `async_rewake: true` runs in the background instead: the event that fired it goes on at once, the hook may wait for minutes or hours, and when it **exits 2** Hermes starts a new turn in the session that fired it, even when that session is idle. This is Hermes' counterpart of Claude Code's `asyncRewake`.

@@ -59,13 +59,13 @@ def pending_turn_tool_names(agent: Any) -> set:
 def bind_turn_tools(agent: Any) -> None:
     """Turn prologue, once the session's tools are settled: consume the mark."""
     hud = getattr(agent, "_hud_turn_pending", False) is True
-    agent._hud_turn_pending = False
+    agent._hud_turn_pending, agent._hud_turn = False, hud
     agent._turn_surface_tools = _hud_definitions(agent) if hud else ()
 
 
 def rebind_turn_tools(agent: Any) -> None:
     """After compaction rebuilt the session's tools mid-turn: follow its current selection."""
-    if _added(agent):
+    if getattr(agent, "_hud_turn", False) is True:
         agent._turn_surface_tools = _hud_definitions(agent)
 
 

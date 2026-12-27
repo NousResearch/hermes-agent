@@ -249,3 +249,27 @@ def test_restored_row_with_a_new_replay_sidecar_is_stored(store, tmp_path, field
     agent._flush_messages_to_session_db(restored)
 
     assert after in [m.get(field) for m in conversation(store, sid)]
+
+
+@pytest.mark.parametrize("rewound", [False, True], ids=["restart", "rewind"])
+def test_a_fresh_agent_saves_only_what_is_new_beside_reloaded_history(store, tmp_path, rewound):
+    """#176819: an agent that never wrote these rows (restart, cache rebuild, rewind) is handed them without their
+    private fields. They stay single, while this turn's own messages are saved even when they repeat an old one."""
+    writer = _make_agent(store, tmp_path)
+    sid = writer.session_id
+    writer._flush_messages_to_session_db([
+        {"role": "user", "content": "again"}, {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "undone"}, {"role": "assistant", "content": "undone reply"}])
+    if rewound:
+        store.messages.rewind_user_turn(sid, 1, adopt_row_ids=True)
+    before = [r["content"] for r in transcript_rows(store, sid)]
+    assert len(before) == (2 if rewound else 4)
+
+    for reload in range(1, 3):
+        history = [{k: v for k, v in m.items() if not k.startswith("_")} for m in conversation(store, sid)]
+        fresh = _make_agent(store, tmp_path)
+        # The turn's input even copies an old message's uid: it is still a new message.
+        staged = {"role": "user", "content": "again", "message_uid": history[0]["message_uid"]}
+        fresh._current_turn_staged = staged
+        assert fresh._flush_messages_to_session_db([*history, staged, {"role": "assistant", "content": "ok"}]) is True
+        assert [r["content"] for r in transcript_rows(store, sid)] == before + ["again", "ok"] * reload

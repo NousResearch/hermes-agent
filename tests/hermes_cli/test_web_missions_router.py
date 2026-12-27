@@ -221,12 +221,32 @@ def test_start_refuses_live_spine(client, missions_root):
     assert "live" in resp.json()["detail"]
 
 
-def test_wake_and_start_unavailable_without_mission_runtime(client):
+def test_wake_and_start_unavailable_without_mission_runtime(client, monkeypatch):
+    def _no_runtime():
+        raise registry.MissionControlUnavailable(
+            "missions are not available in this build (hermes mission CLI missing)"
+        )
+
+    # Simulate a build without hermes_cli.mission (the combined branch carries it).
+    monkeypatch.setattr(registry, "_mission_runtime", _no_runtime)
     wake = client.post("/api/missions/2026-12-19_0320_web-mission/wake")
     assert wake.status_code == 503
     assert "missions are not available" in wake.json()["detail"]
     start = client.post("/api/missions/2026-12-19_0320_web-mission/start", json={})
     assert start.status_code == 503
+
+
+def test_wake_clears_sleep_when_the_runtime_is_present(client, missions_root):
+    mission = missions_root / "2026-12" / "2026-12-19_0320_web-mission"
+    (mission / "run" / "SLEEP").write_text("", encoding="utf-8")
+    wake = client.post("/api/missions/2026-12-19_0320_web-mission/wake")
+    assert wake.status_code == 200
+    body = wake.json()
+    assert body["ok"] is True
+    assert body["sleep_cleared"] is True
+    assert body["woke"] is False
+    assert "no recorded spine" in body["detail"]
+    assert not (mission / "run" / "SLEEP").exists()
 
 
 def test_controls_404_unknown_mission(client):

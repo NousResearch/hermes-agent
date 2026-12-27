@@ -372,6 +372,15 @@ def test_start_mission_refuses_unfilled_goal_and_live_spine(tmp_path, monkeypatc
 def test_wake_and_start_need_the_mission_runtime(tmp_path, monkeypatch):
     mission = make_mission(tmp_path)
     monkeypatch.setenv("HERMES_MISSIONS_ROOT", str(tmp_path / "plans"))
+
+    def _no_runtime():
+        raise registry.MissionControlUnavailable(
+            "missions are not available in this build (hermes mission CLI missing)"
+        )
+
+    # Simulate a build without hermes_cli.mission: the combined branch carries the
+    # mission CLI, so the availability guard is pinned by monkeypatching the probe.
+    monkeypatch.setattr(registry, "_mission_runtime", _no_runtime)
     with pytest.raises(registry.MissionControlUnavailable):
         registry.wake_mission_by_id(mission.name)
     with pytest.raises(registry.MissionControlUnavailable):
